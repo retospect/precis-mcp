@@ -62,6 +62,22 @@
   become: true
   notify: restart postgresql
 
+# The server writes one log file a day (log_filename in postgresql.conf.j2)
+# and never removes one. At 300-700 MB a day that was 12 GiB of the data
+# volume when it ran full (gripe 750240). A cron, not a weekday log_filename
+# with log_truncate_on_rotation: the conf template restarts the server when
+# it changes, and dated names are what a reader of old logs wants.
+- name: Prune PostgreSQL server logs past the retention
+  ansible.builtin.cron:
+    name: "prune postgres logs"
+    user: "{{ pg_user }}"
+    minute: "17"
+    hour: "4"
+    job: >-
+      find {{ postgres_data_dir }}/log -name 'postgresql-*.log'
+      -mtime +{{ postgres_log_retention_days | default(7) }} -delete
+  become: true
+
 - name: Deploy PostgreSQL guarded launcher (macOS)
   # Clears a stale postmaster.pid on unclean shutdown so a reused PID after a
   # reboot can't wedge Postgres off forever (2026-07-05 outage). The plist
