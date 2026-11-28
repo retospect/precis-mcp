@@ -229,7 +229,7 @@ The scheduled passes and one-off sweeps raise into the same router:
 
 | source family | raised by | what |
 |---|---|---|
-| `run_slice` (`lane-host-refusal:{lane}`) | `run_slice` launch preflight | a lane refused for a host reason (missing binary, dead login, failed trust seed); the lane backs off 30 minutes with no attempt, the detail carries the refusal's next step, and a successful launch on that lane resolves the alert |
+| `lane_health` (`slice-host-fault:{host}`) | `run_slice` launch setup | three launches failed in the worker's own setup (ops or clone dir, full disk, missing binary) within 10 minutes; the host is out of slice placement, rescue included, for 30 minutes and no todo is charged — fix the fault the detail names |
 | `run_slice` (`kept:{host}` / `{folder}`) | the host's slice-folder sweep | a build or land attempt folder was kept because its work is not provably in the hub (a withheld push, a failed push, a scope the user manager still lists, or a folder the sweep could not drop); one alert per folder, clears when the folder is gone — read the folder on the named host, push its HEAD to the attempt ref or keep what is needed, then remove it |
 | `run_slice` (`disk:{host}` / `{path}`) | the same sweep | the filesystem holding the slice folders passed `PRECIS_SLICE_DISK_WARN_PCT` (90%; pages at `PRECIS_SLICE_DISK_CRIT_PCT`, 97%); look for kept folders under the path or free the volume; clears once usage falls back under the warn threshold |
 | `jobstarve` (`control:<executor>`) | `sweeper` | a control-class job (recurring/release-band) sat claimable past `PRECIS_CONTROL_STARVED_MINUTES` (default 15m) while bulk work holds the lane — check `claim.max_running.<job_type>` and the host's claimants ([[precis-job-ops-help]]) |

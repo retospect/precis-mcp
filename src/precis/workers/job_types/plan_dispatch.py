@@ -443,7 +443,8 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    the task (or the ``attempt:<n>`` tag ``run_slice`` writes, before any ask),
    so answering the ask re-arms the task — except a job carrying
    ``meta.host_refusal``: the lane's host refused the launch, so nothing
-   was tried (gr571395); a job carrying ``meta.attempt_free`` failed for
+   was tried (gr571395), or ``meta.host_fault``: the launch died in the
+   worker's own setup before any adapter process (gr807900); a job carrying ``meta.attempt_free`` failed for
    a reason outside the slice's diff (``"lane-wait"``, gr572118;
    ``"infra-land"``, gr570187) and likewise burned no attempt — a
    sustained run of the SAME free reason backs off exponentially from
@@ -6328,9 +6329,17 @@ def _no_attempt(j: _Node) -> bool:
 
 
 def _free_failure(j: _Node) -> bool:
-    """The job's launch was refused by its host (``meta.host_refusal``) or
-    it failed outside the diff's control (``meta.attempt_free``)."""
-    return bool(j.meta.get("host_refusal") or j.meta.get(ATTEMPT_FREE_KEY))
+    """Host refusals/setup faults or failures outside the diff's control.
+
+    ``host_fault`` is deliberately separate from ``attempt_free``: its
+    breaker holds the host, so repeated faults cannot exhaust a todo's
+    free-run cap and escalate it into rescue (gr807900).
+    """
+    return bool(
+        j.meta.get("host_refusal")
+        or j.meta.get("host_fault")
+        or j.meta.get(ATTEMPT_FREE_KEY)
+    )
 
 
 def _attempt_jobs(
@@ -6383,8 +6392,8 @@ def _attempts(plan: _Plan, n: _Node) -> int:
     """Ended jobs since the newest ask on ``n`` (all of them, floored by the
     ``attempt:<n>`` tag, when there was never an ask). A REVERT verdict and
     an answered ask (:func:`_step_rearm`) re-arm a node: only jobs after
-    ``meta.rearmed_after_job`` count. A job carrying ``meta.host_refusal``
-    or ``meta.attempt_free`` never counts: nothing on the diff was tried
+    ``meta.rearmed_after_job`` count. A job carrying ``meta.host_refusal``,
+    ``meta.host_fault`` or ``meta.attempt_free`` never counts: nothing on the diff was tried
     (:func:`_no_attempt`)."""
     ended = _attempt_jobs(plan, n)
     asks = [b for b in plan.blockers.get(n.id, []) if b.is_ask]
@@ -9748,6 +9757,7 @@ def _started_slices(
                        AND j.meta->>'job_type' = 'run_slice'
                        AND NOT COALESCE(j.meta ? %s, FALSE)
                        AND NOT COALESCE(j.meta ? 'host_refusal', FALSE)
+                       AND NOT COALESCE(j.meta ? 'host_fault', FALSE)
                        AND EXISTS (
                              SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
                               WHERE rt.ref_id = j.ref_id

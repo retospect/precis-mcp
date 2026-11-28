@@ -893,17 +893,6 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "plan was moot; reopen the root if that call was wrong.",
     ),
     AlertRule(
-        "run_slice",
-        "lane-host-refusal:{lane}",
-        "A lane's launch preflight refused for a host reason (missing "
-        "binary, dead login, failed trust seed); the lane is skipped "
-        "until the stamped backoff ends.",
-        "warn",
-        "run_slice",
-        triage="The alert detail carries the refusal's own next step; the "
-        "lane probes again after the backoff, and a launch resolves this.",
-    ),
-    AlertRule(
         "run_slice:kept:{host}",
         "{folder}",
         "A build or land attempt folder was kept because its work is not "
@@ -968,6 +957,17 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         triage="Re-login or repair the lane's credential on its host "
         "(the alert detail names the parked reason); a green probe "
         "unparks the lane and resolves this — `enabled` stays human.",
+    ),
+    AlertRule(
+        "lane_health",
+        "slice-host-fault:{host}",
+        "A slice host failed three launches in setup, before any adapter "
+        "process, and is out of slice placement for thirty minutes.",
+        "warn",
+        "lane_health",
+        triage="Fix the host-local fault the alert detail names (ops or "
+        "clone dir permissions, a full disk, a missing binary); the "
+        "hold expires on its own and no todo was charged.",
     ),
     AlertRule(
         "halt_heal",

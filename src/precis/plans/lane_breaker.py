@@ -12,7 +12,9 @@ the window breaks the streak. Jobs at or below the floor a closed breaker
 ask recorded do not count (:func:`lane_floors`).
 
 **Cause.** No new taxonomy; the classifiers the factory already has, in
-this order: the lane's host refusal (``meta.host_refusal``, gr571395); the
+this order: the lane's host refusal (``meta.host_refusal``, gr571395; ``meta.host_fault``
+is deliberately not a cause: the slice host quarantine replaces that
+escalation, gr807900); the
 lane-auth allowlist (:func:`precis.utils.llm.failure.lane_auth_key` —
 logged out, invalid key, authentication error); an HTTP 401/403 in the
 failure text (the MCP preflight's "HTTP 401 from …"); the router's failure

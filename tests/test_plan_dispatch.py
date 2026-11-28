@@ -4469,21 +4469,22 @@ def test_model_rule_key_matches_run_slice() -> None:
     assert pd.MODEL_RULE_KEY == run_slice.MODEL_RULE_KEY == "model_rule_refusal"
 
 
-def test_host_refusal_jobs_are_no_attempt(store: Store) -> None:
+@pytest.mark.parametrize("fault_key", ["host_refusal", "host_fault"])
+def test_host_refusal_jobs_are_no_attempt(store: Store, fault_key: str) -> None:
     """gr571395: a launch refused for a host reason (the devin binary
     missing, a dead login, trust seeding failed) is not a build attempt —
     a broken host must never mint a retry-cap ask on an innocent todo."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
     until = (datetime.now(UTC) + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for _ in range(2):
+    for _ in range(pd.FREE_RUN_CAP + 1):
         _failed_job(
             store,
             task,
             "run_slice: devin preflight: binary is not executable",
             lane="devin",
             meta={
-                "host_refusal": {
+                fault_key: {
                     "lane": "devin",
                     "until": until,
                     "why": "devin preflight: binary is not executable",

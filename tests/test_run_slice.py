@@ -3911,6 +3911,40 @@ def test_launch_failure_revokes_the_slice_token(
     assert not (registry / "td42j900").exists()
 
 
+@pytest.mark.parametrize("errno", [13, 28, 2])
+@pytest.mark.parametrize("stage", ["_launch", "run_dir", "_open_attempt", "workspace"])
+def test_launch_oserror_is_host_fault(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, errno: int, stage: str
+) -> None:
+    """gr807900: permission, disk and executable faults spend no rung."""
+    from precis.workers import slice_host_health
+
+    faults: list[tuple[str, str]] = []
+
+    def record(store: Any, host: str, why: str) -> None:
+        faults.append((host, why))
+
+    def boom(*args: Any, **kwargs: Any) -> int:
+        if stage == "workspace":
+            raise run_slice._slice_ws.WorkspaceError("rename failed") from OSError(
+                errno, "setup failed"
+            )
+        raise OSError(errno, "setup failed")
+
+    monkeypatch.setattr(slice_host_health, "record", record)
+    monkeypatch.setattr(
+        run_slice, "_open_attempt" if stage == "workspace" else stage, boom
+    )
+    store = _Store()
+    store.add_todo(42, "t", tags=("attempt:2",))
+    ctx, handle = _submit(store, seams)
+    assert handle is None and ctx.status == "failed"
+    assert store.tag_strings(42) == {"STATUS:open", "attempt:2"}
+    assert ctx.meta_set["host_fault"]["host"] == faults[0][0]
+    assert f"Errno {errno}" in faults[0][1]
+    assert "host_refusal" not in ctx.meta_set
+
+
 def test_submit_refused_launch_is_attempt_free(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4761,7 +4795,7 @@ def test_read_mcp_devin_config_unlinked_on_host_refusal(
     store.add_todo(42, "Build")
     ctx, handle = _submit(store, seams, lane="devin")
     assert handle is None and ctx.status == "failed"
-    assert "host_refusal" in ctx.meta_set
+    assert "host_fault" in ctx.meta_set
     config = _job_tree(tmp_path) / ".devin" / "mcp_config.local.json"
     assert not config.exists()
     assert not (registry / "td42j900").exists()
@@ -10453,22 +10487,20 @@ def test_devin_preflight_refuses_an_auth_status_timeout(
     assert seams["launch"] == []
 
 
-def test_host_refusal_stamps_a_lane_backoff(
+def test_host_refusal_stamps_host_fault_without_lane_backoff(
     seams: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """gr571395: a host refusal marks the failed job — ``meta.host_refusal``
-    carries the lane and the window's end, so :func:`lanes.lane_backoffs`
-    can skip it and ``plan_dispatch`` never counts the job as an attempt."""
+    """gr807900: preflight faults belong to this host, leaving other builders
+    able to run the same lane without spending the task's retry budget."""
     seams["devin"]["bin_ok"] = False
     store = _Store()
     store.add_todo(42, "Build")
     ctx, handle = _devin_lane_submit(store, seams, monkeypatch)
     assert handle is None and ctx.status == "failed"
-    refusal = ctx.meta_set["host_refusal"]
-    assert refusal["lane"] == "devin"
-    until = datetime.fromisoformat(str(refusal["until"]))
-    assert until > datetime.now(UTC)
+    refusal = ctx.meta_set["host_fault"]
+    assert refusal["host"] == run_slice.admission.local_host()
+    assert "host_refusal" not in ctx.meta_set
     assert str(refusal["why"]).startswith("devin preflight:")
 
 
@@ -10616,79 +10648,30 @@ def test_missing_class_fails_without_parking(
     assert store.tag_strings(42) == {"STATUS:open"}
 
 
-def test_refusal_raises_one_deduped_alert(
+def test_refusal_records_host_fault_even_when_health_store_fails(
     seams: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """gr571395: each refusal raises the lane's fingerprint, so the alert
-    dedups to one open row per lane no matter how many todos probe it;
-    an alert failure never masks the refusal itself."""
+    """gr807900: preflight records the host; health storage cannot charge a todo."""
+    from precis.workers import slice_host_health
+
     seams["devin"]["bin_ok"] = False
-    raised: list[dict[str, Any]] = []
+    recorded: list[tuple[str, str]] = []
 
-    def fake_raise(store: Any, **kw: Any) -> tuple[int, bool]:
-        raised.append(kw)
-        return (1, True)
+    def record(store: Any, host: str, why: str) -> None:
+        recorded.append((host, why))
+        raise RuntimeError("health store down")
 
-    monkeypatch.setattr(run_slice, "raise_alert", fake_raise)
-    for tid in (42, 43):
-        store = _Store()
-        store.add_todo(tid, "Build")
-        ctx, handle = _devin_lane_submit(store, seams, monkeypatch, todo_id=tid)
-        assert handle is None and ctx.status == "failed"
-    assert len(raised) == 2
-    for kw in raised:
-        assert kw["source"] == "run_slice"
-        assert kw["fingerprint"] == "lane-host-refusal:devin"
-        assert kw["severity"] == "warn"
-        assert kw["title"] == "lane devin refused a launch (host)"
-        assert "next:" in kw["detail"] and "skipped until" in kw["detail"]
-
-    def boom(store: Any, **kw: Any) -> None:
-        raise RuntimeError("alert store down")
-
-    monkeypatch.setattr(run_slice, "raise_alert", boom)
-    store3 = _Store()
-    store3.add_todo(44, "Build")
-    ctx3, handle3 = _devin_lane_submit(store3, seams, monkeypatch, todo_id=44)
-    assert handle3 is None and ctx3.status == "failed"
-    assert ctx3.failure is not None and "devin preflight" in ctx3.failure
-
-
-def test_launch_after_backoff_resolves_the_alert(
-    seams: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A successful launch on a lane that once refused is the probe that
-    clears the host: it resolves the open alert — and a resolve failure
-    never masks the launch."""
-    resolved: list[dict[str, Any]] = []
-
-    def fake_resolve(store: Any, **kw: Any) -> bool:
-        resolved.append(kw)
-        return True
-
-    monkeypatch.setattr(run_slice, "resolve_alert_by_fingerprint", fake_resolve)
+    monkeypatch.setattr(slice_host_health, "record", record)
     store = _Store()
     store.add_todo(42, "Build")
     ctx, handle = _devin_lane_submit(store, seams, monkeypatch)
-    assert handle is not None and ctx.failure is None
-    assert resolved == [
-        {
-            "source": "run_slice",
-            "fingerprint": "lane-host-refusal:devin",
-            "resolved_by": "run_slice launch",
-        }
-    ]
-
-    def boom(store: Any, **kw: Any) -> None:
-        raise RuntimeError("alert store down")
-
-    monkeypatch.setattr(run_slice, "resolve_alert_by_fingerprint", boom)
-    store2 = _Store()
-    store2.add_todo(43, "Build")
-    ctx2, handle2 = _devin_lane_submit(store2, seams, monkeypatch, todo_id=43)
-    assert handle2 is not None and ctx2.failure is None
+    assert handle is None and ctx.status == "failed"
+    assert recorded[0][0] == run_slice.admission.local_host()
+    assert "devin preflight" in recorded[0][1]
+    assert "host_fault" in ctx.meta_set
+    assert "host_refusal" not in ctx.meta_set
+    assert store.tag_strings(42) == {"STATUS:open"}
 
 
 @pytest.mark.parametrize(
@@ -11099,7 +11082,7 @@ def test_kimi_submit_refuses_a_missing_key(
     assert "KIMI_CODE_API_KEY" in ctx.failure and "next:" in ctx.failure
     assert seams["launch"] == []
     assert store.tag_strings(42) == {"STATUS:open"}
-    assert ctx.meta_set["host_refusal"]["lane"] == "kimi"
+    assert ctx.meta_set["host_fault"]["host"] == run_slice.admission.local_host()
 
 
 def test_kimi_submit_refuses_a_missing_binary(
@@ -11114,7 +11097,7 @@ def test_kimi_submit_refuses_a_missing_binary(
     assert "PRECIS_KIMI_BIN" in ctx.failure and "next:" in ctx.failure
     assert seams["launch"] == []
     assert store.tag_strings(42) == {"STATUS:open"}
-    assert ctx.meta_set["host_refusal"]["lane"] == "kimi"
+    assert ctx.meta_set["host_fault"]["host"] == run_slice.admission.local_host()
 
 
 @pytest.mark.parametrize("model,want", [("k3", "k3"), (None, "kimi-for-coding")])
@@ -11510,7 +11493,7 @@ def test_kimi_submit_refuses_a_base_url_off_the_allowlist(
     assert seams["launch"] == []
     assert "llm.profiles" in (ctx.failure or "")
     assert "api.kimi.ai" in (ctx.failure or "")
-    assert ctx.meta_set["host_refusal"]["lane"] == "kimi"
+    assert ctx.meta_set["host_fault"]["host"] == run_slice.admission.local_host()
     assert "sk-test-not-a-key" not in str(ctx.meta_set)
 
 
@@ -11553,7 +11536,7 @@ def test_kimi_launch_host_refusal_drops_the_submit_key(
     ctx, handle = _kimi_lane_submit(store, seams, monkeypatch)
 
     assert handle is None and ctx.failure is not None
-    assert ctx.meta_set["host_refusal"]["lane"] == "kimi"
+    assert ctx.meta_set["host_fault"]["host"] == run_slice.admission.local_host()
     assert run_slice._KIMI_SUBMIT_KEYS == {}
 
 

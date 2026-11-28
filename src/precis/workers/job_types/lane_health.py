@@ -1,5 +1,10 @@
 """``lane_health`` job_type — probe every enabled lane's credential.
 
+Host setup health is separate from account health: ``slice_host_health``
+holds a builder out of all new slice claims after three pre-process
+faults in ten minutes, for thirty minutes. Auth greens cannot prove its
+directories writable and therefore do not clear that hold.
+
 gr588221 — the 2026-11-08 03:13Z incident: claude-sub's ``claude -p``
 answered "Not logged in" and every session on the lane failed until a
 human flipped ``enabled`` by hand. The hourly ``lane_health`` scheduler

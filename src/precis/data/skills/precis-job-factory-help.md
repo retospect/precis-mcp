@@ -90,7 +90,7 @@ run without precis MCP. Host-side token-dir recovery belongs to
 
 | `job_type`          | Executor        | What it does                                  |
 |---------------------|-----------------|-----------------------------------------------|
-| `lane_health`       | `ssh_node`      | Lane credential probe, minted hourly while any lane is enabled: one cheap auth check per enabled lane on a launchable adapter. A red (`auth`/`outage`) probe parks the lane out of dispatch — skipped exactly like `enabled=False`; a green probe on a parked lane clears the park and resolves its `lane-parked:<lane>` alert; a lane still parked past 6 h files the deduped alert. `enabled` stays the human switch — nothing here writes it |
+| `lane_health`       | `ssh_node`      | Lane credential probe, minted hourly while any lane is enabled: one cheap auth check per enabled lane on a launchable adapter. A red (`auth`/`outage`) probe parks the lane out of dispatch — skipped exactly like `enabled=False`; a green probe on a parked lane clears the park and resolves its `lane-parked:<lane>` alert; a lane still parked past 6 h files the deduped alert. Three launch faults in setup (before any adapter process) within 10 min quarantine that host from slice placement, rescue included, for 30 min and raise `slice-host-fault:<host>`; no todo attempt is charged. `enabled` stays the human switch — nothing here writes it |
 
 ## Boundary probes — the mechanical branch fence (td574934 A4)
 

@@ -3194,7 +3194,6 @@ def test_the_bookkeeping_after_a_launch_never_loses_the_handle(
     def boom(*a: Any, **kw: Any) -> None:
         raise RuntimeError("database gone")
 
-    monkeypatch.setattr(run_slice, "_resolve_lane_refusal", boom)
     monkeypatch.setattr(run_slice._run_features, "record", boom)
 
     class _Flaky(_Ctx):

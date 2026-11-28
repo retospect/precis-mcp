@@ -99,11 +99,12 @@ that holds the lane's credentials with ``params.target_node``):
   dies at spawn or stalls on the trust prompt. A ``kimi_tree`` launch is
   gated the same way (:func:`_kimi_preflight` + :func:`_kimi_launch_env`,
   td573681): the binary resolves and the ``KIMI_CODE_API_KEY`` membership
-  key lands on the session env as a synthesized provider. The refusal also stamps
-  ``meta.host_refusal`` on the failed job, backing the lane off
-  :data:`precis.plans.lanes.HOST_REFUSAL_BACKOFF` in the pick, raising
-  one deduped alert, and counting as no attempt at the retry cap
-  (gr571395). A ``codex_exec`` launch grants its sandbox writable
+  key lands on the session env as a synthesized provider. Refusals and
+  pre-process OS errors stamp ``meta.host_fault``: three within ten minutes
+  exclude that builder from new slices for thirty minutes and raise one
+  host alert. Neither the retry ladder nor the free-run cap is charged;
+  healthy hosts keep the lane available (gr807900).
+  A ``codex_exec`` launch grants its sandbox writable
   roots beyond the tree (:func:`_codex_writable_roots`): the host
   checkout's git common dir — the gate queue and slot locks the
   session's ``scripts/test`` writes — plus the Docker socket's parent
@@ -407,12 +408,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from precis.alert_ids import RULES_BY_ID
 from precis.alerts import (
     notify_critical_alert,
     open_alert_severity,
     raise_alert,
-    resolve_alert_by_fingerprint,
     resolve_stale_alerts,
 )
 from precis.plans import governs as _governs
@@ -593,9 +592,6 @@ _LANE_CAPABILITIES: frozenset[str] = frozenset(
     {"mcp", "read_mcp", "budget_capable", "budget_watch"}
 )
 
-#: ``raise_alert`` source of the lane host-refusal alert (gr571395),
-#: bound to the registry: ``run_slice/lane-host-refusal:{lane}``.
-_REFUSAL_ALERT_SOURCE = RULES_BY_ID["run_slice/lane-host-refusal:{lane}"].rule
 #: Cap on the handoff comment and the failure tail.
 _HANDOFF_CAP = 6000
 #: Head kept when a handoff is clipped: a first-line verdict rides the
@@ -7449,6 +7445,18 @@ def _revoke_slice_grant(ctx: Any, todo_id: int, grant: Any, status: str) -> None
     agentlog.close_run(ctx.store, grant.get("agentlog_id"), status=status)
 
 
+def _record_host_fault(ctx: Any, why: str) -> None:
+    """Charge setup faults to the host, never the todo or its free-run cap."""
+    from precis.workers import slice_host_health
+
+    host = admission.local_host()
+    ctx.set_meta(host_fault={"host": host, "why": why[:500]})
+    try:
+        slice_host_health.record(ctx.store, host, why[:500])
+    except Exception:
+        log.warning("run_slice: recording host fault failed", exc_info=True)
+
+
 def _fail_submit(ctx: Any, todo_id: int, lane: str | None, reason: str) -> None:
     _drop_submit_key(ctx)
     attempt = None
@@ -7458,43 +7466,6 @@ def _fail_submit(ctx: Any, todo_id: int, lane: str | None, reason: str) -> None:
         log.warning("run_slice: lease release on td%d failed", todo_id, exc_info=True)
     suffix = f" (todo td{todo_id} back to open, attempt:{attempt})" if attempt else ""
     ctx.record_failure(f"run_slice: {reason}{suffix}")
-
-
-def _raise_lane_refusal(store: Any, lane: str, why: str, until: datetime) -> None:
-    """One deduped warn alert per lane on a host refusal (gr571395), so a
-    broken host reaches a human once — not once per parked todo.
-    Best-effort: an alert failure never masks the refusal."""
-    try:
-        raise_alert(
-            store,
-            source=_REFUSAL_ALERT_SOURCE,
-            fingerprint=f"lane-host-refusal:{lane}",
-            title=f"lane {lane} refused a launch (host)",
-            detail=(
-                f"{why} Lane skipped until {until.strftime('%Y-%m-%dT%H:%M:%SZ')}."
-            ),
-            severity="warn",
-        )
-    except Exception:
-        log.warning(
-            "run_slice: host-refusal alert for lane %s failed", lane, exc_info=True
-        )
-
-
-def _resolve_lane_refusal(store: Any, lane: str) -> None:
-    """A launch on a lane that once refused clears its open alert.
-    Best-effort: an alert failure never masks the launch."""
-    try:
-        resolve_alert_by_fingerprint(
-            store,
-            source=_REFUSAL_ALERT_SOURCE,
-            fingerprint=f"lane-host-refusal:{lane}",
-            resolved_by="run_slice launch",
-        )
-    except Exception:
-        log.warning(
-            "run_slice: host-refusal resolve for lane %s failed", lane, exc_info=True
-        )
 
 
 def _adapter_ready(adapter: str) -> bool:
@@ -8769,24 +8740,12 @@ def submit(ctx: Any, spec: Any) -> Any:
         )
         _record_launched_process(handle, pid, attempt_dir)
     except _HostRefusal as exc:
-        # The host cannot run the lane right now; the task is uncharged —
-        # give the lease back clean, like the lane-table error path. The
-        # refusal stamps the lane's backoff on this job (gr571395):
-        # lane_backoffs skips the lane until then, and plan_dispatch never
-        # counts the job as an attempt.
+        # A host-local preflight must not back the lane off fleet-wide.
         _drop_unlaunched(tree)
         _drop_submit_key(ctx)
         _revoke_slice_grant(ctx, todo_id, grant, "aborted")
         unclaim_todo(ctx.store, todo_id, lane.name)
-        until = datetime.now(UTC) + _lanes.HOST_REFUSAL_BACKOFF
-        ctx.set_meta(
-            host_refusal={
-                "lane": lane.name,
-                "until": until.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "why": str(exc)[:300],
-            }
-        )
-        _raise_lane_refusal(ctx.store, lane.name, str(exc), until)
+        _record_host_fault(ctx, str(exc))
         ctx.record_failure(f"run_slice: {exc}")
         return None
     except (
@@ -8824,7 +8783,10 @@ def submit(ctx: Any, spec: Any) -> Any:
         _drop_submit_key(ctx)
         _revoke_slice_grant(ctx, todo_id, grant, "aborted")
         unclaim_todo(ctx.store, todo_id, lane.name)
-        ctx.set_meta(**{ATTEMPT_FREE_KEY: WORKSPACE_KEY})
+        if isinstance(exc.__cause__, OSError):
+            _record_host_fault(ctx, f"{exc}: {exc.__cause__}")
+        else:
+            ctx.set_meta(**{ATTEMPT_FREE_KEY: WORKSPACE_KEY})
         ctx.record_failure(f"run_slice: td{todo_id} workspace not ready: {exc}")
         return None
     except admission.Refused as exc:
@@ -8861,6 +8823,12 @@ def submit(ctx: Any, spec: Any) -> Any:
         else:
             _drop_unlaunched(tree)
         _revoke_slice_grant(ctx, todo_id, grant, "aborted")
+        if pid is None and isinstance(exc, OSError):
+            _drop_submit_key(ctx)
+            unclaim_todo(ctx.store, todo_id, lane.name)
+            _record_host_fault(ctx, str(exc))
+            ctx.record_failure(f"run_slice: launch host fault: {exc}")
+            return None
         _fail_submit(ctx, todo_id, lane.name, f"launch failed: {exc}")
         return None
 
@@ -8893,9 +8861,8 @@ def submit(ctx: Any, spec: Any) -> Any:
     except Exception:
         log.warning("run_slice: launch event for td%d failed", todo_id, exc_info=True)
     try:
-        # A launch on a lane that once refused is the probe that clears both
-        # the backoff (this job is newer than the marked one) and the alert.
-        _resolve_lane_refusal(ctx.store, lane.name)
+        # A launch on a lane that once refused is the probe that clears the
+        # backoff (this job is newer than the marked one).
         # gr595544: one features row per launch, beside the job ref the
         # attempts ledger already keeps — cheap text/graph features plus
         # this pick's lane context, the substrate a learned router is fit

@@ -2807,6 +2807,11 @@ def claim_executor_jobs(
         reclaimed row and a freshly-queued row go through identical
         bookkeeping.
         """
+        if meta.get("job_type") == "run_slice" and status_value != RUNNING:
+            from precis.workers import slice_host_health
+
+            if slice_host_health.blocked(conn, default_host):
+                return None
         pin_hosts = _service_pin_hosts_for(meta, service_pinned)
         if pin_hosts is not None and default_host not in pin_hosts:
             # Placement pin (gr506045): the service's host-scoped enabled
