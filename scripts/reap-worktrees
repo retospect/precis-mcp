@@ -81,7 +81,7 @@
 # Escape hatches: PRECIS_NO_AUTOREAP=1 → no-op. PRECIS_NO_CI_REF_REAP=1 →
 # worktrees still reaped, remote refs left alone (also the switch for a
 # machine that should never touch the remote).
-# Usage: scripts/reap-worktrees [--dry-run] [--for-hook] [--report] [--full]
+# Usage: scripts/reap-worktrees [--dry-run] [--for-hook] [--background] [--report] [--full]
 #
 # --report is the READ-ONLY census /workspace-cleanup runs first: it prints
 # the buckets below with counts plus name lists (first 8, then "+N more";
@@ -144,16 +144,20 @@
 # missing) — a rare path, run in a parallel pool of 12. The report's wall
 # time is then essentially inflight's own scan.
 #
-# Wired in .claude/settings.json (SessionStart), after `inflight --for-hook`.
+# Wired in .claude/settings.json (SessionStart) as `--background`, after
+# `inflight --for-hook`.
 set -uo pipefail
 
 DRY_RUN=0
 FOR_HOOK=0
 REPORT=0
 FULL=0
+BACKGROUND=0
 for a in "$@"; do
     case "$a" in
         --dry-run) DRY_RUN=1 ;;
+        # SessionStart entry point (see "Background mode" below).
+        --background) BACKGROUND=1 ;;
         # gr499042: SessionStart output is carried every turn — a reaper that
         # found nothing prints nothing under --for-hook.
         --for-hook) FOR_HOOK=1 ;;
@@ -175,6 +179,58 @@ source scripts/lib/git-network.sh
 command -v git >/dev/null 2>&1 || exit 0
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 [ -x scripts/inflight ] || exit 0
+
+# Background mode (Reto 2026-11-28): the SessionStart hook runs
+# `--background`. A reap with candidates sleeps GRACE_SECONDS (60) and
+# rescans before removing anything, which held every session start for
+# ~70 s. Now the hook prints the report the last background run left and
+# starts a fresh `--for-hook` run detached, so the session never waits on it.
+# The removal rules are unchanged; only who waits for them changes. One run
+# at a time across all sessions: a mkdir lock in the shared git dir holds
+# the runner's pid; a dead pid, or a lock older than 30 min, is taken over.
+# The run's output lands in precis-reap-worktrees.log there; the next
+# session start prints it once and removes it. Each run also adds one line
+# when --report finds clean worktrees whose content is on main but which
+# the bucketing does not call safe_remove (squash landed since overtaken):
+# report-only, nothing more is removed.
+if [ "$BACKGROUND" = 1 ]; then
+    gd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+    log="$gd/precis-reap-worktrees.log"
+    lock="$gd/precis-reap-worktrees.lock"
+    # Print-and-consume the last run's report (rename first: two sessions
+    # starting together print it once between them).
+    if [ -s "$log" ] && mv "$log" "$log.read.$$" 2>/dev/null; then
+        cat "$log.read.$$"
+        rm -f "$log.read.$$"
+    fi
+    if ! mkdir "$lock" 2>/dev/null; then
+        holder=$(cat "$lock/pid" 2>/dev/null || true)
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null \
+            && [ -z "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then
+            exit 0 # a run is in progress; it will leave its own report
+        fi
+        rm -rf "$lock"
+        mkdir "$lock" 2>/dev/null || exit 0
+    fi
+    # Detached: stdin/stdout/stderr off the hook's pipes so the harness does
+    # not wait for it; nohup so the session's exit does not take it down.
+    # admission: exempt — the same git/inflight scan the hook ran inline, detached so SessionStart does not wait; no container or model load
+    nohup bash -c '
+        lock=$1 log=$2 self=$3
+        echo $$ >"$lock/pid"
+        out=$(bash "$self" --for-hook 2>/dev/null)
+        landed=$(bash "$self" --report 2>/dev/null \
+            | sed -n "s/^ *\([0-9][0-9]*\)  of which landed (content on main, since overtaken).*/\1/p" \
+            | head -n 1)
+        if [ "${landed:-0}" -gt 0 ]; then
+            out="${out:+$out
+}reap-worktrees: $landed clean worktree(s) look squash-landed (content on main) — not removed; scripts/reap-worktrees --report"
+        fi
+        [ -z "$out" ] || printf "%s\n" "$out" >>"$log"
+        rm -rf "$lock"
+    ' _ "$lock" "$log" "$PWD/scripts/reap-worktrees" </dev/null >/dev/null 2>&1 &
+    exit 0
+fi
 
 # This runs as a SessionStart hook and can be killed mid-scan; every git
 # below (incl. the embedded-Python report pass and `worktree remove`'s
@@ -778,6 +834,20 @@ else
             continue
         fi
 
+        # A per-worktree MCP server (scripts/wt-mcp, dev-loop-scratch D1) is
+        # a prod read-write container outside the tree. Tear it down by
+        # name from THIS checkout's script (never the tree's own), bounded
+        # by a timeout, and if that fails keep the tree: an orphaned server
+        # must never outlive the tree that can still find it. `--if-present`
+        # makes a tree that never ran a server a quick no-op. Runs BEFORE the
+        # archive copy below: a tree whose teardown fails is kept, and
+        # copying first re-copied its scratch (hundreds of MB) on every
+        # later reap that kept it again.
+        if [ -x scripts/wt-mcp ] && ! "${TIMEOUT_RUNNER[@]+"${TIMEOUT_RUNNER[@]}"}" \
+                scripts/wt-mcp down --root "$path" --if-present >/dev/null 2>&1; then
+            echo "reap-worktrees: $name: wt-mcp down --root failed or timed out — NOT removing the tree (a precis-wt-${name} server may still be up; run scripts/wt-mcp down --root $path)"
+            continue
+        fi
         # gr514254: gitignored scratch/ and .claude/ content (dogfood
         # fixtures, handoffs, ship logs) dies with the tree — unrecoverable
         # artifacts have been lost this way. Archive both to
@@ -803,17 +873,6 @@ else
         # `git worktree remove` unconditionally refuses a locked worktree, so
         # unlock first. Harmless no-op (swallowed) if it was never locked.
         git worktree unlock "$path" >/dev/null 2>&1 || true
-        # A per-worktree MCP server (scripts/wt-mcp, dev-loop-scratch D1) is
-        # a prod read-write container outside the tree. Tear it down by
-        # name from THIS checkout's script (never the tree's own), bounded
-        # by a timeout, and if that fails keep the tree: an orphaned server
-        # must never outlive the tree that can still find it. `--if-present`
-        # makes a tree that never ran a server a quick no-op.
-        if [ -x scripts/wt-mcp ] && ! "${TIMEOUT_RUNNER[@]+"${TIMEOUT_RUNNER[@]}"}" \
-                scripts/wt-mcp down --root "$path" --if-present >/dev/null 2>&1; then
-            echo "reap-worktrees: $name: wt-mcp down --root failed or timed out — NOT removing the tree (a precis-wt-${name} server may still be up; run scripts/wt-mcp down --root $path)"
-            continue
-        fi
         if git worktree remove "$path" 2>/dev/null; then
             # safe_remove already means the bucket vetted mergedness (either a
             # true ancestor merge or squash-absorbed); -D deletes both, -d would

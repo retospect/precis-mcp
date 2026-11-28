@@ -60,7 +60,9 @@ wired in `.claude/settings.json` under `hooks:`. Deny = exit 2 with stderr
 SessionStart commands wired outside `scripts/hooks/` (same `hooks:` block):
 `scripts/mcp-http-install --for-hook` (+ the infrastructure checkout's
 `precis-mcp-http-ensure.sh`), `scripts/inflight --for-hook`,
-`scripts/reap-worktrees --for-hook`, `scripts/reap-test-dbs --for-hook`,
+`scripts/reap-worktrees --background` (prints the last detached run's
+report, starts the next run detached with one run at a time, so the 60 s
+grace wait never holds a session start), `scripts/reap-test-dbs --for-hook`,
 `scripts/reap-idle-gates --for-hook`, `scripts/reap-stale-serves --for-hook`,
 `scripts/main-ci-status --for-hook`, `scripts/docs-index`.
 

@@ -16,7 +16,7 @@
         },
         {
           "type": "command",
-          "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/reap-worktrees\" --for-hook"
+          "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/reap-worktrees\" --background"
         },
         {
           "type": "command",

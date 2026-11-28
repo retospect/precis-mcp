@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,57 @@ def test_reap_worktrees_for_hook_is_silent_on_success(tmp_path: Path) -> None:
     assert quiet.stdout == ""
     human = _run(["bash", "scripts/reap-worktrees"], repo, env)
     assert "nothing to reap" in human.stdout  # the human affordance stays
+
+
+def _wait_unlocked(lock: Path, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while lock.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not lock.exists(), "the detached reap never released its lock"
+
+
+def test_reap_worktrees_background_returns_at_once_and_reports_next_start(
+    tmp_path: Path,
+) -> None:
+    """Reto 2026-11-28: the hook must not wait out the reap's 60 s grace
+    sleep. --background prints the last run's report and detaches a new run."""
+    repo = _stage_repo(tmp_path, "reap-worktrees")
+    env = _env(tmp_path)
+    gd = repo / ".git"
+    lock, log = gd / "precis-reap-worktrees.lock", gd / "precis-reap-worktrees.log"
+
+    t0 = time.monotonic()
+    first = _run(["bash", "scripts/reap-worktrees", "--background"], repo, env)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout == ""
+    assert time.monotonic() - t0 < 5
+    _wait_unlocked(lock)
+    assert not log.exists()  # nothing to reap → nothing left to print
+
+    # A pending report prints once, then is gone.
+    log.write_text("reap-worktrees: reaped 1: x\n", encoding="utf-8")
+    second = _run(["bash", "scripts/reap-worktrees", "--background"], repo, env)
+    assert second.stdout == "reap-worktrees: reaped 1: x\n"
+    _wait_unlocked(lock)
+    third = _run(["bash", "scripts/reap-worktrees", "--background"], repo, env)
+    assert third.stdout == ""
+    _wait_unlocked(lock)
+
+
+def test_reap_worktrees_background_runs_one_reap_at_a_time(tmp_path: Path) -> None:
+    repo = _stage_repo(tmp_path, "reap-worktrees")
+    env = _env(tmp_path)
+    lock = repo / ".git" / "precis-reap-worktrees.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")  # live holder
+    proc = _run(["bash", "scripts/reap-worktrees", "--background"], repo, env)
+    assert proc.returncode == 0 and proc.stdout == ""
+    assert (lock / "pid").read_text(encoding="utf-8").strip() == str(os.getpid())
+    # A dead holder's lock is taken over and released by the new run.
+    (lock / "pid").write_text("999999\n", encoding="utf-8")
+    proc = _run(["bash", "scripts/reap-worktrees", "--background"], repo, env)
+    assert proc.returncode == 0
+    _wait_unlocked(lock)
 
 
 def test_reap_test_dbs_for_hook_is_silent_on_success(tmp_path: Path) -> None:
