@@ -27,6 +27,7 @@ import psycopg
 from psycopg import Connection
 
 from precis.cli._common import resolve_dsn
+from precis.utils.db import with_tcp_keepalive
 
 #: Refs with no side-table row past the cursor — the default (fill)
 #: batch pick.
@@ -148,7 +149,9 @@ def run(args: argparse.Namespace) -> None:
     """Execute ``precis backfill-ref-bytes``."""
     dsn = resolve_dsn(args.database_url)
     mode = "APPLY" if args.apply else "DRY-RUN"
-    with psycopg.connect(dsn, autocommit=True, connect_timeout=30) as conn:
+    with psycopg.connect(
+        with_tcp_keepalive(dsn), autocommit=True, connect_timeout=30
+    ) as conn:
         res = backfill_ref_bytes(
             conn,
             apply=args.apply,

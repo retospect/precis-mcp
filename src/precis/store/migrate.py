@@ -55,6 +55,7 @@ from psycopg.errors import (
     UndefinedTable,
 )
 
+from precis.utils.db import with_tcp_keepalive
 from precis.utils.db_retry import retry_locked
 from precis.utils.env import env_flag
 
@@ -482,7 +483,7 @@ class Migrator:
     def applied_versions(self) -> list[tuple[str, str]]:
         """Return sorted ``(plugin, version)`` pairs for applied
         migrations. Stable order for diffing across runs."""
-        with psycopg.connect(self.dsn) as conn:
+        with psycopg.connect(with_tcp_keepalive(self.dsn)) as conn:
             applied = _applied_versions(conn)
         return sorted(applied)
 
@@ -504,7 +505,7 @@ class Migrator:
         rolling-deploy check (:func:`check_schema_at_startup`) — see
         :class:`SchemaStatus` for what counts.
         """
-        with psycopg.connect(self.dsn) as conn:
+        with psycopg.connect(with_tcp_keepalive(self.dsn)) as conn:
             applied = _applied_versions(conn)
             if self.baseline is not None and _is_fresh_db(conn):
                 from precis.store.schema_dump import parse_baseline_ledger
@@ -619,7 +620,7 @@ class Migrator:
         # error. With autocommit=True, ``conn.transaction()`` issues
         # a real BEGIN/COMMIT and surfaces any inner exception
         # directly.
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
+        with psycopg.connect(with_tcp_keepalive(self.dsn), autocommit=True) as conn:
             if rebuild_on_checksum_mismatch:
                 # The flag licenses wiping every user object — refuse on
                 # anything not named precis_test* before touching a row

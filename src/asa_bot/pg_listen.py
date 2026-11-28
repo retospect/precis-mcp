@@ -14,6 +14,8 @@ from typing import Any
 
 import psycopg
 
+from precis.utils.db import with_tcp_keepalive
+
 log = logging.getLogger(__name__)
 
 
@@ -49,7 +51,7 @@ class PgListener:
 
     async def _listen_once(self) -> None:
         async with await psycopg.AsyncConnection.connect(
-            self._dsn, autocommit=True
+            with_tcp_keepalive(self._dsn), autocommit=True
         ) as conn:
             await conn.execute('LISTEN "precis.cron"')
             await conn.execute('LISTEN "precis.messages"')

@@ -93,3 +93,34 @@ def test_store_connect_does_not_swallow_the_env(
     monkeypatch.setattr(store_mod.Store, "__init__", lambda self, *a, **k: None)
     store_mod.Store.connect("postgresql:///nope")
     assert seen == {"min_size": None, "max_size": None}
+
+
+def test_create_pool_conninfo_carries_tcp_keepalive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr807861: every pooled connection (workers, server, MCP) gets the
+    TCP keepalive keywords, so a dead peer errors the query in about a
+    minute instead of blocking on the kernel's ~2-hour default."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    seen: dict[str, Any] = {}
+
+    class _FakePool:
+        def __init__(self, **init_kwargs: Any) -> None:
+            seen.update(init_kwargs)
+
+        def open(self, **_: Any) -> None:
+            return None
+
+        @staticmethod
+        def check_connection(_conn: Any) -> None:  # pragma: no cover — unused
+            return None
+
+    monkeypatch.setattr(pool_mod, "PrecisPool", _FakePool)
+    pool_mod.create_pool("postgresql:///nope")
+    info = conninfo_to_dict(seen["conninfo"])
+    assert info["keepalives"] == "1"
+    assert info["keepalives_idle"] == "30"
+    assert info["keepalives_interval"] == "10"
+    assert info["keepalives_count"] == "3"
+    assert info["tcp_user_timeout"] == "60000"

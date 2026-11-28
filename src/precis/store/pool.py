@@ -26,6 +26,11 @@ one-offs, the DB log handler, the migration runner, admin-DSN schema
 dump/doc scripts) are dedicated connections for unrelated reasons, so
 this isn't a "these N sites" list to keep in sync, just the pattern to
 recognise if you see it again.
+
+Every one of those seams — this pool factory included, via
+:func:`precis.utils.db.with_tcp_keepalive` — carries TCP keepalive
+parameters (gr807861), so a dead peer errors the query in about a minute
+instead of blocking on the kernel's ~2-hour default.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ from psycopg import Connection, sql
 from psycopg_pool import ConnectionPool
 
 from precis.store.revision_context import apply_revision_context
+from precis.utils.db import with_tcp_keepalive
 
 #: A syntactically valid Postgres role name (lower-snake, ≤63 chars). Guards the
 #: ``SET ROLE`` below against a malformed / injected ``PRECIS_MCP_DB_ROLE`` even
@@ -424,7 +430,7 @@ def create_pool(
     resolved_min = resolved_pool_min_size() if min_size is None else min_size
     resolved_max = resolved_pool_max_size() if max_size is None else max_size
     pool = PrecisPool(
-        conninfo=dsn,
+        conninfo=with_tcp_keepalive(dsn),
         min_size=resolved_min,
         max_size=resolved_max,
         max_idle=max_idle,

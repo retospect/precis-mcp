@@ -17,7 +17,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from precis.store.advisory import try_xact_advisory_lock
 from tests.workers._helpers import skip_if_backends_multiplexed
@@ -114,6 +114,27 @@ def test_idle_timeout_is_lifted_in_txn_only(
 
     with real_connect(dsn300, autocommit=True) as after:
         assert _show(after) == "5min"
+
+
+def test_lock_connection_carries_tcp_keepalive(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807861: the dedicated advisory-lock connection also gets the TCP
+    keepalive keywords (it sits idle-by-design for whole passes)."""
+    seen: dict[str, Any] = {}
+    real_connect = psycopg.connect
+
+    def _capture(*a: Any, **kw: Any) -> psycopg.Connection[Any]:
+        seen["dsn"] = a[0] if a else kw.get("conninfo", "")
+        return real_connect(*a, **kw)
+
+    monkeypatch.setattr(psycopg, "connect", _capture)
+    with try_xact_advisory_lock(dsn, _fresh_key()) as got:
+        assert got is True
+    info = conninfo_to_dict(seen["dsn"])
+    assert info["keepalives"] == "1"
+    assert info["keepalives_idle"] == "30"
+    assert info["tcp_user_timeout"] == "60000"
 
 
 def test_claim_uses_the_xact_lock(dsn: str) -> None:

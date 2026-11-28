@@ -788,12 +788,14 @@ class AsaBot(discord.Client):
         any failure so the caller falls back to the rendering."""
         import psycopg
 
+        from precis.utils.db import with_tcp_keepalive
+
         dsn = self._cfg.precis.database_url
         if not dsn:
             return ""
         try:
             async with await psycopg.AsyncConnection.connect(
-                dsn, autocommit=True
+                with_tcp_keepalive(dsn), autocommit=True
             ) as conn:
                 cur = await conn.execute(
                     "SELECT text FROM chunks WHERE ref_id = %s "

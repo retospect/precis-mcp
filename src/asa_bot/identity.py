@@ -37,7 +37,11 @@ async def resolve_account_abbrev(dsn: str, discord_user_id: int | str) -> str | 
     try:
         import psycopg
 
-        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        from precis.utils.db import with_tcp_keepalive
+
+        async with await psycopg.AsyncConnection.connect(
+            with_tcp_keepalive(dsn), autocommit=True
+        ) as conn:
             cur = await conn.execute(_LOOKUP_SQL, (str(discord_user_id),))
             row = await cur.fetchone()
     except Exception:

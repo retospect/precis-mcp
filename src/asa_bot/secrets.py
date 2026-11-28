@@ -39,7 +39,9 @@ def reveal_secret(name: str, *, dsn: str | None = None) -> str | None:
     try:
         import psycopg
 
-        with psycopg.connect(dsn, connect_timeout=10) as conn:
+        from precis.utils.db import with_tcp_keepalive
+
+        with psycopg.connect(with_tcp_keepalive(dsn), connect_timeout=10) as conn:
             row = conn.execute("SELECT vault.reveal(%s)", (name,)).fetchone()
     except Exception as exc:
         if not _warned:

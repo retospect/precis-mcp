@@ -49,6 +49,7 @@ from precis import settings
 from precis.ingest.cards import ensure_abstract_card, rewrite_cards
 from precis.store import Store
 from precis.utils.authors import author_names
+from precis.utils.db import with_tcp_keepalive
 from precis.workers import _throttle
 from precis.workers.retry_stamps import register_retry_stamps
 from precis.workers.runner import BatchResult
@@ -209,7 +210,7 @@ def run_openalex_enrich_pass(store: Store, *, limit: int | None = None) -> Batch
     # Single-runner lock: same rationale as paper_reconcile (see module
     # docstring) — held on a dedicated connection, transaction-scoped, for
     # the whole pass.
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         with conn.transaction():
             row = conn.execute(

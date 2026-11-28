@@ -80,6 +80,7 @@ import psycopg
 
 from precis.store import Store
 from precis.store.types import Tag
+from precis.utils.db import with_tcp_keepalive
 from precis.workers import _throttle
 from precis.workers.job_types.diagnose_gripe import AUTOFIX_TAG
 from precis.workers.runner import BatchResult
@@ -366,7 +367,7 @@ def run_backlog_groom_pass(store: Store, *, batch_size: int = 16) -> BatchResult
     # grooming reads/writes run on the ``store`` pool; the dedicated conn
     # only pins the lock (transaction-scoped → survives pgbouncer
     # transaction pooling, auto-releases on commit).
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         with conn.transaction():
             row = conn.execute(

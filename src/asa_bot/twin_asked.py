@@ -60,7 +60,11 @@ _BUMP_SQL = (
 async def _connect(dsn: str) -> Any:
     import psycopg
 
-    return await psycopg.AsyncConnection.connect(dsn, autocommit=True)
+    from precis.utils.db import with_tcp_keepalive
+
+    return await psycopg.AsyncConnection.connect(
+        with_tcp_keepalive(dsn), autocommit=True
+    )
 
 
 async def _find_named(

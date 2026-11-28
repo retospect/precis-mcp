@@ -2226,10 +2226,19 @@ def start_heartbeat_thread(
 
     Like :func:`run_heartbeat_pass` (§A), this deliberately touches no
     ``scheduler_leases`` / claim machinery — heartbeat is the liveness
-    signal that machinery is judged by, so it must never depend on it. The
-    thread never crashes the worker: a connect failure or an in-pass
-    exception is caught and logged, and the loop just retries on the next
-    tick.
+    signal that machinery is judged by, so it must never depend on it.
+    Heartbeat failures are retryable, never fatal to the loop: a connect
+    failure or an in-pass exception is caught and logged, and the loop
+    just retries on the next tick — and a pass whose
+    ``BatchResult.failed`` count is nonzero drops the store and
+    reconnects next tick rather than trusting the suspect connection.
+
+    The one deliberate way this thread ends the worker is
+    ``activity.warn_if_stuck`` (gr807861): finding a pass over its stuck
+    bound blocked in a database wait, it terminates the process nonzero
+    (``os._exit``, no thread exception involved) so the service manager
+    restarts the worker — the backstop for a pass hung on a dead
+    connection, which no retry inside the same process could free.
 
     Returns the started (daemon, so it won't block process exit) thread;
     the caller usually just fires-and-forgets it.

@@ -99,13 +99,28 @@ def _record_connect(monkeypatch: Any) -> list[str]:
     return seen
 
 
+def _dialed_fields(dsn: str) -> dict[str, Any]:
+    """Conninfo fields minus the keepalive keywords ``reveal_secret``
+    folds in (gr807861) — the precedence check compares WHERE it dialed,
+    not the verbatim string."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    from precis.utils.db import TCP_KEEPALIVE_KWARGS
+
+    info = conninfo_to_dict(dsn)
+    for key in TCP_KEEPALIVE_KWARGS:
+        info.pop(key, None)
+    return info
+
+
 def test_reveal_secret_explicit_dsn_beats_stale_env(monkeypatch):
     from asa_bot.secrets import reveal_secret
 
     monkeypatch.setenv("PRECIS_DATABASE_URL", _STALE_ENV_DSN)
     seen = _record_connect(monkeypatch)
     assert reveal_secret("X", dsn=_CONFIG_DSN) == "tok"
-    assert seen == [_CONFIG_DSN]
+    assert len(seen) == 1
+    assert _dialed_fields(seen[0]) == _dialed_fields(_CONFIG_DSN)
 
 
 def test_reveal_secret_env_is_the_fallback_without_a_dsn(monkeypatch):
@@ -114,7 +129,8 @@ def test_reveal_secret_env_is_the_fallback_without_a_dsn(monkeypatch):
     monkeypatch.setenv("PRECIS_DATABASE_URL", _STALE_ENV_DSN)
     seen = _record_connect(monkeypatch)
     reveal_secret("X")
-    assert seen == [_STALE_ENV_DSN]
+    assert len(seen) == 1
+    assert _dialed_fields(seen[0]) == _dialed_fields(_STALE_ENV_DSN)
 
 
 def test_ensure_oauth_token_threads_the_dsn(monkeypatch):

@@ -98,6 +98,7 @@ import psycopg
 
 from precis.config import load_config
 from precis.liveness import drain_sleep
+from precis.utils.db import with_tcp_keepalive
 from precis.utils.deadline import deadline_at
 
 log = logging.getLogger(__name__)
@@ -283,7 +284,7 @@ def _get_conn() -> psycopg.Connection[Any] | None:
                 pass
             _conn = None
         if _conn is None or _conn.closed:
-            _conn = psycopg.connect(dsn, autocommit=True)
+            _conn = psycopg.connect(with_tcp_keepalive(dsn), autocommit=True)
             _conn_dsn = dsn
         return _conn
 

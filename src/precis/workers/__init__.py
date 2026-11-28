@@ -39,8 +39,10 @@ cadence halt state when applying a supervisor verdict.
 
 ``run_loop`` rotates serially. Scheduler leases, the GPU lane
 (``deploy/README.md``), and threaded heartbeats isolate slow handlers.
-:mod:`.activity` stamps ref passes in ``host_heartbeat.meta.activity`` (Status **Now**)
-to distinguish silent work from worker death. Overdue rescue pauses Claude claims.
+:mod:`.activity` stamps ref passes in ``host_heartbeat.meta.activity`` (Status **Now**).
+The watchdog exits nonzero on overdue DB waits, bypassing DB-backed logs
+that could stall the restart (gr807861).
+Overdue rescue pauses Claude claims.
 
 Job digests
 -------------
@@ -69,7 +71,7 @@ Run control — ``service_config`` is live, env is deploy-time only
 ``run_loop`` resolves priority each cycle, so flips need no restart.
 ``PRECIS_*_ENABLED`` now seeds deploy-time rows only; INSERT-if-absent keeps
 console overrides across redeploys. Missing rows default formerly gated
-passes OFF, and also check ``ServiceSpec.capability_env`` so ``--profile all``
+passes OFF and check ``ServiceSpec.capability_env`` so ``--profile all``
 cannot enable ``job_claude_inproc`` without ``PRECIS_MCP_CONFIG``. Per-item
 seeds remain for ``axis:<id>``/``topic:<slug>``. Same table controls in-pass
 ``concurrency`` (hard-capped for ``classify``) and expiring reserve mode,
@@ -90,7 +92,7 @@ Scheduler cadences
 :mod:`.retention` reports before soft-deleting unused news. Durable read
 stamps survive receipt expiry. Citation filtering precedes the cap.
 
-``scheduler.py`` decentralizes recurring-work triggering — see its own
+``scheduler.py`` decentralizes recurring-work triggering — see its
 docstring for the lease mechanism. ``CADENCES``: ``cron_tick`` (60s),
 ``watch_poll`` (1h), ``health_digest`` (1h), ``materialize`` (300s),
 ``draft_refresh_scan`` (~4h — stalest-section pick over
@@ -116,14 +118,14 @@ SQL watchdogs, reviewers and disk monitoring:
   catalogue. ``critical`` categories (worker-restart, dead-worker,
   dispatch-stall, orphaned-coordinator, nas-denied, host-dark,
   embed-lane-stalled) page once via ``alerts.notify_critical_alert``.
-  Alert-producer mechanics (``raise_alert``/``resolve_stale_alerts``):
+  Alert mechanics (``raise_alert``/``resolve_stale_alerts``):
   ``docs/runbooks/alert-ops.md``.
 * ``health_digest`` — hourly SQL watchdog. Ops guide:
   ``docs/runbooks/health-digest-ops.md``.
   Taproot edge silence is unhealthy only with chase-eligible work overdue
   beyond 6h: the check mirrors tracing/acquiring eligibility, canonical-hub
   exclusion and waiting backoff. Eligibility age starts at queue entry,
-  genuine advance or completed backoff expiry; failed/unknown activity
+  genuine advance or backoff expiry; failed/unknown activity
   cannot erase it (gr346342).
   MCP silence checks include completed gaps to catch recovery between runs.
 * ``disk_check`` — SQL-free, every node: ``shutil.disk_usage`` over
@@ -143,18 +145,17 @@ SQL watchdogs, reviewers and disk monitoring:
 Notable pass mechanics
 ----------------------
 * ``anki_sync`` runs as a daily cadence and as an owner-bound on-demand job.
-  Both use the per-account sync lock. The job needs a runner with a configured
-  mirror and shares the cadence's AnkiWeb failure backoff. A successful cadence
+  Both use the per-account sync lock. The job needs a mirror-configured
+  runner sharing the cadence's AnkiWeb failure backoff. A successful cadence
   clears only the deadline it saw at start, preserving newer failures.
 * ``chunk_keywords`` batches embedding outside transactions (gr547587),
-  logs pass time and RSS (gr701709), and tracks queue-specific progress
+  logs pass time and RSS (gr701709), tracks queue-specific progress
   (gr796455).
 * ``embed`` is manual-only (``--only embed``); the ``materialize`` cadence
-  mints bounded ``embed_batch`` jobs (default-ON,
-  ``PRECIS_MATERIALIZE_EMBED=0`` opts out) above
-  ``PRECIS_EMBED_BACKLOG_HIGH`` — or once the oldest pending chunk
-  outwaits ``PRECIS_EMBED_BACKLOG_AGE_MINUTES`` — only when none are
-  live: hysteresis coalesces churn into few large batches.
+  mints bounded ``embed_batch`` jobs (``PRECIS_MATERIALIZE_EMBED=0`` opts
+  out) above ``PRECIS_EMBED_BACKLOG_HIGH``, or once the oldest pending
+  chunk outwaits ``PRECIS_EMBED_BACKLOG_AGE_MINUTES``, and only when none
+  are live — hysteresis coalesces churn into few large batches.
 * Exponential ``fetch``/``chase`` backoff prevents ``ref_events`` floods.
   ``put(kind='paper')`` uses ``Store.pin_stub_for_fetch`` to override rank
   (``prio=1``) and allow one immediate retry (``oa_requeued``).
@@ -166,38 +167,38 @@ Notable pass mechanics
   docstring for the claim-registry epoch-arm reclaim (spine Layer 1). Its
   flip side: the worker's SIGTERM handler flips
   :func:`precis.liveness.request_drain`, polled by the streamed LLM
-  client and the OSS agent loop so an in-flight call aborts with its
-  partial salvaged instead of holding into the SIGKILL that mints
-  orphans; :func:`precis.liveness.drain_sleep`/
+  client and OSS agent loop so an in-flight call aborts its partial
+  before the SIGKILL that mints orphans;
+  :func:`precis.liveness.drain_sleep`/
   :func:`precis.utils.http.external_retry` honor it too.
 * ``conditions`` (:mod:`.conditions`, evaluated on ``health_digest``'s
   hourly lane) — own docstring for the probe catalogue (spine Layer 2).
-  Its heal arm is :mod:`.bounded_heal` (attempts + exponential cooldown +
-  cap + terminal latch + one cap-escalation gripe); the one whitelisted
+  Its heal arm is :mod:`.bounded_heal` (attempts, exponential cooldown,
+  cap, terminal latch, one cap-escalation gripe); the one whitelisted
   action is restart-once (``cap=1``), dark until
-  ``PRECIS_RESTART_ONCE_ENABLED=1``. Fresh Linux heartbeats exclude inactive,
-  disabled units from pass-dead, pass-wedged and heals. Crashed enabled units
-  and missing or stale observations retain log expectations.
+  ``PRECIS_RESTART_ONCE_ENABLED=1``. Fresh Linux heartbeats exclude inactive
+  or disabled units from pass-dead, pass-wedged and heals; crashed enabled
+  units and missing or stale observations retain log expectations.
   Pass-dead uses registry and axis identities because run-control rows can
   outlive retired passes.
 * ``doctor_tick`` (spine Layer 3, :mod:`.job_types.doctor_tick`) — own
   docstring for the judgment-layer design. ``health_digest``'s
-  degraded/daily push swaps in the doctor's body when a report is fresh
-  (:data:`.doctor_report.FRESH_WINDOW`) and falls back to the template on
-  staleness/absence/lookup failure. The morning brief carries one doctor
-  line, same degrade-to-empty posture.
+  degraded/daily push swaps in the doctor's body over a fresh report
+  (:data:`.doctor_report.FRESH_WINDOW`), falling back to the template on
+  staleness/absence/lookup failure; the morning brief carries one doctor
+  line, same posture.
 * ``corpus_reconcile`` (per-host ``pdf_locations`` presence ledger),
   ``paper_reconcile`` (standing dedup + hygiene heals), ``openalex_enrich``
   (abstract fill + card rebuild), and ``paper_meta_enrich`` (Crossref/
   OpenAlex author/entry_type/retraction re-resolve) each self-throttle via
-  an ``app_state`` marker + a single-runner advisory lock.
+  an ``app_state`` marker + single-runner advisory lock.
 * ``orcid_enrich`` (tiers: :mod:`precis.utils.authors` docstring) — background
   ORCID identity tier: fetches unvisited ``kind='orcid'`` stubs,
   links held works, cross-checks each authored edge's paper DOI against
   the fresh record and verifies the matching ``paper_authors`` row
   (never rewrites the byline, gr732612). Self-throttles via
-  ``app_state`` (no advisory lock — the ``meta.fetched_at IS NULL``
-  claim predicate converges).
+  ``app_state`` — the ``meta.fetched_at IS NULL`` claim predicate
+  converges (no advisory lock).
 * ``stub_rank`` — own docstring for the four-step S2-enrich/embed/rank/
   LLM-band pipeline; writes ``refs.prio`` (1=hottest..10=coldest), which
   ``fetch``'s claim query and the ``stubs``/``chase-queue`` backlog views
@@ -206,7 +207,7 @@ Notable pass mechanics
 * ``cast_audio`` narrates the two daily casts (morning ``reading`` brief,
   evening ``nidra`` meditation) via a produce→narrate→publish spine;
   compose runs as ``claude_inproc`` job_types on ``Tier.BIG`` (an
-  unattended daily deliverable must not sit on the fail-closed OAuth quota
+  unattended daily deliverable can't sit on the fail-closed OAuth quota
   lane). Failed renders back off exponentially. ``card_forge`` is the
   morning card work (leech ladder + new cloze mint, observe-first
   autonomy default).

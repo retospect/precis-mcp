@@ -34,6 +34,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from precis.utils.db import with_tcp_keepalive
+
 if TYPE_CHECKING:
     from precis.config import PrecisConfig
     from precis.store import Store
@@ -213,7 +215,9 @@ def _check_dsn(dsn: str | None) -> Check:
     import psycopg
 
     try:
-        with psycopg.connect(dsn, connect_timeout=int(_PROBE_TIMEOUT_S)) as conn:
+        with psycopg.connect(
+            with_tcp_keepalive(dsn), connect_timeout=int(_PROBE_TIMEOUT_S)
+        ) as conn:
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:
         short = str(exc).splitlines()[0] if str(exc) else type(exc).__name__

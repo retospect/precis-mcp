@@ -69,7 +69,31 @@ def _connect(row: tuple[Any, ...]) -> Any:
 
 
 def test_verify_accepts_ro_without_insert() -> None:
-    verify_read_only("x", connect=_connect(("agent_ro", False)))
+    verify_read_only(
+        "host=127.0.0.1 dbname=precis", connect=_connect(("agent_ro", False))
+    )
+
+
+def test_verify_dials_a_keepalive_dsn() -> None:
+    """gr807861: the verification connection is made through a local
+    ``connect`` alias — invisible to the ``psycopg.connect`` callsite
+    scan in ``test_db_keepalive`` — so the wrap is pinned here."""
+    from precis.utils.db import TCP_KEEPALIVE_KWARGS
+
+    seen: list[str] = []
+
+    def connect(dsn: str, **kw: Any) -> Any:
+        seen.append(dsn)
+        return _Conn(("agent_ro", False))
+
+    verify_read_only("host=127.0.0.1 dbname=precis user=agent_ro", connect=connect)
+    assert len(seen) == 1
+    info = conninfo_to_dict(seen[0])
+    assert {k: info[k] for k in TCP_KEEPALIVE_KWARGS} == {
+        k: str(v) for k, v in TCP_KEEPALIVE_KWARGS.items()
+    }
+    assert info["user"] == "agent_ro"
+    assert info["dbname"] == "precis"
 
 
 @pytest.mark.parametrize(
@@ -77,7 +101,7 @@ def test_verify_accepts_ro_without_insert() -> None:
 )
 def test_verify_refuses_writer(row: tuple[Any, ...]) -> None:
     with pytest.raises(ReadOnlyRefused):
-        verify_read_only("x", connect=_connect(row))
+        verify_read_only("host=127.0.0.1 dbname=precis", connect=_connect(row))
 
 
 def test_verify_refuses_when_connection_fails() -> None:
@@ -85,7 +109,7 @@ def test_verify_refuses_when_connection_fails() -> None:
         raise OSError("nope")
 
     with pytest.raises(ReadOnlyRefused):
-        verify_read_only("x", connect=boom)
+        verify_read_only("host=127.0.0.1 dbname=precis", connect=boom)
 
 
 def test_main_refuses_and_prints_no_dsn(

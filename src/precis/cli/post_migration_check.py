@@ -20,6 +20,7 @@ import argparse
 import psycopg
 
 from precis.cli._common import resolve_dsn
+from precis.utils.db import with_tcp_keepalive
 
 
 def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
@@ -49,7 +50,7 @@ def run(args: argparse.Namespace) -> None:
     from precis.migration_postchecks import format_pending, pending_post_steps
 
     dsn = resolve_dsn(getattr(args, "database_url", None))
-    with psycopg.connect(dsn, connect_timeout=15) as conn:
+    with psycopg.connect(with_tcp_keepalive(dsn), connect_timeout=15) as conn:
         items = pending_post_steps(conn)
     print(format_pending(items))
     if args.strict and items:

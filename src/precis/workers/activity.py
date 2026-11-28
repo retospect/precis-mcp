@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,6 +44,10 @@ log = logging.getLogger(__name__)
 #: gr262888 — a pass running longer than this gets one WARNING (with the
 #: pass thread's stack) from the heartbeat thread. ``worker_logs`` records
 #: only pass ENDS, so a 50-minute silence otherwise can't name its pass.
+#: gr807861 — the warning alone changed nothing in the 2026-11-28 subnet-
+#: move freeze: when the pass thread is also blocked INSIDE the psycopg
+#: driver, the watchdog exits the process directly (see
+#: :func:`warn_if_stuck`), so the service manager restarts the worker.
 STUCK_WARN_SECONDS = 600.0
 STUCK_WARN_ENV = "PRECIS_PASS_STUCK_WARN_SECONDS"
 _STUCK_MAX_FRAMES = 40
@@ -53,6 +58,18 @@ _STUCK_MAX_FRAMES = 40
 _mono_start: float | None = None
 _pass_ident: int | None = None
 _stuck_warned = False
+
+#: Pass-instance counter, bumped by every :func:`set_pass`. The watchdog
+#: samples the pass thread's stack lock-free; this is the token it
+#: revalidates under ``_lock`` before acting on that sample, so a pass
+#: that ended (or rolled into the next one) mid-check can't be exited on
+#: its stale elapsed.
+_pass_seq = 0
+
+#: Whether the gr807861 DB-wait exit was already triggered for this pass —
+#: real ``os._exit`` never returns, but a monkeypatched ``_abort_process``
+#: must not fire again on every later tick.
+_db_wait_aborted = False
 
 
 def _utc_now_iso() -> str:
@@ -66,7 +83,7 @@ def set_pass(name: str) -> None:
     slate, never carrying over a stale ``note()`` from whatever ran before
     it.
     """
-    global _mono_start, _pass_ident, _stuck_warned
+    global _mono_start, _pass_ident, _stuck_warned, _db_wait_aborted, _pass_seq
     with _lock:
         _state.clear()
         _state["pass"] = name
@@ -74,6 +91,8 @@ def set_pass(name: str) -> None:
         _mono_start = time.monotonic()
         _pass_ident = threading.get_ident()
         _stuck_warned = False
+        _db_wait_aborted = False
+        _pass_seq += 1
 
 
 def note(detail: str) -> None:
@@ -132,7 +151,7 @@ _tracked: dict[str, Any] | None = None
 def track(name: str) -> None:
     """Start stuck-warning tracking for ``name`` without touching
     :func:`snapshot`."""
-    global _tracked
+    global _tracked, _db_wait_aborted
     with _lock:
         _tracked = {
             "name": name,
@@ -140,6 +159,7 @@ def track(name: str) -> None:
             "ident": threading.get_ident(),
             "warned": False,
         }
+        _db_wait_aborted = False
 
 
 def untrack() -> None:
@@ -159,54 +179,149 @@ def _stuck_threshold() -> float:
     return STUCK_WARN_SECONDS
 
 
+def _is_psycopg_wait_frame(frame: types.FrameType) -> bool:
+    """One frame blocked in a driver socket wait: a ``wait``/``wait_*``
+    function inside the ``psycopg`` package itself (``Connection.wait``,
+    ``waiting.wait``/``wait_conn``/``wait_select``/…). Being inside the
+    package is not enough — psycopg pool bookkeeping lives under
+    ``psycopg_pool`` (its own ``wait`` is a threading event, not a socket),
+    and driver frames like ``Cursor.execute`` merely call INTO the wait.
+    """
+    filename = frame.f_code.co_filename.replace("\\", "/")
+    name = frame.f_code.co_name
+    return "/psycopg/" in f"/{filename}" and (
+        name == "wait" or name.startswith("wait_")
+    )
+
+
+def _is_selector_frame(frame: types.FrameType) -> bool:
+    """Stdlib selector frame a pure-Python driver wait parks in —
+    ``selectors.*::select`` around the C-level ``poll``/``epoll`` call
+    (which itself leaves no Python frame). The only non-driver frame
+    allowed ABOVE the wait frame; anything else there is running code,
+    not a parked socket.
+    """
+    filename = frame.f_code.co_filename.replace("\\", "/")
+    return f"/{filename}".endswith("/selectors.py")
+
+
+def _stack_is_db_wait(frame: types.FrameType | None) -> bool:
+    """Whether the pass thread is PARKED in the psycopg driver's socket
+    wait — i.e. blocked in a libpq read on the connection. ``conn.execute``
+    and friends bottom out in ``Connection.wait`` → ``waiting.wait_*``;
+    the compiled ``wait_c`` leaves no frame so ``connection.py::wait`` is
+    innermost there, while the pure-Python waits add a
+    ``selectors.py`` select on top. That is the failure mode keepalives
+    exist for (gr807861): the peer is gone, the kernel default would not
+    notice for ~2 h, and no server-side timeout fires because nothing is
+    being sent.
+
+    The wait must be innermost, modulo those selector frames: frames are
+    walked from the inside out and the first non-selector frame must BE
+    the driver wait frame. A wait frame merely ANCESTRAL to running code
+    — e.g. a notify handler or wait callback the driver dispatched, now
+    blocked in application logic — means the pass is hung in itself, not
+    on a dead socket, and does not qualify.
+    """
+    while frame is not None:
+        if _is_psycopg_wait_frame(frame):
+            return True
+        if not _is_selector_frame(frame):
+            return False
+        frame = frame.f_back
+    return False
+
+
+def _abort_process(status: int) -> None:
+    """``os._exit`` under a module-level name so tests can monkeypatch it.
+
+    A graceful shutdown is impossible here by definition — the pass
+    thread is wedged in a socket read, so even atexit pool-close would
+    block on it (see :func:`precis.store.pool.create_pool`'s close-at-exit
+    note). The kernel reaping the process's sockets IS the cleanup, and
+    the nonzero status is what tells the service manager to restart.
+    """
+    os._exit(status)
+
+
 def warn_if_stuck(threshold: float | None = None) -> bool:
     """Called from the heartbeat thread: if the active pass has run longer
-    than the threshold and hasn't been warned about yet, log ONE WARNING
-    naming it, its elapsed time and the pass thread's current stack.
-    Returns True when a warning was emitted. Never raises."""
-    global _stuck_warned
+    than the threshold outside a DB wait, log ONE WARNING naming it, its
+    elapsed time and the pass thread's current stack. Returns True while
+    an over-bound pass is seen. Never raises.
+
+    gr807861 — acting on what this already detects: EVERY tick the pass
+    stays over its bound also checks its thread's stack (a pass can freeze
+    in a DB wait only after its warning already fired, so the check is not
+    one-shot like the warning). When the thread is blocked inside the
+    psycopg driver's socket wait, the process exits nonzero once so the
+    service manager restarts the worker — the backstop for any other way a
+    pass can hang. A stuck pass in ordinary code still only gets the
+    warning."""
+    global _stuck_warned, _db_wait_aborted
     try:
         limit = _stuck_threshold() if threshold is None else threshold
+        seq: int | None = None
+        tracked: dict[str, Any] | None = None
         with _lock:
             now = time.monotonic()
             if (
                 _mono_start is not None
-                and not _stuck_warned
                 and "pass" in _state
                 and now - _mono_start >= limit
             ):
+                warned = _stuck_warned
                 _stuck_warned = True
                 elapsed = now - _mono_start
                 name = _state["pass"]
                 ident = _pass_ident
-            elif (
-                _tracked is not None
-                and not _tracked["warned"]
-                and now - _tracked["start"] >= limit
-            ):
+                seq = _pass_seq
+            elif _tracked is not None and now - _tracked["start"] >= limit:
+                warned = _tracked["warned"]
                 _tracked["warned"] = True
                 elapsed = now - _tracked["start"]
                 name = _tracked["name"]
                 ident = _tracked["ident"]
+                tracked = _tracked
             else:
                 return False
         frame = sys._current_frames().get(ident) if ident is not None else None
-        stack = traceback.format_stack(frame) if frame is not None else []
-        stack_txt = "".join(stack[-_STUCK_MAX_FRAMES:]).rstrip()
-        log.warning(
-            "worker: pass %s running for %.0fs (> %.0fs); pass thread stack:\n%s",
-            name,
-            elapsed,
-            limit,
-            stack_txt or "<unavailable>",
-            extra={
-                "payload": {
-                    "handler": name,
-                    "stuck": True,
-                    "elapsed_s": round(elapsed, 1),
-                }
-            },
-        )
+        if ident is not None and _stack_is_db_wait(frame):
+            # Both warning and error handlers can synchronously flush to
+            # Postgres. Stay off that path once a driver wait is observed.
+            # Pass transitions take this lock, but the driver can return
+            # independently, so resample immediately before exiting.
+            with _lock:
+                still = (
+                    _mono_start is not None and _pass_seq == seq
+                    if seq is not None
+                    else tracked is not None and _tracked is tracked
+                )
+                if not still:
+                    return False
+                if _db_wait_aborted:
+                    return True
+                if _stack_is_db_wait(sys._current_frames().get(ident)):
+                    _db_wait_aborted = True
+                    _abort_process(1)
+                    return True
+        if not warned:
+            stack = traceback.format_stack(frame) if frame is not None else []
+            stack_txt = "".join(stack[-_STUCK_MAX_FRAMES:]).rstrip()
+            log.warning(
+                "worker: pass %s running for %.0fs (> %.0fs); pass thread stack:\n%s",
+                name,
+                elapsed,
+                limit,
+                stack_txt or "<unavailable>",
+                extra={
+                    "payload": {
+                        "handler": name,
+                        "stuck": True,
+                        "elapsed_s": round(elapsed, 1),
+                    }
+                },
+            )
         return True
     except Exception:
         return False

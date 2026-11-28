@@ -41,6 +41,8 @@ from contextlib import contextmanager
 import psycopg
 from psycopg import sql
 
+from precis.utils.db import with_tcp_keepalive
+
 log = logging.getLogger(__name__)
 
 
@@ -71,7 +73,7 @@ def try_xact_advisory_lock(
     ``application_name`` (``SET LOCAL``) labels the connection in
     ``pg_stat_activity``.
     """
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         conn.execute(
             sql.SQL("SET LOCAL idle_in_transaction_session_timeout = {}").format(
@@ -129,7 +131,7 @@ def xact_advisory_lock(dsn: str, key: int, *, wait_seconds: float) -> Iterator[b
     ``wait_seconds=0`` is one non-blocking attempt (same as the try
     variant, minus ``text_key``).
     """
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         conn.execute("SET LOCAL statement_timeout = 0")
         conn.execute("SET LOCAL idle_in_transaction_session_timeout = 0")

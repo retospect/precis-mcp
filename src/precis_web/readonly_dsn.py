@@ -21,6 +21,8 @@ from typing import Any
 
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from precis.utils.db import with_tcp_keepalive
+
 RO_USER = "agent_ro"
 
 
@@ -56,7 +58,7 @@ def verify_read_only(dsn: str, connect: Callable[..., Any] | None = None) -> Non
 
         connect = psycopg.connect
     try:
-        with connect(dsn, connect_timeout=10) as conn:
+        with connect(with_tcp_keepalive(dsn), connect_timeout=10) as conn:
             row = conn.execute(
                 "SELECT current_user, has_table_privilege(current_user, 'kinds', 'INSERT')"
             ).fetchone()

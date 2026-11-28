@@ -51,6 +51,7 @@ from typing import Any
 import psycopg
 
 from precis import settings
+from precis.utils.db import with_tcp_keepalive
 from precis.workers.job_types import JobTypeSpec
 
 log = logging.getLogger(__name__)
@@ -210,7 +211,7 @@ def _draft_lock(store: Any, slug: str) -> Iterator[bool]:
     # Bounded like every other dedicated connect in the tree (the outbound
     # timeout ratchet, tests/test_outbound_timeout_ratchet.py): a wedged
     # pgbouncer must fail the export, not hang the worker slot.
-    conn = psycopg.connect(dsn, connect_timeout=15)
+    conn = psycopg.connect(with_tcp_keepalive(dsn), connect_timeout=15)
     try:
         # The holder tx sits idle while the export runs on pool
         # connections — lift prod's idle-in-transaction kill for THIS

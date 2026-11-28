@@ -65,6 +65,7 @@ from precis.store.migrate import (
     MigrationSource,
     _load_migrations,
 )
+from precis.utils.db import with_tcp_keepalive
 
 log = logging.getLogger(__name__)
 
@@ -458,7 +459,7 @@ def generate_baseline_sql(
     scratch_dsn = make_conninfo(maintenance_dsn, dbname=scratch_db)
     db_ident = _sql.Identifier(scratch_db)
 
-    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+    with psycopg.connect(with_tcp_keepalive(admin_dsn), autocommit=True) as conn:
         conn.execute(_sql.SQL("DROP DATABASE IF EXISTS {}").format(db_ident))
         conn.execute(_sql.SQL("CREATE DATABASE {}").format(db_ident))
         # Session-scoped: this connection must stay open until the roles

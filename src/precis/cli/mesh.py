@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from precis.errors import BadInput
+from precis.utils.db import with_tcp_keepalive
 
 
 def add_parser(subparsers: Any) -> None:
@@ -424,7 +425,7 @@ def _cmd_usefulness(args: argparse.Namespace) -> None:
 
     import psycopg
 
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(with_tcp_keepalive(dsn)) as conn:
         conn.execute("SET TRANSACTION READ ONLY")
         rep = collect_usefulness(
             conn, stale_days=args.stale_days, hop_days=args.hop_days
@@ -562,7 +563,7 @@ def _cmd_loop(args: argparse.Namespace) -> None:
 
     import psycopg
 
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(with_tcp_keepalive(dsn)) as conn:
         conn.execute("SET TRANSACTION READ ONLY")
         if args.loop_cmd == "clusters":
             from precis.graph.mesh_loop.clusters import (

@@ -69,6 +69,7 @@ from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
 from precis.llm_catalog import synced_offerings
 from precis.store import Store
+from precis.utils.db import with_tcp_keepalive
 from precis.workers import _throttle
 from precis.workers.runner import BatchResult
 
@@ -574,7 +575,7 @@ def run_llm_reconcile_pass(
         return idle
     dsn = store.dsn
 
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         with conn.transaction():
             row = conn.execute(

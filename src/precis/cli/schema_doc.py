@@ -41,6 +41,8 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from precis.utils.db import with_tcp_keepalive
+
 #: ``--check`` exits 1 past this many migrations newer than the marker.
 LAG_LIMIT = 10
 
@@ -314,7 +316,7 @@ def _fetch_via_dsn(dsn: str) -> str:
     import psycopg
 
     out: list[str] = []
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(with_tcp_keepalive(dsn)) as conn:
         for row in conn.execute(INTROSPECT_SQL).fetchall():
             out.append("\t".join("" if v is None else str(v) for v in row))
     return "\n".join(out)

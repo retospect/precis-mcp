@@ -68,6 +68,7 @@ import psycopg
 
 from precis import settings
 from precis.store import Store
+from precis.utils.db import with_tcp_keepalive
 from precis.workers import _throttle
 from precis.workers.runner import BatchResult
 
@@ -122,7 +123,7 @@ def run_paper_reconcile_pass(store: Store, *, limit: int | None = None) -> Batch
     # first transaction boundary under transaction pooling — see the module
     # docstring. The dedicated conn only holds the lock; the reconcile work
     # runs on the ``store`` pool.
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         with conn.transaction():
             row = conn.execute(

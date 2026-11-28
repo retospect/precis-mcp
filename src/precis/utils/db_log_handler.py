@@ -75,6 +75,7 @@ from typing import Any
 
 import psycopg
 
+from precis.utils.db import with_tcp_keepalive
 from precis.utils.secret_scan import mask_secrets
 
 log = logging.getLogger(__name__)
@@ -318,7 +319,7 @@ class BufferedDBLogHandler(logging.Handler):
     def _do_insert(self, batch: Iterable[tuple[Any, ...]]) -> None:
         """Open the dedicated conn lazily; executemany the batch."""
         if self._conn is None or getattr(self._conn, "closed", True):
-            self._conn = psycopg.connect(self._dsn, autocommit=True)
+            self._conn = psycopg.connect(with_tcp_keepalive(self._dsn), autocommit=True)
         # Same INSERT for every row. The (ts) default is now() so
         # we don't pass it explicitly — letting the server stamp
         # the time keeps cross-host clock drift from showing up

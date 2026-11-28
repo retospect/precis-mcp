@@ -82,6 +82,7 @@ from precis.store._chunks_ops import (
     _ANN_PARTIAL_KINDS,
     ann_partial_index_name,
 )
+from precis.utils.db import with_tcp_keepalive
 
 _CONSTRAINTS = (
     "chunk_embeddings_chunk_ref_fkey",
@@ -573,7 +574,10 @@ def require_direct_connection(dsn: str) -> None:
     """
     try:
         with psycopg.connect(
-            dsn, autocommit=True, options="-c statement_timeout=0", connect_timeout=15
+            with_tcp_keepalive(dsn),
+            autocommit=True,
+            options="-c statement_timeout=0",
+            connect_timeout=15,
         ) as conn:
             conn.execute("SELECT 1")
     except psycopg.Error as exc:
@@ -605,7 +609,7 @@ def run(args: argparse.Namespace) -> None:
         # transactions, and these options replace PGOPTIONS. A CONCURRENTLY
         # build holds only SHARE UPDATE EXCLUSIVE, so waiting blocks no DML.
         connect_kw["options"] = "-c statement_timeout=0 -c lock_timeout=0"
-    with psycopg.connect(dsn, **connect_kw) as conn:
+    with psycopg.connect(with_tcp_keepalive(dsn), **connect_kw) as conn:
         if args.apply:
             # VALIDATE CONSTRAINT and the index builds are DDL: owner DSN only
             # (db-own). Refuse before the fill, not after an hour of it.

@@ -49,6 +49,7 @@ import psycopg
 
 from precis import settings
 from precis.store import Store
+from precis.utils.db import with_tcp_keepalive
 from precis.workers import _throttle
 from precis.workers.runner import BatchResult
 
@@ -167,7 +168,7 @@ def run_paper_meta_enrich_pass(
     # Single-runner lock: same rationale as paper_reconcile / openalex_enrich
     # (see those modules' docstrings) — held on a dedicated connection,
     # transaction-scoped, for the whole pass.
-    conn = psycopg.connect(dsn)
+    conn = psycopg.connect(with_tcp_keepalive(dsn))
     try:
         with conn.transaction():
             row = conn.execute(

@@ -14,6 +14,7 @@ from typing import Any
 import psycopg
 
 from precis.cli._common import resolve_dsn
+from precis.utils.db import with_tcp_keepalive
 
 PROPOSALS_KEY = "recall_set_proposals"
 SET_PATH = "src/precis/data/memory_recall_set.json"
@@ -147,7 +148,10 @@ def run(args: argparse.Namespace) -> None:
     try:
         path = checkout_set_path()
         with (
-            psycopg.connect(resolve_dsn(args.database_url), connect_timeout=15) as conn,
+            psycopg.connect(
+                with_tcp_keepalive(resolve_dsn(args.database_url)),
+                connect_timeout=15,
+            ) as conn,
             conn.transaction(),
         ):
             conn.execute("SET TRANSACTION READ ONLY")

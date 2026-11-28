@@ -19,6 +19,7 @@ from psycopg import Connection
 
 from precis.cli._common import resolve_dsn
 from precis.utils import handle_registry
+from precis.utils.db import with_tcp_keepalive
 
 
 def _since(value: str) -> str:
@@ -134,6 +135,8 @@ def export_rows(
 
 
 def run(args: argparse.Namespace) -> None:
-    with psycopg.connect(resolve_dsn(args.database_url), connect_timeout=15) as conn:
+    with psycopg.connect(
+        with_tcp_keepalive(resolve_dsn(args.database_url)), connect_timeout=15
+    ) as conn:
         for row in export_rows(conn, since=args.since, kind=args.kind):
             print(json.dumps(row))

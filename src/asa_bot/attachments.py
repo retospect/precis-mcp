@@ -81,7 +81,11 @@ async def find_ref_id(dsn: str, sha256: str) -> int | None:
     try:
         import psycopg
 
-        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        from precis.utils.db import with_tcp_keepalive
+
+        async with await psycopg.AsyncConnection.connect(
+            with_tcp_keepalive(dsn), autocommit=True
+        ) as conn:
             cur = await conn.execute(_FIND_SQL, (sha256,))
             row = await cur.fetchone()
     except Exception:

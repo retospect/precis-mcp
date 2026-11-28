@@ -459,7 +459,10 @@ def test_export_cli_jsonl_and_duration_validation(store, capsys, monkeypatch):
     args = parser.parse_args(["traces", "export", "--jsonl", "--kind", "memory"])
     assert args.since == "90 days"
     with store.pool.connection() as conn:
-        monkeypatch.setattr(traces, "resolve_dsn", lambda value: "test")
+        # A parseable DSN: with_tcp_keepalive folds keepalive keywords in
+        # before connect, so a bare placeholder would raise at the fold,
+        # not the (faked) connect. The value is still never used.
+        monkeypatch.setattr(traces, "resolve_dsn", lambda value: "postgresql://unused")
         with patch.object(traces.psycopg, "connect", return_value=conn):
             traces.run(args)
     row = json.loads(capsys.readouterr().out)
