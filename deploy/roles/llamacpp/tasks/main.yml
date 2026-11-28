@@ -30,7 +30,7 @@
   tags: [download]
 
 # ── Inference nodes (the GPU node, the gateway, the scheduler node) ────────────────────────
-- name: Sync GGUFs from NFS to local SSD on inference nodes
+- name: Sync GGUFs from the store to local SSD on inference nodes
   ansible.builtin.include_tasks:
     file: sync.yml
     apply:

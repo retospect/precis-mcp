@@ -1,0 +1,81 @@
+---
+# Relay one single-file GGUF from the store host into this host's model cache,
+# through the controller. Included by sync.yml once per wanted entry
+# (loop_var llamacpp_entry) on a host that has no local path to the store.
+#
+# The copy is an ssh pipe run on the controller: `cat` on the store host into
+# `cat >` on this host. Not `scp -3`: its default SFTP mode needs the sftp
+# subsystem on both ends and was refused between two of the Macs (2026-11-28),
+# and the legacy mode is on its way out. The file lands as <name>.part and
+# moves into place only at the store's size, so llama-swap never loads a
+# short file and an interrupted relay is redone on the next run.
+
+- name: Stat the GGUF on the store host
+  ansible.builtin.stat:
+    path: "{{ llamacpp_nfs_dir_server }}/{{ llamacpp_entry.name }}/{{ llamacpp_entry.hf_file }}"
+    get_checksum: false
+  delegate_to: "{{ llamacpp_store_host }}"
+  register: llamacpp_relay_src
+
+- name: Require the GGUF in the store
+  ansible.builtin.assert:
+    that: llamacpp_relay_src.stat.exists
+    fail_msg: >-
+      {{ llamacpp_entry.hf_file }} is not in the store on {{ llamacpp_store_host }}
+      ({{ llamacpp_nfs_dir_server }}/{{ llamacpp_entry.name }}): run the
+      playbook with --tags download first.
+    quiet: true
+
+- name: Stat the GGUF in the local cache
+  ansible.builtin.stat:
+    path: "{{ llamacpp_model_dir }}/{{ llamacpp_entry.hf_file }}"
+    get_checksum: false
+  register: llamacpp_relay_dst
+
+- name: Relay, check and place the GGUF
+  when: >-
+    not llamacpp_relay_dst.stat.exists
+    or llamacpp_relay_dst.stat.size != llamacpp_relay_src.stat.size
+  vars:
+    llamacpp_relay_src_path: "{{ llamacpp_nfs_dir_server }}/{{ llamacpp_entry.name }}/{{ llamacpp_entry.hf_file }}"
+    llamacpp_relay_dst_path: "{{ llamacpp_model_dir }}/{{ llamacpp_entry.hf_file }}"
+  block:
+    - name: Copy the GGUF through the controller
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          {{ llamacpp_relay_ssh }} {{ llamacpp_relay_from | quote }}
+          {{ ('cat ' ~ (llamacpp_relay_src_path | quote)) | quote }}
+          | {{ llamacpp_relay_ssh }} {{ llamacpp_relay_to | quote }}
+          {{ ('cat > ' ~ ((llamacpp_relay_dst_path ~ '.part') | quote)) | quote }}
+        executable: /bin/bash
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Stat the relayed copy
+      ansible.builtin.stat:
+        path: "{{ llamacpp_relay_dst_path }}.part"
+        get_checksum: false
+      register: llamacpp_relay_part
+
+    - name: Require the relayed copy at the store's size
+      ansible.builtin.assert:
+        that:
+          - llamacpp_relay_part.stat.exists
+          - llamacpp_relay_part.stat.size == llamacpp_relay_src.stat.size
+        fail_msg: >-
+          The relayed {{ llamacpp_entry.hf_file }} is
+          {{ llamacpp_relay_part.stat.size | default('missing') }} bytes, the
+          store's copy is {{ llamacpp_relay_src.stat.size }}. The short copy
+          stays at {{ llamacpp_relay_dst_path }}.part; rerun --tags sync.
+        quiet: true
+
+    - name: Move the relayed copy into place
+      ansible.builtin.command:
+        argv:
+          - mv
+          - -f
+          - "{{ llamacpp_relay_dst_path }}.part"
+          - "{{ llamacpp_relay_dst_path }}"
+      changed_when: true

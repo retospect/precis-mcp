@@ -1,9 +1,15 @@
 ---
-# Sync GGUFs from the NFS canonical store to the inference node's local SSD.
+# Sync GGUFs from the canonical store to the inference node's local SSD.
 # mmap over NFS is a correctness and performance footgun — llama-server reads
 # exclusively from the local cache at runtime.
 #
-# Uses rsync with size+mtime check (default); idempotent, only copies new/changed.
+# A host reaches the store one of two ways:
+#   - as a local path ({{ llamacpp_nfs_dir_client }}): the store host itself,
+#     or a host that has the store mounted. rsync with size+mtime check
+#     (default); idempotent, only copies new/changed.
+#   - not at all: each single-file GGUF its cache lacks is relayed through the
+#     controller (relay.yml). The controller already reaches every node with
+#     its own key, so no node needs a key for another (gripe 808677).
 
 - name: Ensure local model cache dir exists
   ansible.builtin.file:
@@ -21,13 +27,26 @@
          | selectattr('name', 'in', (llamacpp_models | default([])))
          | list }}
 
+- name: Look for the store as a local path
+  ansible.builtin.stat:
+    path: "{{ llamacpp_nfs_dir_client }}"
+    follow: true
+  register: llamacpp_store_stat
+
+- name: Decide how this host reaches the store
+  ansible.builtin.set_fact:
+    llamacpp_store_is_local: "{{ (llamacpp_store_stat.stat.isdir | default(false)) | bool }}"
+    llamacpp_store_host: "{{ groups['gguf_store_hosts'] | first }}"
+
 - name: Report sync plan
   ansible.builtin.debug:
     msg: >-
       {{ inventory_hostname }} wants
       {{ llamacpp_local_entries | length }} GGUFs
       (~{{ llamacpp_local_entries | map(attribute='size_gb') | sum }} GB)
-      from {{ llamacpp_nfs_dir_client }}
+      from {{ llamacpp_nfs_dir_client if llamacpp_store_is_local
+              else llamacpp_store_host ~ ':' ~ llamacpp_nfs_dir_server
+                   ~ ', relayed through the controller' }}
 
 - name: Ensure local subdirs exist for multi-part GGUFs
   ansible.builtin.file:
@@ -56,6 +75,7 @@
   register: llamacpp_sync_single
   changed_when: llamacpp_sync_single.rc == 0 and (llamacpp_sync_single.stderr | default('') | length) == 0
   become: true
+  when: llamacpp_store_is_local
 
 # Multi-part GGUFs: rsync the entire {nfs}/{name}/{subdir}/ → {local}/{subdir}/
 # preserving the relative folder layout. llama.cpp's auto-shard discovery uses
@@ -76,6 +96,61 @@
   register: llamacpp_sync_multi
   changed_when: llamacpp_sync_multi.rc == 0 and (llamacpp_sync_multi.stderr | default('') | length) == 0
   become: true
+  when: llamacpp_store_is_local
+
+# ── No local path to the store: relay through the controller ──
+- name: Refuse a multi-part GGUF on a host without the store as a local path
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} wants multi-part GGUFs
+      ({{ llamacpp_local_entries | selectattr('hf_pattern', 'defined')
+          | map(attribute='name') | join(', ') }})
+      and has no local path to the store ({{ llamacpp_nfs_dir_client }}).
+      The controller relay copies single files only: mount the store on this
+      host, or copy the folders from {{ llamacpp_store_host }} by hand.
+  when:
+    - not llamacpp_store_is_local
+    - llamacpp_local_entries | selectattr('hf_pattern', 'defined') | list | length > 0
+
+# The controller's own access, as ansible.cfg gives it to every play: that
+# key only, never the agent. Host-key checking follows the controller's
+# setting instead of choosing one here.
+- name: Work out the controller's ssh access for the relay
+  ansible.builtin.set_fact:
+    llamacpp_relay_ssh: >-
+      {{ (['ssh -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none']
+          + ([] if lookup('ansible.builtin.config', 'HOST_KEY_CHECKING')
+             else ['-o StrictHostKeyChecking=no'])
+          + (['-i ' ~ (llamacpp_relay_key | quote)] if llamacpp_relay_key else []))
+         | join(' ') }}
+    llamacpp_relay_from: >-
+      {{ hostvars[llamacpp_store_host].ansible_user | default(llamacpp_relay_user, true)
+      }}@{{ hostvars[llamacpp_store_host].ansible_host | default(llamacpp_store_host) }}
+    llamacpp_relay_to: >-
+      {{ hostvars[inventory_hostname].ansible_user | default(llamacpp_relay_user, true)
+      }}@{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}
+  vars:
+    llamacpp_relay_key: >-
+      {{ hostvars[inventory_hostname].ansible_ssh_private_key_file
+         | default(lookup('ansible.builtin.config', 'DEFAULT_PRIVATE_KEY_FILE'), true)
+         | default('', true) }}
+    llamacpp_relay_user: >-
+      {{ lookup('ansible.builtin.config', 'DEFAULT_REMOTE_USER')
+         | default(lookup('ansible.builtin.env', 'USER'), true) }}
+  when: not llamacpp_store_is_local
+
+# `apply` again: tags do not reach the tasks of a nested include on their own,
+# and `--tags sync` would skip every task in relay.yml.
+- name: Relay the single-file GGUFs the local cache lacks
+  ansible.builtin.include_tasks:
+    file: relay.yml
+    apply:
+      tags: [sync]
+  loop: "{{ llamacpp_local_entries | rejectattr('hf_pattern', 'defined') | list }}"
+  loop_control:
+    loop_var: llamacpp_entry
+    label: "{{ llamacpp_entry.name }} ({{ llamacpp_entry.size_gb }} GB)"
+  when: not llamacpp_store_is_local
 
 - name: Cleanup orphaned single-file GGUFs in models root
   ansible.builtin.find:

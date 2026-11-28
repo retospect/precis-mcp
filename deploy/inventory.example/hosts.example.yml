@@ -174,7 +174,9 @@ all:
         node-worker:
         node-gpu:
 
-    # GGUF canonical store (NFS server); downloads + manifest live here.
+    # GGUF canonical store; downloads + manifest live here. An inference host
+    # that has the store as a local path (this host, or one with it mounted)
+    # rsyncs from it; any other gets its files relayed through the controller.
     gguf_store_hosts:
       hosts:
         node-data:

@@ -11,7 +11,7 @@
 # Usage:
 #   ansible-playbook playbooks/04-llamacpp.yml --tags install    # the data node prereqs (HF CLI venv)
 #   ansible-playbook playbooks/04-llamacpp.yml --tags download   # the data node: HF pulls to NFS
-#   ansible-playbook playbooks/04-llamacpp.yml --tags sync       # clients: rsync NFS → local SSD
+#   ansible-playbook playbooks/04-llamacpp.yml --tags sync       # clients: store → local SSD (rsync, or relayed through the controller)
 #   ansible-playbook playbooks/04-llamacpp.yml --tags build      # clients: build llama.cpp from source
 #   ansible-playbook playbooks/04-llamacpp.yml --tags swap       # clients: install llama-swap binary
 #   ansible-playbook playbooks/04-llamacpp.yml --tags config     # clients: render llama-swap.yaml
