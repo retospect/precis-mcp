@@ -68,6 +68,26 @@ what it did, this is the door.
 
 ## Reading a pathway
 
+The collapsible **Environment** box sits left of the diagram. Its tabs share
+one set of controls: temperature, potential vs RHE (with SHE beside it), pH,
+total and per-gas pressures, and dissolved-ion concentration. **Pourbaix**
+shows the stored surface map when available; clicking it moves U and pH.
+The other tabs say **not built yet**. The map link and **copy link** carry
+the environment. Snaps select U_L, bounded U_opt, a recorded quest operating
+point, a validated stored sweep optimum, or the centre of the widest
+connected window on the stored staircase map, when available.
+
+Every control distinguishes **closed-form**, **stored**, and **not-computed**.
+U re-tilts the profile; pH uses the released-product protonation model.
+PCET at fixed RHE stays pH-flat, and kinetics has no U dependence. A stored
+sweep bracket names its temperature and pressure bounds; no interpolated
+rate is displayed. Temperature and gas-pressure profile repricing are not
+built yet: the profile is hidden off its stored footing. Ion concentration
+applies only to the bulk verdict and spectator reservoirs, which this
+embedded surface map does not evaluate. Missing computation names its job
+beside the control; the cart buttons are labelled unavailable until the
+compute cart is built. Moving a control never queues work.
+
 On a pathway page, **Annotation layers** above the reaction diagram has
 checkboxes for H* supply legs, proton/electron feeds, species energies,
 desorption labels, Ea labels, measured humps, BEP humps, fork percentages,

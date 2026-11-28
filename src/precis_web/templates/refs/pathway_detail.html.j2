@@ -142,49 +142,7 @@
   </div>
   {% endif %}
 
-  {# ── potential lever (the CHE U-slider)
-     — U slider vs RHE; rendered ONLY when at least one graph node carries
-     ``n_H`` (``diagram.has_n_h``, computed server-side in
-     ``_pathway_graph_payload``) — a legacy pathway catpath never annotated
-     gets ZERO visual change here. The readout mirrors both scales (SHE
-     shown only once pH != 0) and surfaces U_L/U_opt/span/P_side when
-     catpath computed them; every re-render on slider input is client-side
-     (renderDiagram, below) — no server round-trip. #}
-  {% if diagram and diagram.has_n_h %}
-  <div id="pw-u-lever" class="mb-2 rounded border border-info-subtle bg-info-subtle/60 px-2 py-1.5 text-xs text-fg-muted flex flex-wrap items-center gap-x-3 gap-y-1">
-    <label class="flex items-center gap-1.5">
-      <span class="font-semibold text-fg-secondary">U vs RHE</span>
-      <input type="range" id="pw-u-slider" min="-1.5" max="0.5" step="0.01" value="-0.5" class="align-middle w-32">
-    </label>
-    <span id="pw-u-readout" class="font-mono text-fg-secondary"></span>
-    <label class="flex items-center gap-1">
-      <span>pH</span>
-      <input type="number" id="pw-ph-input" value="7" step="0.1" class="w-14 rounded border border-line-strong px-1 py-0.5">
-    </label>
-    <span>T = {{ '%.2f'|format(results_electro.T) if results_electro.T is not none else '298.15' }} K</span>
-    {% if results_electro.U_L is not none %}
-    <span>U_L = {{ '%.3f'|format(results_electro.U_L) }} V</span>
-    <button type="button" id="pw-u-snap-ul" class="rounded border border-line-strong px-1.5 py-0.5 hover:bg-surface-muted">&rarr; U_L</button>
-    {% endif %}
-    {% if results_electro.U_opt is not none %}
-    <span>U_opt = {{ '%.3f'|format(results_electro.U_opt) }} V{% if results_electro.U_opt_unbounded is not none %}
-      <span class="pw-uopt-bounded text-warning-strong" title="the engine's span minimum lies outside the swept {{ '%+.1f'|format(results_electro.U_window[0]) }}…{{ '%+.1f'|format(results_electro.U_window[1]) }} V window, in gas evolution — bounded to the nearest edge, as the quest ranks it">(bounded; engine {{ '%.2f'|format(results_electro.U_opt_unbounded) }} V)</span>{% endif %}</span>
-    <button type="button" id="pw-u-snap-uopt" data-u="{{ results_electro.U_opt }}" class="rounded border border-line-strong px-1.5 py-0.5 hover:bg-surface-muted">&rarr; U_opt</button>
-    {% endif %}
-    {% if results_electro.span_at_Uopt is not none %}
-    <span>span(U_opt) = {{ '%.3f'|format(results_electro.span_at_Uopt) }} eV</span>
-    {% elif results_electro.span_at_UL is not none %}
-    <span>span(U_L) = {{ '%.3f'|format(results_electro.span_at_UL) }} eV</span>
-    {% endif %}
-    {% if results_electro.P_side is not none %}
-    <span>P_side = {{ '%.1f'|format(results_electro.P_side * 100) }}%</span>
-    {% endif %}
-    {% if results_electro.blocked_by %}
-    <span class="text-warning-strong">U_L/U_opt/span untrusted &mdash; route barrier blocked by {{ results_electro.blocked_by|join(', ') }}</span>
-    {% endif %}
-  </div>
-  {% endif %}
-
+  {% if not diagram %}{% include "refs/_pathway_environment.html.j2" %}{% endif %}
   {% if diagram %}
   <details class="mb-2 rounded border border-line-strong px-2 py-1.5 text-xs text-fg-muted" open>
     <summary class="cursor-pointer font-semibold text-fg-secondary">Annotation layers</summary>
@@ -229,8 +187,9 @@
     screening tier: no measured barriers; estimates shown are BEP &alpha;&middot;&Delta;E+&beta; &plusmn; band.
   </p>
   {% endif %}
-  <div class="flex flex-wrap items-start gap-2"><div id="pw-diagram" class="scheme-light min-w-0 flex-1 overflow-x-auto rounded border border-info bg-surface-subtle p-1"></div>
+  <div class="flex flex-wrap items-start gap-2">{% include "refs/_pathway_environment.html.j2" %}<div class="min-w-0 flex-1"><p id="pw-env-profile-unavailable" hidden class="text-xs text-warning-deep"></p><div id="pw-diagram" class="scheme-light min-w-0 flex-1 overflow-x-auto rounded border border-info bg-surface-subtle p-1"></div></div>
   <details id="pw-filter-controls" class="rounded border border-line-strong p-2 text-xs text-fg-muted" style="width:18rem" open></details></div>
+  <p id="pw-env-stored-rates-note" hidden class="text-xs text-warning-deep">Route percentages, transition rates, and turnover filters remain at their named stored solve. They are not computed at the selected environment; reload this link for stored kinetics availability.</p>
   <div id="pw-arrhenius-inset" class="text-xs overflow-x-auto" aria-live="polite"></div>
   <p class="mt-1 text-xs text-fg-subtle">How rates are estimated: Eyring rates use G_TS − G_IS and G_TS − G_FS from one free-energy ledger, with one transition-state floor at both endpoints. BEP fits supply missing barriers with their recorded uncertainty band. Gas exchange uses sticking probabilities and Hertz–Knudsen rates with detailed balance. The stored entropy model (gas entropy and available surface modes) sets the free energies. Transition values stay at their named solve’s stored environment; changing the diagram’s U or pH does not re-solve kinetics.</p>
   <p id="pw-diagram-key" class="mt-1 text-[10px] leading-snug text-fg-subtle">
@@ -649,6 +608,7 @@
 {% block scripts %}
 <script src="/static/pathway-step-kinetics.js"></script>
 <script src="/static/pathway-filters.js"></script>
+<script src="/static/pathway-environment.js"></script>
 {% if kinetics %}<script src="/static/pathway-kinetics.js" defer></script>{% endif %}
 <script src="/static/3dmol/3Dmol-min.js"></script>
 <script>
@@ -659,6 +619,7 @@
   // new endpoint (proposal "Target + blast radius"). ──
   const V = {
     environment: {{ (environment_view.record if environment_view else none) | tojson }},
+    environmentBox: {{ environment_box | tojson }},
     diagram: {{ diagram | tojson }},
     stateIds: {{ state_ids | tojson }},
     stateGeoms: {{ state_geoms | tojson }},
@@ -675,6 +636,9 @@
     // check the container).
     results: {{ results_electro | tojson }},
   };
+  let environmentBox = null;
+  let environmentProfile = V.environmentBox;
+  let environmentProfileShifts = (environmentProfile || {}).profile_shifts || {};
 
   function isBadState(id) {
     const warns = V.stateWarnings[id];
@@ -1146,7 +1110,7 @@
   const _uOpt = V.results ? V.results.U_opt : null;
   const _uDefault = (_uOpt != null && Number.isFinite(+_uOpt) && !_uBlocked)
     ? { v: +_uOpt, note: 'default: U_opt' }
-    : { v: PW_U_FALLBACK, note: `default: fixed ${PW_U_FALLBACK.toFixed(2)} V` };
+    : { v: PW_U_FALLBACK, note: `default: fixed ${PW_U_FALLBACK.toFixed(2)} V`, fallback: true };
   let currentU = _uDefault.v;
   let uNote = _uDefault.note;
   const forkProbs = V.diagram ? computeForkProbabilities(V.diagram) : {};
@@ -1302,7 +1266,8 @@
       if (nd._baseRelEnergy === undefined) { nd._baseRelEnergy = nd.rel_energy; }
       if (nd._baseRelEnergy == null) { nd.rel_energy = null; return; }
       const nH = nd.n_H != null ? nd.n_H : 0;
-      nd.rel_energy = nd._baseRelEnergy + nH * currentU;
+      const reservoirShift = typeof environmentProfileShifts === 'undefined' ? 0 : (environmentProfileShifts[nd.id] || 0);
+      nd.rel_energy = nd._baseRelEnergy + nH * currentU + reservoirShift;
     });
 
     // ── zero-ref renormalization (item 4) — a legacy graph's rel_energy is
@@ -2133,7 +2098,10 @@
 
   function pwQueryString() {
     const qs = new URLSearchParams();
-    if (V.environment) {
+    const box = typeof environmentBox !== 'undefined' ? environmentBox : null;
+    if (box) {
+      box.write(qs);
+    } else if (V.environment) {
       const env = JSON.parse(JSON.stringify(V.environment));
       if (environmentUDirty || environmentPhDirty) {
         env.electrochemical = env.electrochemical || {};
@@ -2143,6 +2111,9 @@
         if (environmentPhDirty && phInput) env.electrochemical.pH = parseFloat(phInput.value);
       }
       qs.set('env', JSON.stringify(env));
+      const ec = env.electrochemical || {};
+      if (ec.U_vs_RHE == null && ec.U_vs_SHE == null) qs.set('display_u', String(currentU));
+      if (ec.pH == null && phInput) qs.set('display_ph', phInput.value);
     }
     if (selected) { qs.set('state', selected); }
     if (selectedPath != null) {
@@ -2155,13 +2126,12 @@
           qs.set('route', JSON.stringify(p));
       }
     }
-    // gr549591: always write u and ph — with the new non-zero defaults an
-    // explicit pH 0 or U = 0 must survive a copied link, not fall back to
-    // the default.
-    if (!V.environment) {
-      qs.set('u', String(+currentU.toFixed(2)));
+    // Legacy controls retain explicit zeroes without promoting defaults.
+    if (!V.environment && !box) {
+      const entry = new URLSearchParams(window.location.search);
+      qs.set(environmentUDirty || entry.has('u') ? 'u' : 'display_u', String(currentU));
       const ph = phInput ? parseFloat(phInput.value) : NaN;
-      if (Number.isFinite(ph)) { qs.set('ph', String(ph)); }
+      if (Number.isFinite(ph)) qs.set(environmentPhDirty || entry.has('ph') ? 'ph' : 'display_ph', String(ph));
     }
     pwWriteLayers(qs, layerSelection);
     PathwayFilters.write(qs, filterState);
@@ -2170,13 +2140,12 @@
   }
 
   function syncUrl() {
-    if (!urlSyncLive) { return; }
     if (V.environment) {
       const mapLink = document.getElementById('pw-environment-map');
       if (mapLink) {
         const target = new URL(mapLink.href, window.location.href);
         const state = new URLSearchParams(pwQueryString());
-        ['env', 'u', 'ph'].forEach((key) => {
+        ['env', 'u', 'U', 'ph', 'pH', 'display_u', 'display_ph'].forEach((key) => {
           target.searchParams.delete(key);
           if (state.has(key)) target.searchParams.set(key, state.get(key));
         });
@@ -2194,6 +2163,7 @@
         if (fluxEnvironment) fluxEnvironment.classList.remove('hidden');
       }
     }
+    if (!urlSyncLive) { return; }
     try {
       history.replaceState(null, '', window.location.pathname + pwQueryString() + (window.location.hash || ''));
     } catch (err) { /* file:// / sandboxed context — the copy button still works */ }
@@ -2235,7 +2205,7 @@
       if (pi >= 0) { selectedPath = pi; } else { ignored.push(qRoute === null ? 'path' : 'route'); }
     } else if (qRoute !== null) { ignored.push('route'); }
     const ec = (V.environment || {}).electrochemical || {};
-    const qU = qs.get('u') ?? (ec.U_vs_RHE == null ? null : String(ec.U_vs_RHE));
+    const qU = qs.get('u') ?? (ec.U_vs_RHE == null ? qs.get('display_u') : String(ec.U_vs_RHE));
     if (qU != null) {
       const u = parseFloat(qU);
       if (Number.isFinite(u)) {
@@ -2248,7 +2218,7 @@
         if (uSlider) { uSlider.value = String(currentU); }
       } else { ignored.push('u'); }
     }
-    const qPh = qs.get('ph') ?? (ec.pH == null ? null : String(ec.pH));
+    const qPh = qs.get('ph') ?? (ec.pH == null ? qs.get('display_ph') : String(ec.pH));
     if (qPh != null) {
       const p = parseFloat(qPh);
       if (Number.isFinite(p)) { if (phInput) { phInput.value = String(p); } }
@@ -2373,11 +2343,11 @@
   function updateUReadout() {
     if (!uReadout) { return; }
     const pH = phInput ? (parseFloat(phInput.value) || 0) : 0;
-    const T = (V.environment && V.environment.T) || (V.results && V.results.T) || 298.15;
+    // Match Environment.u_rhe and the Pourbaix reader's standard-temperature
+    // electrode convention; selected T controls protonation separately.
+    const T = 298.15;
     let text = `U = ${currentU.toFixed(2)} V RHE`;
-    if (pH !== 0) {
-      text += ` (${sheFromRhe(currentU, pH, T).toFixed(2)} V SHE @ pH ${pH})`;
-    }
+    text += ` (${sheFromRhe(currentU, pH, T).toFixed(2)} V SHE @ pH ${pH})`;
     if (uNote) { text += ` — ${uNote}`; }
     if (clampNote) { text += ` — ${clampNote}`; }
     uReadout.textContent = text;
@@ -2387,7 +2357,12 @@
   // silently, which read as if the end were the snapped value.
   let clampNote = '';
   function setU(u, name) {
-    if (u == null || Number.isNaN(u)) { return; }
+    if (!Number.isFinite(u)) { return; }
+    if (environmentBox) {
+      uNote = ''; clampNote = '';
+      environmentBox.setCoordinate('U', u);
+      return;
+    }
     environmentUDirty = true;
     const lo = V.environment && uSlider ? parseFloat(uSlider.min) : -1.5;
     const hi = V.environment && uSlider ? parseFloat(uSlider.max) : 0.5;
@@ -2406,7 +2381,7 @@
     syncUrl();
   }
   if (uSlider) { uSlider.addEventListener('input', () => setU(parseFloat(uSlider.value))); }
-  if (phInput) { phInput.addEventListener('input', () => { environmentPhDirty = true; updateUReadout(); renderDiagram(); syncUrl(); }); }
+  if (phInput) { phInput.addEventListener('input', () => { if (environmentBox) return; environmentPhDirty = true; updateUReadout(); renderDiagram(); syncUrl(); }); }
   const snapUL = document.getElementById('pw-u-snap-ul');
   const snapUopt = document.getElementById('pw-u-snap-uopt');
   if (snapUL) snapUL.addEventListener('click', () => setU(V.results && V.results.U_L, 'U_L'));
@@ -2437,11 +2412,85 @@
   }
 
   const initState = applyUrlSelection();
+  function environmentChanged(record, payload, changed) {
+    const ec = record.electrochemical || {};
+    // Missing U preserves the visible lever chosen by the URL/default reader.
+    if (Number.isFinite(ec.U_vs_RHE)) currentU = ec.U_vs_RHE;
+    if (changed) { uNote = ''; clampNote = ''; }
+    if (phInput && document.activeElement !== phInput && (Number.isFinite(ec.pH) || changed)) phInput.value = String(Number.isFinite(ec.pH) ? ec.pH : 7);
+    if (uSlider) {
+      uSlider.min = String(Math.min(-1.5, currentU));
+      uSlider.max = String(Math.max(0.5, currentU));
+      uSlider.value = String(currentU);
+    }
+    const uField = document.getElementById('pw-u-input');
+    if (uField && document.activeElement !== uField) uField.value = String(currentU);
+    // Pending U-only changes can reuse reservoir shifts. Other changes must
+    // wait for a read before displaying a profile at the requested footing.
+    const footing = value => {
+      const out = JSON.parse(JSON.stringify(value));
+      if (out.electrochemical) {
+        delete out.electrochemical.U_vs_RHE;
+        if (!Object.keys(out.electrochemical).length) delete out.electrochemical;
+      }
+      return JSON.stringify(out);
+    };
+    const same = environmentProfile && footing(record) === footing(environmentProfile.record);
+    if (payload) environmentProfile = payload;
+    const available = (payload || (same && environmentProfile));
+    const diagram = document.getElementById('pw-diagram');
+    if (diagram) diagram.hidden = !(available && available.profile_available);
+    const note = document.getElementById('pw-env-profile-unavailable');
+    if (note) {
+      note.hidden = !!(available && available.profile_available);
+      note.textContent = payload ? 'Profile not computed at this environment. Temperature and gas-pressure repricing are not built yet; see the control states.' : 'Checking the profile footing at the selected environment…';
+    }
+    environmentProfileShifts = available ? available.profile_shifts || {} : {};
+    filterEnvironment.T = record.T;
+    if (changed) {
+      const panel = document.getElementById('kinetics');
+      if (panel) panel.hidden = true;
+      const fluxNote = document.getElementById('pw-route-flux-environment');
+      if (fluxNote) fluxNote.classList.remove('hidden');
+      const stale = document.getElementById('pw-env-stored-rates-note');
+      if (stale) stale.hidden = false;
+      const summary = document.getElementById('pw-environment-status');
+      if (summary) summary.hidden = true;
+    }
+    updateUReadout(); renderDiagram(); syncUrl();
+  }
+  if (typeof PWEnvironment !== 'undefined') {
+    const initialBank = JSON.parse(JSON.stringify(V.environmentBox));
+    const initialQuery = new URLSearchParams(window.location.search);
+    let refreshInitial = false;
+    if (!V.environment) {
+      const storedU = (initialBank.record.electrochemical || {}).U_vs_RHE;
+      if (Number.isFinite(storedU) || (initialQuery.get('u') && Number.isFinite(Number(initialQuery.get('u'))))) {
+        // applyUrlSelection already chose the bounded summary optimum,
+        // blocked-route fallback, or carried U. The raw run sentinel must
+        // not overwrite that choice when the environment bank mounts.
+        initialBank.record = PWEnvironment.coordinate(initialBank.record, 'U', currentU);
+        // A carried CHE lever does not turn fallback controls into a solve.
+        refreshInitial = !initialBank.stored_view && storedU !== currentU;
+      }
+      if (initialQuery.get('ph') && Number.isFinite(Number(initialQuery.get('ph'))) && phInput) {
+        const point = PWEnvironment.coordinate(initialBank.record, 'pH', Number(phInput.value));
+        if (point) { initialBank.record = point; refreshInitial = true; }
+      }
+    }
+    environmentBox = PWEnvironment.mount(document.getElementById('pw-environment-box'), initialBank, {
+      u: currentU, ph: phInput ? Number(phInput.value) : 7,
+      fallbackU: _uDefault.v, fallbackPh: 7,
+      tab: new URLSearchParams(window.location.search).get('envtab'),
+      onChange: environmentChanged, onTab: syncUrl, refreshInitial,
+    });
+  }
   buildLayerControls();
   filterControls = PathwayFilters.mount(document.getElementById('pw-filter-controls'), () => layerSelection, filterState, currentFilterEnvironment, (V.diagram && V.diagram.filter_kinetics) || [], () => { renderDiagram(); syncUrl(); });
   document.addEventListener('pw-environment-change', (event) => { Object.assign(filterEnvironment, event.detail); renderDiagram(); });
   if (uSlider) { uSlider.value = String(currentU); }  // default may be U_opt
   updateUReadout();
+  if (environmentBox && !environmentBox.initialPending) environmentChanged(environmentBox.record(), V.environmentBox, false);
 
   // A diagram-render failure (e.g. a still-unanticipated bad graph shape)
   // must never abort the whole IIFE — the stepper + 3D viewer boot below

@@ -489,8 +489,7 @@ band — viable but not guaranteed (dashed); each in its route's colour">
   // the picker links (.pbx-carry keep the page's own params; the pathway
   // link .pbx-carry-pw gets the U/pH the pathway page reads) and rewrites
   // the surface picker's hidden inputs so its no-JS GET submit carries
-  // the same state. A slider on its server default stays out of the URL. ──
-  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  // the same state. Untouched defaults travel only as display hints. ──
   const linkedEnvironment = {% endraw %}{{ environment_record | default(none) | tojson }}{% raw %};
   let environmentUDirty = false, environmentPhDirty = false;
   function bankParams() {
@@ -506,10 +505,14 @@ band — viable but not guaranteed (dashed); each in its route's colour">
         if (environmentPhDirty) env.electrochemical.pH = ph;
       }
       out.push(['env', JSON.stringify(env)]);
+      const ec = env.electrochemical || {};
+      if (ec.U_vs_RHE == null) out.push(['display_u', String(u)]);
+      if (ec.pH == null) out.push(['display_ph', String(ph)]);
     }
     if (!linkedEnvironment) {
-      if (!near(u, parseFloat(uEl.dataset.default))) out.push(['u', String(+u.toFixed(3))]);
-      if (!near(ph, parseFloat(phEl.dataset.default))) out.push(['ph', String(+ph.toFixed(1))]);
+      const entry = new URL(window.location.href).searchParams;
+      out.push([environmentUDirty || entry.has('u') || entry.has('U') ? 'u' : 'display_u', String(u)]);
+      out.push([environmentPhDirty || entry.has('ph') || entry.has('pH') ? 'ph' : 'display_ph', String(ph)]);
     }
     if (resetT && !resetT.checked) out.push(['reset', '0']);
     return out;
@@ -524,11 +527,11 @@ band — viable but not guaranteed (dashed); each in its route's colour">
   function syncLinks(rewriteBar) {
     document.querySelectorAll('a.pbx-carry').forEach((a) => {
       a.dataset.base = a.dataset.base || a.getAttribute('href');
-      a.setAttribute('href', withBank(a.dataset.base, ['u', 'U', 'ph', 'pH', 'reset', 'env']));
+      a.setAttribute('href', withBank(a.dataset.base, ['u', 'U', 'ph', 'pH', 'reset', 'env', 'display_u', 'display_ph']));
     });
     document.querySelectorAll('a.pbx-carry-pw').forEach((a) => {
       a.dataset.base = a.dataset.base || a.getAttribute('href');
-      a.setAttribute('href', withBank(a.dataset.base, ['u', 'U', 'ph', 'pH', 'env']));
+      a.setAttribute('href', withBank(a.dataset.base, ['u', 'U', 'ph', 'pH', 'env', 'display_u', 'display_ph']));
     });
     // the surface picker's GET form works without JS; here its hidden
     // inputs just track the sliders so a submit carries the live state
@@ -547,7 +550,7 @@ band — viable but not guaranteed (dashed); each in its route's colour">
     }
     if (!rewriteBar) return;
     try {
-      history.replaceState(null, '', withBank(window.location.href, ['u', 'U', 'ph', 'pH', 'reset', 'env']));
+      history.replaceState(null, '', withBank(window.location.href, ['u', 'U', 'ph', 'pH', 'reset', 'env', 'display_u', 'display_ph']));
     } catch (e) { /* sandboxed context: the links still carry the state */ }
   }
 
@@ -595,7 +598,7 @@ band — viable but not guaranteed (dashed); each in its route's colour">
           url.searchParams.set('pH', String(+parseFloat(phEl.value).toFixed(2)));
         }
         bankParams().forEach(([key, value]) => {
-          if (key === 'env') url.searchParams.set(key, value);
+          if (['env', 'display_u', 'display_ph'].includes(key)) url.searchParams.set(key, value);
         });
         fetch(url.pathname + url.search)
           .then((r) => (r.ok ? r.json() : null))

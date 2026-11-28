@@ -452,6 +452,10 @@ def _candidate_ctx(
     if staircase is not None and environment is not None:
         staircase["environment_view"] = environment_context(pw.meta or {}, environment)
         staircase["pathway_url"] += "?" + environment.to_url()
+        if environment.u_rhe is None and u_marker is not None:
+            staircase["pathway_url"] += f"&display_u={u_marker}"
+        if "pH" not in environment.electrochemical:
+            staircase["pathway_url"] += f"&display_ph={ph}"
     if raw_maps is None:
         raw_maps = pourbaix_map.maps_for_structure(store, ref)
     pw_coads = (
@@ -652,7 +656,7 @@ def _link_state(
     ``ignored`` for the notice) and the default kept — never an error."""
     ignored: list[str] = []
     u, ph = u0, ph0
-    raw_u = params.get("u")
+    raw_u = params.get("u", params.get("display_u"))
     if raw_u is not None:
         try:
             val = float(raw_u)
@@ -662,7 +666,7 @@ def _link_state(
             u = max(-_LINK_U_BOUND, min(_LINK_U_BOUND, val))
         else:
             ignored.append("u")
-    raw_ph = params.get("ph")
+    raw_ph = params.get("ph", params.get("display_ph"))
     if raw_ph is not None:
         try:
             val = float(raw_ph)
@@ -676,14 +680,6 @@ def _link_state(
     if raw_reset is not None and raw_reset not in ("0", "1"):
         ignored.append("reset")
     return u, ph, raw_reset != "0", ignored
-
-
-def _bank_param(v: float, digits: int) -> str:
-    """A slider value formatted as the page script writes it in the
-    address bar (``String(+v.toFixed(digits))``) — the hidden picker
-    inputs use the same spelling so a no-JS submit round-trips."""
-    s = f"{v:.{digits}f}".rstrip("0").rstrip(".")
-    return "0" if s in ("", "-0") else s
 
 
 @router.get("/pourbaix/{handle}/map")
@@ -813,7 +809,8 @@ async def pourbaix_states(request: Request, handle: str) -> JSONResponse:
         ("U", _u_default(store, "structure", ref)),
         ("pH", _ph_default(ref)),
     ):
-        raw: Any = params.get(key)
+        alias = "u" if key == "U" else "ph"
+        raw: Any = params.get(key, params.get(alias, params.get("display_" + alias)))
         if environment is not None:
             coordinate = environment.u_rhe if key == "U" else ec.get(key)
             if coordinate is not None:
@@ -897,6 +894,10 @@ async def pourbaix_detail(request: Request, handle: str) -> HTMLResponse:
         import json
 
         picker_hidden.append(("env", json.dumps(environment.to_dict())))
+        if environment.u_rhe is None:
+            picker_hidden.append(("display_u", str(u0)))
+        if "pH" not in environment.electrochemical:
+            picker_hidden.append(("display_ph", str(ph0)))
     picker_pathway: str | None = None
     if kind == "quest":
         # one surface at a time (gr486821): the picker's <select> lists
@@ -908,14 +909,11 @@ async def pourbaix_detail(request: Request, handle: str) -> HTMLResponse:
             surfaces, request.query_params.get("surface")
         )
         drawn = surfaces if compare else ([selected] if selected else [])
-        # the picker's GET form works without JS: hidden inputs carry the
-        # deep-link state the picker links carried (a slider on its
-        # default stays out, same rule as the script's bankParams); the
-        # script re-stamps them live as the sliders move
-        if environment is None and abs(u0 - u_def) > 1e-9:
-            picker_hidden.append(("u", _bank_param(u0, 3)))
-        if environment is None and abs(ph0 - ph_def) > 1e-9:
-            picker_hidden.append(("ph", _bank_param(ph0, 1)))
+        # No-JS submits preserve the same explicit/hint distinction as bankParams.
+        if environment is None:
+            for key, value in (("u", u0), ("ph", ph0)):
+                name = key if key in request.query_params else "display_" + key
+                picker_hidden.append((name, str(value)))
         if not reset_on:
             picker_hidden.append(("reset", "0"))
         picker_pathway = request.query_params.get("pathway") or None

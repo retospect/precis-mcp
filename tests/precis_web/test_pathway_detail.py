@@ -2036,10 +2036,9 @@ def test_pathway_explorer_defaults_ph7_and_u_fallback(client, runtime) -> None:
     assert "{ v: +_uOpt, note: 'default: U_opt' }" in resp.text
     # fixed fallback for the no-U_opt / blocked case
     assert "PW_U_FALLBACK = -0.5" in resp.text
-    # explicit u=/ph= in the URL still wins, and pwQueryString always
-    # writes BOTH params so an explicit pH 0 / U 0 survives a copied link
-    assert "qs.set('u', String(+currentU.toFixed(2)))" in resp.text
-    assert "Number.isFinite(ph)) { qs.set('ph'" in resp.text
+    # Explicit zeroes survive; untouched defaults are only display hints.
+    assert "environmentUDirty || entry.has('u') ? 'u' : 'display_u'" in resp.text
+    assert "environmentPhDirty || entry.has('ph') ? 'ph' : 'display_ph'" in resp.text
     assert "uNote = '';  // an explicit u= beats either default" in resp.text
 
 
@@ -3982,12 +3981,11 @@ els['pw-ph-input'].handlers.input[0]();
 els['pw-copy-link'].handlers.click[0]();
 """
     out = _run_url_probe(tmp_path, resp.text, after=after)
-    # gr549591: u and ph are now ALWAYS written (defaults -0.5 / the
-    # stub's ph value 0) — an explicit 0 must survive a copied link.
+    # Default controls remain hints until the corresponding input is edited.
     assert out["rs"] == [
-        "/refs/pathway/171696?state=NH3&u=-0.5&ph=0",
-        "/refs/pathway/171696?state=NH3&path=NH3&u=-0.5&ph=0",
-        "/refs/pathway/171696?state=NH3&path=NH3&u=-1&ph=0",
+        "/refs/pathway/171696?state=NH3&display_u=-0.5&display_ph=0",
+        "/refs/pathway/171696?state=NH3&path=NH3&display_u=-0.5&display_ph=0",
+        "/refs/pathway/171696?state=NH3&path=NH3&u=-1&display_ph=0",
         "/refs/pathway/171696?state=NH3&path=NH3&u=-1&ph=7",
     ]
     assert out["clip"] == ["http://precis.test" + out["rs"][-1]]
@@ -4051,7 +4049,9 @@ def test_pathway_url_state_escapes_state_ids(client, runtime, tmp_path: Path) ->
         "({getAttribute: () => 'N+H'})}}));"
     )
     out = _run_url_probe(tmp_path, html, after=after)
-    assert out["rs"][-1] == "/refs/pathway/171696?state=N%2BH&u=-0.5&ph=0"
+    assert (
+        out["rs"][-1] == "/refs/pathway/171696?state=N%2BH&display_u=-0.5&display_ph=0"
+    )
 
     restored = _run_url_probe(tmp_path, html, search="?state=N%2BH")
     assert "N+H" in restored["sel"]
@@ -4349,8 +4349,8 @@ def test_pathway_kinetics_emitted_links_select_state_and_toggle_path(
     assert out["explorerScrolls"] == 2
     assert out["hash"] == "#pw-explorer"
     assert out["rs"] == [
-        "/refs/pathway/171696?state=NH2%2BH&u=-0.5&ph=0#pw-explorer",
-        "/refs/pathway/171696?state=NH2%2BH&path=NH3&u=-0.5&ph=0#pw-explorer",
+        "/refs/pathway/171696?state=NH2%2BH&display_u=-0.5&display_ph=0#pw-explorer",
+        "/refs/pathway/171696?state=NH2%2BH&path=NH3&display_u=-0.5&display_ph=0#pw-explorer",
     ]
     toggled = _run_url_probe(
         tmp_path, html, after=after + f"clickKinetics({json.dumps(path)});"
@@ -4417,9 +4417,9 @@ els['pw-copy-link'].handlers.click[0]();
 """
     out = _run_url_probe(tmp_path, html, after=after, hash_="#kinetics-steps")
     assert out["rs"] == [
-        "/refs/pathway/171696?state=NH3&u=-0.5&ph=0#kinetics-steps",
-        "/refs/pathway/171696?state=NH3&path=NH3&u=-0.5&ph=0#kinetics-steps",
-        "/refs/pathway/171696?state=NH3&path=NH3&u=-1&ph=0#kinetics-steps",
+        "/refs/pathway/171696?state=NH3&display_u=-0.5&display_ph=0#kinetics-steps",
+        "/refs/pathway/171696?state=NH3&path=NH3&display_u=-0.5&display_ph=0#kinetics-steps",
+        "/refs/pathway/171696?state=NH3&path=NH3&u=-1&display_ph=0#kinetics-steps",
         "/refs/pathway/171696?state=NH3&path=NH3&u=-1&ph=7#kinetics-steps",
     ]
     assert out["clip"] == ["http://precis.test" + out["rs"][-1]]

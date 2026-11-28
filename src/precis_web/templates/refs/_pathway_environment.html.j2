@@ -1,0 +1,100 @@
+{# One bank for every tab. State labels describe the reader's actual output. #}
+{% macro control_state(axis) -%}
+<span data-env-state="{{ axis }}" class="block w-full text-fg-muted">{{ environment_box.controls[axis].state }} — {{ environment_box.controls[axis].text }}</span>
+<button type="button" data-env-job="{{ axis }}" disabled title="Compute cart is not built yet; this control cannot queue work." class="block rounded border border-line-strong px-1 text-fg-subtle"{% if not environment_box.controls[axis].job %} hidden{% endif %}>Cart: {{ environment_box.controls[axis].job or '' }} — not built yet</button>
+{%- endmacro %}
+{% macro axis(key, label, value, minimum, maximum, step, help) -%}
+<div class="pw-env-control" data-env-control="{{ key }}" data-env-status="{{ environment_box.controls[key].state }}">
+  <label title="{{ help }}"><span>{{ label }}</span>
+    <input type="range" data-env-axis="{{ key }}" min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}" value="{{ value }}" aria-label="{{ label }} slider" title="{{ help }}">
+    <input type="number" {% if key == 'pH' %}id="pw-ph-input" {% endif %}value="{{ value }}" data-env-axis="{{ key }}" min="{{ minimum }}"{% if key == 'pH' %} max="14"{% endif %} step="any" aria-label="{{ label }}" title="{{ help }}" class="w-24 rounded border border-line-strong px-1">
+  </label>
+  {{ control_state(key) }}
+</div>
+{%- endmacro %}
+<details id="pw-environment-box" class="rounded border border-line-strong p-2 text-xs text-fg-muted" style="width:22rem;max-width:100%;flex-shrink:0" open
+         data-read-url="/refs/pathway/{{ ref.id }}/environment" data-pathway="pw{{ ref.id }}"{% if candidate %} data-map-url="/pourbaix/st{{ candidate.ref_id }}"{% endif %}>
+  <summary class="cursor-pointer font-semibold text-fg-secondary">Environment</summary>
+  <div role="tablist" aria-label="Environment views" class="flex flex-wrap gap-1 mt-2">
+    {% for key, label in [('pourbaix', 'Pourbaix'), ('kinetic', 'Kinetic map'), ('rungs', 'Rung lines'), ('sensitivity', 'Sensitivity'), ('pareto', 'Pareto')] %}
+    <button type="button" role="tab" id="pw-env-tab-{{ key }}" data-env-tab="{{ key }}" aria-controls="pw-env-panel-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" class="rounded border border-line-strong px-1 py-0.5">{{ label }}</button>
+    {% endfor %}
+  </div>
+  <div id="pw-env-bank" class="space-y-2 mt-2">
+  {% if diagram and diagram.has_n_h %}
+  <div id="pw-u-lever" class="pw-env-control flex flex-wrap items-center gap-1" data-env-control="U">
+    <label class="flex items-center gap-1.5" title="CHE shifts each level by n_H·eU. Kinetic barriers and rates have no U dependence in this model.">
+      <span class="font-semibold text-fg-secondary">U vs RHE</span>
+      <input type="range" id="pw-u-slider" min="-1.5" max="0.5" step="0.01" value="-0.5" class="align-middle w-32">
+    </label>
+    <span id="pw-u-readout" class="font-mono text-fg-secondary"></span>
+    <input type="number" id="pw-u-input" aria-label="U vs RHE in volts" data-env-axis="U" step="any" value="-0.5" class="w-20 rounded border border-line-strong px-1" title="Selected potential in volts vs RHE; no potential-dependent kinetics.">
+    {{ control_state('U') }}
+    <span>Stored summary: T = {{ '%.2f'|format(results_electro.T) if results_electro.T is not none else '298.15' }} K</span>
+    {% if results_electro.U_L is not none %}
+    <span>U_L = {{ '%.3f'|format(results_electro.U_L) }} V</span>
+    <button type="button" id="pw-u-snap-ul" class="rounded border border-line-strong px-1.5 py-0.5 hover:bg-surface-muted">&rarr; U_L</button>
+    {% endif %}
+    {% if results_electro.U_opt is not none %}
+    <span>U_opt = {{ '%.3f'|format(results_electro.U_opt) }} V{% if results_electro.U_opt_unbounded is not none %}
+      <span class="pw-uopt-bounded text-warning-strong" title="the engine's span minimum lies outside the swept {{ '%+.1f'|format(results_electro.U_window[0]) }}…{{ '%+.1f'|format(results_electro.U_window[1]) }} V window, in gas evolution — bounded to the nearest edge, as the quest ranks it">(bounded; engine {{ '%.2f'|format(results_electro.U_opt_unbounded) }} V)</span>{% endif %}</span>
+    <button type="button" id="pw-u-snap-uopt" data-u="{{ results_electro.U_opt }}" class="rounded border border-line-strong px-1.5 py-0.5 hover:bg-surface-muted">&rarr; U_opt</button>
+    {% endif %}
+    {% if results_electro.span_at_Uopt is not none %}
+    <span>span(U_opt) = {{ '%.3f'|format(results_electro.span_at_Uopt) }} eV</span>
+    {% elif results_electro.span_at_UL is not none %}
+    <span>span(U_L) = {{ '%.3f'|format(results_electro.span_at_UL) }} eV</span>
+    {% endif %}
+    {% if results_electro.P_side is not none %}
+    <span>P_side = {{ '%.1f'|format(results_electro.P_side * 100) }}%</span>
+    {% endif %}
+    {% if results_electro.blocked_by %}
+    <span class="text-warning-strong">U_L/U_opt/span untrusted &mdash; route barrier blocked by {{ results_electro.blocked_by|join(', ') }}</span>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="pw-env-control" data-env-control="U">U vs RHE: not computed — graph has no CHE lever.</p>
+  {% endif %}
+
+
+    {{ axis('pH', 'pH', (environment_box.record.get('electrochemical') or {}).get('pH', 7), 0, 14, 0.1, 'At fixed RHE, PCET rungs are pH-flat. Product protonation uses the named pKa model. SHE is shown beside RHE; kinetics is not re-solved.') }}
+    {{ axis('T', 'T (K)', environment_box.record.T, 1, 1200, 1, 'Temperature changes need stored modes for the profile and a stored solve or adjacent sweep cell for kinetics. A bracket alone is not an interpolated rate.') }}
+    {{ axis('p_total', 'Total pressure (bar)', environment_box.p_total_value or '', 0.000001, 100, 0.01, 'Scales the recorded gas composition. Gas-ledger repricing and kinetic re-solves are distinct; this reader does not yet reprice the profile in pressure.') }}
+    <div id="pw-env-gases">
+    {% for gas in environment_box.gases %}
+      <div class="pw-env-control" data-gas-side="{{ gas.side }}" data-gas-name="{{ gas.name }}" data-env-status="{{ gas.state }}">
+        <label title="Partial pressure in bar for this reservoir; changing it clears the total-pressure scale so the entered pressure is absolute.">{{ gas.name }} ({{ gas.side }}, bar)
+          <input type="range" data-env-gas min="{{ 0 if gas.side == 'inerts' else 0.000001 }}" max="100" step="0.01" value="{{ gas.value }}" aria-label="{{ gas.name }} {{ gas.side }} pressure slider">
+          <input type="number" data-env-gas min="{{ 0 if gas.side == 'inerts' else 0.000001 }}" step="any" value="{{ gas.value }}" aria-label="{{ gas.name }} {{ gas.side }} pressure" class="w-24 rounded border border-line-strong px-1">
+        </label>
+        <span data-gas-state class="block">{{ gas.state }} — {{ gas.text }}</span>
+        <button type="button" data-gas-job disabled title="Compute cart is not built yet."{% if not gas.job %} hidden{% endif %}>Cart: {{ gas.job or '' }} — not built yet</button>
+      </div>
+    {% else %}<p class="text-fg-subtle">No per-gas pressures recorded; unlisted reservoirs keep their reference setting.</p>{% endfor %}
+    </div>
+    {{ axis('ion_conc_M', 'Dissolved ions (mol/L)', (environment_box.record.get('electrochemical') or {}).get('ion_conc_M', ''), 0.000000001, 1, 0.000001, 'Only the bulk Pourbaix verdict and spectator reservoirs use ion concentration. There is no cation or double-layer term in the profile or kinetics; the embedded surface map does not update a bulk verdict.') }}
+    <div id="pw-env-snaps" class="flex flex-wrap gap-1">
+      {% for snap in environment_box.snaps %}<button type="button" data-env-snap='{{ snap.record | tojson }}' class="rounded border border-line-strong px-1">→ {{ snap.label }}</button>{% endfor %}
+      <button type="button" id="pw-env-window-snap" disabled title="Available when the stored map has a viable staircase window; picks the centre of its widest connected interval.">→ staircase window centre (unavailable)</button>
+    </div>
+    <p id="pw-env-availability" aria-live="polite"></p>
+    <p id="pw-env-profile-note" class="text-warning-deep">{{ environment_box.profile_note or '' }}</p>
+    <p id="pw-env-error" class="text-warning-deep" role="status"></p>
+  </div>
+  <div role="tabpanel" id="pw-env-panel-pourbaix" aria-labelledby="pw-env-tab-pourbaix" class="mt-2">
+    <div id="pw-env-map" aria-label="Resting-state Pourbaix map"></div>
+    <p id="pw-env-map-note">{% if candidate %}Map availability has not been checked.{% else %}No candidate structure; map not computed.{% endif %}</p>
+    <button type="button" id="pw-env-scan" disabled title="Compute cart is not built yet.">Cart: surface_coverage_scan{% if candidate %} on st{{ candidate.ref_id }}{% endif %} — not built yet</button>
+    <p id="pw-env-point" aria-live="polite"></p>
+    {% if candidate %}<a id="pw-env-map-link" href="/pourbaix/st{{ candidate.ref_id }}?pathway=pw{{ ref.id }}" class="text-info-strong hover:underline">Open shared environment on Pourbaix</a>{% endif %}
+  </div>
+  {% for key, label in [('kinetic', 'Kinetic map'), ('rungs', 'Rung lines'), ('sensitivity', 'Sensitivity'), ('pareto', 'Pareto')] %}
+  <div role="tabpanel" id="pw-env-panel-{{ key }}" aria-labelledby="pw-env-tab-{{ key }}" hidden class="mt-2">{{ label }} — not built yet. The environment controls above are shared by every tab.</div>
+  {% endfor %}
+</details>
+<style>
+  #pw-environment-box .pw-env-control { padding: .35rem 0; }
+  #pw-environment-box [data-env-status="not-computed"] { opacity: .65; }
+  #pw-environment-box [aria-selected="true"] { font-weight: bold; text-decoration: underline; }
+  #pw-env-map svg { width: 100%; height: auto; cursor: crosshair; }
+</style>

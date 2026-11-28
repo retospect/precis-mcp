@@ -27,6 +27,7 @@ from precis_pathway import surface_pourbaix as sp
 from precis_web.app import create_app
 from precis_web.config import WebConfig
 from precis_web.pourbaix_svg import map_svg
+from tests._node import needs_node
 from tests._timing import budget
 
 AREA = 10.0
@@ -1079,6 +1080,120 @@ def _attr(tag: str, name: str) -> str:
     return m.group(1)
 
 
+@needs_node
+def test_pathway_fallback_map_link_reopens_displayed_potential(
+    pb_client: TestClient, runtime_with_store
+) -> None:
+    from .test_pathway_environment_ui import _edit_probe
+
+    sid = _seed_structure(runtime_with_store)
+    query = _edit_probe("map")
+    response = pb_client.get(f"/pourbaix/st{sid}?" + query)
+    assert response.status_code == 200
+    assert float(_attr(_input_tag(response.text, "pbx-u"), "value")) == -0.5
+    assert float(_attr(_input_tag(response.text, "pbx-ph"), "value")) == 7
+
+
+@needs_node
+def test_unedited_pathway_pourbaix_round_trip_preserves_energy_and_kinetics(
+    pb_client: TestClient, runtime_with_store, tmp_path
+) -> None:
+    from html import unescape
+    from urllib.parse import parse_qsl, urlencode, urlsplit
+
+    from precis_web.pathway_environment import linked_environment
+
+    from .test_pathway_detail import _extract_json_object
+    from .test_pathway_environment_ui import _edit_probe
+    from .test_pourbaix_links_js import _HARNESS
+
+    store = runtime_with_store.store
+    sid = _seed_structure(runtime_with_store)
+    graph = {
+        "nodes": [
+            {"id": "NH3", "energy": 0, "rel_energy": 0},
+            {"id": "*~nh3", "energy": 0.2, "rel_energy": 0.2},
+        ],
+        "links": [
+            {"source": "NH3", "target": "*~nh3", "kind": "desorption", "product": "NH3"}
+        ],
+    }
+    pw = store.insert_ref(
+        kind="pathway",
+        slug="unchanged-environment",
+        title="NH3 desorption",
+        meta={
+            "status": "ready",
+            "config": {"conditions": {"temperature": 300}},
+            "graph": graph,
+            "results": {**_pathway_results(), "kinetics": {"tof": 1}},
+        },
+    )
+    store.add_link(
+        src_ref_id=sid, dst_ref_id=pw.id, relation="related-to", set_by="system"
+    )
+    original = pb_client.get(f"/refs/pathway/{pw.id}")
+    original_bank = _extract_json_object(original.text, "environmentBox: ")
+    params = dict(parse_qsl(_edit_probe("map", original_bank["record"])))
+    params["pathway"] = str(pw.id)
+    environment = linked_environment(params)
+    assert environment is not None
+    assert environment.to_dict() == original_bank["record"]
+    assert environment.electrochemical == {}
+    page = pb_client.get(f"/pourbaix/st{sid}?" + urlencode(params))
+    assert page.status_code == 200
+    assert float(_attr(_input_tag(page.text, "pbx-u"), "value")) == -0.5
+    assert float(_attr(_input_tag(page.text, "pbx-ph"), "value")) == 7
+    state = pb_client.get(f"/pourbaix/st{sid}/states", params=params).json()
+    assert state["environment_view"]["record"] == original_bank["record"]
+    assert state["environment_view"]["lookup"]["status"] == "exact"
+
+    # Check both the server-rendered link and the link rewritten by the
+    # page's real syncLinks function, with neither control edited.
+    link_match = re.search(r'<a[^>]*href="([^"]+)"[^>]*class="pbx-carry-pw', page.text)
+    assert link_match is not None
+    server_link = unescape(link_match[1])
+    start = page.text.index("  function bankParams()")
+    end = page.text.index("  // ── slice 4", start)
+    script = tmp_path / "unchanged-pourbaix.cjs"
+    script.write_text(
+        _HARNESS.replace("LINKED_ENVIRONMENT", json.dumps(environment.to_dict()))
+        .replace(
+            "environmentUDirty = true, environmentPhDirty = true",
+            "environmentUDirty = false, environmentPhDirty = false",
+        )
+        .replace("value: '-0.6'", "value: '-0.5'")
+        .replace("value: '8'", "value: '7'")
+        .replace("PAGE_FUNCTIONS", page.text[start:end]),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["node", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    browser_link = json.loads(result.stdout)[2]
+    assert original_bank["lookup"]["status"] == "exact"
+    assert original_bank["profile_shifts"] == {"NH3": 0, "*~nh3": 0}
+    for link in (server_link, browser_link):
+        query = urlsplit(link).query
+        restored = linked_environment(dict(parse_qsl(query)))
+        assert restored is not None and restored.to_dict() == environment.to_dict()
+        reopened = pb_client.get(f"/refs/pathway/{pw.id}?" + query)
+        assert reopened.status_code == 200
+        bank = _extract_json_object(reopened.text, "environmentBox: ")
+        assert bank["record"] == original_bank["record"]
+        assert bank["lookup"] == original_bank["lookup"]
+        assert bank["profile_shifts"] == original_bank["profile_shifts"]
+        assert _extract_json_object(reopened.text, "diagram: ") == _extract_json_object(
+            original.text, "diagram: "
+        )
+        assert 'id="kinetics-data"' in reopened.text
+
+
 def test_pourbaix_canonical_environment_preserves_point(
     pb_client: TestClient, runtime_with_store
 ) -> None:
@@ -1290,6 +1405,22 @@ def test_pourbaix_picker_form_carries_the_deep_link_state(
     assert 'name="ph"' not in text
     assert 'name="reset"' not in text
     assert 'name="pathway"' not in text
+    for params in (
+        {"display_u": "-0.5", "display_ph": "7"},
+        # Explicitly choosing the defaults still records a selection.
+        {
+            "u": _attr(_input_tag(text, "pbx-u"), "value"),
+            "ph": _attr(_input_tag(text, "pbx-ph"), "value"),
+        },
+    ):
+        page = pb_client.get(f"/pourbaix/qu{qid}", params=params).text
+        hidden = dict(
+            re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', page)
+        )
+        for key, value in params.items():
+            assert float(hidden[key]) == float(value)
+        if "display_u" in params:
+            assert "u" not in hidden and "ph" not in hidden
 
 
 # ── gr488208: cold render — batched reads, identical output ──────────────

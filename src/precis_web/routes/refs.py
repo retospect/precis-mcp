@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from precis.errors import BadInput, NotFound
 from precis.handlers._paper_format import bibtex_title
@@ -2382,6 +2382,26 @@ def _pathway_candidate_stepper(
     }
 
 
+@router.get("/pathway/{ref_id:int}/environment")
+async def pathway_environment_read(request: Request, ref_id: int) -> JSONResponse:
+    """Read stored availability and closed-form pH terms; never launch jobs."""
+    from precis.errors import BadInput
+    from precis_web.pathway_environment import linked_environment
+    from precis_web.pathway_environment_box import environment_box
+
+    ref = get_store(request).get_ref(kind="pathway", id=ref_id)
+    if ref is None:
+        return JSONResponse({"error": "pathway not found"}, status_code=404)
+    try:
+        environment = linked_environment(request.query_params)
+        if environment is None:
+            return JSONResponse({"error": "env is required"}, status_code=400)
+        body = environment_box(ref.meta or {}, environment)
+    except BadInput as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(body)
+
+
 async def _pathway_detail(request: Request, store: Store, ref: Any) -> HTMLResponse:
     """Detail page for ``kind='pathway'`` — a autocatpath reaction-energetics
     network (candidate structure → adsorbate/intermediate structures →
@@ -2603,6 +2623,17 @@ async def _pathway_detail(request: Request, store: Store, ref: Any) -> HTMLRespo
         structs.get(candidate_ref_id) if candidate_ref_id is not None else None
     )
     provenance = _pathway_provenance(store, ref, candidate, candidate_struct)
+    from precis_web.pathway_environment_box import environment_box
+
+    quest_id = _pathway_quest_id(ref, candidate_struct)
+    quest = store.get_ref(kind="quest", id=quest_id) if quest_id is not None else None
+    box = environment_box(
+        meta,
+        environment,
+        operating_conditions=(quest.meta or {}).get("operating_conditions")
+        if quest is not None
+        else None,
+    )
     stepper = _pathway_candidate_stepper(
         store, ref.id, results.get("substrate"), results.get("target")
     )
@@ -2651,6 +2682,7 @@ async def _pathway_detail(request: Request, store: Store, ref: Any) -> HTMLRespo
             "kinetics": kinetics,
             "kinetics_error": kinetics_error,
             "environment_view": environment_view,
+            "environment_box": box,
             "conditions_note": cond_note,
             "diagram": diagram,
             "state_ids": state_ids,
