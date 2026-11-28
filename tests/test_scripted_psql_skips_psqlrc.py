@@ -43,7 +43,7 @@ _SCRIPTED_PSQL_FILES: dict[str, int] = {
     "deploy/redeploy-precis.yml": 2,  # drain preflight + drain wait
     "scripts/prod-psql": 1,  # REMOTE_SCRIPTED (REMOTE stays interactive)
     "scripts/gen-schema": 1,
-    "deploy/roles/backups/templates/restore_test.sh.j2": 1,
+    "deploy/roles/backups/templates/restore_test.sh.j2": 3,
 }
 
 #: A psql invocation (not the `prod-psql` script name), up to the first flag-ish token after the binary name.

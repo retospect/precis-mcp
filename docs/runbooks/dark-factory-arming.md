@@ -1555,7 +1555,10 @@ Four rules decide what the pass may do with a folder:
   pushes nothing.
 - **Never under a live session.** Every launch leaves a run dir,
   `<ops>/td<todo>/<32 hex>/` with `baseline`, `pid`, `handle`, `exit`
-  and `log` (`<ops>` is `precis-slice-ops` in the worker's temp dir).
+  and `log` (`<ops>` is `precis-slice-ops` in the worker's temp dir; a
+  worker that cannot write it, because another service account on the
+  host made it first after a boot, uses `precis-slice-ops-<uid>` beside
+  it, gr807715).
   A job whose stored handle names no process (a paused job, a launch
   whose handle was never saved) is looked up there. A session found
   alive keeps its folder, and a relaunch adopts it instead of starting

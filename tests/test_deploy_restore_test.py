@@ -21,6 +21,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import jinja2
 import pytest
@@ -292,3 +293,105 @@ LATEST_DUMP="stub"
     assert "skips" not in r.stdout
     kept = (scratch / "toc.list").read_text(encoding="utf-8")
     assert "chunks_keywords_gin" in kept
+
+
+# ── the space check, run for real in bash with psql and df stubbed ─────────
+
+_GIB_KB = 1024 * 1024
+
+_SPACE_HARNESS = """
+set -u
+PG_USER="pg"
+LIVE_DB="precis_prod"
+RESTORE_RESERVE_GB={reserve}
+psql() {{
+    case "$*" in
+        *data_directory*) {data_dir_cmd} ;;
+        *) {size_cmd} ;;
+    esac
+}}
+df() {{ {df_cmd}; }}
+{fn}
+restore_test_space_check
+"""
+
+
+def _space(
+    *,
+    need_gib: int | None = 90,
+    avail_gib: int | None = 120,
+    reserve: int = 20,
+    size_cmd: str | None = None,
+    data_dir_cmd: str = "echo /pgdata",
+) -> subprocess.CompletedProcess[str]:
+    if size_cmd is None:
+        size_cmd = f"echo {need_gib * _GIB_KB}" if need_gib is not None else "return 1"
+    df_cmd = (
+        "printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n"
+        f"/dev/x 1 1 {avail_gib * _GIB_KB} 1%% /\\n'"
+        if avail_gib is not None
+        else "return 1"
+    )
+    return _bash(
+        _SPACE_HARNESS.format(
+            reserve=reserve,
+            size_cmd=size_cmd,
+            data_dir_cmd=data_dir_cmd,
+            df_cmd=df_cmd,
+            fn=_fn(_render(), "restore_test_space_check"),
+        )
+    )
+
+
+def test_space_check_passes_when_the_copy_and_the_reserve_fit() -> None:
+    r = _space(need_gib=90, avail_gib=120)
+    assert r.returncode == 0, r.stderr
+    assert "Space check OK" in r.stdout
+    assert "~90GB plus a 20GB reserve, 120GB free on /pgdata" in r.stdout
+
+
+def test_space_check_refuses_the_2026_11_28_shape() -> None:
+    """146 GiB live DB minus 56 GiB of HNSW = 90 GiB to restore, 62 GiB free:
+    the run that would have filled the volume again (gr807802)."""
+    r = _space(need_gib=90, avail_gib=62)
+    assert r.returncode != 0
+    assert "SKIPPING restore to keep the live DB writable" in r.stderr
+    assert "only 62GB free on /pgdata" in r.stderr
+
+
+def test_space_check_counts_the_reserve() -> None:
+    assert _space(need_gib=90, avail_gib=110).returncode == 0  # exactly enough
+    assert _space(need_gib=90, avail_gib=109).returncode != 0  # reserve short
+    assert _space(need_gib=90, avail_gib=95, reserve=5).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"need_gib": None},  # the size query failed
+        {"size_cmd": "printf '94371840\\nTime: 3.1 ms\\n'"},  # psqlrc noise
+        {"size_cmd": "echo ''"},
+        {"avail_gib": None},  # df failed
+        {"data_dir_cmd": "return 1"},  # no data directory to measure
+    ],
+)
+def test_space_check_refuses_what_it_cannot_measure(kwargs: dict[str, Any]) -> None:
+    r = _space(**kwargs)
+    assert r.returncode != 0
+    assert "cannot size the restore" in r.stderr
+    assert "SKIPPING restore" in r.stderr
+
+
+def test_space_check_runs_after_the_stale_drop_and_before_createdb() -> None:
+    for flag in (True, False):
+        out = _render(pg_backup_local_keep_verified_only=flag)
+        stale_drop = out.index('\nrestore_test_drop "${TEST_DB}"\n')
+        check = out.index("\nrestore_test_space_check\n")
+        create = out.index("\ncreatedb -U")
+        assert stale_drop < check < create
+        assert "set -euo pipefail" in out  # the bare call aborts the script
+
+
+def test_space_check_reserve_is_configurable() -> None:
+    assert "RESTORE_RESERVE_GB=20\n" in _render()
+    assert "RESTORE_RESERVE_GB=35\n" in _render(restore_test_reserve_gb=35)

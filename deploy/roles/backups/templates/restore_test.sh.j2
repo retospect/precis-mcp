@@ -115,9 +115,42 @@ fi
 grep -vE '^[0-9]+;.* INDEX [^ ]+ [^ ]*hnsw' "${SCRATCH_DIR}/toc.full" \
     > "${SCRATCH_DIR}/toc.list"
 
-# Drop and recreate the throwaway test database — a previous killed run may
-# have left one behind. Same guarded call the EXIT trap makes.
+# Drop the throwaway test database — a previous killed run may have left one
+# behind. Same guarded call the EXIT trap makes. Before the space check, so a
+# stranded copy does not count against the free space the check reads.
 restore_test_drop "${TEST_DB}"
+
+# Refuse to restore when the Postgres volume cannot hold the copy. The restore
+# writes a second precis_prod (minus the HNSW indexes) into the SAME data
+# directory the live DB serves from: on 2026-11-16 it ran the volume to zero
+# and live queries failed "could not extend file … No space left on device"
+# (gripe 807802). Need = the live DB's size minus its HNSW indexes, plus
+# RESTORE_RESERVE_GB that stays free for the live DB while the copy exists.
+# A size or df that cannot be read is a refusal too: an unknown is not
+# headroom. The refusal exits nonzero, so a skipped test never reads as a pass.
+RESTORE_RESERVE_GB={{ restore_test_reserve_gb | default(20) }}
+restore_test_space_check() {
+    local need_kb="" avail_kb="" data_dir="" reserve_kb
+    need_kb=$(psql -X -U "${PG_USER}" -d "${LIVE_DB}" -tAc "SELECT ((pg_database_size(current_database()) - COALESCE((SELECT sum(pg_relation_size(c.oid)) FROM pg_class c JOIN pg_am a ON a.oid = c.relam WHERE a.amname = 'hnsw'), 0)) / 1024)::bigint") || need_kb=""
+    data_dir=$(psql -X -U "${PG_USER}" -d "${LIVE_DB}" -tAc "SHOW data_directory") || data_dir=""
+    if [ -n "${data_dir}" ]; then
+        avail_kb=$(df -Pk "${data_dir}" 2>/dev/null | awk 'NR==2 {print $4}') || avail_kb=""
+    fi
+    case "${need_kb}" in '' | *[!0-9]*) need_kb="" ;; esac
+    case "${avail_kb}" in '' | *[!0-9]*) avail_kb="" ;; esac
+    if [ -z "${need_kb}" ] || [ -z "${avail_kb}" ]; then
+        echo "[$(date -u)] ERROR: cannot size the restore (live DB size '${need_kb}' KB, free '${avail_kb}' KB on '${data_dir}') — SKIPPING restore" >&2
+        return 1
+    fi
+    reserve_kb=$(( RESTORE_RESERVE_GB * 1024 * 1024 ))
+    if [ "${avail_kb}" -lt $(( need_kb + reserve_kb )) ]; then
+        echo "[$(date -u)] ERROR: restore needs ~$(( need_kb / 1048576 ))GB plus a ${RESTORE_RESERVE_GB}GB reserve, only $(( avail_kb / 1048576 ))GB free on ${data_dir} — SKIPPING restore to keep the live DB writable" >&2
+        return 1
+    fi
+    echo "[$(date -u)] Space check OK: restore needs ~$(( need_kb / 1048576 ))GB plus a ${RESTORE_RESERVE_GB}GB reserve, $(( avail_kb / 1048576 ))GB free on ${data_dir}"
+}
+restore_test_space_check
+
 createdb -U "${PG_USER}" "${TEST_DB}"
 
 # Restore. --no-owner/--no-privileges keep a throwaway restore from choking on

@@ -1228,10 +1228,25 @@ def ops_root() -> Path:
     ``<tempdir>/precis-slice-ops/`` (``PRECIS_SLICE_OPS_DIR`` overrides it —
     tests). Created on demand; owned by whichever user runs the worker, so
     everything the session must be able to write goes here rather than
-    under a home dir the service account may not own."""
+    under a home dir the service account may not own.
+
+    gr807715: a host can run workers under two service accounts that share
+    one temp dir. Whichever calls this first after a boot owns the default
+    dir, and the other could then write nothing under it: every slice it
+    launched failed on ``Permission denied`` and spent its whole lane
+    ladder. A worker that cannot write the default dir takes its own,
+    ``precis-slice-ops-<uid>``, beside it."""
     base = os.environ.get("PRECIS_SLICE_OPS_DIR", "").strip()
-    root = Path(base) if base else Path(tempfile.gettempdir()) / "precis-slice-ops"
+    if base:
+        root = Path(base)
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    tmp = Path(tempfile.gettempdir())
+    root = tmp / "precis-slice-ops"
     root.mkdir(parents=True, exist_ok=True)
+    if not os.access(root, os.W_OK | os.X_OK):
+        root = tmp / f"precis-slice-ops-{os.getuid()}"
+        root.mkdir(parents=True, exist_ok=True)
     return root
 
 
