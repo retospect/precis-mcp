@@ -131,6 +131,10 @@ def test_fan_out_shares_pool_admission_across_calls(
 
     _patch_invoke(monkeypatch, rt, fake)
     args = {"q": "cross-kind search"}
+    # The second call's deadline must clear the gr664954 min-start floor
+    # (CROSS_KIND_MIN_START_MS = 1.5 s) so todo and skill can answer, yet
+    # stay inside the first call's 2 s best-effort window (CROSS_KIND_PER_KIND_S)
+    # so the released "web" still lands as hits, not a deadline miss.
     with ThreadPoolExecutor(max_workers=1) as caller:
         first = caller.submit(rt._cross_kind_fan_out, ["web"], args, tiered=True)
         try:
@@ -138,10 +142,13 @@ def test_fan_out_shares_pool_admission_across_calls(
             second = rt._cross_kind_fan_out(
                 ["taxon", "todo", "skill"],
                 args,
-                deadline_at=time.monotonic() + 0.5,
+                deadline_at=time.monotonic() + 1.75,
                 tiered=True,
             )
             assert second["todo"] == second["skill"] == []
+            # The admission miss and the harvest can race at the shared
+            # deadline (both record a KindSearchDeadlineMissed); the
+            # load-bearing part is that taxon missed while todo/skill ran.
             assert isinstance(second["taxon"], search_mod.KindSearchDeadlineMissed)
         finally:
             release.set()
