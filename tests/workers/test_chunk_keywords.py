@@ -24,6 +24,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from precis.embedder import EmbedderUnavailable
@@ -1797,6 +1798,50 @@ class TestParallelPass:
 
 
 class TestStalePacing:
+    @pytest.mark.parametrize("slow_claim", [False, True])
+    def test_fresh_write_commits_before_stale_scan(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch, slow_claim: bool
+    ) -> None:
+        import precis.workers.chunk_keywords as ck
+
+        monkeypatch.setattr(ck, "_stale_draining", True)
+        ref_id = seed_ref(store)
+        stale_id = _seed_long_chunk(store, ref_id=ref_id, ord=0, text=_BODY_TEXT_1)
+        _mark_stale(store, stale_id)
+        fresh_id = _seed_long_chunk(store, ref_id=ref_id, ord=1, text=_BODY_TEXT_2)
+        claim = ck.claim_chunks_without_keywords
+        now = 0.0
+
+        def observe_claim(
+            conn: Connection, **kwargs: Any
+        ) -> list[tuple[int, int, str, str | None]]:
+            nonlocal now
+            if kwargs["include_stale"]:
+                assert kwargs["limit"] == 1
+                with store.pool.connection() as reader:
+                    assert reader.execute(
+                        "SELECT keywords_meta->>'version' FROM chunks WHERE chunk_id = %s",
+                        (fresh_id,),
+                    ).fetchone() == (KEYWORDS_VERSION,)
+                if slow_claim:
+                    now += 60.0
+            return claim(conn, **kwargs)
+
+        monkeypatch.setattr(ck, "claim_chunks_without_keywords", observe_claim)
+        counts: dict[str, int] = {}
+        result = run_chunk_keywords_pass(
+            store,
+            make_mock_bge_m3(),
+            batch_size=2,
+            max_seconds=60.0,
+            clock=lambda: now,
+            success_counts=counts,
+        )
+
+        stale_written = int(not slow_claim)
+        assert result == {"claimed": 2, "ok": 1 + stale_written, "failed": 0}
+        assert counts == {"fresh_ok": 1, "rederive_ok": stale_written}
+
     def test_stale_claim_runs_every_nth_pass(
         self, store: Store, monkeypatch: Any
     ) -> None:

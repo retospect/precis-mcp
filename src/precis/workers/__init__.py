@@ -148,9 +148,9 @@ Notable pass mechanics
   Both use the per-account sync lock. The job needs a mirror-configured
   runner sharing the cadence's AnkiWeb failure backoff. A successful cadence
   clears only the deadline it saw at start, preserving newer failures.
-* ``chunk_keywords`` batches embedding outside transactions (gr547587),
-  logs pass time and RSS (gr701709), tracks queue-specific progress
-  (gr796455).
+* ``chunk_keywords`` embeds outside transactions (gr547587), logs time,
+  RSS and per-queue progress, and commits foreground writes before the
+  background scan can exhaust the deadline (gr808573).
 * ``embed`` is manual-only (``--only embed``); the ``materialize`` cadence
   mints bounded ``embed_batch`` jobs (``PRECIS_MATERIALIZE_EMBED=0`` opts
   out) above ``PRECIS_EMBED_BACKLOG_HIGH``, or once the oldest pending

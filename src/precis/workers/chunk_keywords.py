@@ -448,6 +448,7 @@ def claim_chunks_without_keywords(
     *,
     limit: int,
     include_stale: bool = True,
+    stale_only: bool = False,
     stale_claimed: list[int] | None = None,
     shard_count: int = 1,
     shard_index: int = 0,
@@ -514,6 +515,9 @@ def claim_chunks_without_keywords(
     is not ``None`` in practice; a chunk without one is not claimed
     here and gets tier-1 keywords from :func:`claim_unembedded_chunks`
     once it is older than :data:`TIER1_MIN_AGE`.
+
+    ``stale_only`` skips the first two claims so a worker can process
+    and commit them before spending any time on the background scan.
 
     ``stale_claimed``: when a list is passed, the number of rows the
     tier-3 claim added is appended to it (nothing is appended when
@@ -639,20 +643,21 @@ def claim_chunks_without_keywords(
     # paper backlog). Its claim is capped at ``limit - bulk_reserve``:
     # the interactive set is structurally small, and the bound keeps an
     # interactive burst from ever consuming the bulk tiers' whole batch.
-    _claim(
-        "JOIN kw_refs kr ON kr.ref_id = c2.ref_id",
-        pending,
-        (KEYWORDS_VERSION,),
-        cap=limit - bulk_reserve(limit),
-    )
-    if len(out) < limit:
+    if not stale_only:
         _claim(
-            "",
-            "c2.ref_id NOT IN (SELECT ref_id FROM kw_refs) AND c2.keywords IS NULL",
-            (),
-            # Keep OFFSET 0: EXISTS flattening would scan all chunk_embeddings.
-            embedding_fence="OFFSET 0",
+            "JOIN kw_refs kr ON kr.ref_id = c2.ref_id",
+            pending,
+            (KEYWORDS_VERSION,),
+            cap=limit - bulk_reserve(limit),
         )
+        if len(out) < limit:
+            _claim(
+                "",
+                "c2.ref_id NOT IN (SELECT ref_id FROM kw_refs) AND c2.keywords IS NULL",
+                (),
+                # Keep OFFSET 0: EXISTS flattening would scan all chunk_embeddings.
+                embedding_fence="OFFSET 0",
+            )
     if include_stale and len(out) < limit:
         before = len(out)
         _claim(
@@ -1651,8 +1656,10 @@ def _run_chunk_keywords_batch(
        leases the batch's ``FOR UPDATE OF c SKIP LOCKED`` rows, then
        commits immediately — releasing the lock well before the slow
        per-chunk work below runs, not held for the whole batch as the
-       pre-fix single-transaction version did. ``include_stale`` gates
-       the seq-scanning tier-3 claim (see ``_STALE_CLAIM_EVERY``);
+       pre-fix single-transaction version did. A second claim for
+       stale bulk rows runs only after foreground processing, using
+       the remaining batch slots and time. ``include_stale`` gates
+       that seq-scanning claim (see ``_STALE_CLAIM_EVERY``);
        ``stale_claimed`` is forwarded to the claim so the caller can
        see how much tier 3 contributed. ``shard_count``/``shard_index``
        scope the claim to this lane's ``chunk_id`` residue class.
@@ -1691,21 +1698,23 @@ def _run_chunk_keywords_batch(
     """
     idle = {"claimed": 0, "ok": 0, "failed": 0}
     deadline = clock() + max_seconds
-    if clock() >= deadline:
-        return idle
-    with store.pool.connection() as conn:
-        rows = claim_chunks_without_keywords(
-            conn,
-            limit=batch_size,
-            include_stale=include_stale,
-            stale_claimed=stale_claimed,
-            shard_count=shard_count,
-            shard_index=shard_index,
-        )
-        conn.commit()
-    claimed = len(rows)
-    if not rows:
-        return idle
+    claimed = 0
+
+    def _claim_rows(
+        limit: int, *, stale_only: bool = False
+    ) -> list[tuple[int, int, str, str | None]]:
+        with store.pool.connection() as conn:
+            rows = claim_chunks_without_keywords(
+                conn,
+                limit=limit,
+                include_stale=stale_only,
+                stale_only=stale_only,
+                stale_claimed=stale_claimed,
+                shard_count=shard_count,
+                shard_index=shard_index,
+            )
+            conn.commit()
+        return rows
 
     ok = failed = 0
     abbrev_cache: dict[int, dict[str, str]] = {}
@@ -1862,49 +1871,70 @@ def _run_chunk_keywords_batch(
             }
         return None
 
-    for chunk_id, ref_id, text, vec_text in rows:
-        if clock() >= deadline or _stopped():
-            break
-        try:
-            if vec_text is None:
-                raise RuntimeError(
-                    "chunk has no bge-m3 embedding yet — run `precis worker --only embed` first"
+    def _process_rows(
+        rows: list[tuple[int, int, str, str | None]],
+    ) -> dict[str, int] | None:
+        nonlocal claimed, failed
+        claimed += len(rows)
+        for chunk_id, ref_id, text, vec_text in rows:
+            if clock() >= deadline or _stopped():
+                break
+            try:
+                if vec_text is None:
+                    raise RuntimeError(
+                        "chunk has no bge-m3 embedding yet — run `precis worker --only embed` first"
+                    )
+                # pgvector returns the vector as a string of the form
+                # "[0.1, 0.2, ...]" when cast to text; parse it.
+                chunk_vec = _parse_pgvector_text(vec_text)
+
+                if ref_id not in abbrev_cache:
+                    abbrev_cache[ref_id] = _ensure_paper_abbrevs_retrying(store, ref_id)
+
+                candidates = _prepare_keyword_candidates(text, abbrev_cache[ref_id])
+            except (LockNotAvailable, DeadlockDetected) as exc:
+                log.warning(
+                    "chunk_keywords: chunk_id=%s deferred after residual lock "
+                    "contention: %s",
+                    chunk_id,
+                    exc,
                 )
-            # pgvector returns the vector as a string of the form
-            # "[0.1, 0.2, ...]" when cast to text; parse it.
-            chunk_vec = _parse_pgvector_text(vec_text)
+                continue
+            except Exception:
+                log.exception("chunk_keywords: chunk_id=%s failed", chunk_id)
+                failed += 1
+                continue
+            pending_items.append((chunk_id, chunk_vec, candidates))
+            for long_form, _ in candidates:
+                if long_form not in vec_by_text and long_form not in pending_set:
+                    pending_set.add(long_form)
+                    pending_texts.append(long_form)
+            if len(pending_texts) >= _EMBED_CALL_MAX_TEXTS:
+                out = _flush_or_defer()
+                if out is not None:
+                    return out
 
-            if ref_id not in abbrev_cache:
-                abbrev_cache[ref_id] = _ensure_paper_abbrevs_retrying(store, ref_id)
-
-            candidates = _prepare_keyword_candidates(text, abbrev_cache[ref_id])
-        except (LockNotAvailable, DeadlockDetected) as exc:
-            log.warning(
-                "chunk_keywords: chunk_id=%s deferred after residual lock "
-                "contention: %s",
-                chunk_id,
-                exc,
-            )
-            continue
-        except Exception:
-            log.exception("chunk_keywords: chunk_id=%s failed", chunk_id)
-            failed += 1
-            continue
-        pending_items.append((chunk_id, chunk_vec, candidates))
-        for long_form, _ in candidates:
-            if long_form not in vec_by_text and long_form not in pending_set:
-                pending_set.add(long_form)
-                pending_texts.append(long_form)
-        if len(pending_texts) >= _EMBED_CALL_MAX_TEXTS:
+        # Drain the last partial slice — unless the clock already ran out
+        # or a stop landed; chunks left unflushed stay unwritten and
+        # re-claim next pass.
+        if pending_items and clock() < deadline and not _stopped():
             out = _flush_or_defer()
             if out is not None:
                 return out
+        return None
 
-    # Drain the last partial slice — unless the clock already ran out
-    # or a stop landed; chunks left unflushed stay unwritten and
-    # re-claim next pass.
-    if pending_items and clock() < deadline and not _stopped():
-        out = _flush_or_defer()
+    if clock() >= deadline:
+        return idle
+    out = _process_rows(_claim_rows(batch_size))
+    if out is not None:
+        return out
+
+    # The corpus-wide stale scan can eat the remaining pass budget.
+    # Commit foreground rows before starting it, and skip it outright
+    # if we already used the batch or ran out of time.
+    remaining = batch_size - claimed
+    if include_stale and remaining > 0 and clock() < deadline and not _stopped():
+        out = _process_rows(_claim_rows(remaining, stale_only=True))
         if out is not None:
             return out
     return {"claimed": claimed, "ok": ok, "failed": failed}
