@@ -8060,6 +8060,46 @@ def test_pending_land_build_lets_the_review_dispatch(store: Store) -> None:
     assert not any("won't-do" in n for n in res.notes)
 
 
+def test_hand_built_review_excludes_the_stamped_builder_vendor(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hand session's todo has no build job: ``meta.builder_vendor``
+    (stamped by ``scripts/ship --factory-review``) stands in for it, so the
+    pre-land review goes to the other vendor's lane — here codex, with the
+    claude-sub lane free — and a later rebuild's vendor joins it behind the
+    hand session as the original builder."""
+    _pin_codex_and_sub(monkeypatch)
+    mint = _review_plan(store, preland=True)
+    build, review = mint.ids["build"], mint.ids["review"]
+    store.stamp_ref_meta(
+        build,
+        {
+            "hand_land": True,
+            "builder_vendor": "claude",
+            "pending_land": {"todo_id": build, "branch": f"slice/{build}"},
+        },
+    )
+    _mark_done(store, build)
+    plan = pd._load(store)
+    lane_table = pd._lanes.load_lanes(store)
+    assert pd._builder_vendors(plan, plan.nodes[review], lane_table) == ("anthropic",)
+
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    ((_job_id, meta),) = _jobs_under(store, review)
+    assert meta["params"]["lane"] == "codex"
+    assert not any("shares the builder's vendor" in n for n in res.notes)
+
+    # A FIX rebuild on codex: both vendors are builders, the hand session
+    # stays the original (first) one.
+    _job(store, build, lane="codex", commits=["abc1234 fix(x): rebuilt"])
+    plan = pd._load(store)
+    assert pd._builder_vendors(plan, plan.nodes[review], lane_table) == (
+        "anthropic",
+        "openai",
+    )
+
+
 def test_preland_review_land_mints_the_held_land(store: Store) -> None:
     """LAND on a held land mints the deferred ``land_slice`` with the
     params ``run_slice`` stamped — and the stamp stays until the lander

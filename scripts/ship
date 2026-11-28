@@ -185,6 +185,21 @@
 #                                        # scratch/land-notify-pending/
 #                                        # (gr543833); exit 1 while any
 #                                        # remain.
+#         scripts/ship --factory-review ["feat(x): subject"]
+#                                        # a HAND session's engine diff, reviewed
+#                                        # BEFORE it lands: mint a hand-land plan
+#                                        # on prod, push HEAD to the hidden
+#                                        # refs/factory/slice/<td>, print the todo
+#                                        # id and return. The factory's other-
+#                                        # vendor pre-land reviewer reads it and,
+#                                        # on LAND, land_slice squashes it to main
+#                                        # with a (td<id>) trailer — so the release
+#                                        # engine-review gate counts the review
+#                                        # instead of minting a post-land one. A
+#                                        # standalone verb (never lands, never
+#                                        # touches main); fails closed — a mint or
+#                                        # push failure retires the plan, exit 1.
+#                                        # See scripts/lib/factory_review.py.
 #
 # The full-suite path (no --impacted/--quick) also runs the DIFF-COVERAGE gate:
 # pytest runs under pytest-cov in the container, then diff-cover on the HOST
@@ -473,6 +488,16 @@ fi
 # left pending).
 if [[ "${1:-}" == "--replay-notes" ]]; then
     exec python3 "${WORKTREE}/scripts/lib/land_notify.py" --replay
+fi
+
+# --factory-review: hand a hand session's branch to the factory's pre-land
+# review + land path (scripts/lib/factory_review.py). A standalone verb like
+# --replay-notes: handled before flag parsing, the quiet re-exec and the
+# state record (it is not a ship run — it lands nothing and must not clobber
+# the record --await watches). The exit code is the verb's.
+if [[ "${1:-}" == "--factory-review" ]]; then
+    shift
+    exec python3 "${WORKTREE}/scripts/lib/factory_review.py" "$@"
 fi
 
 # ── per-worktree --await state (gr541681) ────────────────────────────────

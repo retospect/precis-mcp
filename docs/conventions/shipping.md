@@ -408,6 +408,33 @@ the canonical list, see /land above) is refused before any gate and takes
 `/land`.
 The same refusal covers `--checked`.
 
+## --factory-review — engine diffs from hand sessions
+
+A hand `scripts/ship --quick` squashes straight onto `main`; the release
+engine-review gate then mints a post-land reviewer, and a FIX from it lands
+on `main`, not on the open release branch, stalling the release (r319,
+gr682541). For a hand session's **engine diff** (anything under
+`lanes.ENGINE_PATHS`) prefer
+
+```
+scripts/ship --factory-review ["feat(x): subject"] [--vendor anthropic]
+```
+
+It mints a `hand-land` plan on prod (a done build todo plus a pre-land
+reviewer from another vendor), pushes `HEAD` to the hidden
+`refs/factory/slice/<td>`, prints the todo id and returns — it lands
+nothing and never touches `main`. On `review: LAND` the plan tick mints
+the factory's `land_slice`, which squashes the branch onto `main` with the
+`(td<id>)` trailer the release gate links the land to its review by, so
+the gate counts that review instead of minting a post-land one; on FIX the
+build reopens and a `run_slice` rebuild starts from the pushed branch.
+Wait with `get(kind='todo', id=<td>, args={'wait': 1800})`; do not ship the
+branch yourself. It fails closed: a mint or push failure retires the plan
+and exits non-zero. Needs a prod DSN on the host; the diff must not touch
+the factory deny set (a harness diff keeps `--remote`). `--quick` is
+unchanged and still right for non-engine diffs; an engine land that
+bypasses this verb is still reviewed post-land by the gate.
+
 ## --checked — opt-in: qland plus a selected pytest
 
 Not the default: builders and sessions land with plain `--quick` as each tree

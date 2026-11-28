@@ -88,10 +88,11 @@ def _assert_plan_hygiene(store: Store, mint: PlanMint) -> None:
         }, key
 
 
-def test_registry_has_the_nine_templates() -> None:
+def test_registry_has_the_ten_templates() -> None:
     assert sorted(TEMPLATES) == [
         "gripe-fix",
         "gripe-fix-direct",
+        "hand-land",
         "pcb-pipeline",
         "pr-intake",
         "release-pass",
@@ -408,6 +409,86 @@ def test_slice_tree_shape(store: Store) -> None:
     body = _body(store, mint.ids["review"])
     assert "child todo" in body and "review: REVERT" in body
     _assert_plan_hygiene(store, mint)
+
+
+# --- hand-land -------------------------------------------------------------
+
+
+def test_hand_land_shape(store: Store) -> None:
+    """``scripts/ship --factory-review``: a done build carrying the hand
+    markers and a ``pending_land`` pinned to the pushed head with no hub
+    ref (the factory imports the branch from GitHub's hidden ref), a
+    pre-land reviewer blocked by it, the root paused until the branch is
+    on origin."""
+    head = "ab" * 20
+    mint = TEMPLATES["hand-land"].mint(
+        store,
+        None,
+        title="fix(plan): strictest verdict wins",
+        summary="subject: fix(plan): strictest verdict wins",
+        vendor="claude",
+        head=head.upper(),
+    )
+    assert set(mint.ids) == {"root", "build", "review"}
+    assert _blocked_by(store, mint) == {("review", "build")}
+    build_id = mint.ids["build"]
+    build = _meta(store, build_id)
+    assert build["op"] == "run_slice"
+    assert build["hand_land"] is True
+    assert build["builder_vendor"] == "claude"
+    # No worktree and no hub ref: every reader imports the hidden ref.
+    assert build["pending_land"] == {
+        "todo_id": build_id,
+        "branch": f"slice/{build_id}",
+        "head": head,
+    }
+    assert "subject: fix(plan): strictest verdict wins" in _body(store, build_id)
+    review = _meta(store, mint.ids["review"])
+    assert review["generate"] == {"role": "reviewer", "from": f"td{build_id}"}
+    assert review["preland_review"] is True
+    status = {
+        k: next(t.value for t in store.tags_for(i) if t.prefix == "STATUS")
+        for k, i in mint.ids.items()
+    }
+    assert status == {"root": "paused", "build": "done", "review": "open"}
+
+
+def test_hand_land_rejects_an_empty_title(store: Store) -> None:
+    with pytest.raises(BadInput):
+        TEMPLATES["hand-land"].mint(store, None, title="  ")
+
+
+def test_hand_land_rejects_a_short_head(store: Store) -> None:
+    """A short or non-hex head would never match the reviewer's
+    ``verified head`` or the lander's ref check: refused at the mint."""
+    with pytest.raises(BadInput, match="40-hex"):
+        TEMPLATES["hand-land"].mint(store, None, title="fix(x): y", head="abc1234")
+
+
+def test_hand_land_without_a_head_holds_the_ref_tip(store: Store) -> None:
+    mint = TEMPLATES["hand-land"].mint(store, None, title="fix(x): y")
+    build_id = mint.ids["build"]
+    assert _meta(store, build_id)["pending_land"] == {
+        "todo_id": build_id,
+        "branch": f"slice/{build_id}",
+    }
+
+
+def test_a_paused_hand_land_dispatches_no_reviewer_until_resumed(
+    store: Store,
+) -> None:
+    """The root is minted paused so the reviewer cannot launch before the
+    branch is pushed: a pass over the plan dispatches nothing, and
+    resuming the root releases the reviewer."""
+    from precis.workers.job_types import plan_dispatch as pd
+
+    mint = TEMPLATES["hand-land"].mint(store, None, title="fix(x): y")
+    assert pd.run_pass(store, dry_run=True).dispatched == 0
+    store.add_tag(
+        mint.root_id, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
+    )
+    res = pd.run_pass(store, dry_run=True)
+    assert any(f"td{mint.ids['review']}" in n and "dispatch" in n for n in res.notes)
 
 
 # --- spec-build ------------------------------------------------------------

@@ -2105,7 +2105,13 @@ class TodoHandler(NumericRefHandler):
             body=(
                 f"minted plan {tpl.name!r}: root id={mint.root_id}, "
                 f"{len(mint.ids)} nodes, all tagged plan:{mint.root_id}, "
-                "no auto-dispatch (meta.llm_tier unset)\n" + tree.body
+                "no auto-dispatch (meta.llm_tier unset)\n"
+                # One machine-readable line a script can read without
+                # parsing the tree (scripts/ship --factory-review).
+                "nodes: "
+                + " ".join(f"{k}=td{v}" for k, v in mint.ids.items())
+                + "\n"
+                + tree.body
             ),
             # ``ref_id`` names the subtree root so a caller-supplied
             # ``idem_key`` stamps and dedupes on it (gr658432).

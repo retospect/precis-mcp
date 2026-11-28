@@ -424,7 +424,10 @@ def hub_builds(hub: Path, todo_id: int) -> dict[int, str]:
 def import_legacy(
     hub: Path, url: str, todo_id: int, *, env: Mapping[str, str] | None = None
 ) -> str | None:
-    """Bring a task's pre-gr741695 work across the switch: fetch
+    """Bring a task's pre-gr741695 work across the switch — and a hand
+    session's branch, which ``scripts/ship --factory-review``
+    (scripts/lib/factory_review.py) pushes to :func:`legacy_ref`; retiring
+    this path retires that verb too (gr682541). Fetch
     :func:`legacy_ref` from ``url`` (GitHub) into the hub as
     ``refs/factory/build/<todo>/0`` and return its tip. ``None`` means
     GitHub, read successfully, holds no such ref: the task has no legacy

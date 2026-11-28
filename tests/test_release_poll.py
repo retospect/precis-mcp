@@ -3353,6 +3353,36 @@ def test_a_hand_engine_land_with_a_land_reviewer_passes(
     assert _gate(store)[0] == ""
 
 
+def test_a_factory_review_hand_land_is_cleared_not_re_reviewed(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``scripts/ship --factory-review`` (Reto 2026-11-15): a hand
+    session's diff was minted as a ``hand-land`` plan, its pre-land
+    reviewer closed LAND, and the lander's squash carries the build's
+    ``(td<id>)`` trailer. The gate links the land to that reviewer and
+    clears it — no sha-keyed post-land reviewer is minted, no ask files."""
+    _fake_github(monkeypatch)
+    use_lanes(monkeypatch)
+    mint = T.mint_hand_land(store, None, title="fix(plan): strictest verdict wins")
+    build, review = mint.ids["build"], mint.ids["review"]
+    store.add_tag(
+        review, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+    store.stamp_ref_meta(review, {"review": {"verdict": "LAND"}})
+    _hand_land(
+        "186513b6e12f" + "0" * 28,
+        f"fix(plan): strictest verdict wins (td{build})",
+        ["src/precis/plans/lanes.py"],
+    )
+    lines, _notes = rp.engine_review_blockers(store, now=NOW, file_asks=True)
+    assert lines == []
+    keys = [
+        str((m.get("generate") or {}).get("from")) for _r, m in rp._reviewer_rows(store)
+    ]
+    assert keys == [f"td{build}"]
+    assert _review_wait_asks(store) == []
+
+
 def test_a_non_engine_hand_land_never_blocks(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

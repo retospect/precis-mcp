@@ -2128,6 +2128,20 @@ def _review_targets(plan: _Plan, n: _Node) -> list[_Node]:
     return kids or [target]
 
 
+#: Spellings of a vendor a hand session may stamp as
+#: ``meta.builder_vendor``, mapped to the lane table's vendor names.
+_VENDOR_ALIASES = {"claude": "anthropic", "codex": "openai"}
+
+
+def _hand_vendor(raw: Any) -> str | None:
+    """The lane-table vendor a stamped ``meta.builder_vendor`` names, or
+    ``None`` for an absent or non-string stamp."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    vendor = raw.strip().lower()
+    return _VENDOR_ALIASES.get(vendor, vendor)
+
+
 def _builder_vendors(
     plan: _Plan, n: _Node, lanes: tuple[_lanes.Lane, ...]
 ) -> tuple[str, ...]:
@@ -2145,9 +2159,17 @@ def _builder_vendors(
     codex the "original builder"'s alternative and review its own work
     (BUILDER 2026-11-05). When no job carries the stamp (jobs before the
     field, or a reviewed node whose land came another way) every laned job
-    counts."""
+    counts.
+
+    A reviewed todo a hand session built (``meta.builder_vendor``, stamped
+    by ``scripts/ship --factory-review``) has no build job: the stamped
+    vendor counts as its builder, ahead of any job, so a hand session's
+    own lane family never reviews its diff."""
     laned: list[tuple[int, str, bool]] = []
     for target in _review_targets(plan, n):
+        hand = _hand_vendor(target.meta.get(_templates.BUILDER_VENDOR_KEY))
+        if hand:
+            laned.append((-1, hand, True))
         for j in plan.jobs(target):
             lane_name = j.meta.get("lane")
             if not lane_name:

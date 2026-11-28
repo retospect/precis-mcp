@@ -300,6 +300,19 @@ REVIEWED_ATTEMPT_KEY = "reviewed_attempt"
 #: ``plan_dispatch`` clears the stamp when the verdict
 #: disposes of it (LAND mints, FIX/REVERT reopens the builder).
 PENDING_LAND_KEY = "pending_land"
+#: ``meta.hand_land`` on a build todo a hand session minted through
+#: ``scripts/ship --factory-review`` (:func:`mint_hand_land`): provenance
+#: only — no ``run_slice`` job built the work, so its ``meta.pending_land``
+#: names no hub ``ref`` and the reviewer, the lander and a FIX rebuild all
+#: import the branch from GitHub's ``refs/factory/slice/<id>``
+#: (``_slice_ws.import_legacy``, the path a land minted before gr741695
+#: takes).
+HAND_LAND_KEY = "hand_land"
+#: ``meta.builder_vendor`` on a build todo no ``run_slice`` job built: the
+#: vendor of the hand session that wrote the branch (``claude``).
+#: ``plan_dispatch._builder_vendors`` counts it with the build jobs' lane
+#: vendors, so the pre-land reviewer pick excludes it.
+BUILDER_VENDOR_KEY = "builder_vendor"
 #: ``meta.preland_defer_failed`` on a build todo whose pre-land defer
 #: raised (gr663738): the branch never reached origin — the work sits
 #: only in the node worktree — so neither a ``validated:`` handoff nor
@@ -1993,6 +2006,113 @@ def mint_spec_build(
     return _run(store, parent_id, build)
 
 
+# -- hand-land ---------------------------------------------------------------
+
+
+#: The vendor a hand session's lane family belongs to by default — the
+#: lane table's ``anthropic`` (Claude). ``--factory-review`` stamps it as
+#: :data:`BUILDER_VENDOR_KEY`.
+HAND_BUILDER_VENDOR = "anthropic"
+
+
+def mint_hand_land(
+    store: Store,
+    parent_id: int | None = None,
+    *,
+    title: str,
+    summary: str = "",
+    vendor: str = HAND_BUILDER_VENDOR,
+    head: str = "",
+) -> PlanMint:
+    """build (already done) -> pre-land review, for a diff a HAND session
+    wrote and pushed to ``refs/factory/slice/<build id>`` (Reto 2026-11-15:
+    a hand session's engine change gets its other-vendor review BEFORE it
+    lands, through the factory's own pre-land review + land path, so the
+    release engine-review gate counts it instead of minting a post-land
+    reviewer). ``scripts/ship --factory-review`` is the caller.
+
+    The build node is minted ``STATUS:done`` with ``meta.pending_land``
+    (todo id, branch and ``head`` — the pushed commit — but no hub
+    ``ref``: the reviewer's clone, the lander and a rebuild import the
+    branch from GitHub's ``refs/factory/slice/<id>`` the way a land minted
+    before gr741695 is imported) and :data:`BUILDER_VENDOR_KEY` (the
+    reviewer pick excludes that vendor); the pre-land reviewer is
+    blocked-by it, so the tick releases it at once and mints the held land
+    on ``review: LAND``. ``head`` is what the reviewer is told to judge and
+    what its ``verified head`` is checked against (gr688058, td730820),
+    and the commit the lander takes. A FIX reopens the build for a
+    ``run_slice`` rebuild, which starts from the imported branch.
+
+    The ROOT is minted ``STATUS:paused``: the branch id is the build's, so
+    the push to the hidden ref can only follow the mint, and a reviewer
+    released before it would read a branch that is not there. The caller
+    resumes the root (``STATUS:open``) once the push is on origin, or
+    retires the plan when the push fails. ``summary`` is the brief the
+    reviewer judges against (the commit messages); a conventional
+    ``subject:`` line in it becomes the squash subject
+    (``land_slice._node_subject``), whose ``(td<id>)`` trailer is what the
+    release gate links the land to this review by."""
+    title = " ".join(str(title).split())
+    if not title:
+        raise BadInput(
+            "title is empty",
+            next="args={'template': 'hand-land', 'title': '<conventional subject>'}",
+        )
+    summary = str(summary or "").strip()
+    head = str(head or "").strip().lower()
+    if head and not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise BadInput(
+            f"head {head!r} is not a full 40-hex commit sha",
+            next="args={'head': '<git rev-parse HEAD>'}",
+        )
+
+    def build(m: _Minter) -> None:
+        m.node("root", f"Hand land: {title}", _phase())
+        b = m.node(
+            "build",
+            title,
+            _task("run_slice"),
+            body=(f"{summary}\n\n" if summary else "")
+            + (
+                "Built by a hand session (`scripts/ship --factory-review`) "
+                f"and pushed to GitHub as `{SLICE_REF_NS}slice/<this todo's "
+                "id>` for the pre-land review; no run_slice job built it. A "
+                "rebuild after a `review: FIX` starts from that branch: act "
+                "on the review's findings with new commits on top of it."
+            ),
+        )
+        m.store.stamp_ref_meta(
+            b,
+            {
+                HAND_LAND_KEY: True,
+                BUILDER_VENDOR_KEY: vendor,
+                PENDING_LAND_KEY: {
+                    "todo_id": b,
+                    "branch": f"slice/{b}",
+                    **({"head": head} if head else {}),
+                },
+            },
+            conn=m.conn,
+        )
+        m.node(
+            "review",
+            f"Review the hand build before land: {title}",
+            _reviewer(b, preland=True),
+            body=_reviewer_brief(b, preland=True),
+            blocked_by=("build",),
+        )
+        for key, status in (("build", "done"), ("root", "paused")):
+            m.store.add_tag(
+                m.ids[key],
+                Tag.closed("STATUS", status),
+                set_by="system",
+                replace_prefix=True,
+                conn=m.conn,
+            )
+
+    return _run(store, parent_id, build)
+
+
 # -- slice-tree --------------------------------------------------------------
 
 
@@ -2802,6 +2922,16 @@ TEMPLATES: dict[str, Template] = {
             "retires the section to a redirect (reflexive spec, gr570506)",
             mint_spec_build,
             optional=("lane",),
+        ),
+        Template(
+            "hand-land",
+            ("title",),
+            "a hand session's pushed branch: a done build (pending_land, "
+            "builder_vendor) -> pre-land review gating the land; the root "
+            "is minted paused until the caller has pushed the hidden ref "
+            "(scripts/ship --factory-review)",
+            mint_hand_land,
+            optional=("summary", "vendor", "head"),
         ),
         Template(
             "slice-tree",
