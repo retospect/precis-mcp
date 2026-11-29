@@ -1305,6 +1305,183 @@ def test_deploy_only_resume_names_the_release_not_the_round(rig: Rig) -> None:
     assert not any(ln.startswith("RELEASE_DEPLOYED: r3") for ln in lines)
 
 
+def test_deploy_only_names_a_failed_fleet_ledger_publish(rig: Rig) -> None:
+    """gr762290: the publish step's prod-psql failure still streams the
+    generic WARNING; the release wrapper adds ONE named line — the ledger
+    write that did not land, the sha it tried and the captured cause —
+    without touching the deploy's exit."""
+    s = rig.shas["c3"]
+    assert _release(rig, "--cut-only", *FAST).returncode == 0
+    hook = (
+        'echo "pgb-host: no /o/deploy/inventory/hosts.yml and \\$PGB_HOST '
+        'unset." >&2; '
+        'echo "  Either sync the overlay or run with PGB_HOST=<addr>." >&2; '
+        "printf '\\n\\033[1m▶ WARNING: fleet ledger publish failed "
+        "(prod-psql nonzero) — deploy-fleet-coverage keeps its previous "
+        "row\\033[0m\\n'"
+    )
+    out = _release(
+        rig,
+        "--deploy-only",
+        "r1",
+        *FAST,
+        DEPLOY_STUB_HOOK=hook,
+        DEPLOY_STUB_VERIFY="1",
+        **_verdict(s),
+    )
+    assert out.returncode == 3, out.stdout + out.stderr
+    lines = out.stdout.splitlines()
+    assert any(ln.startswith(f"RELEASE_DEPLOYED: r1 {s} ") for ln in lines)
+    named = [ln for ln in lines if "fleet-ledger-not-published" in ln]
+    assert len(named) == 1, out.stdout
+    assert f"sha={s[:8]}" in named[0]
+    assert "pgb-host: no /o/deploy/inventory/hosts.yml" in named[0]
+    assert "$PGB_HOST unset" in named[0]
+
+
+def test_deploy_only_a_clean_rollout_warns_on_no_ledger_key(rig: Rig) -> None:
+    """The scan's other arm: no failed-ledger marker, no named warning."""
+    s = rig.shas["c3"]
+    assert _release(rig, "--cut-only", *FAST).returncode == 0
+    out = _release(rig, "--deploy-only", "r1", *FAST, **_green(rig))
+    assert out.returncode == 3, out.stdout + out.stderr
+    assert "fleet-ledger-not-published" not in out.stdout
+    assert "fleet-ledger-deploying-mark-failed" not in out.stdout
+
+
+def test_deploy_only_warns_when_a_later_step_fails_the_deploy(rig: Rig) -> None:
+    """The ledger write is best-effort INSIDE the deploy — a later step
+    (the prod-clone confirmation) can still fail the run after it. The
+    named warning must not be gated on a clean exit, and its cause must
+    not pick up the later step's stderr."""
+    s = rig.shas["c3"]
+    assert _release(rig, "--cut-only", *FAST).returncode == 0
+    hook = (
+        'echo "pgb-host: no /o/deploy/inventory/hosts.yml and \\$PGB_HOST '
+        'unset." >&2; '
+        "printf '\\n\\033[1m▶ WARNING: fleet ledger publish failed "
+        "(prod-psql nonzero) — deploy-fleet-coverage keeps its previous "
+        "row\\033[0m\\n'; "
+        'echo "prod-clone: git fetch failed: connection refused" >&2'
+    )
+    out = _release(
+        rig,
+        "--deploy-only",
+        "r1",
+        *FAST,
+        DEPLOY_STUB_HOOK=hook,
+        DEPLOY_STUB_VERIFY="1",
+        DEPLOY_STUB_RC="1",
+        PRECIS_DEPLOY_NO_LOG="1",
+        **_verdict(s),
+    )
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "prod-clone: git fetch failed: connection refused" in out.stdout
+    named = [ln for ln in out.stdout.splitlines() if "fleet-ledger-not-published" in ln]
+    assert len(named) == 1, out.stdout
+    assert f"sha={s[:8]}" in named[0]
+    assert "pgb-host: no /o/deploy/inventory/hosts.yml" in named[0]
+    assert "prod-clone" not in named[0]
+
+
+def test_deploy_only_appends_the_named_warning_to_the_deploy_log(
+    rig: Rig, tmp_path: Path
+) -> None:
+    """The deploy-behind watchdog tails scripts/deploy's own .deploy-logs
+    file — the named line must land there too, not only on this wrapper's
+    stream. With the deploy's own tee on, the cause is already merged on
+    its stdout."""
+    s = rig.shas["c3"]
+    assert _release(rig, "--cut-only", *FAST).returncode == 0
+    log_dir = tmp_path / "deploy logs"
+    log_dir.mkdir()
+    log = log_dir / "20261122-deploy.log"
+    log.write_text("", encoding="utf-8")
+    hook = (
+        "printf '\\n\\033[1m▶ logging this deploy to %s/20261122-deploy.log"
+        '\\033[0m\\n\' "$PRECIS_DEPLOY_LOG_DIR"; '
+        'echo "pgb-host: no /o/deploy/inventory/hosts.yml and \\$PGB_HOST '
+        'unset."; '
+        "printf '\\n\\033[1m▶ WARNING: fleet ledger publish failed "
+        "(prod-psql nonzero) — deploy-fleet-coverage keeps its previous "
+        "row\\033[0m\\n'"
+    )
+    out = _release(
+        rig,
+        "--deploy-only",
+        "r1",
+        *FAST,
+        PRECIS_DEPLOY_LOG_DIR=str(log_dir),
+        DEPLOY_STUB_HOOK=hook,
+        DEPLOY_STUB_VERIFY="1",
+        **_verdict(s),
+    )
+    assert out.returncode == 3, out.stdout + out.stderr
+    named = [
+        ln
+        for ln in log.read_text(encoding="utf-8").splitlines()
+        if "fleet-ledger-not-published" in ln
+    ]
+    assert len(named) == 1, named
+    assert f"sha={s[:8]}" in named[0]
+    assert "pgb-host: no /o/deploy/inventory/hosts.yml" in named[0]
+
+
+def _banner(text: str) -> str:
+    """`scripts/deploy`'s ``say`` banner shape (it leads with a blank line)."""
+    return f"\n\x1b[1m▶ {text}\x1b[0m"
+
+
+def test_fleet_ledger_warnings_only_key_the_final_publish_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_release(tmp_path, monkeypatch)
+    sha = "a" * 40
+    in_flight = "\n".join(
+        [
+            _banner("fleet ledger: deploy.fleet marked deploying → deadbeef"),
+            "pgb-host: no /o/deploy/inventory/hosts.yml and $PGB_HOST unset.",
+            "  Either sync the overlay or run with PGB_HOST=<addr>.",
+            _banner(
+                "WARNING: fleet ledger in-flight write failed (prod-psql "
+                "nonzero) — deploy-behind may false-fire until "
+                "_publish_fleet_ledger lands"
+            ),
+        ]
+    )
+    assert mod._fleet_ledger_warnings(in_flight, sha) == []
+    log = "\n".join(
+        [
+            in_flight,
+            _banner("rolling out to the fleet"),
+            "psql: error: connection to server failed: timeout",
+            _banner(
+                "WARNING: fleet ledger publish failed (prod-psql nonzero) "
+                "— deploy-fleet-coverage keeps its previous row"
+            ),
+        ]
+    )
+    assert mod._fleet_ledger_warnings(log, sha) == [
+        f"WARNING: fleet-ledger-not-published sha={sha[:8]} "
+        "cause=psql: error: connection to server failed: timeout",
+    ]
+
+
+def test_fleet_ledger_warnings_dedup_and_no_stderr_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_release(tmp_path, monkeypatch)
+    marker = _banner(
+        "WARNING: fleet ledger publish failed (prod-psql nonzero) — "
+        "deploy-fleet-coverage keeps its previous row"
+    )
+    warnings = mod._fleet_ledger_warnings("\n".join([marker, marker]), "b" * 40)
+    assert len(warnings) == 1
+    assert "fleet-ledger-not-published" in warnings[0]
+    assert "prod-psql exited nonzero" in warnings[0]
+    assert mod._fleet_ledger_warnings("a quiet deploy\n", "b" * 40) == []
+
+
 # ── gr700433: a factory deploy refuses an unsynced overlay ────────────
 
 
@@ -2432,7 +2609,9 @@ def test_stale_verdict_without_a_runnable_workflow_keeps_the_refusal(
     out = _release(rig, "--sha", s, *FAST, LGM_EXACT_HOOK=_FLIP_HOOK)
     assert out.returncode == 1, out.stdout + out.stderr
     assert "deploy failed" in out.stderr
-    assert "old" in out.stderr  # the round deploy age refusal survives verbatim
+    assert (
+        "old" in out.stdout
+    )  # the round deploy age refusal is in the merged transcript
     assert not (rig.gh_dir / "reran").exists()
     assert rig.deploy_log() == []
 

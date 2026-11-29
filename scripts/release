@@ -78,7 +78,11 @@ Steps, in order:
      setting, `{sha, range: '<prev_prod>..<sha>', verdict, run_id, at}`
      (best-effort, through scripts/prod-precis); the plan gate `tests-green`
      reads it first (src/precis/plans/gates.py).
-  7. `round deploy`, output streamed. Exit 3 (rollout done, runtime pending)
+  7. `round deploy`, stdout and stderr streamed through one pipe. A failed
+     final fleet-ledger publish adds one `WARNING: fleet-ledger-not-published`
+     line to the stream and the deploy's log for the watchdog, regardless
+     of the deploy's exit status (gr762290).
+     Exit 3 (rollout done, runtime pending)
      prints the `next:` confirm line and exits 3. The deploy playbook's last
      gate (deploy/redeploy-precis.yml, "Verify every managed precis venv")
      fails the run unless the running precis-web reports the pinned sha in
@@ -279,22 +283,96 @@ def release_branches() -> list[str] | None:
 
 
 def rnd(
-    *args: str, stream: bool = False, env: dict[str, str] | None = None
+    *args: str,
+    stream: bool = False,
+    env: dict[str, str] | None = None,
+    capture: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     argv = [str(ROUND), *args]
-    if stream:
+    if not capture:
         return subprocess.run(
-            argv, cwd=ROOT, check=False, text=True, encoding="utf-8", env=env
+            argv,
+            cwd=ROOT,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            capture_output=not stream,
         )
-    return subprocess.run(
-        argv,
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=env,
-    )
+
+    # Merge before the child writes. With the deploy log disabled, prod-psql
+    # writes to stderr and the failure banner to stdout. Separate pipes
+    # cannot tell which stderr lines preceded the banner.
+    with subprocess.Popen(
+        argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    ) as proc:
+        assert proc.stdout is not None
+        parts: list[bytes] = []
+        while data := proc.stdout.read1(1 << 16):
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+            parts.append(data)
+        return subprocess.CompletedProcess(
+            argv, proc.wait(), b"".join(parts).decode("utf-8", "replace")
+        )
+
+
+_LEDGER_PUBLISH_FAILED = "▶ WARNING: fleet ledger publish failed (prod-psql nonzero)"
+_DEPLOY_BANNER_MARK = "▶"
+# Keep spaces in the announced path. The ANSI reset ends the banner.
+_DEPLOY_LOG_RE = re.compile(r"▶ logging this deploy to ([^\r\n\x1b]+)")
+_CAUSE_MAX_LINES = 4
+_CAUSE_MAX_CHARS = 240
+_NO_CAUSE = "prod-psql exited nonzero — the deploy stream held no error text"
+
+
+def _ledger_warn_cause(lines: list[str], marker: int) -> str:
+    """The error block right above the marker at ``lines[marker]``: skip
+    the banner's own blank lead-in, then take contiguous lines that are
+    neither blank nor ``say`` banners (prod-psql/pgb-host/ssh text).
+    ``""`` when the stream above the marker holds none."""
+    j = marker - 1
+    if j >= 0 and not lines[j].strip():
+        j -= 1
+    cause: list[str] = []
+    while j >= 0 and len(cause) < _CAUSE_MAX_LINES:
+        s = lines[j].strip()
+        if not s or _DEPLOY_BANNER_MARK in s:
+            break
+        cause.append(s)
+        j -= 1
+    return " | ".join(reversed(cause))[:_CAUSE_MAX_CHARS]
+
+
+def _fleet_ledger_warnings(log_text: str, sha: str) -> list[str]:
+    """Key the final publish failure using its preceding diagnostic block."""
+    lines = log_text.splitlines()
+    for i, line in enumerate(lines):
+        if _LEDGER_PUBLISH_FAILED in line:
+            cause = _ledger_warn_cause(lines, i) or _NO_CAUSE
+            return [f"WARNING: fleet-ledger-not-published sha={sha[:8] or 'unknown'} cause={cause}"]
+    return []
+
+
+def _append_deploy_log_warnings(log_text: str, warnings: list[str]) -> None:
+    """Append the named warnings to the deploy run's own .deploy-logs
+    file — the deploy-behind watchdog reads THAT log, and the deploy
+    exits before this wrapper can key the failure. Best-effort: the same
+    lines already went to this run's own stream."""
+    if not warnings:
+        return
+    m = _DEPLOY_LOG_RE.search(log_text)
+    if m is None:
+        return
+    try:
+        path = ROOT / m.group(1)
+        if not path.is_file():
+            return
+        with path.open("a", encoding="utf-8") as fh:
+            for warning in warnings:
+                fh.write(f"{warning}\n")
+    except OSError:
+        pass
 
 
 def die(code: int, msg: str) -> int:
@@ -2326,7 +2404,17 @@ def deploy_and_close(
     if relief:
         say(relief)
         deploy_env = {**os.environ, "PRECIS_DEPLOY_SKIP_CATPATH_WHEEL": "1"}
-    rc = rnd(*command, stream=True, env=deploy_env).returncode
+    cp = rnd(*command, env=deploy_env, capture=True)
+    rc = cp.returncode
+    # Report the best-effort publish failure even if a later deploy step
+    # fails. The watchdog reads the deploy's own log.
+    deploy_output = cp.stdout
+    if _LEDGER_PUBLISH_FAILED in deploy_output:
+        warn_head = pending_sha(_release_deploying(round_state() or {}), sha)
+        warnings = _fleet_ledger_warnings(deploy_output, warn_head)
+        for warning in warnings:
+            say(warning)
+        _append_deploy_log_warnings(deploy_output, warnings)
     if rc in (0, 3):
         # The rollout ran, so its migrate play did too — name whatever
         # post-migration steps it left pending (gr514955). Best-effort.
