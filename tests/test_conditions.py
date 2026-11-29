@@ -13,7 +13,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -1743,7 +1743,7 @@ def test_deploy_fleet_in_flight_target(store: Store, fleet_ledger) -> None:
 def _seed_serving_beats(
     store: Store,
     host: str,
-    rows: list[tuple[float, float | None, float | None, float | None]],
+    rows: Sequence[tuple[float, float | None, float | None, float | None]],
     *,
     served: bool = True,
 ) -> None:
@@ -1900,6 +1900,50 @@ def test_serving_pressure_scrape_gap_breaks_the_run(store: Store) -> None:
         ],
     )
     assert _serving_findings(store, host) == []
+
+
+def _serving_keys(store: Store, *hosts: str) -> list[str]:
+    return sorted(
+        f.key
+        for f in _probe_local_serving_pressure(store)
+        if any(f.key.endswith(f":{h}") for h in hosts)
+    )
+
+
+def test_serving_pressure_aliases_second_identity_onto_base(store: Store) -> None:
+    """gr744018: ``hostA`` and ``hostA-coder`` share the box's metrics, so
+    the same pressure on both is ONE finding keyed on the base."""
+    base = _uniq("hostA")
+    second = f"{base}-coder"
+    series = [(8 - i, None, None, 1000 + 50 * i) for i in range(8)]
+    _seed_serving_beats(store, base, series)
+    _seed_serving_beats(store, second, series)
+    assert _serving_keys(store, base, second) == [f"local-serving-pressure:{base}"]
+    (found,) = [f for f in _probe_local_serving_pressure(store) if base in f.key]
+    assert second in found.detail and "swap-in" in found.detail
+
+
+def test_serving_pressure_suffixed_identity_alone_keeps_own_key(
+    store: Store,
+) -> None:
+    """No base beating in the window: the suffixed identity is its own box."""
+    second = _uniq("hostA") + "-coder"
+    _seed_serving_beats(
+        store, second, [(8 - i, None, None, 1000 + 50 * i) for i in range(8)]
+    )
+    assert _serving_keys(store, second) == [f"local-serving-pressure:{second}"]
+
+
+def test_serving_pressure_unrelated_host_unaffected_by_alias(store: Store) -> None:
+    base = _uniq("hostA")
+    other = _uniq("hostB")
+    series = [(8 - i, None, None, 1000 + 50 * i) for i in range(8)]
+    _seed_serving_beats(store, base, series)
+    _seed_serving_beats(store, f"{base}-coder", series)
+    _seed_serving_beats(store, other, series)
+    assert _serving_keys(store, base, other) == sorted(
+        [f"local-serving-pressure:{base}", f"local-serving-pressure:{other}"]
+    )
 
 
 def test_serving_pressure_fires_then_resolves(store: Store) -> None:

@@ -144,8 +144,10 @@ Derived groups name their check after the thing they watch:
   `deploy-behind:<host>` (its `meta.code_sha` ≠ the deployed sha),
   `deploy-ledger:stale` (every covered host serves one sha the ledger lacks), `deploy-ledger:unpublished|invalid` (no published overlay group map
   yet; blind until then); `local-serving-pressure` →
-  `local-serving-pressure:<host>` (a serving host's KV usage sustained
-  over threshold, retractions, or rising host swap-in); `llm-tier-regression` →
+  `local-serving-pressure:<host>` (a serving box's KV usage sustained
+  over threshold, retractions, or rising host swap-in; one finding per
+  box — a `<host>-coder` second identity folds onto its base `<host>`
+  when the base also beats); `llm-tier-regression` →
   `llm-tier-regression:<tier>/<rung>` (a ladder offering's weekly
   gold-set pass rate dropped past a threshold against the last recorded
   run, or a scored offering went dark).

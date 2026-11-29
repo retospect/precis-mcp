@@ -1462,6 +1462,26 @@ SELECT host, ts, serving_running, serving_queued, serving_kv_usage,
 """
 
 
+#: Second-identity suffixes: a box's coder user's worker heartbeats under
+#: ``<base>-<suffix>`` (the managed builder lane, gr695674) while the base
+#: identity also beats. ``host_heartbeat_log`` carries no machine id, so
+#: this naming convention is the only box key — both identities write the
+#: same box-level swap counter and the same local serving endpoint's gauges
+#: (gr744018).
+_SECOND_IDENTITY_SUFFIXES = ("coder",)
+
+
+def _serving_box_base(host: str, present: set[str]) -> str:
+    """The box identity a heartbeating ``host`` reports for: its base when
+    it is ``<base>-<suffix>`` and the base also beats in the window, else
+    itself (a suffixed identity alone keeps its own key)."""
+    for suffix in _SECOND_IDENTITY_SUFFIXES:
+        tail = "-" + suffix
+        if host.endswith(tail) and host[: -len(tail)] in present:
+            return host[: -len(tail)]
+    return host
+
+
 def _probe_local_serving_pressure(store: Store) -> list[ConditionFinding]:
     """llm-lane-scheduler S0: sustained local-serving pressure on a host —
     sustained KV-cache use over threshold, retractions held > 0, or host
@@ -1475,6 +1495,14 @@ def _probe_local_serving_pressure(store: Store) -> list[ConditionFinding]:
     monotonic counter, deltas clamped at zero so a restart reads as
     "rebased", not negative. Runs break on a scrape gap past
     ``_MAX_BEAT_GAP_S``.
+
+    One finding per physical box: a second worker identity on the same box
+    (``<base>-<suffix>`` in ``_SECOND_IDENTITY_SUFFIXES``, base also
+    beating in the window) writes the same box-level metrics, so it is
+    aliased onto the base — signals are read from the base identity's one
+    beat series (never interleaved) and the key is
+    ``local-serving-pressure:<base>``. A suffixed identity with no base in
+    the window keeps its own key (gr744018).
 
     Thresholds (env-tunable): KV >= ``PRECIS_COND_SERVING_KV_MAX`` (0.90)
     or retractions > 0, each for ``PRECIS_COND_SERVING_SUSTAIN_MIN`` (5)
@@ -1495,8 +1523,18 @@ def _probe_local_serving_pressure(store: Store) -> list[ConditionFinding]:
         served = any(v is not None for v in (running, queued, kv, retractions))
         by_host[str(host)].append((ts, served, kv, retractions, swap))
 
+    aliases: dict[str, list[str]] = defaultdict(list)
+    aliased: set[str] = set()
+    for ident in sorted(by_host):
+        base = _serving_box_base(ident, set(by_host))
+        if base != ident:
+            aliases[base].append(ident)
+            aliased.add(ident)
+
     findings: list[ConditionFinding] = []
     for host, beats in sorted(by_host.items()):
+        if host in aliased:
+            continue
         signals: list[str] = []
         served_in_window = any(served for _, served, *_ in beats)
 
@@ -1544,11 +1582,16 @@ def _probe_local_serving_pressure(store: Store) -> list[ConditionFinding]:
 
         if signals:
             last_ts = beats[-1][0]
+            also = (
+                f" (also beating as {', '.join(aliases[host])} — same box, aliased)"
+                if aliases.get(host)
+                else ""
+            )
             findings.append(
                 ConditionFinding(
                     key=f"local-serving-pressure:{host}",
                     detail=(
-                        f"{host}: {'; '.join(signals)} in the last "
+                        f"{host}{also}: {'; '.join(signals)} in the last "
                         f"{lookback_min:.0f} min (last beat "
                         f"{last_ts:%Y-%m-%d %H:%MZ}) — KV thrash / unified-"
                         "memory pressure on the serving box"
