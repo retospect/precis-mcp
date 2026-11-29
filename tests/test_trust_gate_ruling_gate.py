@@ -19,7 +19,8 @@ pin the mechanism:
 from __future__ import annotations
 
 import dataclasses
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -53,6 +54,78 @@ def _patch_settings(
         return real(key, store=store, default=default)
 
     monkeypatch.setattr(precis_settings, "resolve", fake)
+
+
+def _install_fake_engine(monkeypatch: pytest.MonkeyPatch, version: str) -> ModuleType:
+    """Register a stub ``autocatpath`` in ``sys.modules`` and return its
+    ``trust`` module.
+
+    CI runs ``--no-extra catalyst``, so the real engine is never importable
+    there — while the verify tests exist to prove
+    :func:`trust_gate_fixtures.verify_fixtures` drives the *installed*
+    engine: its pin check, its graded-signature comparison, and a
+    monkeypatched grader's refusal. The stub's ``endpoint_agreement``
+    mirrors ``autocatpath.trust``'s: group ``endpoint_identity`` records
+    by ``(model, state)``, keep each seed's lowest landing, and mint one
+    fatal ``endpoint_agreement`` record per seed — pass at the group
+    minimum, fail more than ``tol`` above it. A venv that does carry the
+    engine still sees the stub: the verify path is deterministic either
+    way."""
+    trust_mod: Any = ModuleType("autocatpath.trust")
+
+    def endpoint_agreement(
+        records: list[dict[str, Any]], tol: float = 0.05
+    ) -> list[dict[str, Any]]:
+        groups: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+        for r in records:
+            if r.get("check") == "endpoint_identity" and r.get("state"):
+                groups.setdefault((r.get("model"), r["state"]), []).append(r)
+        out: list[dict[str, Any]] = []
+        for (model, state), grp in sorted(
+            groups.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])
+        ):
+            by_seed: dict[int, dict[str, Any]] = {}
+            for r in grp:
+                cur = by_seed.get(r["seed"])
+                if cur is None or r["evidence"]["e_eV"] < cur["evidence"]["e_eV"]:
+                    by_seed[r["seed"]] = r
+            if len(by_seed) < 2:
+                continue
+            e_min = min(r["evidence"]["e_eV"] for r in by_seed.values())
+            fps = {r["evidence"].get("fingerprint") for r in by_seed.values()}
+            for seed, r in sorted(by_seed.items()):
+                delta = r["evidence"]["e_eV"] - e_min
+                ev: dict[str, Any] = {
+                    "e_eV": r["evidence"]["e_eV"],
+                    "e_min_eV": round(e_min, 6),
+                    "delta_meV": round(delta * 1000.0, 1),
+                    "n_runs": len(by_seed),
+                    "n_fingerprints": len(fps),
+                }
+                if delta > tol:
+                    ev["reason"] = "endpoint-mismatch"
+                rec: dict[str, Any] = {
+                    "check": "endpoint_agreement",
+                    "verdict": "fail" if delta > tol else "pass",
+                    "severity": "fatal",
+                    "seed": int(seed),
+                    "attempt": 1,
+                    "state": state,
+                    "evidence": ev,
+                }
+                if model:
+                    rec["model"] = model
+                out.append(rec)
+        return out
+
+    trust_mod.endpoint_agreement = endpoint_agreement
+    trust_mod.ENDPOINT_TOL_EV = 0.05
+    pkg: Any = ModuleType("autocatpath")
+    pkg.__version__ = version
+    pkg.trust = trust_mod
+    monkeypatch.setitem(sys.modules, "autocatpath", pkg)
+    monkeypatch.setitem(sys.modules, "autocatpath.trust", trust_mod)
+    return trust_mod
 
 
 class TestRegistry:
@@ -276,10 +349,8 @@ class TestFixtures:
     def test_verify_runs_the_engine_and_refuses_a_changed_verdict(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from autocatpath import trust
-
         pin = trust_gate_fixtures.BLESSED_PIN
-        monkeypatch.setattr("autocatpath.__version__", pin)
+        trust = _install_fake_engine(monkeypatch, pin)
         assert all(r["ok"] for r in trust_gate_fixtures.verify_fixtures(pin))
 
         grade = trust.endpoint_agreement
@@ -295,17 +366,15 @@ class TestFixtures:
     def test_verify_refuses_to_run_a_different_installed_pin(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("autocatpath.__version__", "0.0.1")
+        _install_fake_engine(monkeypatch, "0.0.1")
         results = trust_gate_fixtures.verify_fixtures(trust_gate_fixtures.BLESSED_PIN)
         assert all(not r["ok"] and "installed engine" in r["detail"] for r in results)
 
     def test_verify_detects_a_looser_engine_tolerance(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from autocatpath import trust
-
         pin = trust_gate_fixtures.BLESSED_PIN
-        monkeypatch.setattr("autocatpath.__version__", pin)
+        trust = _install_fake_engine(monkeypatch, pin)
         grade = trust.endpoint_agreement
 
         def looser(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
