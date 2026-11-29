@@ -124,6 +124,7 @@ import logging
 import math
 import re
 import time
+import unicodedata
 import uuid
 import weakref
 from collections.abc import Sequence
@@ -141,6 +142,7 @@ from psycopg.types.json import Jsonb
 from precis.errors import BadInput, NotFound
 from precis.extract.accept import DEFAULT_BAR, DEFAULT_Z
 from precis.extract.anchors import sentence_spans
+from precis.store._corrections_ops import correction_matches
 from precis.store._taxon_ops import _EDGES
 from precis.store.si_links import SI_PDF_ROLE, SI_RELATION
 from precis.taxonomy.measure_units import (
@@ -166,7 +168,7 @@ from precis.taxonomy.money import (
     taxon_is_currency,
 )
 from precis.taxonomy.nodes import slugify
-from precis.utils.glyph_health import glyph_suspected, span_in_text
+from precis.utils.glyph_health import glyph_suspected
 from precis.utils.text import markup_surface, sci_anchor_pattern
 
 log = logging.getLogger(__name__)
@@ -693,6 +695,36 @@ def _literal_pattern(lit: str) -> str:
     if lit[-1].isdigit():
         body += r"(?!\d)(?!\.\d)"
     return body
+
+
+def _corrected_reading_in(text: str, literal: str, reported_unit: str | None) -> bool:
+    """Match the number and its reported unit together, preserving SI prefix case."""
+    unit = (reported_unit or "").strip()
+    if unit in ("", "1"):
+        return _literal_in(text, literal)
+
+    # Fold the two micro glyphs and superscript digits without folding case.
+    # Permit the equivalent caret notation for unit exponents.
+    def surface(value: str) -> str:
+        value = unicodedata.normalize("NFKC", value).translate(MINUS_FOLD)
+        return re.sub(r"(?<=[A-Za-z])\^(?=[+-]?\d)", "", value).strip()
+
+    reading = surface(literal)
+    unit = surface(unit)
+    if not reading or not unit:
+        return False
+    unit_pattern = _literal_pattern(unit) + r"(?![\w/^])"
+    if re.search(r"(?<![^\W\d])" + unit_pattern + "$", reading):
+        reading = re.sub(unit_pattern + "$", "", reading).rstrip()
+    if not reading:
+        return False
+    sign_boundary = r"(?<![+\-])" if reading[0].isdigit() else ""
+    return bool(
+        re.search(
+            sign_boundary + _literal_pattern(reading) + r"\s*" + unit_pattern,
+            surface(text),
+        )
+    )
 
 
 def _literal_in(span_text: str, literal: str) -> bool:
@@ -1323,7 +1355,7 @@ class MeasuresMixin:
                 # context-inferred — so the glyph flag stands down for
                 # this measure only, not for other values in the chunk.
                 if glyph_suspected(row[1]) and not self._glyph_corrected(
-                    c, int(src), anchor, spec.literal
+                    c, int(src), anchor, spec.literal, reported_unit
                 ):
                     out.append(
                         {
@@ -1340,26 +1372,25 @@ class MeasuresMixin:
 
     @staticmethod
     def _glyph_corrected(
-        c: Connection, ref_id: int, anchor: MeasureAnchor | None, literal: str
+        c: Connection,
+        ref_id: int,
+        anchor: MeasureAnchor | None,
+        literal: str,
+        reported_unit: str | None,
     ) -> bool:
-        """True when a ``chunk_corrections`` record settles THIS measure's
-        reading: its extracted span lies inside the text the anchor's span
-        names, and the measure's literal is part of the recorded reading
-        (extracted or corrected). A correction elsewhere in the chunk, or
-        on an unrelated value in the same sentence, does not clear the
-        flag. The span, not the chunk handle, is the anchor, so a body
-        re-extraction keeps the match."""
-        if anchor is None or not (literal or "").strip():
+        """Require the quoted span on the recorded page and the corrected reading."""
+        if anchor is None or not literal.strip():
             return False
         rows = c.execute(
-            "SELECT extracted_span, corrected_span FROM chunk_corrections"
+            "SELECT extracted_span, corrected_span, page FROM chunk_corrections"
             " WHERE ref_id = %s",
             (ref_id,),
         ).fetchall()
         if not rows:
             return False
         chunk = c.execute(
-            "SELECT text FROM chunks WHERE chunk_id = %s", (anchor.chunk_id,)
+            "SELECT text, page_first FROM chunks WHERE chunk_id = %s AND ref_id = %s",
+            (anchor.chunk_id, ref_id),
         ).fetchone()
         if chunk is None:
             return False
@@ -1367,9 +1398,9 @@ class MeasuresMixin:
         if anchored is None:
             return False
         return any(
-            span_in_text(str(ext), anchored)
-            and (_literal_in(str(ext), literal) or _literal_in(str(cor), literal))
-            for ext, cor in rows
+            correction_matches(ext, page, anchored, chunk[1])
+            and _corrected_reading_in(cor, literal, reported_unit)
+            for ext, cor, page in rows
         )
 
     def _insert_one(

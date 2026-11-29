@@ -19,7 +19,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.paper import PaperHandler
 from precis.nanopub import pin_lint
-from precis.store import ChunkInsert, Store
+from precis.store import Store
 from precis.store._corrections_ops import augment_text
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import attach_evidence, mint_hub
@@ -43,10 +43,21 @@ def _seed(store: Store, slug: str = "kleshch2010", text: str = DAMAGED) -> int:
     ref = store.insert_ref(
         kind="paper", slug=slug, title=f"Title of {slug}", provider="manual", meta={}
     )
-    store.chunks.insert_chunks(
-        ref.id, [ChunkInsert(ord=0, text=text), ChunkInsert(ord=1, text="clean block")]
-    )
+    _insert_body(store, ref.id, text)
     return ref.id
+
+
+def _insert_body(
+    store: Store, ref_id: int, text: str, other: str = "clean block"
+) -> None:
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO chunks (ref_id, set_by, ord, text, page_first, page_last, chunk_kind) "
+            "VALUES (%s, 'agent', 0, %s, 4, 4, 'paragraph'),"
+            " (%s, 'agent', 1, %s, 5, 5, 'paragraph')",
+            (ref_id, text, ref_id, other),
+        )
+        conn.commit()
 
 
 def _spec(**over: Any) -> dict[str, Any]:
@@ -93,13 +104,13 @@ def test_record_correction_survives_body_reextract(
     with store.pool.connection() as conn:
         conn.execute("DELETE FROM chunks WHERE ref_id = %s", (ref_id,))
         conn.commit()
-    store.chunks.insert_chunks(
-        ref_id,
-        [ChunkInsert(ord=0, text=DAMAGED), ChunkInsert(ord=1, text="clean block")],
-    )
+    _insert_body(store, ref_id, DAMAGED, DAMAGED)
     out = handler.get(id=f"pa{ref_id}~0").body
     assert "CORRECTED (human-read)" in out
     assert CORRECTED in out
+    for view in (None, "sentences"):
+        wrong_page = handler.get(id=f"pa{ref_id}~1", view=view).body
+        assert "CORRECTED" not in wrong_page
     # the advisory chunk pointer died with the old chunk; the span didn't.
     (corr,) = store.corrections.for_ref(ref_id)
     assert corr.chunk_id is None
@@ -159,7 +170,14 @@ def test_record_correction_validates_page_and_chunk(
     ref_id = _seed(store)
     with pytest.raises(BadInput, match="page"):
         handler.put(id=f"pa{ref_id}", args={"correction": _spec(page="four")})
-    # ord-1 block does not carry the span
+    with pytest.raises(BadInput, match="PDF page 5"):
+        handler.put(id=f"pa{ref_id}", args={"correction": _spec(page=5)})
+    # every tier needs the page: a page-less record would match duplicates
+    with pytest.raises(BadInput, match=r"\['page'\] is required"):
+        handler.put(
+            id=f"pa{ref_id}",
+            args={"correction": _spec(tier="inferred", reader=None, page=None)},
+        )
     with store.pool.connection() as conn:
         row = conn.execute(
             "SELECT chunk_id FROM chunks WHERE ref_id = %s AND ord = 1", (ref_id,)
@@ -276,10 +294,12 @@ def test_augment_text_projects_only_matching_corrections(
     ref_id = _seed(store)
     handler.put(id=f"pa{ref_id}", args={"correction": _spec()})
     (corr,) = store.corrections.for_ref(ref_id)
-    projected = augment_text(DAMAGED, [corr])
+    projected = augment_text(DAMAGED, [corr], page=4)
     assert CORRECTED in projected
     assert "10 mA/cm2" not in projected  # the superseded reading is gone
-    assert augment_text("clean block", [corr]) == "clean block"
+    assert augment_text("clean block", [corr], page=4) == "clean block"
+    assert augment_text(DAMAGED, [corr], page=5) == DAMAGED
+    assert augment_text(DAMAGED, [corr], page=None) == DAMAGED
 
 
 # ── consumers ──────────────────────────────────────────────────────────
@@ -365,7 +385,7 @@ def test_measure_glyph_flag_stands_down_when_chunk_corrected(
     from precis.store._measures_ops import MeasureAnchor, MeasureSpec
     from precis.taxonomy.nodes import slugify
 
-    def _measurand(name: str) -> int:
+    def _measurand(name: str, unit: str) -> int:
         ref = store.insert_ref(
             kind="taxon",
             slug=None,
@@ -377,7 +397,7 @@ def test_measure_glyph_flag_stands_down_when_chunk_corrected(
                 "definition": f"{name}.",
                 "aliases": [],
                 "status": "proposed",
-                "canonical_unit": "eV",
+                "canonical_unit": unit,
             },
         )
         return ref.id
@@ -397,13 +417,13 @@ def test_measure_glyph_flag_stands_down_when_chunk_corrected(
         )
         conn.commit()
 
-    def _run(name: str, literal: str, span: str) -> list[dict[str, Any]]:
+    def _run(name: str, literal: str, span: str, unit: str) -> list[dict[str, Any]]:
         run = store.insert_measure(
             MeasureSpec(
-                _measurand(name),
+                _measurand(name, unit),
                 literal,
                 ref_id,
-                reported_unit="eV",
+                reported_unit=unit,
                 tier="measured",
                 anchor=MeasureAnchor(ref_id, chunk_id, "sentence", span),
             ),
@@ -417,7 +437,7 @@ def test_measure_glyph_flag_stands_down_when_chunk_corrected(
         (meta,) = fetched
         return list(meta.get("escalation") or [])
 
-    (flag,) = _run("emission barrier a", "10", "s1")
+    (flag,) = _run("current density a", "10", "s1", "μA/cm^2")
     assert flag["rule"] == "glyph_suspected"
     store.corrections.add(
         ref_id=ref_id,
@@ -425,14 +445,18 @@ def test_measure_glyph_flag_stands_down_when_chunk_corrected(
         corrected_span=CORRECTED,
         tier="human-read",
         reader="reto",
+        page=4,
     )
-    # the measure whose own anchored reading is corrected stands down ...
-    assert _run("emission barrier b", "10", "s1") == []
+    assert _run("current density b", "10", "s1", "μA/cm^2") == []
+    (wrong_unit,) = _run("current density c", "10", "s1", "mA/cm^2")
+    assert wrong_unit["rule"] == "glyph_suspected"
+    (wrong_literal,) = _run("current density d", "10 mA/cm2", "s1", "μA/cm^2")
+    assert wrong_literal["rule"] == "glyph_suspected"
     # ... an unrelated value in another sentence of the chunk does not ...
-    (other,) = _run("emission barrier c", "1", "s0")
+    (other,) = _run("emission barrier", "1", "s0", "eV")
     assert other["rule"] == "glyph_suspected"
     # ... nor an unrelated value in the corrected sentence.
-    (same,) = _run("emission barrier d", "1", "s1")
+    (same,) = _run("emission voltage", "1", "s1", "V")
     assert same["rule"] == "glyph_suspected"
 
 

@@ -5,9 +5,10 @@ paper. A human-confirmed (or context-inferred) fix to OCR damage used to
 survive only as a free-text "OCR CORRECTED BY HUMAN" paper note: chunk
 reads met the damaged text with no pointer, and the note anchored to
 nothing. This table is the durable form, anchored on the PAPER plus the
-QUOTED EXTRACTED SPAN — never on the chunk handle alone (gr690836:
+PAGE plus the QUOTED EXTRACTED SPAN — never on the chunk handle alone (gr690836:
 re-extraction mints fresh chunk handles, but a chunk whose text still
-contains the span still matches, so the record rides a body rebuild).
+contains the span on the same page still matches after a body rebuild).
+The page distinguishes duplicate quotes on different pages.
 
 The body text itself stays as extracted; the record renders under the
 passage on chunk reads and the consumers honour it:
@@ -19,8 +20,9 @@ passage on chunk reads and the consumers honour it:
 - the draft glyph-cite hint names the record instead of only nagging
   (:func:`precis.draft.lint.glyph_cite_hint`);
 - the measure write path's ``glyph_suspected`` sanity flag stays quiet
-  only when a correction covers the measure's own anchored reading
-  (:meth:`precis.store._measures_ops.MeasuresMixin._sanity_flags`).
+  only when a correction covers the measure's anchored reading and reported
+  unit, since a prefix correction can leave the digits intact
+  (:meth:`precis.store._measures_ops.MeasuresMixin._sanity_escalations`).
 
 Matching is whitespace-tolerant on both sides (extraction re-flows text),
 via :func:`precis.utils.glyph_health.span_in_text`.
@@ -65,9 +67,9 @@ class ChunkCorrection:
     created_by: str
     created_at: datetime
 
-    def matches(self, text: str) -> bool:
-        """True when this record's extracted span occurs in ``text``."""
-        return span_in_text(self.extracted_span, text)
+    def matches(self, text: str, page: int | None) -> bool:
+        """Check this record against a passage on the same paper."""
+        return correction_matches(self.extracted_span, self.page, text, page)
 
 
 class CorrectionStore:
@@ -98,6 +100,16 @@ class CorrectionStore:
                 (ref_id,),
             ).fetchall()
         return [self._row_to_correction(r) for r in rows]
+
+    def chunk_pages(self, ref_id: int, chunk_ids: list[int]) -> dict[int, int]:
+        """Fetch PDF pages by chunk ID so a body rewrite cannot reuse an ord."""
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT chunk_id, page_first FROM chunks WHERE ref_id = %s"
+                " AND chunk_id = ANY(%s) AND page_first IS NOT NULL",
+                (ref_id, chunk_ids),
+            ).fetchall()
+        return dict(rows)
 
     # -- writes --------------------------------------------------------------
 
@@ -167,12 +179,21 @@ class CorrectionStore:
         )
 
 
+def correction_matches(
+    extracted: str, page: int | None, text: str, chunk_page: int | None
+) -> bool:
+    """A page-specific correction requires known, matching PDF coordinates."""
+    return (page is None or page == chunk_page) and span_in_text(extracted, text)
+
+
 def _span_pattern(span: str) -> re.Pattern[str]:
     """Whitespace-tolerant pattern for a quoted span."""
     return re.compile(r"\s+".join(re.escape(t) for t in span.split()))
 
 
-def augment_text(text: str, corrections: list[ChunkCorrection]) -> str:
+def augment_text(
+    text: str, corrections: list[ChunkCorrection], *, page: int | None
+) -> str:
     """The corrected projection of ``text`` for the pin term check: each
     matching correction's ``extracted_span`` is REPLACED by its
     ``corrected_span``, so a claim quoting the corrected reading is
@@ -180,7 +201,7 @@ def augment_text(text: str, corrections: list[ChunkCorrection]) -> str:
     or a misprint) is not. The stored body is never touched."""
     out = text
     for c in corrections:
-        if c.matches(out) and c.extracted_span.split():
+        if c.matches(out, page) and c.extracted_span.split():
             literal = c.corrected_span.replace("\\", "\\\\")
             out = _span_pattern(c.extracted_span).sub(literal, out)
     return out

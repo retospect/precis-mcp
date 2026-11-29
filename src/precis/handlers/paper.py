@@ -122,7 +122,7 @@ from precis.store import (
 )
 from precis.store._body_predicate import has_body_sql
 from precis.store._chunks_ops import _year_range_clauses
-from precis.store._corrections_ops import TIERS, ChunkCorrection
+from precis.store._corrections_ops import TIERS, ChunkCorrection, correction_matches
 from precis.store._identifiers_ops import (
     _DOI_RE,
     _normalise_identifier,
@@ -152,7 +152,6 @@ from precis.utils.glyph_health import (
     glyph_caveat,
     glyph_suspected,
     passage_glyph_caveat,
-    span_in_text,
 )
 from precis.utils.link_tag_ops import (
     apply_link_ops,
@@ -6373,6 +6372,16 @@ class PaperHandler(Handler):
                 "{'extracted_span': '…', 'corrected_span': '…', "
                 "'tier': 'human-read', 'reader': '<who read the PDF>'}})",
             )
+        if spec.get("page") is None:
+            # The span is matched on the recorded page only (gr724751): a
+            # page-less record would correct a duplicate quote on any page.
+            raise BadInput(
+                "args['correction']['page'] is required — the span is "
+                "corrected on that PDF page only",
+                next="put(kind='paper', id='<pa>', args={'correction': "
+                "{'extracted_span': '…', 'corrected_span': '…', "
+                f"'tier': '{tier}', 'page': 4}})",
+            )
         reader = _opt_str("reader")
         if tier in ("human-read", "confirmed-misprint") and not reader:
             raise BadInput(
@@ -6388,7 +6397,6 @@ class PaperHandler(Handler):
                 for name, val in (
                     ("approved_by", _opt_str("approved_by")),
                     ("source_file", _opt_str("source_file")),
-                    ("page", spec.get("page")),
                 )
                 if val is None
             ]
@@ -6431,11 +6439,16 @@ class PaperHandler(Handler):
         # chunk of THIS paper (whitespace-tolerant — extraction re-flows
         # text). The record then rides re-extraction by span, not handle.
         blocks = self.store.chunks.list_chunks_for_ref(ref.id)
-        matching = [b for b in blocks if span_in_text(extracted, b.text)]
+        pages = self.store.corrections.chunk_pages(ref.id, [b.id for b in blocks])
+        matching = [
+            b
+            for b in blocks
+            if correction_matches(extracted, page, b.text, pages.get(b.id))
+        ]
         if not matching:
             raise BadInput(
                 f"extracted_span {extracted[:80]!r} occurs in no body chunk "
-                f"of {kind} {_pa(ref)} — quote the damaged passage "
+                f"of {kind} {_pa(ref)} at PDF page {page!r} — quote the damaged passage "
                 "verbatim as extracted (whitespace may differ)",
                 next=f"get(id='{_pa(ref)}~<ord>') to re-read the passage, "
                 "then put(kind='paper', id='<pa>', args={'correction': …})",
@@ -6443,7 +6456,7 @@ class PaperHandler(Handler):
         if chunk_id is not None and all(b.id != chunk_id for b in matching):
             raise BadInput(
                 f"args['correction']['chunk'] pc{chunk_id} does not carry "
-                "the extracted span",
+                "the extracted span on the recorded page",
                 next="omit 'chunk' (the span is the anchor) or name one of "
                 "the chunks that carry it: "
                 + ", ".join(f"pc{b.id}" for b in matching[:3]),
@@ -12837,6 +12850,11 @@ class PaperHandler(Handler):
         # cover; matching is span-anchored so a record survives a body
         # re-extraction that mints fresh chunk handles.
         corrections = self.store.corrections.for_ref(ref.id)
+        pages = (
+            self.store.corrections.chunk_pages(ref.id, [b.id for b in blocks])
+            if corrections
+            else {}
+        )
         block_spans: list[tuple[int, int]] = []  # (ord, end line index)
         for b in blocks:
             # head each chunk with its computed handle plus the ~ord it
@@ -12845,7 +12863,9 @@ class PaperHandler(Handler):
             lines.append(
                 f"# {handle_registry.chunk_head_label(ref.kind, b.id, b.ord, ref.slug)}"
             )
-            covering = tuple(c for c in corrections if c.matches(b.text))
+            covering = tuple(
+                c for c in corrections if c.matches(b.text, pages.get(b.id))
+            )
             lines.extend(_passage_glyph_warning(b, has_glyph_caveat, covering))
             lines.append(_render_block_body(ref.slug or "???", b.ord, b.text))
             lines.extend(_passage_correction_lines(covering))
@@ -13035,8 +13055,14 @@ class PaperHandler(Handler):
         banner = _paper_banner(ref, store=self.store)
         caveat = glyph_suspected(ref.meta)
         corrections = self.store.corrections.for_ref(ref.id)
+        pages = (
+            self.store.corrections.chunk_pages(ref.id, [b.id for b in blocks])
+            if corrections
+            else {}
+        )
         covered = {
-            b.id: tuple(c for c in corrections if c.matches(b.text)) for b in blocks
+            b.id: tuple(c for c in corrections if c.matches(b.text, pages.get(b.id)))
+            for b in blocks
         }
         warnings = {
             b.id: _passage_glyph_warning(b, caveat, covered[b.id]) for b in blocks

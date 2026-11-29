@@ -51,10 +51,11 @@ put(kind="paper", id="pa494", args={"correction": {
 get(kind="paper", id="pa494", view="corrections")  # all records on the paper
 ```
 
-The extracted span must occur in a live body chunk. The two human tiers
-(`human-read`, `confirmed-misprint`) require `reader`, `approved_by`,
-`source_file` and `page`; `confirmed-misprint` also a `note` with the
-evidence. `chunk='pc…'` is an advisory pointer only. The record renders
+The extracted span must occur in a live body chunk on the recorded `page`
+(a duplicate quote on another page is left alone). Every record needs
+`page`; the two human tiers (`human-read`, `confirmed-misprint`) also
+require `reader`, `approved_by` and `source_file`; `confirmed-misprint`
+also a `note` with the evidence. `chunk='pc…'` is an advisory pointer only. The record renders
 under the passage text; the pin check reads the passage with the corrected
 span in place of the extracted one, so quoting the superseded value stays
 uncovered.

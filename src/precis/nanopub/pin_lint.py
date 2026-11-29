@@ -299,6 +299,13 @@ class PinContext:
             self._corrections[ref_id] = self.store.corrections.for_ref(ref_id)
         return self._corrections[ref_id]
 
+    def corrected_text(self, chunk: evidence.ChunkInfo) -> str:
+        corrections = self.corrections(chunk.ref_id)
+        if not corrections:
+            return chunk.text
+        pages = self.store.corrections.chunk_pages(chunk.ref_id, [chunk.chunk_id])
+        return augment_text(chunk.text, corrections, page=pages.get(chunk.chunk_id))
+
     def hub(self, hub_ref_id: int) -> _Hub:
         cached = self._hubs.get(hub_ref_id)
         if cached is not None:
@@ -442,7 +449,7 @@ def pin_coverage(ctx: PinContext, pin: Pin) -> list[UncoveredTerm] | None:
         # A passage with a recorded correction (gr724751) is read against
         # its corrected span too — a claim quoting the corrected value no
         # longer reads as uncovered against the damaged extraction.
-        pinned_texts=[augment_text(c.text, ctx.corrections(c.ref_id)) for c in pinned],
+        pinned_texts=[ctx.corrected_text(c) for c in pinned],
         pinned_refs=pinned_refs,
         default_texts=hub.default_texts or [],
         default_refs=hub.default_refs or set(),
