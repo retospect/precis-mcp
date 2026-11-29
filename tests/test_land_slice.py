@@ -3589,6 +3589,29 @@ def test_poll_checked_green_mirror_sync_error_keeps_the_gate(
     )
 
 
+UNCHANGED_TIP = (
+    "error",
+    "main: push refused twice with origin still on the launch tip ddddddddd",
+)
+
+
+def test_poll_checked_green_refusals_with_unchanged_tip_keep_the_gate(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813890: refusals that left origin on the launch tip are an error,
+    not a race — the mirror classifies them so, and a checked land they
+    park re-gates instead of downgrading to --quick on a race that never
+    occurred."""
+    monkeypatch.delenv("PRECIS_LAND_RACED_FALLBACK", raising=False)
+    _store, pctx, handle = _checked_green_then_sync(seams, monkeypatch, [UNCHANGED_TIP])
+    assert handle["flag"] == "--checked" and "raced_after_green" not in handle
+    assert any(
+        "ship re-runs on a fresh mirror" in t
+        for k, t in pctx.chunks
+        if k == "job_event"
+    )
+
+
 def test_poll_green_mirror_sync_reads_adopted_tips_from_the_launch_record(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
