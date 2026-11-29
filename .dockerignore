@@ -41,3 +41,15 @@ secrets/
 # full copy of the repo per session; no build stage reads either directory.
 .claude/
 scratch/
+
+# The live cluster overlay, dated copies of it and the vault password are
+# private and per-checkout (.gitignore). The dev stage's `COPY . /app` baked
+# all three into the gate image (gr787149). Only the scrubbed template
+# deploy/inventory.example/ is sent to the builder.
+deploy/inventory
+deploy/inventory.*
+!deploy/inventory.example
+deploy/.vault-pass
+**/.vault-pass
+deploy/.overlay-mirror.git
+deploy/.overlay-stage-*

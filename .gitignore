@@ -25,6 +25,12 @@ build/
 # tests/test_deploy_tree_no_secrets.py (the ship-gate leak-gate).
 deploy/inventory/
 deploy/inventory
+# A dated or decrypted copy beside it (deploy/inventory.plain-<date>/) is
+# as private as the overlay: `git add -A` must not be able to stage one
+# (gr787149).
+deploy/inventory.*
+!deploy/inventory.example
+!deploy/inventory.example/**
 deploy/.vault-pass
 /deploy/.overlay-mirror.git/
 /deploy/.overlay-stage-*/

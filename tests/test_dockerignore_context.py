@@ -48,3 +48,63 @@ def test_build_context_excludes_per_checkout_dir(name: str) -> None:
         if rule.startswith("!") and fnmatch(name, rule[1:].split("/")[0])
     ]
     assert not readded, f".dockerignore re-includes part of {name}/: {readded}"
+
+
+def _part_match(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    """``pattern`` against ``parts`` the way Docker matches one rule: one
+    pattern segment per path segment, ``**`` standing for any number."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(_part_match(parts[i:], pattern[1:]) for i in range(len(parts) + 1))
+    return (
+        bool(parts)
+        and fnmatch(parts[0], pattern[0])
+        and _part_match(parts[1:], pattern[1:])
+    )
+
+
+def _sent(path: str) -> bool:
+    """Whether the build context carries ``path``: the last rule that matches
+    the path or one of its parent directories decides, a ``!`` rule sends."""
+    parts = tuple(path.split("/"))
+    sent = True
+    for rule in _rules():
+        keep = rule.startswith("!")
+        pattern = tuple(rule.lstrip("!").split("/"))
+        if any(_part_match(parts[:n], pattern) for n in range(1, len(parts) + 1)):
+            sent = keep
+    return sent
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deploy/.vault-pass",
+        "deploy/inventory/hosts.yml",
+        "deploy/inventory/group_vars/all/vault.yml",
+        "deploy/inventory/.git/config",
+        "deploy/inventory.plain-20261123/hosts.yml",
+        "deploy/inventory.plain-20261123/group_vars/all/vault.yml",
+        "deploy/inventory.bak/host_vars/maple.yml",
+        "deploy/.overlay-stage-1/hosts.yml",
+        "docker/.vault-pass",
+    ],
+)
+def test_build_context_leaves_out_the_private_overlay(path: str) -> None:
+    """gr787149: the ``dev`` stage's ``COPY . /app`` baked the live overlay,
+    a decrypted copy of it and the vault password into the gate image."""
+    assert not _sent(path), f".dockerignore sends {path} to the image builder"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deploy/inventory.example/hosts.yml",
+        "deploy/inventory.example/group_vars/all/vault.yml.example",
+        "deploy/roles/precis_worker/tasks/main.yml",
+        "src/precis/__init__.py",
+    ],
+)
+def test_build_context_keeps_the_tracked_tree(path: str) -> None:
+    assert _sent(path), f".dockerignore drops {path} from the image builder"
