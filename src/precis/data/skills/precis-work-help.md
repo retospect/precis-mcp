@@ -305,8 +305,11 @@ A `hold:no-autoclose` gripe never enters a lane. Keep a gripe out with any of `f
 `reto:ask`, `disagreement`, `flood`, or
 
 ```python
-tag(kind="gripe", id=564261, add=["hold:no-dispatch"])
+tag(kind="gripe", id=564261, add=["hold:no-dispatch"], reason="needs a spec call; review 2026-12-15")
 ```
+
+A hold needs a reason: why, and when to look again. Lift a hold whose
+cause is gone: `remove=["hold:no-dispatch"]`.
 
 A hand-minted chain also counts (the `related-to` link is the marker).
 Each mint leaves a `dispatch: minted gripe-fix-direct td<root>` comment.
