@@ -8,6 +8,10 @@
 # itself — saves us a per-host conditional for socket vs tcp).
 pgpass_host: "{{ hostvars[postgres_host]['ansible_host'] }}"
 pgpass_port: "{{ pgbouncer_port }}"
+# The direct Postgres port, past the pooler. Only the gateway's owner line
+# uses it (templates/pgpass.j2): the index phases of
+# `precis backfill-embedding-kinds --apply` refuse the pooler (gr814536).
+pgpass_direct_port: "{{ postgres_port }}"
 pgpass_database: precis_prod
 pgpass_default_user: agent_rw
 

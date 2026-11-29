@@ -76,7 +76,11 @@ see [`prod-one-off-cli`](./prod-one-off-cli.md).
   web daemon (`precis_ingress`). Runtime DDL — `precis migrate`,
   `precis backfill-embedding-kinds --apply`, `precis pcb` parts bulk
   refresh — runs on the owner DSN
-  (`PRECIS_DATABASE_URL=postgresql://precis_owner@…`); roster writes
+  (`PRECIS_DATABASE_URL=postgresql://precis_owner@…`). The gateway's
+  password file holds the owner login for the pooler port and, for
+  `precis_prod` only, for the direct Postgres port: the index phases of
+  `precis backfill-embedding-kinds --apply` refuse the pooler, so give
+  them `--database-url` with the direct port (gr814536). Roster writes
   (`precis users add|passwd|edit|rm|…`) on `precis_ingress`. Both refuse on
   the wrong DSN with that hint. `scripts/db-own-cutover --verify` is the
   canary (read-only, agent_ro).
