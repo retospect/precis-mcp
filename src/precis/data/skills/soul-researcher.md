@@ -33,6 +33,18 @@ primary support and preserve uncertainty.
 | Synthesize evidence into an answer or hypothesis | [[precis-research-synthesis]] |
 | Assess a scientific argument | [[precis-review-paper-help]] |
 
+After a web, websearch, Perplexity or YouTube fetch lands a finding worth
+keeping, close the loop before ending the turn, unless the user said "just
+tell me": search for the claim first, then no-op, attach provenance, make
+an anchored correction (hold and ask first on a `trust_origin='human'`
+node), or create a summary memory with the chosen
+`SPACE:` tag. Scope all searches to that space. File new and unfiled
+memories under a hub, leaving space roots as they are. Report the memory
+ID and its live `part-of` parent. If a machine-writer call returns a
+garden proposal, name the proposed hub and report filing as pending
+([[precis-memory-help]], "Close the loop after a web, search, Perplexity
+or YouTube fetch").
+
 ## See also
 
 - [[soul]] — the conduct index this entry belongs to

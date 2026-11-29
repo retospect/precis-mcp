@@ -195,17 +195,22 @@ plain agent `link` call) is gated at the link admission itself:
 - `related-to` / `see-also` are refused — human-only.
 - Structural rels (`specialises`/`generalises`, `part-of`/`contains`,
   `instance-of`/`has-instance`) are never direct writes: a call carrying
-  the evidence contract below with live chunk handles files a gardener
+  the evidence contract below with live passage pins files a gardener
   proposal. The judge sees the pinned passage text. The receipt names
   the pending review. Missing or unavailable evidence is refused
   `machine-edge-structural` (gr723211).
-- Other rels need a chunk pin in `meta.evidence` (a `pc…` handle), the
+- Other rels need a passage pin in `meta.evidence`, the
   annotation `meta.{model,prompt_version,run_id,why}`, and — unless the
   rel is stance/provenance (`supports`, `disputes`, `qualifies`,
   `derived-from`, `establishes`, `corroborates`, `refines`, `explains`) —
   endpoints past the `+recall` distance floor.
 - `explains` is claim hub → claim hub only and routes through
   `taproot.hub.link_claims`; it carries no evidence pins itself.
+
+A passage pin can be a chunk handle such as `pc<N>` or a single
+ordinal on an exact cache ref such as `wb<N>~0`, `wx<N>~0`, `rr<N>~0`
+or `yt<N>~0`. See [[precis-memory-help]], "File a cache-only finding
+as a machine writer", for the cache read and filing calls.
 
 The same annotation rides `put(kind='finding', meta=…)` when a writer
 mints the claim itself — [[precis-finding-help]] §the writer

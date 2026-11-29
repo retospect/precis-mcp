@@ -776,7 +776,7 @@ get(kind="perplexity-research", q="mechanism of NOxRR")  # populates cache
 put(
     kind="memory",
     text="Distilled mechanism: three-electron pathway via *NO → *N₂O₂ → N₂.",
-    tags=["topic:noxrr", "confidence-moderate"],
+    tags=["SPACE:research", "topic:noxrr", "confidence-moderate"],
     link="perplexity-research:mechanism-of-noxrr",
     rel="derived-from",
 )
@@ -786,8 +786,92 @@ The memory survives the cache's TTL and carries your own framing.
 
 When `link=` is given, `meta` keys `model`, `prompt_version`, `run_id`, `why`
 and `evidence` annotate the creation edge, not the memory (a machine-written
-edge needs the first four); other keys such as `hook` and `type` stay on the
+edge needs all five); other keys such as `hook` and `type` stay on the
 memory.
+
+## Close the loop after a web, search, Perplexity or YouTube fetch
+## Keep a research finding without being asked
+
+After a `web`, `websearch`, `perplexity-research` or `youtube` fetch yields
+a finding worth keeping, file it before ending the turn.
+
+1. **Pick the space, then search first**, per "Write a memory that will be
+   found later". A new memory defaults to `SPACE:research`; choose the
+   intended `SPACE:` (`repo-dev` for work on this codebase) before
+   reconciling, and scope every search to it:
+   `search(kind='memory', tags=['SPACE:<space>'], q='<the finding>')` for a
+   node carrying the claim. Follow "Memory reconciliation policy":
+   - **No-op** — the claim and its evidence are already recorded.
+   - **Attach provenance** — the claim is recorded but this fetch is new
+     support for it: add only the missing evidence link on the existing
+     node, never a duplicate claim. `target=` is the exact cached handle
+     the read returned (`wb` for `web`, `wx` for `websearch`, `rr` for
+     `perplexity-research`, `yt` for `youtube`):
+
+     ```python
+     link(kind="memory", id="me<N>", target="wb<id>", rel="derived-from")
+     ```
+
+   - **Anchored edit** — a supported correction or later state: edit the
+     existing node, and attach the fresh cached source with the same
+     `derived-from` link. On a `trust_origin='human'` node, hold and
+     ask before editing; attach nothing until the answer.
+   - **Create** — the claim is absent.
+2. **Write** the terse summary memory only on create. Pass the chosen
+   space in `put(tags=["SPACE:<space>", ...])`. Cite the exact cached
+   handle using `link=` with `rel="derived-from"`. Attach any additional
+   source with the same relation through `link()`.
+3. **Link it in — a new or an unfiled memory.** A matched node is filed
+   if it has a live `part-of` parent. Leave space roots as they are.
+   Check `Parts:` with
+   a `get(kind='memory', id='me<N>', extent='fisheye+1hop')`. After a
+   no-op, a provenance-only attach or an anchored edit on a filed node:
+   add no hub edge (a second `part-of` parent would split it), and name
+   its existing home in the reply. An unfiled match — an earlier write
+   that stopped before linking — gets the same filing as a created
+   memory: one `part-of` edge to the primary hub. For an ungated
+   writer, a second best-fit context gets a `[handle]` mention in the
+   body, which materialises a `related-to` edge; a machine writer
+   files under one hub only (below). Prefer an existing hub over a
+   new one. When the claim search did not surface the right context,
+   run a targeted hub or project search before settling:
+
+   ```python
+   search(kind="memory", q="<the topic>", tags=["SPACE:<space>", "section:index"])  # hubs
+   search(kind="memory", q="<the project>", tags=["SPACE:<space>"])  # project root
+   ```
+
+   The `put`/`edit` ack's `Next:` lines also name the two nearest hubs.
+   In `SPACE:repo-dev` only, a survey or gap-analysis node is also
+   `part-of` the prior-art hub `me608724`, besides its topical hub.
+   Give the memory ID and its live parent in the reply. For a proposal
+   receipt, give the proposed hub and say filing is pending review.
+
+Skip filing when the user says "just tell me" or the fetch is a one-off
+lookup with nothing worth keeping, such as an opening hour.
+For a model-identified machine writer, use "File a cache-only finding
+as a machine writer" for the evidence and filing calls.
+
+## File a cache-only finding as a machine writer
+
+Under the machine-writer gate ([[precis-link-help]], "Machine-written
+edges"), use the cached passage itself as evidence. Find a phrase from
+the finding within the stored ref, for example
+`get(kind="web", id="wb<N>", q="<supporting phrase>")`. Take the matching
+chunk's ordinal from the passage label and combine it with the exact ref
+handle. A match labelled with `~0` on `wb<N>` gives `wb<N>~0`.
+The same single-ordinal form works with `wx<N>`, `rr<N>` and `yt<N>`.
+
+Keep the whole cached ref as the `derived-from` target. On `link()` and
+the `put(link=…)` creation edge, supply
+`meta={'model':…, 'prompt_version':…, 'run_id':…, 'why':…,
+'evidence': ['wb<N>~0']}` using the actual passage selector. Reuse this
+contract for the `part-of` call through `link()`. A garden proposal
+receipt means filing is pending until the proposal is applied. Choose
+exactly one hub. `related-to` is human-only, so a second context gets
+no edge — and a `[handle]` mention of it is refused and stops the
+mention sync, so name the runner-up in plain prose or omit it. Ungated
+calls write the edges directly.
 
 ## Bump confidence as evidence accumulates
 ## Upgrade a tentative note to strong

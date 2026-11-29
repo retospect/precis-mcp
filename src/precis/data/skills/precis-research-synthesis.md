@@ -10,7 +10,7 @@ answers:
   - what if my conclusion is inferred but no source states it?
   - how do I link a synthesis to its premises and qualifications?
   - when should synthesis send me back to research analysis?
-applies-to: get/search (kind='paper'|'finding'|'memory'); put/edit/link when persistence is requested
+applies-to: get/search (kind='paper'|'finding'|'memory'); put/edit/link for durable external-fetch findings or requested persistence
 tags: [workflow, drafting, external-sources]
 kinds: [paper, finding, memory, citation]
 status: active
@@ -21,8 +21,6 @@ status: active
 Use for combining findings into an explanation, comparison, model or hypothesis
 that answers a research question. Start from the sources and structured claims
 produced by [[precis-research-analysis]], or reconstruct the missing analysis.
-A synthesis request alone returns an answer and proposed relationships;
-requested persistence uses the existing evidence and memory workflows.
 
 Integration means combining analyzed claims into an answer or hypothesis while
 keeping source observations distinct from the reasoning and support for that
@@ -82,6 +80,13 @@ A requested write-up — a summary, digest or report — is a precis draft,
 never a markdown file: persist it with `put(kind='draft', …)` bound to the
 project's todo and cite `[fi…]` hubs or `[pc…]` passages, not hand-typed
 DOIs ([[precis-draft-help]], [[precis-draft-cite-help]]).
+
+When an external fetch yields a finding worth keeping, follow
+[[precis-memory-help]], "Close the loop after a web, search, Perplexity or
+YouTube fetch", before ending the turn. Search for the claim in its space,
+cite the cached source, and file a new or unfiled summary under the best-fit
+existing hub. Skip this for a one-off lookup or when the user asks for an
+answer only.
 
 For requested graph changes, reuse existing claim identities and precise scope.
 [[precis-taproot-mint-help]] owns evidence attachment and claim refinement;

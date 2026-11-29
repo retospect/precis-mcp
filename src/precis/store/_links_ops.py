@@ -29,6 +29,10 @@ the dst side) carries over unchanged from v1. Writes go the other
 way: a passive spelling (``cited-by``) is stored as its active row
 with the ends swapped (:data:`_CANONICAL_FLIP`).
 
+Machine-edge evidence can pin an exact external-fetch cache ref and ordinal
+because those caches expose record handles rather than flat chunk handles.
+Garden review rechecks the passage hash without following cache refreshes.
+
 Mixin assumes the concrete Store provides ``self.pool``.
 """
 
@@ -84,6 +88,7 @@ from precis.store.types import (
     S2Neighbor,
 )
 from precis.utils import handle_registry
+from precis.utils.inject_scan import cache_body_notice
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -707,10 +712,25 @@ def _machine_write_context() -> RevisionContext | None:
     return ctx
 
 
+def _cache_evidence_selector(handle: str) -> tuple[str, int, int] | None:
+    """Decode a single ordinal on an exact external-fetch cache ref."""
+    base, selector = handle_registry.split_selector(handle)
+    parsed = handle_registry.parse(base)
+    if (
+        parsed is None
+        or parsed[1]
+        or parsed[0] not in {"web", "websearch", "perplexity-research", "youtube"}
+        or selector is None
+        or re.fullmatch(r"[0-9]{1,10}", selector) is None
+    ):
+        return None
+    return parsed[0], parsed[2], int(selector)
+
+
 def _edge_evidence_pins(meta: dict[str, Any] | None) -> list[str]:
     """The chunk handles ``meta['evidence']`` names — ``pc…`` in the common
     case, but any registered chunk code counts (``fb``, ``mc``, …): a pin
-    is a handle that parses to a chunk row."""
+    can also name a single stored passage on an external-fetch cache ref."""
     evidence = (meta or {}).get("evidence")
     if isinstance(evidence, str):
         evidence = [evidence]
@@ -718,8 +738,10 @@ def _edge_evidence_pins(meta: dict[str, Any] | None) -> list[str]:
         return []
     pins: list[str] = []
     for item in evidence:
-        parsed = handle_registry.parse(item) if isinstance(item, str) else None
-        if parsed is not None and parsed[1]:
+        if not isinstance(item, str):
+            continue
+        parsed = handle_registry.parse(item)
+        if (parsed is not None and parsed[1]) or _cache_evidence_selector(item):
             pins.append(item)
     return pins
 
@@ -1022,14 +1044,23 @@ def _machine_edge_admission(
             "'why': …, 'evidence': ['pc<chunk id>', …]} — and it returns "
             "a proposal receipt for the judge to decide (gr723211)",
         )
-    if relation != "explains" and not _edge_evidence_pins(meta):
+    pins = _edge_evidence_pins(meta)
+    if relation != "explains" and not pins:
         raise BadInput(
             "machine-edge-no-evidence: a machine edge names at least one "
-            "evidence chunk (a `pc…` chunk handle) in meta.evidence",
-            next="set meta={'evidence': ['pc<chunk id>', …], 'why': …} — "
-            "the pin is what makes the edge grounding=sourced",
+            "evidence chunk in meta.evidence",
+            next="set meta.evidence to a list of passage pins such as "
+            "'pc<chunk id>' or 'wb<ref id>~<ord>'",
         )
     _require_machine_annotation(meta)
+    for pin in pins:
+        if (selector := _cache_evidence_selector(pin)) and not _cache_evidence_text(
+            c, selector
+        ):
+            raise BadInput(
+                f"machine-edge-no-evidence: {pin!r} is not a live readable cache passage",
+                next="read the cached source and cite a live passage in meta.evidence",
+            )
     if relation not in MACHINE_EDGE_STANCE:
         from precis.utils.eye_render import RECALL_MAX_DISTANCE
 
@@ -1061,7 +1092,23 @@ def _edge_proposal_key(src_ref_id: int, dst_ref_id: int, relation: str) -> str:
     return f"relink:ref:{src_ref_id}:{dst_ref_id}:{relation}"
 
 
+def _cache_evidence_text(
+    conn: Connection, selector: tuple[str, int, int]
+) -> str | None:
+    row = conn.execute(
+        "SELECT c.text, cs.meta FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
+        "JOIN cache_state cs ON cs.ref_id = r.ref_id "
+        "WHERE r.kind = %s AND r.ref_id = %s AND c.ord = %s "
+        "AND c.retired_at IS NULL AND r.retired_at IS NULL AND "
+        + secret_fence("r", path="chunk_text"),
+        selector,
+    ).fetchone()
+    return str(row[0]) if row and row[0] and not cache_body_notice(row[1])[0] else None
+
+
 def _edge_evidence_text(store: Store, conn: Connection, handle: str) -> str | None:
+    if selector := _cache_evidence_selector(handle):
+        return _cache_evidence_text(conn, selector)
     resolved = store.resolve_handle(handle, conn=conn)
     if resolved is None or resolved.chunk_id is None:
         return None
@@ -2133,7 +2180,7 @@ class LinksMixin:
         machine write context (:func:`_machine_write_context` — a
         ``generated``/``computed`` origin carrying a model identity), a
         ref-level *structural* edge carrying the full machine evidence
-        contract — ``meta.evidence`` chunk pins plus the
+        contract — ``meta.evidence`` passage pins plus the
         :data:`MACHINE_EDGE_META_KEYS` annotation — is neither written
         nor refused. It is filed to the garden ledger as a
         judge-reviewed ``relink`` proposal and an :class:`EdgeProposal`
