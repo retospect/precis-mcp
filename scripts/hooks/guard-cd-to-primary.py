@@ -24,11 +24,18 @@ Scope, deliberately narrow to stay false-positive-free:
 - Only denies a **real command segment** whose effective cwd (after following
   leading ``cd`` segments) lands *inside the primary tree but outside this
   worktree*. A lone ``cd <primary>`` with nothing chained after it is harmless
-  (cwd resets) and is allowed; ``cd`` within the worktree, ``cd /tmp/…`` /
-  scratchpad, and ``git -C <path>`` (the recommended way to reach another
-  checkout) are all untouched.
+  (cwd resets) and is allowed; ``cd`` within the worktree and ``cd /tmp/…`` /
+  scratchpad are untouched. To reach another checkout, do not ``cd`` and do
+  not use ``git -C`` (the harness refuses it): ``scripts/inflight --json``
+  gives the state of other trees; Read with an absolute path (or the python /
+  md kinds with the ``wt-<tree name>::`` alias) gives their files.
 
-Escape hatch: set ``ALLOW_CD_TO_PRIMARY=1`` for the rare legitimate case.
+The refusal names a sibling worktree (``<primary>/.claude/worktrees/<other>``)
+as such and anything else inside the primary tree as the PRIMARY checkout.
+
+``ALLOW_CD_TO_PRIMARY=1`` is the operator's switch, read from the hook's own
+environment. An agent cannot set it from a Bash call, so the refusal does not
+offer it to agents.
 
 Wired in ``.claude/settings.json`` (PreToolUse, matcher ``Bash``). Mirrors
 ``scripts/hooks/guard-checkout-in-primary.py`` structurally (segment walk, cwd
@@ -84,6 +91,16 @@ def _under(path: str, root: str) -> bool:
     return p == r or p.startswith(r + os.sep)
 
 
+def _sibling_name(path: str, primary_top: str) -> str:
+    """Name of the sibling worktree ``path`` is inside
+    (``<primary>/.claude/worktrees/<name>[/…]``), or ``""`` when it isn't."""
+    root = os.path.join(primary_top, ".claude", "worktrees")
+    p = os.path.normpath(path)
+    if not p.startswith(os.path.normpath(root) + os.sep):
+        return ""
+    return p[len(os.path.normpath(root)) + 1 :].split(os.sep, 1)[0]
+
+
 def _tops(cwd: str) -> tuple[str, str] | None:
     """``(primary_top, worktree_top)`` for ``cwd``, or ``None`` when the layout
     can't be read or ``cwd`` isn't a linked worktree.
@@ -128,14 +145,23 @@ def evaluate(command: str, cwd: str) -> str | None:
         if not seg.strip():
             continue  # empty segment (e.g. trailing `&&`) — not a command
         if _under(cur, primary_top) and not _under(cur, worktree_top):
+            sibling = _sibling_name(cur, primary_top)
+            if sibling:
+                where = f"sibling worktree {sibling} ({cur})"
+                other = "that tree"
+            else:
+                where = f"the PRIMARY checkout ({primary_top})"
+                other = "the primary"
             return (
-                f"Refusing to run a command after `cd` into {cur} — that's the "
-                f"PRIMARY checkout ({primary_top}), not this worktree "
-                f"({worktree_top}). The Edit/Read tools write the worktree while "
-                "this shell would touch the primary; they diverge silently (the "
-                "'my edits don't persist' trap). Run Bash bare — cwd is already "
-                "the worktree — or use `git -C <path>` to reach another checkout. "
-                "If this is really intended, set ALLOW_CD_TO_PRIMARY=1."
+                f"Refusing to run a command after `cd` into {cur} — that's "
+                f"{where}, not this worktree ({worktree_top}). The Edit/Read "
+                f"tools write the worktree while this shell would touch {other}; "
+                "they diverge silently (the 'my edits don't persist' trap). "
+                "Run Bash bare — cwd is already this worktree. To look at "
+                "another tree, use `scripts/inflight --json` for its state and "
+                "Read with an absolute path (or the python/md kinds with the "
+                "`wt-<tree name>::` alias) for its files; if you need to run "
+                "a command there, ask the user."
             )
     return None
 

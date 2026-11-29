@@ -84,6 +84,48 @@ def test_cd_to_primary_with_trailing_redirect_is_denied(monkeypatch) -> None:
     assert MAIN in reason
 
 
+# ── refusal wording ─────────────────────────────────────────────────────────
+
+
+@_needs_posix_paths
+def test_sibling_worktree_reason_names_sibling(monkeypatch) -> None:
+    _patch(monkeypatch)
+    sibling = f"{MAIN}/.claude/worktrees/other"
+    reason = evaluate(f"cd {sibling} && ls", WT)
+    assert reason is not None
+    assert "sibling worktree other" in reason
+    assert "PRIMARY checkout" not in reason
+
+
+@_needs_posix_paths
+def test_primary_reason_still_says_primary(monkeypatch) -> None:
+    _patch(monkeypatch)
+    for target in (MAIN, f"{MAIN}/src"):
+        reason = evaluate(f"cd {target} && ls", WT)
+        assert reason is not None
+        assert "PRIMARY checkout" in reason
+        assert "sibling worktree" not in reason
+
+
+@_needs_posix_paths
+def test_deny_text_does_not_advertise_env_hatch(monkeypatch) -> None:
+    _patch(monkeypatch)
+    for target in (MAIN, f"{MAIN}/.claude/worktrees/other"):
+        reason = evaluate(f"cd {target} && ls", WT)
+        assert reason is not None
+        assert "ALLOW_CD_TO_PRIMARY" not in reason
+        assert "Read" in reason  # names a step an agent can take
+
+
+@_needs_posix_paths
+def test_deny_reason_does_not_recommend_git_dash_c(monkeypatch) -> None:
+    _patch(monkeypatch)
+    reason = evaluate(f"cd {MAIN} && ls", WT)
+    assert reason is not None
+    assert "git -C" not in reason
+    assert "scripts/inflight" in reason
+
+
 # ── allowed: no divergence risk ─────────────────────────────────────────────
 
 
@@ -110,7 +152,7 @@ def test_cd_to_tmp_is_allowed(monkeypatch) -> None:
 
 def test_git_dash_c_to_primary_is_allowed(monkeypatch) -> None:
     _patch(monkeypatch)
-    # `git -C` is the *recommended* way to reach the primary — never blocked.
+    # The guard only watches `cd`; a `git -C` command is never blocked here.
     assert evaluate(f"git -C {MAIN} status", WT) is None
 
 

@@ -838,8 +838,9 @@ def _rule_c(command: str, cwd: str) -> str | None:
         return (
             "[cwd] the shell is already in this worktree and the harness "
             "re-anchors cwd here after every Bash call — the leading "
-            f"`cd {raw};` is redundant on every command. Run bare; to read "
-            "another tree use `git -C <path> …`."
+            f"`cd {raw};` is redundant on every command. Run bare; to see "
+            "another tree use `scripts/inflight --json` for its state and Read "
+            "with an absolute path for its files."
         )
     return None
 

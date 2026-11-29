@@ -451,6 +451,14 @@ def test_redundant_cd_into_own_worktree_fires_rule_c() -> None:
 
 
 @_posix_paths_only
+def test_rule_c_message_does_not_recommend_git_dash_c() -> None:
+    note = _rule_c(f"cd {_WT} && git status", _WT)
+    assert note is not None
+    assert "git -C" not in note
+    assert "scripts/inflight" in note
+
+
+@_posix_paths_only
 def test_redundant_cd_subdir_with_semicolon_and_redirect_fires() -> None:
     note = _rule_c(f"cd {_WT}/src 2>/dev/null; ls", _WT)
     assert note is not None
