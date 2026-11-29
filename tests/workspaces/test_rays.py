@@ -73,7 +73,7 @@ def _ray(se: SeHandler, slug: str, **args: Any) -> str:
     return se.get(id=slug, view="ray", args=args).body
 
 
-#: The A2 row at y = 0 Å (aC4, aC14, aC15, aC25 sit on it), in metres.
+#: The A2 row at y = 0 Å (C4, C14, C15, C25 sit on it), in metres.
 AXIS = {
     "op": "add_ray",
     "block": "p",
@@ -97,7 +97,7 @@ def test_axis_ray_pass_matches_line(a2: SeHandler, store: Store) -> None:
     passes = {
         m.group(2): (float(m.group(1)), float(m.group(3)), m.group(4))
         for m in re.finditer(
-            r"^\s+([\d.]+) Å  pass p#(aC\d+)  d ([\d.]+)  ∠ (\S+)", body, re.M
+            r"^\s+([\d.]+) Å  pass p#(C\d+)  d ([\d.]+)  ∠ (\S+)", body, re.M
         )
     }
     assert passes
@@ -109,7 +109,7 @@ def test_axis_ray_pass_matches_line(a2: SeHandler, store: Store) -> None:
     ).body
     rows = {
         m.group(1): (float(m.group(2)), float(m.group(3)))
-        for m in re.finditer(r"(aC\d+)\tC\t(-?[\d.]+)\t([\d.]+)", line)
+        for m in re.finditer(r"(C\d+)\tC\t(-?[\d.]+)\t([\d.]+)", line)
     }
     in_range = {k: v for k, v in rows.items() if 0 <= v[0] <= 12.0}
     assert set(passes) == set(in_range)
@@ -121,7 +121,7 @@ def test_axis_ray_pass_matches_line(a2: SeHandler, store: Store) -> None:
     ref = store.get_ref(kind="structure", id=f"{SLUG}-p")
     assert ref is not None
     scene, _h = store.structure_load(ref.id)
-    three = [la for la in passes if len(st_probe._adjacency(scene)[la]) == 3]
+    three = [la for la in passes if len(st_probe._adjacency(scene)["a" + la]) == 3]
     assert three
     for la in three:
         assert passes[la][2] == "90°", (la, passes[la])
@@ -201,7 +201,7 @@ def test_benzene_pi_enter_leave_once(store: Store) -> None:
 
 
 def test_seam_ray_one_junction_frame_hit(a2: SeHandler) -> None:
-    # along the y = −4.919 Å row: aC26 (strip), aC30 (junction), then u
+    # along the y = −4.919 Å row: C26 (strip), C30 (junction), then u
     _edit(
         a2,
         SLUG,
@@ -225,7 +225,7 @@ def test_seam_ray_one_junction_frame_hit(a2: SeHandler) -> None:
     assert "frame:1b7377e82e6689d6" in junction[0]
     assert any("fetch#" in ln for ln in frames)  # crossed into block u
     # the pass list crosses the seam: p's aC30 then u's atoms
-    assert "pass p#aC30" in body and "pass u#aC1" in body
+    assert "pass p#C30" in body and "pass u#C1" in body
     # per-atom relax levels are 4a's — the field is absent, never faked
     head = body.splitlines()[0]
     assert "relax" not in head.split("fields ")[1].split(" ·")[0]
@@ -427,12 +427,12 @@ def test_observe_then_relax_against_last(a2: SeHandler, store: Store) -> None:
         for ln in body.splitlines()
         if ln.strip().startswith("moved") and " pass " in ln
     ]
-    assert {m.group(1) for ln in moved if (m := re.search(r"p#(aC\d+)", ln))} == {
-        "aC14",
-        "aC15",
+    assert {m.group(1) for ln in moved if (m := re.search(r"p#(C\d+)", ln))} == {
+        "C14",
+        "C15",
     }
     assert all("Δd +0.200 Å" in ln for ln in moved)
-    assert not any("aC4" in ln for ln in body.splitlines()[3:])  # unchanged folded
+    assert not any("C4" in ln for ln in body.splitlines()[3:])  # unchanged folded
     rays = a2.get(id=SLUG, view="rays").body
     assert "Δ changed since last observe" in rays
 
@@ -470,9 +470,9 @@ def test_against_v1_replays_the_revision_checkpoint(
         for ln in body.splitlines()
         if ln.strip().startswith("moved") and " pass " in ln
     ]
-    assert {m.group(1) for ln in moved if (m := re.search(r"p#(aC\d+)", ln))} == {
-        "aC14",
-        "aC15",
+    assert {m.group(1) for ln in moved if (m := re.search(r"p#(C\d+)", ln))} == {
+        "C14",
+        "C15",
     }
 
 
@@ -508,7 +508,7 @@ def test_out_ray_imports_with_made_by(store: Store, tmp_path: Path) -> None:
     made = next(ln for ln in body.splitlines() if ln.startswith("made-by:"))
     assert "ws-hcol::main.layout (main.py:30)" in made
     # the A2 atom's fisheye lists the ray
-    eye = se.eye(id="hcol-a2ws~p#aC14", extent="fisheye").body
+    eye = se.eye(id="hcol-a2ws~p#C14", extent="fisheye").body
     assert "Rays:" in eye and "hcol-a2ws~ray:axis" in eye
     # a re-import without the ray retires it (the replace rule)
     man.pop("rays")
@@ -526,7 +526,7 @@ def test_ray_eye_rungs(a2: SeHandler) -> None:
     }
     assert bodies["kwd"].startswith("ray axis")
     assert "hits:" in bodies["summary"] and "pass " in bodies["summary"]
-    assert "pass p#aC14" in bodies["verbatim"]
+    assert "pass p#C14" in bodies["verbatim"]
     assert "crosses:" in bodies["fisheye"] and "block p" in bodies["fisheye"]
     order = ["kwd", "summary", "verbatim", "fisheye", "fisheye+1hop"]
     for lo, hi in itertools.pairwise(order):
