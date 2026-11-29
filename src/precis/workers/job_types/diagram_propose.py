@@ -1,7 +1,7 @@
 """``diagram_propose`` job_type — one autonomous diagram draw-with-me turn.
 
-Given a target diagram (a ``figure`` or ``mermaid`` ref), an instruction, and an
-optional set of **seed chunk handles**, this runs one turn of the shared
+Given a target diagram (a ``figure`` or ``mermaid`` ref), an instruction, and
+optional seed handles, this runs one turn of the shared
 :func:`precis.diagram.turn.run_turn` loop against the real model. Unlike
 ``cad_propose`` / ``structure_propose`` (propose-only — they write a proposal a
 human applies later), the diagram turn loop **is** the apply mechanism: it
@@ -38,17 +38,19 @@ from __future__ import annotations
 import json
 import logging
 import os
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from precis.workers.job_types import JobTypeSpec
 
 if TYPE_CHECKING:
     from precis.store.store import Store
+    from precis.store.types import ResolvedHandle
 
 log = logging.getLogger(__name__)
 
 #: Cap on an inlined seed body — keep the prompt bounded.
-_SEED_CHARS = 1500
+_SEED_WORDS = 300
 
 PARAMS_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -70,10 +72,7 @@ DESCRIPTION = (
 
 
 def compose_message(store: Store, instruction: str, seeds: list[str]) -> str:
-    """The turn message: the instruction, then the seed chunks inlined as
-    reading material. Chunk handles (``dc…``/``pc…``) inline their text; other
-    handles are listed as titled references. Empty ``seeds`` ⇒ just the
-    instruction."""
+    """Inline one SVG or up to 300 words of cited text per seed."""
     instruction = instruction.strip()
     if not seeds:
         return instruction
@@ -86,30 +85,101 @@ def compose_message(store: Store, instruction: str, seeds: list[str]) -> str:
         h = h.strip()
         if not h:
             continue
-        chunk = None
         try:
-            chunk = store.drafts.universal_chunk(h)
+            ref = store.resolve_handle(h)
+            if ref is None:
+                parts.append(f"### {h} (could not resolve)")
+                continue
+            if ref.kind in ("figure", "cad"):
+                svg = _seed_svg(store, ref)
+                parts.append(f"### {h} — {ref.kind}:{ref.public_id}\n{svg}")
+                continue
+            chunk = store.drafts.universal_chunk(h) if ref.chunk_id else None
+            if chunk and chunk["text"].strip():
+                excerpt = " ".join(chunk["text"].split()[:_SEED_WORDS])
+                parts.append(f"### {h}\n{excerpt}")
+            else:
+                parts.append(f"### {h} — {ref.kind}:{ref.public_id}")
         except Exception:
-            chunk = None
-        if chunk and (chunk.get("text") or "").strip():
-            parts.append(f"### {h}\n{str(chunk['text']).strip()[:_SEED_CHARS]}")
-            continue
-        ref = _resolve_ref(store, h)
-        if ref is not None:
-            parts.append(f"### {h} — {ref}")
-        else:
-            parts.append(f"### {h} (could not resolve)")
+            log.debug("diagram seed %s unavailable", h, exc_info=True)
+            parts.append(f"### {h} (source unavailable)")
     return "\n".join(parts)
 
 
-def _resolve_ref(store: Store, handle: str) -> str | None:
-    try:
-        rh = store.resolve_handle(handle)
-    except Exception:
-        return None
-    if rh is None:
-        return None
-    return f"{rh.kind}:{rh.public_id}"
+def _seed_svg(store: Store, ref: ResolvedHandle) -> str:
+    if ref.kind == "figure":
+        from precis.figure.svg import SVG_LANG
+
+        source = next(
+            c.text
+            for c in store.drafts.reading_order(ref.ref_id, kind="figure")
+            if c.chunk_kind == SVG_LANG.source_kind
+        )
+        return SVG_LANG.sanitize(source)
+
+    from precis.cad.inspect import cad_field, section_field
+    from precis.cad.scene import build_design
+    from precis.cad_resolve import design_resolver
+
+    spec, _ = store.cad_load(ref.ref_id)
+    design = build_design(spec, resolve=design_resolver(store))
+    field = cad_field(design, design.whole())
+    lo, hi = field.aabb
+    mid_z = (lo[2] + hi[2]) / 2
+    width, height = hi[0] - lo[0], hi[1] - lo[1]
+    coarse = max(width, height) / 256
+    if coarse <= 0:
+        raise ValueError("CAD section has no extent")
+
+    # Section planes come from the geometry: one through the middle of each
+    # solid's own z extent, so a thin or separated body is cut where it is
+    # rather than wherever a fixed pitch happens to land. The assembly itself
+    # is sectioned (not the bodies alone) so cuts and booleans still apply.
+    heights: list[float] = []
+    thinnest = float("inf")
+    for instance in design.instances.values():
+        lower, upper = instance.placed.aabb()
+        if not all(isfinite(v) for v in (*lower, *upper)):
+            continue
+        for axis in range(3):
+            if upper[axis] > lower[axis]:
+                thinnest = min(thinnest, upper[axis] - lower[axis])
+        bottom, top = max(lo[2], lower[2]), min(hi[2], upper[2])
+        if bottom < top:
+            z = (bottom + top) / 2
+            if all(abs(z - seen) > coarse / 8 for seen in heights):
+                heights.append(z)
+    # Resolve the thinnest body with a few samples, within a bounded grid.
+    pitch = max(min(coarse, thinnest / 4), coarse / 2)
+    planes: list[tuple[float, Any]] = []
+    for z in sorted(heights) or [mid_z]:
+        section = section_field(
+            field, origin_m=(0, 0, z), normal_m=(0, 0, 1), pitch_m=pitch
+        )
+        if section.loops:
+            planes.append((z, section))
+    if not planes:
+        raise ValueError("CAD section does not intersect sampled material")
+    # Lay the planes out side by side: sections share the assembly's XY frame,
+    # so drawn at one origin same-footprint bodies would cover each other.
+    gap = max(width, height) / 10
+    groups = "".join(
+        f'<g transform="translate({i * (width + gap):.8g} 0)">'
+        f"<title>CAD cross-section at z={z:.6g} m</title>"
+        '<path fill-rule="evenodd" d="'
+        + " ".join(
+            "M " + " L ".join(f"{x:.8g} {-y:.8g}" for x, y, _ in loop.points_m) + " Z"
+            for loop in section.loops
+        )
+        + '"/></g>'
+        for i, (z, section) in enumerate(planes)
+    )
+    total = len(planes) * width + (len(planes) - 1) * gap
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'viewBox="{lo[0]:.8g} {-hi[1]:.8g} {total:.8g} {height:.8g}">'
+        f"{groups}</svg>"
+    )
 
 
 def _agentic_enabled() -> bool:
@@ -132,7 +202,13 @@ def _agentic_enabled() -> bool:
 
 
 def _run_turn(
-    kind: str, store: Store, ref: Any, message: str, *, agentic: bool = False
+    kind: str,
+    store: Store,
+    ref: Any,
+    message: str,
+    *,
+    instruction: str,
+    agentic: bool = False,
 ) -> Any:
     """Dispatch to the right turn shim. When ``agentic``, inject the tool-using
     drawer (:func:`precis.diagram.agent.build_agentic_claude_fn`) so the turn
@@ -147,7 +223,9 @@ def _run_turn(
         from precis.diagram.agent import build_agentic_claude_fn
 
         claude_fn = build_agentic_claude_fn(source=f"diagram_propose:{kind}")
-    return run_turn(store, ref, message, claude_fn=claude_fn)
+    return run_turn(
+        store, ref, message, claude_fn=claude_fn, context_instruction=instruction
+    )
 
 
 def _dispatch(ctx: Any, spec: Any) -> None:
@@ -186,7 +264,9 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     )
 
     try:
-        result = _run_turn(kind, ctx.store, ref, message, agentic=agentic)
+        result = _run_turn(
+            kind, ctx.store, ref, message, instruction=instruction, agentic=agentic
+        )
     except Exception as exc:  # the turn loop degrades internally; this is belt
         ctx.record_failure(f"diagram_propose: turn failed: {exc}")
         return

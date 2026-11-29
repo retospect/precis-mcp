@@ -74,11 +74,19 @@ including repeated coordinator resumes only once per tick.
 | `reground_claim`    | `claude_inproc` | Reground a taproot claim hub — audit/prune proxy evidence, re-discover deeper primaries, add-first apply (checkpointed); `mode='verify'` diffs intent vs committed; `mode='retire-prose'` rewords the draft sentences citing a retired hub from its `reground_verdict` proposal (no LLM; needs `authorize_retire` plus the per-hub vetting tag, a refused hub is an event not a failure, an ambiguous citation is skipped for the frontier pass); `mode='external-worklist'` is a read-only, scope-free list of mined unheld DOIs with citer demand, never a put (see `precis-taproot-help`) |
 | `draft_refresh`     | `claude_inproc` | Bounded, section-scoped refresh of a living draft — critique + rewrite against corpus + research-arm evidence, growth-gated apply |
 | `cad_discuss`       | `claude_inproc` | Discuss a cad design (tool-less claude, threaded, read-only) — answers questions, proposes nothing (see `precis-cad-help`) |
-| `diagram_propose`   | `claude_inproc` | One figure/mermaid draw-with-me turn — builds/verifies the diagram from seed chunks, reconciles node→chunk bindings (see `precis-mermaid-help`) |
+| `diagram_propose`   | `claude_inproc` | One figure/mermaid draw-with-me turn — builds or verifies the diagram from optional seeds and reconciles node→chunk bindings (see `precis-mermaid-help`) |
 | `structure_propose` | `claude_inproc` | Turn an instruction into proposed structure ops (tool-less claude, propose-only — a human applies them) |
 | `reading_brief`     | `claude_inproc` | Compose the morning reading-brief cast as a dated draft (see `precis-audio-help`) |
 | `remarkable_send`   | `claude_inproc` | Export a draft in reMarkable mode and upload the PDF to the tablet — siblings `remarkable_papers_send` (cited-source PDFs) and `remarkable_reading_send` (per-source reading edition) |
 | `paper_ingest`      | `job_inproc`    | Verifies a DOI (Semantic Scholar, then DOI registries), mints the stub and pins it to `fetch_oa`. Single and batch paper gets can mint for unheld DOIs only without a view. Any explicit view disables minting, including `meta`, `text`, `body`, and `full`. Bulk paper puts with `doi=[...]` queue per DOI and bypass the daily get cap. Idem key `paper_ingest:<doi>`. A repeat reuses the live job, and a terminal job inside 24h blocks a re-mint |
+
+## Diagram proposal seeds
+
+In `diagram_propose` params, pass optional `seeds` as a list of handles.
+A figure handle (`fg<id>`) contributes its SVG. A CAD handle (`cd<id>`)
+contributes a cross-section SVG. Each figure or CAD seed contributes one
+image. A paper chunk handle (`pc<id>`) or another text chunk handle
+contributes up to 300 words from that chunk.
 
 ## Skill review lane — skill_garden
 

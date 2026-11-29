@@ -9,7 +9,12 @@ no container). ``MERMAID_LANG`` is the :class:`~precis.diagram.lang.DiagramLang`
 instance; ``mermaidx`` is lazy-imported so nothing loads it unless a mermaid
 turn actually validates/renders. The kind is first-class (registered like
 ``figure``); ``mermaidx`` is a core dependency, so validation/render work
-out of the box.
+out of the box. Writes validate the sanitized source and fail if the engine
+is unavailable. Sankey CSV is preserved because a node name can start with
+``click``. Sanitization and binding extraction share directive detection, so
+YAML front matter cannot turn Sankey rows into bindable IDs. The render
+matrix covers Sankey and block with mermaidx 0.10.1.
+Quoted class cardinalities still hit a QuickJS ``structuredClone`` gap.
 """
 
 from precis.mermaid.mermaid import (

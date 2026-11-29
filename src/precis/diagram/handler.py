@@ -142,19 +142,20 @@ class DiagramHandler(Handler):
         return meta
 
     def _validate_source(self, text: str) -> str:
-        err = self.LANG.parse_error(text)
-        if err is not None:
-            raise BadInput(
-                f"invalid {self.LANG.medium} source: {err}",
-                next="fix the syntax the parser named, then retry the same call",
-            )
         try:
-            return self.LANG.sanitize(text)
-        except Exception as exc:  # pragma: no cover — parse_error guards
+            clean = self.LANG.sanitize(text)
+        except Exception as exc:
             raise BadInput(
                 f"invalid {self.LANG.medium} source: {exc}",
                 next="fix the part of the source named above, then retry the same call",
             ) from exc
+        err = self.LANG.parse_error(clean)
+        if err is not None:
+            raise BadInput(
+                f"invalid {self.LANG.medium} source: {err}",
+                next="address the validation error above, then retry the same call",
+            )
+        return clean
 
     def _docs(self, ref_id: int) -> tuple[Any | None, Any | None, Any | None]:
         source = vocab = notes = None
@@ -756,7 +757,7 @@ class DiagramHandler(Handler):
         box = self._parse_bounds_arg(viewbox)
         if box is None:
             box = lang.default_bounds()
-        source = self._validate_source(text) if text else lang.default_source(box)
+        source = self._validate_source(text or lang.default_source(box))
         # A supplied source's own bounds win (it's the content).
         from_src = lang.read_bounds(source)
         if from_src is not None:
@@ -919,6 +920,9 @@ class DiagramHandler(Handler):
         if element is not None:
             return self._link_element(id=id, element=element, target=target, mode=mode)
 
+        if self.LANG.kind == "mermaid" and rel == "mermaid-of":
+            return self._link_draft_anchor(id, target, mode)
+
         if rel == RESERVED_PARENT_REL:
             ref = self._resolve_live(str(id).strip())
             return place_ref(
@@ -929,6 +933,38 @@ class DiagramHandler(Handler):
             f"element=<{self.LANG.element_noun} id> + target=<chunk handle> "
             "(bind it to the chunk it depicts)",
             next=f"link(kind='{self.LANG.kind}', id='<slug>', element='x', target='dc42')",
+        )
+
+    def _link_draft_anchor(
+        self, id: str | int, target: str | None, mode: str
+    ) -> Response:
+        from precis.utils.link_tag_ops import validate_link_mode
+
+        validate_link_mode(mode)
+        ref = self._resolve_any(id)
+        handle = (target or "").strip()
+        anchor = self.store.resolve_handle(handle)
+        if (
+            anchor is None
+            or anchor.kind != "draft"
+            or anchor.chunk_id is None
+            or anchor.chunk_ord is None
+        ):
+            raise BadInput(
+                "mermaid-of requires a draft chunk handle",
+                next="link(kind='mermaid', id='<slug>', rel='mermaid-of', target='dc42')",
+            )
+        if mode == "add":
+            self.store.drafts.attach_mermaid(anchor.chunk_id, ref.id)
+            return Response(body=f"linked mermaid {ref.slug!r} to draft chunk {handle}")
+        removed = self.store.remove_link(
+            src_ref_id=anchor.ref_id,
+            src_pos=anchor.chunk_ord,
+            dst_ref_id=ref.id,
+            relation="has-mermaid",
+        )
+        return Response(
+            body=f"removed {removed} draft anchor link(s) from {ref.slug!r}"
         )
 
     def _link_element(

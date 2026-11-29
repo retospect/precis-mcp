@@ -9,12 +9,16 @@ suites."""
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from precis.dispatch import Hub
+from precis.handlers.cad import CadHandler
 from precis.handlers.figure import FigureHandler
+from precis.store import Store
 from precis.workers.job_types import diagram_propose as dp
 from precis.workers.job_types import get_job_type, known_job_types
 
@@ -103,6 +107,90 @@ def test_compose_message_without_seeds_is_just_the_instruction(store) -> None:
     assert dp.compose_message(store, "draw it", []) == "draw it"
 
 
+def test_compose_message_inlines_figure_and_cad_svg(store: Store) -> None:
+    FigureHandler(hub=Hub(store=store)).put(id="seed-figure", text=_SVG)
+    CadHandler(hub=Hub(store=store)).put(
+        id="seed-cad", text="component part\nbody add box:w40mmd20mmh10mm"
+    )
+    figure = store.get_ref(kind="figure", id="seed-figure")
+    cad = store.get_ref(kind="cad", id="seed-cad")
+    assert figure is not None and cad is not None
+
+    message = dp.compose_message(store, "draw these", [f"fg{figure.id}", f"cd{cad.id}"])
+
+    assert message.count("<svg ") == 2
+    assert 'id="hook"' in message
+    assert "CAD cross-section" in message
+    assert 'fill-rule="evenodd"' in message
+
+
+def test_compose_message_limits_paper_seed_to_300_words() -> None:
+    seed = SimpleNamespace(kind="paper", public_id="paper", chunk_id=7)
+    body = ("longword " * 300) + "omitted"
+    store: Any = SimpleNamespace(
+        resolve_handle=lambda _: seed,
+        drafts=SimpleNamespace(universal_chunk=lambda _: {"text": body}),
+    )
+    message = dp.compose_message(store, "draw this", ["pc7"])
+    assert message.count("longword") == 300
+    assert "omitted" not in message
+
+
+def _panel_offsets(message: str) -> list[float]:
+    """The x translate of each CAD cross-section panel in the seed SVG."""
+    return [
+        float(dx)
+        for dx in re.findall(r'<g transform="translate\(([^ ]+) 0\)">', message)
+    ]
+
+
+def test_compose_message_sections_cad_with_empty_assembly_midpoint(
+    store: Store,
+) -> None:
+    CadHandler(hub=Hub(store=store)).put(
+        id="stacked-solids",
+        text=(
+            "component frame\n"
+            "lower add box:w10mmd10mmh10mm\n"
+            "upper add box:w10mmd10mmh10mm @0mm,0mm,30mm\n"
+        ),
+    )
+    cad = store.get_ref(kind="cad", id="stacked-solids")
+    assert cad is not None
+
+    message = dp.compose_message(store, "draw the assembly", [f"cd{cad.id}"])
+
+    assert message.count("<svg ") == 1
+    # One plane through each solid's own extent, not a fixed fraction.
+    assert message.count("CAD cross-section at z=") == 2
+    # Same XY footprint: the panels sit side by side, not over each other.
+    offsets = _panel_offsets(message)
+    assert len(offsets) == 2 and offsets[0] != offsets[1]
+
+
+def test_compose_message_sections_each_thin_separated_solid(store: Store) -> None:
+    CadHandler(hub=Hub(store=store)).put(
+        id="thin-solids",
+        text=(
+            "component frame\n"
+            "sheet_a add box:w40mmd40mmh0.4mm\n"
+            "sheet_b add box:w40mmd40mmh0.4mm @0mm,0mm,60mm\n"
+        ),
+    )
+    cad = store.get_ref(kind="cad", id="thin-solids")
+    assert cad is not None
+
+    message = dp.compose_message(store, "draw the sheets", [f"cd{cad.id}"])
+
+    assert message.count("<svg ") == 1
+    assert message.count("CAD cross-section at z=") == 2
+    assert message.count("<path ") == 2
+    # review td775168: identical XY footprints — path COUNT alone can't tell
+    # the sections apart; each panel must occupy its own x offset.
+    offsets = _panel_offsets(message)
+    assert len(offsets) == 2 and offsets[0] != offsets[1]
+
+
 # ── dispatch (stubbed model) ────────────────────────────────────────────────
 
 
@@ -163,6 +251,12 @@ def test_dispatch_builds_figure_and_binds(store, figure_and_seed, monkeypatch) -
     assert 'id="hook"' in src_text  # source rewritten in place
     got = {(b["element"], b["handle"]) for b in store.drafts.element_bindings(node)}
     assert got == {("hook", h)}
+    (turn,) = [
+        c.text
+        for c in store.drafts.reading_order(ref.id, kind="figure")
+        if c.chunk_kind == "figure_turn"
+    ]
+    assert f"### {h}\na stainless hook" in turn
 
 
 def test_dispatch_missing_diagram_fails(store, monkeypatch) -> None:

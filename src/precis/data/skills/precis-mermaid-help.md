@@ -44,9 +44,9 @@ Each supported type has its own discoverable skill (search by intent —
 | xychart | bar chart, line chart, plot, graph of values | `precis-mermaid-xychart` |
 | mindmap | mind map, concept map, idea tree, brainstorm | `precis-mermaid-mindmap` |
 
-**Not renderable** (in-process engine gap): sankey, block — see
-`precis-mermaid-unsupported` for what to use instead. gantt/pie/C4 render
-fine (mermaidx>=0.9); a stale claim they didn't was gr311345.
+Every type in the tested matrix renders — sankey-beta, block-beta, gantt, pie and C4Context too
+(mermaidx 0.10.1 covers Sankey and block; `precis-mermaid-unsupported` documents
+the quoted class cardinality limitation).
 
 ## The documents
 
@@ -103,4 +103,8 @@ rendered diagram on the left, the shared vocabulary + chat on the right. Each
 turn the model sees the current source, the lints, the vocabulary, the prepared
 context, and your message, and rewrites the whole source (a broken reply
 auto-heals once, else the good source is kept). From MCP you drive the same data
-with `put`/`edit`.
+with `put`/`edit`. Attach the diagram to a draft chunk with
+`link(kind='mermaid', id='<slug>', rel='mermaid-of', target='dc42')`.
+Attaching to another chunk moves the draft anchor. Use `mode='remove'`
+with the current anchor to detach.
+The drawer includes the draft outline and up to five relevant passages.

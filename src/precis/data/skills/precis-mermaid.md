@@ -57,7 +57,8 @@ doesn't parse is rejected (and you get one auto-heal with the parse error).
 
 ## Name every node (this is how you get addressability)
 
-Give every meaningful node a **stable, short id** — `intake`, `review`, `ship`
+For diagram types with bindable IDs, give every meaningful node a **stable,
+short id** — `intake`, `review`, `ship`
 — not just a label. The id is what lets you and the human say "move review
 after triage", and it is the **anchor a chunk binding attaches to**. Prefer
 descriptive ids over `A`/`B`/`C`.
@@ -75,6 +76,9 @@ paper chunk, a `me…` memory. When you edit, the prepared context shows each
 bound node *next to the linked source text*, so you can build the diagram
 faithfully from the descriptions.
 
+Use bindings for diagram types with bindable IDs. Omit `links` for journey,
+timeline, xychart, quadrant, gantt, pie, C4, Sankey and block diagrams.
+
 - The node's stable **id is the anchor**. The binding lives in the graph, not
   the source — you add nothing to the mermaid text.
 - Declare bindings in your reply's **`links`** field: a list of
@@ -82,6 +86,11 @@ faithfully from the descriptions.
   "depicts"}`. The list is the **complete desired set** — it replaces the
   current bindings. **Omit `links`** to leave them unchanged; send `[]` to
   clear them.
+- On a **diagram-type switch** (flowchart → sankey-beta …) the bindings are
+  re-checked against the new source either way: ids the new type doesn't have
+  are dropped — from your `links` list and from the stored set alike. The
+  data diagrams (Sankey, block, pie, …) have no bindable ids, so a switch to
+  one clears the set.
 - A `[binding]` lint (or a *dangling* mark in the prepared context) means a
   bound node id no longer exists in your source — restore the id or drop that
   entry from `links`.

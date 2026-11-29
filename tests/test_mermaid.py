@@ -1,15 +1,12 @@
 """The `mermaid` kind.
 
-The node extractor / sanitize / bindings are pure Python and always run;
-the mermaidx-backed compile check is guarded with ``importorskip`` so the
-gate (which does not bake the [mermaid] extra) stays green. The handler CRUD
-and the end-to-end turn run without mermaidx too — ``compile_error`` accepts
-when the engine is absent, so the shared core still drives the kind.
+The source scanner runs independently of the renderer. The render matrix
+exercises mermaidx directly, and the handler tests cover validated writes.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -17,6 +14,7 @@ from precis.diagram.lang import DiagramLang
 from precis.diagram.turn import run_turn
 from precis.dispatch import Hub
 from precis.mermaid import MERMAID_LANG as LANG
+from precis.mermaid import render_svg
 
 if TYPE_CHECKING:
     from precis.handlers.mermaid import MermaidHandler
@@ -72,6 +70,41 @@ def test_sanitize_drops_click_directives() -> None:
     out = LANG.sanitize(src)
     assert "click" not in out
     assert "A-->B" in out
+
+
+@pytest.mark.parametrize(
+    "header", ["", "%% comment\n", "---\r\ntitle: Data\r\n---\r\n"]
+)
+def test_sanitize_keeps_sankey_rows_named_click(header: str) -> None:
+    src = header + "sankey-beta\n\nclick stream,Target,10\nSource,click,5"
+    assert LANG.sanitize(src) == src
+
+
+def test_front_matter_does_not_create_bindable_nodes() -> None:
+    header = "---\r\ntitle: Data\r\n---\r\n%% comment\n"
+    sankey = header + "sankey-beta\n\nSource,Target,5"
+    assert LANG.elements(sankey) == []
+    assert [finding.node for finding in LANG.lint_bindings(sankey, {"Source"})] == [
+        "Source"
+    ]
+    assert LANG.elements(header + _FLOW) == LANG.elements(_FLOW)
+
+
+def test_validation_requires_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    from precis.mermaid import mermaid
+
+    monkeypatch.setattr(mermaid, "_engine", lambda: None)
+    assert LANG.parse_error(_FLOW) == (
+        "mermaidx engine unavailable; restore the renderer before retrying"
+    )
+
+
+def test_drawer_guidance_distinguishes_rendering_from_bindings() -> None:
+    assert "For diagram types with bindable IDs" in LANG.floor_guidance()
+    assert "Sankey and block diagrams" in LANG.json_contract()
+    assert "Omit links" in LANG.json_contract()
+    # a type switch re-checks bindings against the new source either way
+    assert "diagram-TYPE switch" in LANG.json_contract()
 
 
 def test_dangling_binding_lint() -> None:
@@ -260,113 +293,71 @@ def test_compile_valid_and_invalid() -> None:
     assert err and "arse error" in err  # mermaid's "Parse error on line …"
 
 
-# ── unsupported diagram types (gr311345) ────────────────────────────────────
+# ── per-type render matrix (gr690433) ─────────────────────────────────────
 #
-# ``precis-mermaid-unsupported`` used to document gantt/pie/sankey-beta/
-# C4Context/block-beta as types that "will validate-fail" on write, but
-# nothing checked this at the put layer — the engine-absent dark path
-# accepted anything unconditionally. Meanwhile the mermaidx>=0.9 bump quietly
-# fixed gantt/pie/C4Context, leaving that blanket claim stale — only
-# sankey-beta/block-beta genuinely still fail to compile. The put-layer
-# check (added here) fires without ``mermaidx`` installed (it's a
-# source-prefix check, run before the engine is even looked up) — no
-# ``importorskip`` on those; the "previously claimed unsupported… now
-# compile" pair below needs the real engine to lock in the correction.
-
-
-@pytest.mark.parametrize(
-    "src,label",
-    [
-        ("sankey-beta\n  A,B,10", "sankey-beta"),
-        ("block-beta\n  columns 1\n  a", "block-beta"),
-    ],
-)
-def test_unsupported_type_detected(src: str, label: str) -> None:
-    from precis.mermaid.mermaid import unsupported_type
-
-    assert unsupported_type(src) == label
-
-
-def test_unsupported_type_none_for_supported_types() -> None:
-    from precis.mermaid.mermaid import unsupported_type
-
-    assert unsupported_type(_FLOW) is None
-    assert unsupported_type("journey\n  title A\n  section S\n  A: 5: Me") is None
-    # gr311345: these used to be on the unsupported list; mermaidx>=0.9
-    # renders them fine, so the put-layer check must not reject them.
-    assert unsupported_type('pie title Share\n  "A" : 40\n  "B" : 60') is None
-    assert (
-        unsupported_type(
-            "gantt\n  title Schedule\n  section S\n  Task1: 2024-01-01, 3d"
-        )
-        is None
-    )
-    assert unsupported_type('C4Context\n  Person(a, "A")') is None
-
-
-def test_compile_error_rejects_unsupported_type_without_engine() -> None:
-    """The rejection is deterministic — it fires even when ``mermaidx`` is
-    not importable (the container-gate dark path), because the check runs
-    before the engine is looked up at all."""
-    err = LANG.parse_error("block-beta\n  columns 1\n  a")
-    assert err is not None
-    assert "block-beta" in err
-    assert "not supported" in err
-    # Names the supported set, per gr311345 — gantt/pie/C4Context included
-    # now that mermaidx>=0.9 actually renders them.
-    assert "flowchart" in err
-    assert "gantt" in err
-    assert "precis-mermaid-unsupported" in err
-
-
-def test_put_rejects_block_diagram(store, mh) -> None:
-    """End-to-end: put(kind='mermaid', text='block-beta …') must raise, not
-    silently create the ref (gr311345)."""
-    from precis.errors import BadInput
-
-    with pytest.raises(BadInput) as exc_info:
-        mh.put(id="chart", title="Chart", text="block-beta\n  columns 1\n  a")
-    assert "block-beta" in str(exc_info.value)
-    assert store.get_ref(kind="mermaid", id="chart") is None
-
-
-# ── gr311345: precis-mermaid-unsupported's list vs the real engine ─────────
-#
-# put()/edit() already run the real mermaidx engine at write time
-# (DiagramHandler._validate_source → LANG.parse_error), so the put-layer
-# check above is a fast-path in front of it, not a replacement — these lock
-# in which types the *current* pinned engine actually accepts/rejects, so a
-# future mermaidx bump/regression (in either direction) is caught here
-# instead of by a stale doc.
+# ``precis-mermaid-unsupported`` used to claim sankey-beta/block-beta (and,
+# staler still, gantt/pie/C4Context — gr311345) validate-fail on write, and a
+# put-layer first-directive blocklist enforced the claim in front of the
+# engine. The mermaidx>=0.10 engine renders the last two too, so the
+# blocklist is gone and validation is the engine outright. put()/edit() run
+# that same engine at write time (DiagramHandler._validate_source →
+# LANG.parse_error), so one fixture per known diagram type locks the claim:
+# a future mermaidx bump/regression in either direction fails here instead
+# of leaving a stale doc.
 
 
 @pytest.mark.parametrize(
     "src",
     [
-        'pie title Pets\n  "Dogs" : 40\n  "Cats" : 60',
+        _FLOW,
+        "sequenceDiagram\n  participant A as Alice\n  A->>B: Hi\n  B-->>A: Yo",
+        # classDiagram renders, but quoted cardinality trips a QuickJS gap
+        # (structuredClone) — same caveat as the extraction matrix above.
+        "classDiagram\n  Animal <|-- Dog\n  Dog --> Bone : chews",
+        "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving",
+        "erDiagram\n  CUSTOMER ||--o{ ORDER : places",
+        "journey\n  title Flow\n  section Discover\n    Land: 4: User",
+        "quadrantChart\n  title Reach\n  x-axis Low --> High\n"
+        "  y-axis Low --> High\n  A: [0.3, 0.6]",
+        "requirementDiagram\n  requirement test_req {\n    id: 1\n"
+        "    text: t\n    risk: high\n    verifymethod: test\n  }",
+        'gitGraph\n  commit id: "Alpha"\n  branch develop\n  commit id: "Beta"',
+        "timeline\n  title History\n  2021 : launch\n  2022 : growth",
+        'xychart-beta\n  title "Sales"\n  x-axis [jan, feb]\n  bar [5, 6]',
+        "mindmap\n  root((Big idea))\n    Origins",
         "gantt\n    title A Gantt Diagram\n    dateFormat YYYY-MM-DD\n"
         "    section Section\n    A task          :a1, 2014-01-01, 30d",
+        'pie title Pets\n  "Dogs" : 40\n  "Cats" : 60',
         'C4Context\n    Person(customerA, "Banking Customer A", "desc")\n'
         '    System(SystemAA, "Internet Banking System", "desc")\n'
         '    Rel(customerA, SystemAA, "Uses")',
-    ],
-)
-def test_previously_claimed_unsupported_types_now_compile(src: str) -> None:
-    pytest.importorskip("mermaidx")
-    assert LANG.parse_error(src) is None
-
-
-@pytest.mark.parametrize(
-    "src",
-    [
+        # Additional types covered by mermaidx 0.10.1 (gr690433).
         "sankey-beta\n\nAgricultural,Bio-conversion,124.729\n"
         "Bio-conversion,Liquid,42.6",
         "block-beta\ncolumns 3\na b c",
     ],
+    ids=[
+        "flowchart",
+        "sequenceDiagram",
+        "classDiagram",
+        "stateDiagram-v2",
+        "erDiagram",
+        "journey",
+        "quadrantChart",
+        "requirementDiagram",
+        "gitGraph",
+        "timeline",
+        "xychart-beta",
+        "mindmap",
+        "gantt",
+        "pie",
+        "C4Context",
+        "sankey-beta",
+        "block-beta",
+    ],
 )
-def test_genuinely_unsupported_types_still_fail_to_compile(src: str) -> None:
-    pytest.importorskip("mermaidx")
-    assert LANG.parse_error(src) is not None
+def test_every_diagram_type_renders(src: str) -> None:
+    assert "<svg" in render_svg(LANG.sanitize(src))
 
 
 # ── handler ────────────────────────────────────────────────────────────────
@@ -401,19 +392,116 @@ def _source_chunk_id(store, ref_id: int) -> int:
     raise AssertionError("no mermaid_node")
 
 
-def test_put_rejects_genuinely_unsupported_diagram_type(store, mh) -> None:
-    # gr311345: put already runs the real engine at write time — a source the
-    # engine truly can't render (sankey-beta) must raise, not silently create.
+@pytest.mark.parametrize(
+    "slug,src",
+    [
+        ("flow-sankey", "sankey-beta\n\nAgricultural,Bio-conversion,124.729"),
+        ("chart-block", "block-beta\n  columns 1\n  a"),
+    ],
+)
+def test_put_accepts_formerly_unsupported_diagram_types(
+    store: Any, mh: Any, slug: str, src: str
+) -> None:
+    # gr690433: put must accept these through the real renderer.
     pytest.importorskip("mermaidx")
+    out = mh.put(id=slug, title="T", text=src)
+    assert f"created mermaid '{slug}'" in out.body
+    assert store.get_ref(kind="mermaid", id=slug) is not None
+
+
+def test_put_keeps_sankey_click_row_in_stored_source(store: Any, mh: Any) -> None:
+    pytest.importorskip("mermaidx")
+    src = "sankey-beta\n\nclick stream,Target,10\nSource,Target,5"
+    mh.put(id="sk-click", title="T", text=src)
+    ref = store.get_ref(kind="mermaid", id="sk-click")
+    texts = [
+        c.text
+        for c in store.drafts.reading_order(ref.id, kind="mermaid")
+        if c.chunk_kind == "mermaid_node"
+    ]
+    assert any("click stream,Target,10" in t for t in texts)
+
+
+def test_put_and_edit_validate_the_sanitized_source(
+    store: Any, mh: Any, diagram: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from precis.errors import BadInput
 
-    with pytest.raises(BadInput):
-        mh.put(
-            id="flow-sankey",
-            title="Flow",
-            text="sankey-beta\n\nAgricultural,Bio-conversion,124.729",
-        )
-    assert store.get_ref(kind="mermaid", id="flow-sankey") is None
+    monkeypatch.setattr(type(LANG), "sanitize", lambda self, source: "")
+    with pytest.raises(BadInput, match="empty mermaid source"):
+        mh.put(id="unrenderable", text=_FLOW)
+    with pytest.raises(BadInput, match="empty mermaid source"):
+        mh.edit(id=diagram.slug, text=_FLOW)
+    assert store.get_ref(kind="mermaid", id="unrenderable") is None
+    assert mh._docs(diagram.id)[0].text == _FLOW
+
+
+def test_mermaid_resolves_linked_draft_anchor(
+    store: Any, mh: Any, diagram: Any
+) -> None:
+    from precis.diagram.doc_context import owning_document
+
+    handle = _target(store)
+    target = store.resolve_handle(handle)
+    mh.link(id=diagram.slug, target=handle, rel="mermaid-of")
+    assert owning_document(store, diagram.id, kind="mermaid") == (
+        target.ref_id,
+        target.chunk_id,
+    )
+    mh.link(id=diagram.slug, target=handle, rel="mermaid-of", mode="remove")
+    assert owning_document(store, diagram.id, kind="mermaid") is None
+
+
+def test_mermaid_reattachment_moves_ownership(
+    store: Any, mh: Any, diagram: Any
+) -> None:
+    from precis.diagram.doc_context import owning_document
+
+    old = store.resolve_handle(_target(store))
+    assert old is not None and old.chunk_id is not None and old.chunk_ord is not None
+    old_handle = f"dc{old.chunk_id}"
+    project = store.insert_ref(kind="todo", slug=None, title="New project")
+    draft, _ = store.drafts.create_draft(
+        name="new-draft", title="New draft", project_ref_id=project.id
+    )
+    (new,) = store.drafts.add_chunks(
+        ref_id=draft.id, chunk_kind="paragraph", text="New anchor", split=False
+    )
+    mh.link(id=diagram.slug, target=old_handle, rel="mermaid-of")
+    mh.link(id=diagram.slug, target=new.dc, rel="mermaid-of")
+    assert owning_document(store, diagram.id, kind="mermaid") == (
+        draft.id,
+        new.chunk_id,
+    )
+
+    # Simulate a legacy second anchor and an independent project link.
+    store.add_link(
+        src_ref_id=old.ref_id,
+        src_pos=old.chunk_ord,
+        dst_ref_id=diagram.id,
+        relation="has-mermaid",
+    )
+    store.add_link(src_ref_id=diagram.id, dst_ref_id=project.id, relation="mermaid-of")
+    assert owning_document(store, diagram.id, kind="mermaid") is None
+
+    for _ in range(2):
+        mh.link(id=diagram.slug, target=new.dc, rel="mermaid-of")
+    assert owning_document(store, diagram.id, kind="mermaid") == (
+        draft.id,
+        new.chunk_id,
+    )
+    assert {
+        (edge.src_ref_id, edge.dst_ref_id, edge.relation)
+        for edge in store.links_for(diagram.id, relation="has-mermaid")
+    } == {
+        (draft.id, diagram.id, "has-mermaid"),
+        (diagram.id, project.id, "mermaid-of"),
+    }
+    mh.link(id=diagram.slug, target=old_handle, rel="mermaid-of", mode="remove")
+    assert owning_document(store, diagram.id, kind="mermaid") == (
+        draft.id,
+        new.chunk_id,
+    )
 
 
 def test_put_accepts_pie_diagram_now_supported_by_the_engine(store, mh) -> None:
@@ -532,6 +620,118 @@ def test_turn_edits_source_and_reconciles_links(store, mh, diagram) -> None:
     assert "ship[Ship]" in res.svg  # TurnResult.svg holds the source
     got = {(b["element"], b["handle"]) for b in store.drafts.element_bindings(node)}
     assert got == {("intake", h)}
+
+
+def test_turn_kind_change_recomputes_bindings(store, mh, diagram) -> None:
+    node = _source_chunk_id(store, diagram.id)
+    h = _target(store)
+    link = [{"element": "intake", "target": h, "relation": "depicts"}]
+    sankey = "sankey-beta\n\nIntake,Ship,5"
+
+    def bound() -> set[str]:
+        return {b["element"] for b in store.drafts.element_bindings(node)}
+
+    run_turn(
+        LANG,
+        store,
+        diagram,
+        "bind",
+        claude_fn=_fixed(
+            reply="ok",
+            mermaid="flowchart TD\n  intake[Intake] --> ship[Ship]",
+            links=link,
+        ),
+    )
+    assert bound() == {"intake"}
+
+    run_turn(
+        LANG, store, diagram, "sankey", claude_fn=_fixed(reply="ok", mermaid=sankey)
+    )
+    assert bound() == set()  # sankey has no bindable ids
+
+    run_turn(
+        LANG,
+        store,
+        diagram,
+        "back",
+        claude_fn=_fixed(
+            reply="ok",
+            mermaid="flowchart TD\n  intake[Intake] --> ship[Ship]",
+            links=link,
+        ),
+    )
+    assert bound() == {"intake"}
+
+
+def test_turn_kind_change_drops_stale_explicit_links(store, mh, diagram) -> None:
+    """review td775168: on a type switch the reply's own `links` are checked
+    against the NEW source too — a repeated stale id must not be written back."""
+    node = _source_chunk_id(store, diagram.id)
+    h = _target(store)
+    link = [{"element": "intake", "target": h, "relation": "depicts"}]
+    run_turn(
+        LANG,
+        store,
+        diagram,
+        "bind",
+        claude_fn=_fixed(
+            reply="ok",
+            mermaid="flowchart TD\n  intake[Intake] --> ship[Ship]",
+            links=link,
+        ),
+    )
+    assert {b["element"] for b in store.drafts.element_bindings(node)} == {"intake"}
+
+    run_turn(
+        LANG,
+        store,
+        diagram,
+        "sankey, keep the binding",
+        claude_fn=_fixed(
+            reply="ok", mermaid="sankey-beta\n\nIntake,Ship,5", links=link
+        ),
+    )
+    assert store.drafts.element_bindings(node) == []  # sankey has no bindable ids
+
+
+def test_turn_data_family_switch_still_reconciles(store, mh, diagram) -> None:
+    """review td775168: sankey → block IS a type switch (the extractor family
+    groups them as `data`): a binding that drifted onto the sankey is cleaned."""
+    node = _source_chunk_id(store, diagram.id)
+    h = _target(store)
+    run_turn(
+        LANG,
+        store,
+        diagram,
+        "sankey",
+        claude_fn=_fixed(reply="ok", mermaid="sankey-beta\n\nIntake,Ship,5"),
+    )
+    # drift a binding in behind the turn loop's back (e.g. the link tool)
+    store.drafts.bind_element(node_chunk_id=node, element="intake", target=h)
+    assert {b["element"] for b in store.drafts.element_bindings(node)} == {"intake"}
+
+    run_turn(
+        LANG,
+        store,
+        diagram,
+        "block",
+        claude_fn=_fixed(reply="ok", mermaid="block-beta\ncolumns 1\n  a"),
+    )
+    assert store.drafts.element_bindings(node) == []
+
+
+def test_kind_changed_compares_the_real_directive() -> None:
+    """The detector must not group sankey/block/pie under one `data` kind."""
+    from precis.diagram.turn import _kind_changed
+
+    sankey = "sankey-beta\n\nA,B,1"
+    assert _kind_changed(LANG, sankey, "block-beta\ncolumns 1\n  a")
+    assert _kind_changed(LANG, sankey, 'pie title T\n  "a" : 1')
+    assert not _kind_changed(LANG, sankey, "sankey-beta\n\nC,D,2")
+    assert not _kind_changed(LANG, "flowchart TD\n  a --> b", "flowchart LR\n  a --> b")
+    assert _kind_changed(LANG, "flowchart TD\n  a --> b", sankey)
+    # front matter does not hide the directive
+    assert not _kind_changed(LANG, "---\ntitle: T\n---\n" + sankey, sankey)
 
 
 def test_delete_without_id_names_the_list_then_delete(mh: MermaidHandler) -> None:

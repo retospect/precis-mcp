@@ -20,8 +20,19 @@ Element→chunk bindings: a ``depicts`` link at chunk level (element id in
 context carries node, topology and linked chunk body, and a ``[binding]`` lint
 catches drift (agent-facing contract: skill ``precis-mermaid-help``).
 
+The shared turn resolves a diagram's draft anchor through a reverse
+``has-figure`` or ``has-mermaid`` link. Reattaching Mermaid moves its draft
+anchor atomically so subsequent turns use the new draft. Conflicting legacy
+anchors require reattachment before the drawer can infer a draft. The prompt
+includes the draft outline and expands up to five paragraphs ranked against
+the instruction's entities.
+Literal matching keeps the context available when embeddings are missing.
+
 Autonomous tick: the ``diagram_propose`` job_type (``precis.workers.job_types.diagram_propose``) runs **one** turn from an
-instruction + seed chunk handles, mutating the diagram in place and
-reconciling bindings — owned by the diagram itself (compute lane;
+instruction + seed handles, mutating the diagram in place and reconciling
+bindings. Each seed contributes one figure SVG, one CAD cross-section SVG,
+or up to 300 words from a cited chunk. The turn record keeps the seed handles
+and material supplied to the drawer. CAD sections probe body heights when
+the assembly midpoint falls in a gap. The tick is owned by the diagram itself (compute lane;
 figure/mermaid set ``KindSpec.can_own_jobs``).
 """

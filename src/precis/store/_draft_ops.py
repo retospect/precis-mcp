@@ -3584,26 +3584,76 @@ class DraftStore(_AbbrevMixin):
         return int(row[0]) if row is not None else None
 
     def figure_owning_draft(self, canvas_ref_id: int) -> tuple[int, int] | None:
-        """The ``(draft_ref_id, anchor_chunk_id)`` owning this figure canvas
-        via the reverse ``has-figure`` edge, or ``None``. Inverse of
-        :meth:`figure_canvas_ref`: given a ``kind='figure'`` canvas, find
-        the live draft **chunk** whose caption drew it — used by the
-        diagram-propose loop (``precis.diagram.doc_context``) for Layer-1
-        context. Joins ``refs`` so a soft-deleted draft reads as absent."""
+        """Inverse of :meth:`figure_canvas_ref` for a live draft anchor."""
+        return self.diagram_owning_draft(canvas_ref_id, kind="figure")
+
+    def attach_mermaid(self, chunk_id: int, diagram_ref_id: int) -> None:
+        """Move the Mermaid draft anchor atomically, serializing reattachments."""
+        with self.tx() as conn:
+            diagram = conn.execute(
+                "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'mermaid' "
+                "AND retired_at IS NULL FOR NO KEY UPDATE",
+                (diagram_ref_id,),
+            ).fetchone()
+            if diagram is None:
+                raise NotFound(
+                    "no live Mermaid diagram",
+                    next="choose a live diagram and retry",
+                )
+            anchor = conn.execute(
+                """SELECT c.ref_id, c.ord
+                     FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
+                    WHERE c.chunk_id = %s AND r.kind = 'draft'
+                      AND r.retired_at IS NULL AND c.retired_at IS NULL
+                      AND """
+                + secret_fence("r", path="attach_mermaid")
+                + " FOR SHARE OF c, r",
+                (chunk_id,),
+            ).fetchone()
+            if anchor is None:
+                raise BadInput(
+                    "mermaid-of requires a live draft chunk",
+                    next="choose a live dc handle from the draft outline and retry",
+                )
+            self._host.add_link(
+                src_ref_id=int(anchor[0]),
+                src_pos=int(anchor[1]),
+                dst_ref_id=diagram_ref_id,
+                relation="has-mermaid",
+                conn=conn,
+            )
+            conn.execute(
+                """DELETE FROM links l USING refs r
+                    WHERE l.dst_ref_id = %s AND l.dst_chunk_id IS NULL
+                      AND l.relation = 'has-mermaid' AND l.src_chunk_id <> %s
+                      AND r.ref_id = l.src_ref_id AND r.kind = 'draft'""",
+                (diagram_ref_id, chunk_id),
+            )
+
+    def diagram_owning_draft(
+        self, diagram_ref_id: int, *, kind: str
+    ) -> tuple[int, int] | None:
+        """Reverse a draft anchor, ignoring ambiguous legacy Mermaid ownership."""
+        if kind not in ("figure", "mermaid"):
+            return None
         with self.pool.connection() as conn:
-            row = conn.execute(
-                """SELECT l.src_ref_id, l.src_chunk_id
+            rows = conn.execute(
+                """SELECT c.ref_id, c.chunk_id
                      FROM links l
-                     JOIN refs r ON r.ref_id = l.src_ref_id
+                     JOIN chunks c ON c.chunk_id = l.src_chunk_id
+                     JOIN refs r ON r.ref_id = c.ref_id
                     WHERE l.dst_ref_id = %s
-                      AND l.relation = 'has-figure'
+                      AND l.dst_chunk_id IS NULL
+                      AND l.relation = %s
                       AND r.kind = 'draft'
                       AND r.retired_at IS NULL
-                      AND l.src_chunk_id IS NOT NULL
-                    LIMIT 1""",
-                (canvas_ref_id,),
-            ).fetchone()
-        return (int(row[0]), int(row[1])) if row is not None else None
+                      AND c.retired_at IS NULL
+                      AND """
+                + secret_fence("r", path="diagram_owning_draft")
+                + " ORDER BY c.ref_id, c.ord, c.chunk_id LIMIT %s",
+                (diagram_ref_id, f"has-{kind}", 2 if kind == "mermaid" else 1),
+            ).fetchall()
+        return (int(rows[0][0]), int(rows[0][1])) if len(rows) == 1 else None
 
     def set_figure_provenance(
         self,

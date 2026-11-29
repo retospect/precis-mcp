@@ -527,6 +527,9 @@ Most work lands at one of these. Each has a convention that bites:
 - **Clerical paper review** → `ingest/paper_review.py` maintains one open
   table todo per review type. The paper reconcile pass folds older open
   title and stub-identity todos into those tables.
+- **Change a diagram turn** → the language port in `precis.diagram.lang`
+  handles source validation and rendering. The shared turn assembles owning
+  draft context for the web drawer and the `diagram_propose` job.
 - **Mutate chunk text** → DELETE + INSERT, never UPDATE (cascade).
 - **Qualify a proposed claim** → `put(kind='finding', mode='directed_mint')`
   previews qualification and placement against a live evidence chunk.

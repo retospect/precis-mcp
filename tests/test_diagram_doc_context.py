@@ -1,12 +1,16 @@
 """Layer-1/Layer-2 owning-document context for the draw-with-me loop
 (``precis.diagram.doc_context``) — the piece that lets the drawer draw from the
-draft instead of the figure title. Pure/injectable, so no DB or embedder here.
+draft instead of the figure title. The turn regression uses database ranking
+and a deterministic model reply.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from typing import Any
+
+import pytest
 
 from precis.diagram.doc_context import (
     build_document_context,
@@ -14,8 +18,16 @@ from precis.diagram.doc_context import (
     entities_from_instruction,
     pick_paragraphs,
 )
-from precis.diagram.turn import build_prompt
+from precis.diagram.handler import DiagramHandler
+from precis.diagram.lang import DiagramLang
+from precis.diagram.turn import build_prompt, run_turn
+from precis.dispatch import Hub
 from precis.figure.svg import SVG_LANG
+from precis.handlers.figure import FigureHandler
+from precis.handlers.mermaid import MermaidHandler
+from precis.mermaid import MERMAID_LANG
+from precis.store import Store
+from precis.utils.eye_render import render_eye
 
 
 @dataclass
@@ -208,3 +220,101 @@ def test_build_prompt_carries_document_context() -> None:
     )
     assert "The document this figure illustrates — Deck Hook" in prompt
     assert "OUTLINE_HERE" in prompt
+
+
+@pytest.mark.parametrize(
+    ("kind", "instruction", "body"),
+    [
+        ("figure", "Draw anchor", "The flukes splay outward."),
+        ("mermaid", "Draw authentication", "A credential exchange precedes access."),
+        ("mermaid", "Draw condensation", "Water vapor forms droplets as it cools."),
+    ],
+)
+def test_semantic_context_drives_turn_binding(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    instruction: str,
+    body: str,
+) -> None:
+    """Unit test: synthetic one-hot vectors stand in for the embedder, so only
+    the rank-and-bind wiring is under test. Whether the proposed edit cites the
+    right chunks on real diagrams is a post-land corpus measurement."""
+    hub = Hub(store=store)
+    handler: DiagramHandler
+    lang: DiagramLang
+    if kind == "figure":
+        handler = FigureHandler(hub=hub)
+        lang = SVG_LANG
+        source = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            '<rect id="subject" x="10" y="10" width="20" height="20"/></svg>'
+        )
+        edited = source.replace('width="20"', 'width="30"')
+    else:
+        handler = MermaidHandler(hub=hub)
+        lang = MERMAID_LANG
+        source = "flowchart TD\nsubject[Before] --> done[Done]"
+        edited = source.replace("Before", "After")
+    handler.put(id="semantic-diagram", text=source)
+    ref = store.get_ref(kind=kind, id="semantic-diagram")
+    assert ref is not None
+
+    project = store.insert_ref(kind="todo", slug=None, title="Context test")
+    draft, _ = store.drafts.create_draft(
+        name="semantic-draft", title="Semantic draft", project_ref_id=project.id
+    )
+    (anchor,) = store.drafts.add_chunks(
+        ref_id=draft.id, chunk_kind="figure", text="Diagram anchor", split=False
+    )
+    if kind == "figure":
+        store.drafts.link_figure_canvas(anchor.chunk_id, ref.id)
+    else:
+        handler.link(id="semantic-diagram", target=anchor.dc, rel="mermaid-of")
+    term = instruction.removeprefix("Draw ").lower()
+    (distractor,) = store.drafts.add_chunks(
+        ref_id=draft.id,
+        chunk_kind="paragraph",
+        text=f"An index entry for {term}.",
+        split=False,
+    )
+    (target,) = store.drafts.add_chunks(
+        ref_id=draft.id, chunk_kind="paragraph", text=body, split=False
+    )
+
+    # Keep query vectors deterministic while exercising the real pgvector rank.
+    padding = [0.0] * (store.embedding_dim() - 2)
+    query = [1.0, 0.0, *padding]
+    store.chunks.update_chunk_embedding(target.chunk_id, query)
+    store.chunks.update_chunk_embedding(distractor.chunk_id, [0.0, 1.0, *padding])
+
+    def embed(entities: str) -> list[float]:
+        assert entities == term
+        return query
+
+    monkeypatch.setattr("precis.config.load_config", lambda: None)
+    monkeypatch.setattr(
+        "precis.embedder.make_embedder_from_config",
+        lambda *args, **kwargs: SimpleNamespace(embed_one=embed),
+    )
+
+    expansion = render_eye(store, target.dc, "fisheye").strip()
+    assert expansion
+
+    def drawer(prompt: str) -> dict[str, Any]:
+        assert "Semantic draft" in prompt
+        assert prompt.split("(fisheye)\n", 1)[1].startswith(expansion)
+        return {
+            "reply": "Updated the diagram.",
+            lang.source_key: edited,
+            "links": [
+                {"element": "subject", "target": target.dc, "relation": "depicts"}
+            ],
+        }
+
+    result = run_turn(lang, store, ref, instruction, claude_fn=drawer, skills="")
+
+    assert result.changed
+    assert {(b["element"], b["handle"]) for b in result.bindings} == {
+        ("subject", target.dc)
+    }

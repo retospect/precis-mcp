@@ -20,8 +20,7 @@ from precis.diagram.lang import Element, LintFinding
 
 
 def _engine() -> Any | None:
-    """The ``mermaidx`` module, or ``None`` when the ``[mermaid]`` extra is not
-    installed (the dark path — validation degrades to accept-as-authored)."""
+    """Load the renderer on demand. A failed import disables validation."""
     try:
         import mermaidx
     except Exception:
@@ -29,74 +28,17 @@ def _engine() -> Any | None:
     return mermaidx
 
 
-#: Diagram types the in-process render engine (mermaidx / QuickJS, no browser
-#: DOM) cannot render — kept in lock-step with the ``precis-mermaid-unsupported``
-#: skill (gr311345: the doc used to also claim gantt/pie/C4Context "will
-#: validate-fail" on write, but the mermaidx>=0.9 bump quietly fixed all
-#: three — only sankey-beta/block-beta genuinely still fail to compile. The
-#: engine-absent dark path accepted anything unconditionally, so nothing
-#: actually checked this at the ``put`` layer either way). Checked up front,
-#: independent of whether ``mermaidx`` is installed, so rejection is
-#: deterministic rather than depending on the deploy's extras. Keyed by the
-#: diagram's first-line directive (lowercased); value is the doc-facing name
-#: used in the rejection message.
-UNSUPPORTED_TYPES: tuple[tuple[str, str], ...] = (
-    ("sankey", "sankey-beta"),
-    ("block", "block-beta"),
-)
-
-#: Doc-facing list of diagram types the engine *does* render — echoed in the
-#: rejection message so an agent immediately sees the alternative.
-_SUPPORTED_TYPES_HINT = (
-    "flowchart, sequenceDiagram, classDiagram, stateDiagram(-v2), erDiagram, "
-    "journey, quadrantChart, requirementDiagram, gitGraph, timeline, "
-    "xychart, mindmap, gantt, pie, C4Context"
-)
-
-
-def _first_directive(source: str) -> str:
-    """The first non-blank, non-comment line, lowercased and stripped —
-    mermaid's diagram-type keyword lives here."""
-    for ln in source.splitlines():
-        s = ln.strip().lower()
-        if not s or s.startswith("%%"):
-            continue
-        return s
-    return ""
-
-
-def unsupported_type(source: str) -> str | None:
-    """The doc-facing name of the diagram's type if the in-process engine
-    cannot render it (see :data:`UNSUPPORTED_TYPES`), else ``None``."""
-    first = _first_directive(source)
-    for prefix, label in UNSUPPORTED_TYPES:
-        if first.startswith(prefix):
-            return label
-    return None
-
-
 def compile_error(source: str) -> str | None:
     """``None`` if the mermaid source renders, else a one-line reason.
 
-    The unsupported-diagram-type check runs first and unconditionally
-    (gr311345) — it doesn't depend on ``mermaidx`` being installed, so a
-    ``sankey-beta``/``block-beta`` write is rejected the same way on every
-    deploy. Beyond that, when the engine is absent we cannot validate
-    further, so we accept (the kind is dark then).
+    The render matrix covers Sankey and block diagrams with mermaidx 0.10.1.
+    Quoted class cardinalities still require QuickJS ``structuredClone``.
     """
     if not source.strip():
         return "empty mermaid source"
-    bad = unsupported_type(source)
-    if bad is not None:
-        return (
-            f"{bad} diagrams are not supported by the in-process render "
-            "engine (mermaidx/QuickJS, no browser DOM). Supported types: "
-            f"{_SUPPORTED_TYPES_HINT}. See "
-            "get(kind='skill', id='precis-mermaid-unsupported')."
-        )
     mx = _engine()
     if mx is None:
-        return None
+        return "mermaidx engine unavailable; restore the renderer before retrying"
     try:
         mx.render(source).svg()
     except Exception as exc:  # mermaidx raises RuntimeError w/ the parse error
@@ -109,7 +51,7 @@ def render_svg(source: str) -> str:
     is absent or the source is invalid — callers (the web route) guard."""
     mx = _engine()
     if mx is None:
-        raise RuntimeError("mermaidx is not installed (the [mermaid] extra)")
+        raise RuntimeError("mermaidx engine unavailable")
     return str(mx.render(source).svg())
 
 
@@ -118,7 +60,7 @@ def render_png(source: str) -> bytes:
     :func:`render_svg`."""
     mx = _engine()
     if mx is None:
-        raise RuntimeError("mermaidx is not installed (the [mermaid] extra)")
+        raise RuntimeError("mermaidx engine unavailable")
     return bytes(mx.render(source).png())
 
 
@@ -127,7 +69,7 @@ def render_pdf(source: str) -> bytes:
     :func:`render_svg`."""
     mx = _engine()
     if mx is None:
-        raise RuntimeError("mermaidx is not installed (the [mermaid] extra)")
+        raise RuntimeError("mermaidx engine unavailable")
     return bytes(mx.render(source).pdf())
 
 
@@ -141,14 +83,33 @@ def _one_line(msg: str) -> str:
 #: A mermaid interaction directive (``click <id> …`` binds a JS callback /
 #: navigation). We render statically and never want interactivity, so these
 #: are dropped — defense-in-depth on top of sanitizing the rendered SVG.
-_CLICK_RE = re.compile(r"^\s*click\b", re.IGNORECASE)
+_CLICK_RE = re.compile(r"^\s*click\s+", re.IGNORECASE)
+_FRONTMATTER_RE = re.compile(
+    r"\A\s*---[^\S\r\n]*\r?\n.*?^---[^\S\r\n]*\r?$", re.M | re.S
+)
+
+
+def _diagram_directive(body: str) -> str:
+    """Read the first directive from source with YAML front matter removed."""
+    return next(
+        (
+            line.strip().lower()
+            for line in body.splitlines()
+            if line.strip() and not line.lstrip().startswith("%%")
+        ),
+        "",
+    )
 
 
 def sanitize(source: str) -> str:
-    """Drop ``click`` interaction directives. The real trust boundary is the
-    rendered-SVG sanitizer (``figure.svg.sanitize_svg`` on ``render_svg``
-    output); this just removes the mermaid-source vector for JS callbacks."""
-    return "\n".join(ln for ln in source.splitlines() if not _CLICK_RE.match(ln))
+    """Drop interaction directives while preserving Sankey's CSV payload.
+
+    Rendered SVG still passes through the SVG sanitizer.
+    """
+    body = _FRONTMATTER_RE.sub("", source, count=1)
+    if _diagram_directive(body) == "sankey-beta":
+        return source
+    return "\n".join(line for line in source.splitlines() if not _CLICK_RE.match(line))
 
 
 # ── node extraction (source scan) ─────────────────────────────────────────
@@ -240,9 +201,8 @@ _REQ_BLOCK = (
 #: First-token → diagram-kind dispatch for :func:`_diagram_kind`. ``"data"`` is
 #: the family of data-series diagrams (journey / timeline / xychart / quadrant,
 #: gantt, pie) plus C4/sankey/block: none of these carry stable, bindable node
-#: ids (independent of :data:`UNSUPPORTED_TYPES` — a diagram can render fine
-#: and still have no bindable nodes), so extraction returns ``[]`` rather than
-#: misparsing their data rows as nodes.
+#: ids (a diagram can render fine and still have no bindable nodes), so
+#: extraction returns ``[]`` rather than misparsing their data rows as nodes.
 _KIND_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sequence", ("sequencediagram",)),
     ("class", ("classdiagram",)),
@@ -273,22 +233,30 @@ def elements(source: str) -> list[Element]:
     per-grammar source scan (not a full mermaid parser) covering every node-
     bearing diagram type — flowchart/graph, sequence, class, ER, requirement,
     state and mindmap; gitGraph yields its branches + tagged commits. Data-
-    series diagrams (journey / timeline / xychart / quadrant) and the engine-
-    unsupported types have no bindable node ids and return ``[]``. ``coords`` is
+    series diagrams (journey / timeline / xychart / quadrant, gantt, pie,
+    C4/sankey/block) have no bindable node ids and return ``[]``. ``coords`` is
     a node's out-neighbours (topology), or ``""``."""
-    return _EXTRACTORS.get(_diagram_kind(source), _graph_nodes)(source)
+    body = _FRONTMATTER_RE.sub("", source, count=1)
+    return _EXTRACTORS.get(_diagram_kind(body), _graph_nodes)(body)
 
 
-def _diagram_kind(source: str) -> str:
-    for ln in source.splitlines():
-        s = ln.strip().lower()
-        if not s or s.startswith("%%"):
-            continue
-        for kind, prefixes in _KIND_PREFIXES:
-            if s.startswith(prefixes):
-                return kind
-        return "graph"
+def _diagram_kind(body: str) -> str:
+    directive = _diagram_directive(body)
+    for kind, prefixes in _KIND_PREFIXES:
+        if directive.startswith(prefixes):
+            return kind
     return "graph"
+
+
+def diagram_type(source: str) -> str:
+    """The source's diagram-type keyword — the first directive token,
+    lowercased (``flowchart``, ``sankey-beta``, ``block-beta``, ``pie`` …),
+    with YAML front matter ignored. The turn loop compares this to detect a
+    type switch (the bindable-element vocabulary changes with it). Finer than
+    :func:`_diagram_kind`, which groups types into extractor families —
+    sankey/block/pie share one family yet are distinct types."""
+    directive = _diagram_directive(_FRONTMATTER_RE.sub("", source, count=1))
+    return directive.split(None, 1)[0] if directive else ""
 
 
 def _registrar() -> tuple[Any, Any, Any]:
@@ -638,8 +606,8 @@ _MERMAID_FLOOR = (
     "your chat reply short — the detail lives in the docs, not the chat. Edit "
     "by rewriting the WHOLE mermaid source (one diagram, first line is the "
     "type: flowchart / sequenceDiagram / stateDiagram-v2 / classDiagram …). "
-    "Name every meaningful node with a stable, short id (e.g. `intake`, "
-    "`review`) so it can be talked about and bound to a chunk. Mermaid "
+    "For diagram types with bindable IDs, name meaningful nodes with stable, "
+    "short IDs (e.g. `intake`, `review`) so they can be bound to chunks. Mermaid "
     "auto-lays-out — structure the graph, don't place coordinates. Do NOT use "
     "`click` interactions (they are stripped)."
 )
@@ -654,7 +622,12 @@ _MERMAID_JSON_CONTRACT = (
     'source>", "target": "<a chunk handle: dc… draft / pc… paper / me… '
     'memory>", "relation": "depicts"}] (the COMPLETE desired set of '
     "node→chunk bindings — this replaces the current set; omit the key "
-    "entirely to leave bindings unchanged)}."
+    "entirely to leave bindings unchanged. On a diagram-TYPE switch "
+    "(flowchart → sankey-beta …) bindings are re-checked against the new "
+    "source either way: ids the new type lacks are dropped — from your links "
+    "list and from the stored set alike)}. Omit links for journey, timeline, "
+    "xychart, quadrant, gantt, pie, C4, Sankey and block diagrams (no bindable "
+    "ids — switching to one clears the set)."
 )
 
 

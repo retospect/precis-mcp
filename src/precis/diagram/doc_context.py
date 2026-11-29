@@ -2,7 +2,7 @@
 diagram-propose design, extending diagram-chunk binding).
 
 A figure is usually *part of a document*. When it is, the drawer should open
-with the owning draft in front of it — not guess from the figure title. This
+with the owning draft in front of it — not guess from the diagram title. This
 module assembles that context in two layers:
 
 - **Layer 1 — the owning draft, collapsed.** Every block as a heading + summary
@@ -15,12 +15,10 @@ module assembles that context in two layers:
   outline. This is not a separate result list — it is expansion of the Layer-1
   tree, because the drawer is *inside* the draft.
 
-The retrieval here is deterministic keyword/verbatim matching over the draft's
-own chunks (no embedder dependency, so it degrades nowhere); the semantic leg
-and corpus-wide / external search are Layer 3 — the drawer's own tools. The
-expansion reuses the canonical fisheye renderer (``utils.eye_render.render_eye``)
-via an injected ``expand`` hook, so the core assembler is pure and unit-testable
-with fakes.
+Layer 2 ranks the owning draft's indexed paragraphs by similarity to the
+instruction's entities. Literal matches supply context when the semantic
+index or embedder is unavailable. Expansion uses the canonical fisheye
+renderer via an injected hook.
 """
 
 from __future__ import annotations
@@ -34,7 +32,7 @@ log = logging.getLogger(__name__)
 
 #: How many instruction-matched paragraphs to fisheye-expand. Keeps the prompt
 #: bounded — the collapsed outline already carries the whole document.
-_MAX_EXPAND = 3
+_MAX_EXPAND = 5
 
 #: Chunk kinds that make poor expansion targets: headings carry no body, and
 #: ``figure`` chunks are the captions/anchors themselves (self-reference).
@@ -132,20 +130,16 @@ class _ChunkLike(Protocol):
 ExpandFn = Callable[[Any, str], str]
 
 
-def owning_document(store: Any, figure_ref_id: int) -> tuple[int, int] | None:
-    """Resolve ``(draft_ref_id, anchor_chunk_id)`` for a figure, or ``None``.
-
-    Defensive: a store without :meth:`figure_owning_draft` (a fake, or a build
-    predating the figure medium axis) or a free-standing figure both read as ``None`` — the
-    caller then supplies no document context and the loop behaves as before.
-    """
-    fn = getattr(getattr(store, "drafts", None), "figure_owning_draft", None)
-    if fn is None:
-        return None
+def owning_document(
+    store: Any, diagram_ref_id: int, *, kind: str = "figure"
+) -> tuple[int, int] | None:
+    """Resolve the owning draft and live anchor chunk for a diagram."""
     try:
-        return fn(figure_ref_id)
-    except Exception:  # pragma: no cover — defensive against store variance
-        log.debug("owning_document: figure_owning_draft failed", exc_info=True)
+        if kind == "figure":
+            return store.drafts.figure_owning_draft(diagram_ref_id)
+        return store.drafts.diagram_owning_draft(diagram_ref_id, kind=kind)
+    except Exception:
+        log.debug("diagram owning draft unavailable", exc_info=True)
         return None
 
 
@@ -209,6 +203,34 @@ def pick_paragraphs(
     return [c for _s, _o, c in scored[:limit]]
 
 
+def _semantic_paragraphs(
+    store: Any,
+    terms: list[str],
+    candidates: dict[int, Any],
+    draft_ref_id: int,
+    limit: int,
+) -> list[Any]:
+    if not terms or not candidates or limit <= 0:
+        return []
+    try:
+        from precis.config import load_config
+        from precis.embedder import make_embedder_from_config
+
+        embedder = make_embedder_from_config(load_config(), dim=store.embedding_dim())
+        vector = embedder.embed_one(", ".join(terms))
+        hits = store.chunks.search_chunks_semantic(
+            query_vec=vector,
+            kind="draft",
+            scope_ref_id=draft_ref_id,
+            chunk_ids=list(candidates),
+            limit=limit,
+        )
+        return [candidates[chunk.id] for chunk, _, _ in hits]
+    except Exception:
+        log.debug("diagram semantic context unavailable", exc_info=True)
+        return []
+
+
 def _default_expand(store: Any, handle: str) -> str:
     """Fisheye a draft chunk via the canonical renderer (verbatim + neighbours). Imported lazily so this module stays import-cheap and testable
     without the eye-render stack."""
@@ -247,21 +269,22 @@ def _summary_line(chunk: Any, views: dict[str, Any]) -> str:
 
 
 _ADMONITION = (
-    "You are drawing a figure that lives **inside this document**. The "
+    "You are drawing a diagram that lives **inside this document**. The "
     "document's own words are the ground truth for what to draw — draw from "
-    "them, not from the figure title. The outline is collapsed; the paragraphs "
+    "them, not from the diagram title. The outline is collapsed; the paragraphs "
     "your instruction points at are expanded below. You may also search the "
     "corpus (to fill a genuine gap) and go external only for drawing craft the "
-    "document can't supply. **Bind every element you commit to the chunk it "
-    "depicts** (the `links` field of your reply)."
+    "document can't supply. For diagram types with bindable IDs, **bind each "
+    "addressable element to the chunk it depicts** (the `links` field of your "
+    "reply). Omit `links` for diagram types without bindable IDs."
 )
 
 
 def _format(title: str, outline_rows: list[str], expansions: list[str]) -> str:
     head = (
-        f"## The document this figure illustrates — {title}"
+        f"## The document this diagram illustrates — {title}"
         if title
-        else ("## The document this figure illustrates")
+        else ("## The document this diagram illustrates")
     )
     parts = [head, _ADMONITION, "### Outline (collapsed)", "\n".join(outline_rows)]
     if expansions:
@@ -303,9 +326,16 @@ def build_document_context(
         for c in chunks
     ]
     terms = entities_from_instruction(instruction)
-    picks = pick_paragraphs(
-        chunks, terms, anchor_chunk_id=anchor_chunk_id, limit=max_expand
-    )
+    candidates = {
+        c.chunk_id: c
+        for c in chunks
+        if c.chunk_id != anchor_chunk_id and c.chunk_kind not in _SKIP_EXPAND_KINDS
+    }
+    picks = _semantic_paragraphs(store, terms, candidates, draft_ref_id, max_expand)
+    if not picks:
+        picks = pick_paragraphs(
+            chunks, terms, anchor_chunk_id=anchor_chunk_id, limit=max_expand
+        )
     expansions: list[str] = []
     for c in picks:
         try:
@@ -320,10 +350,12 @@ def build_document_context(
     return _format(title, outline, expansions)
 
 
-def document_context_for(store: Any, figure_ref_id: int, instruction: str) -> str:
+def document_context_for(
+    store: Any, figure_ref_id: int, instruction: str, *, kind: str = "figure"
+) -> str:
     """Resolve the owning draft and build its context, or ``""`` for a
     free-standing figure. The single entry point the turn loop calls."""
-    owned = owning_document(store, figure_ref_id)
+    owned = owning_document(store, figure_ref_id, kind=kind)
     if owned is None:
         return ""
     draft_ref_id, anchor_chunk_id = owned

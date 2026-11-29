@@ -43,6 +43,7 @@ def run_turn(
     *,
     claude_fn: ClaudeFn | None = None,
     skills: str | None = None,
+    context_instruction: str | None = None,
 ) -> TurnResult:
     """Run one mermaid draw-with-me turn (binds MERMAID_LANG + the model call)."""
     return _core.run_turn(
@@ -52,4 +53,5 @@ def run_turn(
         message,
         claude_fn=claude_fn or _default_claude,
         skills=skills,
+        context_instruction=context_instruction,
     )

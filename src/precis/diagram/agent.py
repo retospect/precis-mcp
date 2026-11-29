@@ -48,7 +48,7 @@ _AGENTIC_PREAMBLE = (
     "search(kind='websearch'|'wikipedia', q=...).\n"
     "Read enough to draw faithfully, then STOP calling tools and reply with the "
     "single JSON object specified at the end of this prompt (and nothing else). "
-    "Bind every element you commit to the chunk it depicts via the `links` "
+    "Bind elements with bindable IDs to the chunks they depict via the `links` "
     "field. Do NOT put(kind='figure') / edit the figure yourself — returning the "
     "JSON is how the drawing is applied."
 )

@@ -2,11 +2,8 @@
 
 The mermaid instance of the shared diagram core: a slug-addressed ref on the
 ``draft`` chunk-tree substrate (parameterised ``kind='mermaid'``), never
-exported (``corpus_role='none'``). The whole MCP surface lives in
-:class:`precis.diagram.handler.DiagramHandler`; this class sets ``LANG =
-MERMAID_LANG`` (the mermaidx-backed source mechanics + the mermaid handle
-scheme, auto-layout so no viewBox axis) and its ``KindSpec``. A first-class
-kind (registered like ``figure``); the ``[mermaid]`` extra provides the engine.
+exported (``corpus_role='none'``). The shared handler owns source and
+element operations. Mermaid also links to a draft anchor for drawer context.
 """
 
 from __future__ import annotations
@@ -31,7 +28,8 @@ class MermaidHandler(DiagramHandler):
             "+ lints) / reads a node mn<id>; edit sets the source (text=), the "
             "shared vocabulary (vocab=), or the implementation notes (notes=); "
             "link binds a node to the chunk it depicts (element=<node id>, "
-            "target=<dc…/pc…/me…>); delete soft-retires. The interactive "
+            "target=<dc…/pc…/me…>) or attaches the diagram to a draft chunk "
+            "(rel='mermaid-of', target=<dc…>); delete soft-retires. The interactive "
             "draw-with-me chat is the /mermaid web editor. corpus_role=none "
             "(never exported). See precis-mermaid-help."
         ),

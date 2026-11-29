@@ -125,8 +125,8 @@ def build_prompt(
     skill fails to load. ``context`` is the element→chunk prepared context, inserted after the source so the model edits with the linked
     chunk bodies in hand; empty when nothing is bound. ``document_context`` is
     the owning-document Layer-1/Layer-2 block (the diagram-propose design): the
-    draft this figure lives in, collapsed, with the instruction's paragraphs
-    fisheyed — empty for a free-standing figure.
+    draft containing the diagram, collapsed, with relevant paragraphs
+    expanded. Free-standing diagrams have no owning-draft context.
     """
     lint_block = (
         "\n".join(f"- [{f.kind}] {f.message}" for f in findings)
@@ -165,6 +165,7 @@ def run_turn(
     *,
     claude_fn: ClaudeFn,
     skills: str | None = None,
+    context_instruction: str | None = None,
 ) -> TurnResult:
     """Run one draw-with-me turn and persist the result. See module docstring."""
     skills_text = skills if skills is not None else pinned_skill(lang.skill_name)
@@ -182,7 +183,8 @@ def run_turn(
         if node_chunk_id is not None
         else ""
     )
-    document_context = _document_context(store, ref, message)
+    instruction = message if context_instruction is None else context_instruction
+    document_context = _document_context(store, ref, lang.kind, instruction)
     findings = _all_findings(lang, store, node_chunk_id, current, bounds)
 
     prompt = build_prompt(
@@ -228,11 +230,38 @@ def run_turn(
             )
 
     # Reconcile bindings to the model's declared set (the whole `links` array
-    # replaces the current set); omitting `links` leaves them untouched.
+    # replaces the current set); omitting `links` leaves them untouched. On a
+    # diagram-type switch the element vocabulary changes with the type, so the
+    # result is checked against the NEW source either way: a stale id is
+    # dropped whether the model repeated it in `links` or left it stored.
+    live: set[str] | None = None
+    if (
+        new_src is not None
+        and node_chunk_id is not None
+        and _kind_changed(lang, current, new_src)
+    ):
+        live = {e.id for e in lang.elements(new_src)}
     if new_links is not None and node_chunk_id is not None:
+        if live is not None:
+            new_links = [
+                spec
+                for spec in new_links
+                if str(spec.get("element", "")).strip() in live
+            ]
         store.drafts.set_element_bindings(
             node_chunk_id=node_chunk_id, desired=new_links
         )
+    elif live is not None and node_chunk_id is not None:
+        # A new diagram type has a new element vocabulary (a sankey has no
+        # bindable ids): keep only bindings whose element still exists.
+        for b in store.drafts.element_bindings(node_chunk_id):
+            if b["element"] not in live:
+                store.drafts.unbind_element(
+                    node_chunk_id=node_chunk_id,
+                    element=b["element"],
+                    target=b["handle"],
+                    relation=b["relation"],
+                )
 
     final_vocab = _persist_doc(
         lang, store, ref.id, vocab_chunk, lang.vocab_kind, new_vocab, vocab, index=True
@@ -260,17 +289,27 @@ def run_turn(
     )
 
 
-def _document_context(store: Any, ref: Any, message: str) -> str:
+def _kind_changed(lang: DiagramLang, old: str, new: str) -> bool:
+    """Whether the source switched mermaid diagram type (``flowchart`` →
+    ``sankey-beta`` …); only mermaid sources carry a type. Compares the real
+    directive keyword, not the extractor family — sankey → block is a switch
+    even though both extract no bindable ids."""
+    if lang.kind != "mermaid" or not old:
+        return False
+    from precis.mermaid.mermaid import diagram_type
+
+    return diagram_type(old) != diagram_type(new)
+
+
+def _document_context(store: Any, ref: Any, kind: str, message: str) -> str:
     """The owning-document Layer-1/Layer-2 context for this diagram, or ``""``.
 
-    Fully defensive — a free-standing figure, a store without the reverse
-    ``has-figure`` resolver, or any assembly error all degrade to no document
-    context, so the loop (and every fake-store test) behaves exactly as before.
+    Free-standing diagrams and unavailable context both yield an empty string.
     """
     try:
         from precis.diagram.doc_context import document_context_for
 
-        return document_context_for(store, ref.id, message)
+        return document_context_for(store, ref.id, message, kind=kind)
     except Exception:  # pragma: no cover — never let context break a turn
         log.debug("diagram turn: document context unavailable", exc_info=True)
         return ""
