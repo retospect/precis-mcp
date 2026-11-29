@@ -71,6 +71,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from precis.draft.separators import SEPARATOR_STYLES
 from precis.export import _abbrev, _back_matter
 from precis.store.si_links import SI_PDF_ROLE, cite_target_for
 from precis.taproot.cite import bibliographic_key
@@ -941,6 +942,12 @@ def number_xrefs(
             if c.dc in back_matter:
                 labels[c.dc] = ("", " ".join((c.text or "").split()))
                 continue
+            if is_separator_heading(c):
+                # silent separator (a scene break): no number, no name,
+                # no ToC entry — the section counter must not step, so
+                # the passage after the break stays in the enclosing
+                # section's numbering.
+                continue
             d = max(int(c.depth) - shift, 0)
             if d < NUMBERED_DEPTHS:
                 counters[d] += 1
@@ -1447,6 +1454,15 @@ def acronym_list(used: set[str], abbrevs: dict[str, str]) -> list[str]:
 
 
 # ── the body walk ────────────────────────────────────────────────
+
+
+def is_separator_heading(chunk: Any) -> bool:
+    """Whether a heading chunk is a silent separator: its ``meta.style``
+    is one of :data:`SEPARATOR_STYLES`. Both backends and the xref
+    pre-pass consult this so a separator never numbers, never reaches a
+    ToC, and renders as the break glyph."""
+    meta = getattr(chunk, "meta", None) or {}
+    return meta.get("style") in SEPARATOR_STYLES
 
 
 @dataclass(frozen=True, slots=True)

@@ -1859,6 +1859,17 @@ class LatexRenderer:
         """``\\section``/``\\subsection``/``\\subsubsection`` by depth (deeper:
         a run-in ``\\paragraph``); cleveref numbers it at compile time."""
         ctx = self.ctx
+        if walker.is_separator_heading(chunk):
+            # Silent separator (the scene-break style): a centred break
+            # glyph — no sectioning command, so no number and no ToC
+            # entry, and the label stays with the enclosing section.
+            sink += [
+                r"\par\bigskip",
+                r"\begin{center}* * *\end{center}",
+                r"\bigskip",
+                "",
+            ]
+            return
         title = _render_moving_arg(chunk.text or "", ctx, heading=True)
         label = self._label(chunk) + _heading_glsadd(ctx)
         if ctx.poster:

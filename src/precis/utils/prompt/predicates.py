@@ -92,18 +92,15 @@ def has_review(ctx: AssemblyContext) -> bool:
     return _review_kind(ctx) is not None
 
 
-def is_patent(ctx: AssemblyContext) -> bool:
-    """True when this tick writes a patent (``meta.workspace.doc_type ==
-    'patent'``, cascaded onto the todo).
+def _doc_type(ctx: AssemblyContext) -> str | None:
+    """The workspace genre on the tick's ref, falling back to the bound draft.
 
-    Gates the patent-authoring block: the prior-art sweep→ingest loop, the
-    freedom-to-operate claims view, and the scoping-decision ledger
-    convention (me690333). Specialises a generic
-    ``plan_tick`` in the variable layer — no separate job_type (like
-    reviewer / backfill mode). Memoised under ``extras['is_patent']``."""
-    if "is_patent" in ctx.extras:
-        return ctx.extras["is_patent"]
-    result = False
+    Reads ``meta.workspace.doc_type``. A nonempty genre on the tick's ref
+    takes precedence. The predicates and the ``doc-scaffold`` builder share
+    the result cached under ``extras['doc_type']``."""
+    if "doc_type" in ctx.extras:
+        return ctx.extras["doc_type"]
+    doc_type: str | None = None
     if ctx.store is not None:
         from precis.utils.workspace import Workspace
 
@@ -112,7 +109,50 @@ def is_patent(ctx: AssemblyContext) -> bool:
                 "SELECT meta FROM refs WHERE ref_id = %s", (ctx.ref_id,)
             ).fetchone()
         ws = Workspace.from_meta(row[0]) if row else None
-        result = ws is not None and ws.doc_type == "patent"
+        doc_type = (ws.doc_type or "").strip() or None if ws else None
+        if doc_type is None:
+            # the genre may live on the bound draft rather than the todo
+            bound = _bound_draft_ref(ctx)
+            if bound is not None:
+                with ctx.store.pool.connection() as conn:
+                    drow = conn.execute(
+                        "SELECT meta FROM refs WHERE ref_id = %s", (bound[0],)
+                    ).fetchone()
+                dws = Workspace.from_meta(drow[0]) if drow else None
+                doc_type = (dws.doc_type or "").strip() or None if dws else None
+    ctx.extras["doc_type"] = doc_type
+    return doc_type
+
+
+def has_doc_scaffold(ctx: AssemblyContext) -> bool:
+    """True when the tick's workspace ``doc_type`` names a shipped root
+    scaffold skill.
+
+    Gates the ``doc-scaffold`` prompt module: a draft whose genre has a
+    scaffold skill surfaces it (``paper-review`` → the ``paper-review``
+    root, ``patent`` → ``patent``); genres without one (``proposal``,
+    ``report``, …) inject nothing."""
+    doc_type = _doc_type(ctx)
+    if not doc_type:
+        return False
+    from precis.draft.scaffolds import scaffold_skill_slug
+
+    return scaffold_skill_slug(doc_type) is not None
+
+
+def is_patent(ctx: AssemblyContext) -> bool:
+    """True when the tick's effective workspace genre is ``patent``.
+
+    The todo's genre takes precedence, with the bound draft as fallback.
+
+    Gates the patent-authoring block: the prior-art sweep→ingest loop, the
+    freedom-to-operate claims view, and the scoping-decision ledger
+    convention (me690333). Specialises a generic
+    ``plan_tick`` in the variable layer — no separate job_type (like
+    reviewer / backfill mode). Memoised under ``extras['is_patent']``."""
+    if "is_patent" in ctx.extras:
+        return ctx.extras["is_patent"]
+    result = _doc_type(ctx) == "patent"
     ctx.extras["is_patent"] = result
     return result
 
@@ -279,6 +319,7 @@ PREDICATES: dict[str, Callable[[AssemblyContext], bool]] = {
     "has_review": has_review,
     "has_backfill": has_backfill,
     "is_patent": is_patent,
+    "has_doc_scaffold": has_doc_scaffold,
     "has_plan": has_plan,
     "needs_sources": needs_sources,
 }
@@ -301,6 +342,7 @@ __all__ = [
     "evaluate",
     "has_anchor",
     "has_backfill",
+    "has_doc_scaffold",
     "has_plan",
     "has_review",
     "has_styled_anchor",

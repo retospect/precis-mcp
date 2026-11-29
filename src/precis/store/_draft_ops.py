@@ -43,6 +43,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from precis.draft import mdlist
+from precis.draft.separators import SEPARATOR_STYLES
 from precis.errors import BadInput, Gone, NotFound
 from precis.store._draft_review_ops import (
     ChunkReviewEntry,
@@ -2038,6 +2039,7 @@ class DraftStore(_AbbrevMixin):
                 -- children), so walk chunk_kind='heading' by parent.
                 WITH RECURSIVE h AS (
                     SELECT chunk_id, handle, text, keywords, pos, content_sha,
+                           meta->>'style' AS style,
                            pos AS sort_path, 0 AS depth
                       FROM chunks
                      WHERE ref_id = %s AND chunk_kind = 'heading'
@@ -2045,7 +2047,8 @@ class DraftStore(_AbbrevMixin):
                        AND parent_chunk_id IS NOT DISTINCT FROM %s
                     UNION ALL
                     SELECT c.chunk_id, c.handle, c.text, c.keywords, c.pos,
-                           c.content_sha, h.sort_path || '/' || c.pos, h.depth + 1
+                           c.content_sha, c.meta->>'style',
+                           h.sort_path || '/' || c.pos, h.depth + 1
                       FROM chunks c JOIN h ON c.parent_chunk_id = h.chunk_id
                      WHERE c.chunk_kind = 'heading' AND c.retired_at IS NULL
                        AND c.pos IS NOT NULL
@@ -2058,9 +2061,11 @@ class DraftStore(_AbbrevMixin):
                            AND s.content_sha = h.content_sha
                          LIMIT 1) AS gist,
                        h.chunk_id
-                  FROM h ORDER BY h.sort_path COLLATE "C" ASC
+                  FROM h
+                 WHERE h.style IS NULL OR NOT (h.style = ANY(%s))
+                 ORDER BY h.sort_path COLLATE "C" ASC
                 """,
-                (ref_id, root_id),
+                (ref_id, root_id, sorted(SEPARATOR_STYLES)),
             ).fetchall()
         return [
             TocEntry(

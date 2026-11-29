@@ -2481,6 +2481,18 @@ class DocxRenderer:
         the PDF (they used to print literally and stay unnumbered, shifting
         numbering against the PDF)."""
         ctx = self.ctx
+        if walker.is_separator_heading(chunk):
+            # Silent separator (the scene-break style): a centred break
+            # glyph as a plain paragraph — no Heading style, so Word's
+            # ToC field never sees it and the section counter does not
+            # step. The separator carries no prose; the abstract-detection
+            # state is untouched.
+            from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+            p = sink.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.add_run("* * *")
+            return
         level = min(info.depth + 1, _MAX_HEADING_LEVEL)
         self._abstract = "closed"
         p = sink.add_heading("", level=level)

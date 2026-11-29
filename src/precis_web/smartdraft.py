@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
+from precis.draft.separators import SEPARATOR_STYLES
 from precis.quest.review_fanout import ALL_PERSONAS, DOC_PERSONAS
 from precis.store._chunks_ops import _prepare_filtered_ann
 from precis.store._draft_ops import content_sha
@@ -194,6 +195,9 @@ class ChunkNode:
     #: shown in its rail head ("list — N items") so the container reads as
     #: structure, never as missing content. ``0`` otherwise.
     list_items: int = 0
+    #: ``meta.style`` (the section-style skill slug), ``""`` when unset —
+    #: lets the outline drop a silent separator (a scene break) from the ToC.
+    style: str = ""
 
     @property
     def is_heading(self) -> bool:
@@ -499,6 +503,7 @@ def _build_nodes_uncached(store: Store, ref_id: int) -> list[ChunkNode]:
                 parent_chunk_id=getattr(c, "parent_chunk_id", None),
                 item_marker=marker_map.get(c.handle, ""),
                 list_items=item_counts.get(c.chunk_id, 0),
+                style=str((getattr(c, "meta", None) or {}).get("style") or ""),
             )
         )
     return nodes
@@ -676,6 +681,8 @@ def build_outline(
 
     for row in toc_rows:
         n = row.node
+        if n is not None and n.is_heading and n.style in SEPARATOR_STYLES:
+            continue  # silent separator: no ToC entry, no section
         if n is not None and n.is_heading:
             sec = OutlineSection(heading=n)
             while stack and (

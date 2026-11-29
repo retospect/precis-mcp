@@ -15,6 +15,9 @@
   per-registry numbering policy. See :mod:`precis.draft.registry`.
 - Document-class **scaffolding** — genre briefs + section styles + the
   standard section skeleton laid down per ``doc_type`` (paper-writing pipeline rung 4). See :mod:`precis.draft.scaffolds`.
+- Silent separators share a style registry across draft writes, outlines,
+  and export so titleless scene breaks render without consuming a
+  section number. See :mod:`precis.draft.separators`.
 - Draft-reference policy: a standalone one-to-four-digit bracketed number
   (``[001]``, ``[12]``) is prose and writes literally; five-plus digits
   (``[99999]``) still trip the bad-citation check. The cutoff is a lint

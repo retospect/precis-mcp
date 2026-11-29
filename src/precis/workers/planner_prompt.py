@@ -1502,6 +1502,22 @@ def _render_heading_intent(store: Store, anchor_handle: str) -> str:
     return "\n".join(parts)
 
 
+def _load_skill_body(slug: str) -> str | None:
+    """Verbatim body of a shipped skill via a store-free SkillHandler, or
+    ``None`` when it can't load. Shared by the section-style and
+    document-scaffold injectors (each degrades to a load pointer).
+
+    See ``_render_section_style``: hub is unused by SkillHandler.__init__
+    (only planted post-init by ``_register_with``), so None is sound here
+    despite the non-Optional ``hub: Hub`` annotation."""
+    try:
+        from precis.handlers.skill import SkillHandler
+
+        return SkillHandler(hub=None).get(id=slug).body  # type: ignore[arg-type]
+    except Exception:
+        return None
+
+
 def _render_section_style(store: Store, ref_id: int) -> str:
     """Inject the section-style skill for the chunk this tick is anchored to.
 
@@ -1522,14 +1538,8 @@ def _render_section_style(store: Store, ref_id: int) -> str:
     style = store.drafts.section_style_for(handle)
     if not style:
         return ""
-    try:
-        from precis.handlers.skill import SkillHandler
-
-        # See _load_skill_verbatim: hub is unused by SkillHandler.__init__
-        # (only planted post-init by _register_with), so None is sound here
-        # despite the non-Optional ``hub: Hub`` annotation.
-        body = SkillHandler(hub=None).get(id=style).body  # type: ignore[arg-type]
-    except Exception:
+    body = _load_skill_body(style)
+    if body is None:
         return (
             f"## Section style — {style}\n\n"
             f"This section uses the **{style}** style; load it with "
@@ -1750,6 +1760,37 @@ def _m_voice(ctx: AssemblyContext) -> str:
 def _m_patent(ctx: AssemblyContext) -> str:
     assert ctx.store is not None
     return _render_patent_authoring(ctx.store, ctx.ref_id)
+
+
+def _m_doc_scaffold(ctx: AssemblyContext) -> str:
+    """Inject the genre's root scaffold skill — the thin skill listing the
+    document's standard sections as prose (``doc_type`` → scaffold skill,
+    resolved by :func:`scaffold_skill_slug`). Gated ``has_doc_scaffold``,
+    which memoised the doc_type; self-gates to ``""`` when the genre has
+    no shipped scaffold. Degrades to a pointer when the skill can't load,
+    like :func:`_render_section_style`."""
+    from precis.draft.scaffolds import scaffold_skill_slug
+    from precis.utils.prompt.predicates import _doc_type
+
+    assert ctx.store is not None
+    doc_type = _doc_type(ctx)
+    if not doc_type:
+        return ""
+    slug = scaffold_skill_slug(doc_type)
+    if slug is None:
+        return ""
+    body = _load_skill_body(slug)
+    if body is None:
+        return (
+            f"## Document scaffold — {slug}\n\n"
+            f"This document is a **{doc_type}**; load it with "
+            f"`get(kind='skill', id='{slug}')` and follow it."
+        )
+    return (
+        f"## Document scaffold — {slug}\n\n"
+        f"This document's genre is **{doc_type}**. Follow this scaffold "
+        f"when shaping its sections and filling them:\n\n{body}"
+    )
 
 
 def _m_plan(ctx: AssemblyContext) -> str:
@@ -2297,6 +2338,12 @@ _VARIABLE_MODULES: list[Module] = [
         layer=Layer.VARIABLE,
         build=_m_patent,
         applies_when="is_patent",
+    ),
+    Module(
+        id="doc-scaffold",
+        layer=Layer.VARIABLE,
+        build=_m_doc_scaffold,
+        applies_when="has_doc_scaffold",
     ),
     Module(
         id="plan",

@@ -130,7 +130,6 @@ SECTION_STYLES: dict[str, list[tuple[str, str]]] = {
         ("sci-introduction", "Introduction"),
         ("sci-methods", "Scope & method"),
         ("sci-survey-section", "Synthesis section"),
-        ("sci-discussion", "Discussion"),
         ("sci-conclusion", "Conclusion"),
     ],
     "manufacturing": [
@@ -146,6 +145,7 @@ SECTION_STYLES: dict[str, list[tuple[str, str]]] = {
         ("sci-introduction", "Introduction"),
         ("sci-related-work", "Background"),
         ("sci-survey-section", "Chapter"),
+        ("scene-break", "Scene break"),
         ("sci-conclusion", "Conclusion"),
     ],
     "summary": [
@@ -207,8 +207,7 @@ SCAFFOLDS: dict[str, list[ScaffoldSection]] = {
         ("Abstract", "sci-abstract"),
         ("Introduction", "sci-introduction"),
         ("Scope & Method", "sci-methods"),
-        ("Themes", "sci-survey-section"),
-        ("Open Problems", "sci-survey-section"),
+        ("Synthesis", "sci-survey-section"),
         ("Conclusion", "sci-conclusion"),
     ],
     "manufacturing": [
@@ -264,3 +263,28 @@ SCAFFOLDS: dict[str, list[ScaffoldSection]] = {
 def section_styles_for(doc_type: str) -> list[tuple[str, str]]:
     """The section styles to offer for a genre (empty → no dropdown)."""
     return SECTION_STYLES.get(doc_type, [])
+
+
+#: A ``doc_type`` whose root scaffold skill ships under a *different* slug.
+#: Every other genre maps to a same-named skill (``patent`` → ``patent``,
+#: ``paper-review`` → ``paper-review``) and needs no entry; a genre absent
+#: from the map with no same-named skill (``proposal``, ``report``, …) has
+#: no shipped scaffold and surfaces nothing.
+DOC_SCAFFOLD_SLUGS: dict[str, str] = {
+    "paper": "paper-research",
+    "review": "paper-review",
+}
+
+
+def scaffold_skill_slug(doc_type: str) -> str | None:
+    """The root scaffold skill slug for a genre, or ``None`` when none
+    ships. The genre (``meta.workspace.doc_type``) selects the thin root
+    skill that lists the standard sections as prose; the planner injects
+    it at assembly time (the ``doc-scaffold`` prompt module), so a draft
+    whose workspace names a shipped scaffold surfaces it on every tick."""
+    if not doc_type:
+        return None
+    slug = DOC_SCAFFOLD_SLUGS.get(doc_type, doc_type)
+    from precis.utils.skill_common import skill_exists
+
+    return slug if skill_exists(slug) else None

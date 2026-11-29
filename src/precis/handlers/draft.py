@@ -721,6 +721,14 @@ def _stored_ctrl_hint(
     return BadInput(cause, next=repairs[0] if len(repairs) == 1 else repairs)
 
 
+def _is_separator_put(chunk_kind: str | None, meta: dict[str, Any] | None) -> bool:
+    """A titleless heading whose ``meta.style`` is a silent separator (a
+    scene break) — the one chunk a put may add with empty ``text``."""
+    from precis.draft.separators import SEPARATOR_STYLES
+
+    return chunk_kind == "heading" and (meta or {}).get("style") in SEPARATOR_STYLES
+
+
 class DraftHandler(Handler):
     #: ``get(id='<draft>', q='…')`` is find-in-ref (gr486840).
     supports_find_in_ref = True
@@ -2250,12 +2258,15 @@ class DraftHandler(Handler):
                     rows=rows,
                     footer=footer,
                 )
-            if text is None or not str(text).strip():
+            if (text is None or not str(text).strip()) and not _is_separator_put(
+                chunk_kind, meta
+            ):
                 raise BadInput(
                     "adding a draft chunk requires text=",
                     next="put(kind='draft', id='nanotrans', chunk_kind='paragraph', text='…', at={'after': 'dc<chunk_id>'})",
                 )
             kind = chunk_kind or "paragraph"
+            text = text or ""
             self._require_known_chunk_kind(kind)
             # Per-chunk narration routing (audio export): which Kokoro voice +
             # language phonemizer speaks this chunk. Validated against the voice
@@ -2591,9 +2602,15 @@ class DraftHandler(Handler):
                     next=shape,
                 )
             text = entry.get("text")
-            if not isinstance(text, str) or not text.strip():
-                raise BadInput(f"chunks[{pos}] requires a non-empty 'text'", next=shape)
             ck = entry.get("chunk_kind")
+            if not isinstance(text, str) or (
+                not text.strip()
+                and not _is_separator_put(
+                    ck,
+                    entry.get("meta") if isinstance(entry.get("meta"), dict) else None,
+                )
+            ):
+                raise BadInput(f"chunks[{pos}] requires a non-empty 'text'", next=shape)
             if ck is not None and not isinstance(ck, str):
                 raise BadInput(
                     f"chunks[{pos}]['chunk_kind'] must be a string, "

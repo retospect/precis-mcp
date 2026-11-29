@@ -162,21 +162,24 @@ edit(id="dc<heading>", word_target={"min": 200, "max": 400})  # {} clears
 edit(id="dc<heading>", style="<section-style skill>")
 ```
 
-`word_target=` bounds are non-negative ints, `min <= max`, either bound
-omittable; counts come from `view='wordcount'` (a section includes its
-subsections) and the web reader badges off-target sections. `style=`
+`word_target=` bounds are non-negative ints, `min <= max`, either
+omittable; counts come from `view='wordcount'` (subsections included) and
+the web reader badges off-target sections. `style=`
 tells review personas and scaffolded genres what the section should look
-like. Both are generic draft params, not proposal-specific.
+like.
 
-Forms that cap a box in **characters** (grant portals: "350 characters")
-use `char_target`, same shape, set through `args=`:
+A scene break is a text-less heading: `put(id="<slug>", chunk_kind="heading",
+text="", meta={"style": "scene-break"})`; no ToC entry.
+
+Forms capping a box in **characters** (grant portals) use `char_target`,
+same shape, via `args=`:
 `edit(id="dc<heading>", args={"char_target": {"max": 350}})` (`{}`
 clears). The count is the section's prose text with **every character
 counted, spaces and punctuation included**; inline `[dc…]`/`[¶…]` refs
 are stripped and markdown links count their visible text. `view='wordcount'`
 then adds `chars` / `char_target` / `char_verdict` columns (over/under/ok)
 and a `⚠ … off char target` line; the web smartdraft rollup lists the
-same sections. Word and char targets are independent and can both be set.
+same sections. Word and char targets are independent.
 
 ## Document metadata — rename & byline
 

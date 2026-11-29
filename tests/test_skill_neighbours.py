@@ -41,11 +41,6 @@ from tests._skill_corpus import _install_corpus, _md
 #: 2026-11-16: 6faedad78 gave it a ``[[precis-spec-help]]`` wikilink.)
 _KNOWN_ISOLATED: tuple[str, ...] = (
     "components",
-    "patent-abstract",
-    "patent-claim",
-    "patent-description",
-    "patent-image-part",
-    "patent-prior-art",
     "precis-chem-help",
     "precis-draft-reviewer",
     "precis-draft-section-insertion",
@@ -73,14 +68,7 @@ _KNOWN_ISOLATED: tuple[str, ...] = (
     "precis-structure-import-help",
     "precis-structure-slab-help",
     "precis-time-help",
-    "sci-abstract",
-    "sci-conclusion",
-    "sci-discussion",
-    "sci-introduction",
-    "sci-methods",
-    "sci-related-work",
-    "sci-results",
-    "sci-survey-section",
+    "scene-break",
 )
 
 _SEARCH_SWEEP_BATCHES = 16
