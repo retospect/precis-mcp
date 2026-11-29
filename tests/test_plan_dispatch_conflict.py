@@ -1396,10 +1396,22 @@ def test_an_ordinary_rebuild_keeps_the_unrestricted_ladder(
     assert "lane_capability" not in meta["params"]
 
 
+@pytest.mark.parametrize(
+    ("usd", "expected"),
+    [(0.0, ("claude-sub", "claude-opus-5-5")), (25.0, ("devin", "swe-2-max"))],
+)
 def test_try_two_climbs_after_a_reported_git_failure(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    usd: float,
+    expected: tuple[str, str],
 ) -> None:
-    use_lanes(monkeypatch, seed_lane("devin"), seed_lane("claude-sub"))
+    use_lanes(
+        monkeypatch,
+        seed_lane("devin"),
+        seed_lane("claude-sub"),
+        entitlements={"claude-sub": {"rung_caps": {"claude-opus-5-5": 25.0}}},
+    )
     mint = _one_task_plan(store)
     task = mint.ids["task"]
     _conflicted(store, task)
@@ -1413,6 +1425,7 @@ def test_try_two_climbs_after_a_reported_git_failure(
             "lane": "claude-sub",
             "model": "claude-sonnet-5-5",
             "git_blocked": True,
+            "usage": {"cost_usd": usd},
             "push": {"state": "empty", "host": _HOST, "at": _ts(0)},
         },
     )
@@ -1422,7 +1435,7 @@ def test_try_two_climbs_after_a_reported_git_failure(
 
     params = _conflict_jobs(store, task)[-1][1]["params"]
     assert params["conflict"]["try"] == 2
-    assert (params["lane"], params["model"]) == ("claude-sub", "claude-opus-5-5")
+    assert (params["lane"], params["model"]) == expected
 
 
 def test_a_conflict_try_preserves_an_existing_lane_capability(

@@ -29,7 +29,7 @@ brick the worker.
 ``reap_worktrees`` uses the host's reaper for eligibility and the grace
 re-check; its before/after inventories are reporting only.
 
-Slice cleanup and Git-writable retries: :mod:`.run_slice`.
+Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispatch`.
 
 A pre-land coordinator ask holds the builder and reviewer together;
 builds can finish with a pending land, so a review checks the build's

@@ -3824,8 +3824,7 @@ def _struct_neb_measures_from_run(
         # The union-seed ruling's bookkeeping — same keys the pathway
         # lane's seed gate stamps, so view='trust' reads one vocabulary.
         "barrier_independent_seeds": seed_count,
-        "barrier_seed_blocker": seed_blocker
-        or ("engine:stale" if stale_demoted else None),
+        "barrier_seed_blocker": seed_blocker,
         "barrier_anchor": anchor,
     }
     barrier = _num_measure(run.get("barrier_fwd_ev"))
@@ -3838,8 +3837,6 @@ def _struct_neb_measures_from_run(
             r for r in assurance_records if r.get("check") != "multistart"
         ]
         if below_floor and not _neb_union_blocked(without_multistart):
-            out["barrier_seed_blocker"] = f"seeds:{seed_count}-independent"
-            out["barrier_trusted"] = False
             assurance_records = without_multistart
         _stamp_barrier_assurance(
             {"autocatpath_version": engine, "results": {"trust": assurance_records}},

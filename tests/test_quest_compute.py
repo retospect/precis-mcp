@@ -7787,6 +7787,25 @@ class TestStructNebHarvest:
         assert "engine:stale" in (meta["barrier_blocked_by"] or [])
         assert any("engine:stale" in w for w in meta["warnings"])
 
+    def test_stale_engine_outranks_a_seed_shortfall(self, store: Any) -> None:
+        qid = _mk_quest(store, "A striving")
+        sid = self._candidate(store, qid)
+        self._neb_run(
+            store,
+            sid,
+            barrier_fwd_ev=0.9,
+            engine="0.0.0-old",
+            trust=list(self._POOL_TRUST),
+            multistart=self._ms_starts({0: 0.9}, {}),
+        )
+        compute_mod.harvest_measures(store, qid)
+        meta = store.fetch_refs_by_ids({sid})[sid].meta or {}
+        (edge,) = meta["neb_edges"].values()
+        assert edge["trusted"] is False
+        assert edge["barrier_independent_seeds"] == 1
+        assert edge["barrier_seed_blocker"] == "engine:stale"
+        assert meta["barrier_seed_blocker"] == "engine:stale"
+
     def test_missing_engine_stamp_demotes_engine_unknown(self, store: Any) -> None:
         """neb-s7: a pre-stamp trusted edge carries no engine at all —
         the re-selection names ``engine:unknown``, never demotes

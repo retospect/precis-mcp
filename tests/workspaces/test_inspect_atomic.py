@@ -137,7 +137,10 @@ def test_unmade_atoms_are_labelled_by_the_atom() -> None:
         events=(),
     )
     (ref,) = res.pinch_features
-    assert scene.resolve_atom(ref.label) in scene.atoms and ref.role == "owner"
+    resolved_key = scene.resolve_atom(ref.label)
+    assert resolved_key in scene.atoms
+    assert ref.label == scene.atom_name(resolved_key)
+    assert ref.role == "owner"
 
 
 def test_beam_radius_sweeps_a_cylinder_through_the_channel() -> None:
