@@ -142,6 +142,9 @@ _REGISTRY_FLOOR: dict[str, tuple[str, ...]] = {
         "scripts/hooks/**",
         "CLAUDE.md",
         "AGENTS.md",
+        "src/precis/utils/trust_gate.py",
+        "src/precis/utils/trust_gate_fixtures.py",
+        "scripts/trust-gate-fixtures",
     ),
     "INTERIM_DENY": (
         "src/precis/plans/lanes.py",

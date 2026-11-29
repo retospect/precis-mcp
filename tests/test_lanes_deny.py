@@ -443,6 +443,24 @@ def test_nested_claude_dirs_and_claude_local_are_human_only() -> None:
         assert lanes.engine_hits([path]) == [], path
 
 
+def test_the_trust_gate_and_its_fixtures_are_human_only() -> None:
+    """gr593140 (Reto, 2026-11-29): the trust-gate code is human-only for
+    the factory's builder lanes — refused under the strict deny set and
+    the relaxed one alike. ``quest/compute.py`` is not part of the ruling."""
+    relaxed = lanes.HUMAN_ONLY_PATHS + lanes.INTERIM_DENY
+    for path in (
+        "src/precis/utils/trust_gate.py",
+        "src/precis/utils/trust_gate_fixtures.py",
+        "scripts/trust-gate-fixtures",
+    ):
+        assert lanes.human_only_hits([path]) == [path], path
+        assert lanes.engine_hits([path]) == [], path
+        assert run_slice.deny_violations([path], lanes.STRICT_DENY) == [path], path
+        assert run_slice.deny_violations([path], relaxed) == [path], path
+    compute = "src/precis/quest/compute.py"
+    assert lanes.human_only_hits([compute]) == []
+
+
 def test_human_only_matching_is_case_insensitive() -> None:
     """The slice hosts' filesystems fold case (macOS): a case-mangled
     write lands on the human-only file, so the match folds case too."""

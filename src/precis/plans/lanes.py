@@ -272,6 +272,10 @@ HUMAN_ONLY_PATHS: tuple[str, ...] = (
     "scripts/hooks/**",
     "CLAUDE.md",
     "AGENTS.md",
+    # the trust gate and its fixtures (gr593140, Reto 2026-11-29)
+    "src/precis/utils/trust_gate.py",
+    "src/precis/utils/trust_gate_fixtures.py",
+    "scripts/trust-gate-fixtures",
 )
 
 #: :data:`HUMAN_ONLY_PATHS` lowercased once — the human-only match folds
