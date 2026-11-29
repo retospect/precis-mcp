@@ -108,7 +108,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import psycopg
 from psycopg.errors import UniqueViolation
 
-from precis.errors import BadInput, Gone, NotFound, Unsupported
+from precis.errors import BadInput, Gone, NotFound, Unsupported, Upstream
 from precis.format import render_agent_table
 from precis.handlers import (
     _finding_acquire,
@@ -132,7 +132,7 @@ from precis.store.types import (
     Ref,
     Tag,
 )
-from precis.taproot import authoring, hub
+from precis.taproot import authoring, directed, hub
 from precis.taproot.seniority import is_claim_hub
 from precis.utils import handle_registry
 from precis.utils.edit_resolve import normalize_dry_run
@@ -257,6 +257,7 @@ class FindingHandler(AuditedRetirementHandler):
             "cite_key at finalisation."
         ),
         supports_put=True,
+        modes=("directed_mint",),
         supports_get=True,
         supports_search=True,
         supports_search_hits=True,
@@ -336,9 +337,20 @@ class FindingHandler(AuditedRetirementHandler):
         # default shape) don't get bounced back.
         text: str | None = None,
         dry_run: bool | str = False,
+        proposed: str | None = None,
+        source_handle: str | None = None,
+        demand: str | None = None,
+        apply: bool | None = None,
         **_kw: Any,
     ) -> Response:
-        """Create a finding — trimodal.
+        """Create or preview a finding.
+
+        **Directed mint mode** qualifies `proposed=` against one live
+        evidence passage (paper, patent, EDGAR or datasheet body chunk).
+        It previews qualification and cascade placement by default.
+        `apply=True` runs qualification again and opts into the resulting
+        mint, attach or review todo.
+        `demand=` records which task or authoring need requested the claim.
 
         ``dry_run=True`` writes nothing and lists the nearest findings to
         ``title`` + ``body`` by embedding distance (inside the ``SPACE:`` of
@@ -412,8 +424,52 @@ class FindingHandler(AuditedRetirementHandler):
         # Argument validation — shared with the base / citation handler
         # so mistakes return sharp errors instead of half-created rows.
         self._reject_mutating_put(
-            id=id, mode=mode, untags=untags, unlink=unlink, rel=rel, link=link
+            id=id,
+            mode=None if mode == "directed_mint" else mode,
+            untags=untags,
+            unlink=unlink,
+            rel=rel,
+            link=link,
         )
+        if mode == "directed_mint":
+            incompatible = {
+                "title": title,
+                "body": body,
+                "text": text,
+                "scope": scope,
+                "cited_in": cited_in,
+                "supporters": supporters,
+                "dedup": dedup if dedup is not True else None,
+                "wants": wants,
+                "provenance": provenance,
+                "hypothesis": hypothesis or None,
+                "motivation": motivation,
+                "testable_by": testable_by,
+                "motivated_by": motivated_by,
+                "llm_models": llm_models,
+                "from_memory": from_memory,
+                "meta": meta,
+                "parent_id": parent_id,
+                "tags": tags,
+                "link": link,
+                "rel": rel,
+                **_kw,
+            }
+            extras = sorted(
+                key for key, value in incompatible.items() if value is not None
+            )
+            preview = normalize_dry_run(dry_run)
+            if extras or (apply is True and preview is not None):
+                raise BadInput(
+                    f"directed_mint cannot combine these options: {extras or ['apply', 'dry_run']}",
+                    next="pass proposed=, source_handle=, optional demand= and apply= for directed_mint",
+                )
+            return self._put_directed_mint(proposed, source_handle, demand, apply)
+        if any(value is not None for value in (proposed, source_handle, demand, apply)):
+            raise BadInput(
+                "proposed=, source_handle=, demand= and apply= require directed mint mode",
+                next="put(kind='finding', mode='directed_mint', proposed='...', source_handle='pc123')",
+            )
         # A3 covers the ``tag`` verb; the same refusal applies to the
         # create-time ``tags=`` shortcut — otherwise ``put`` would mint
         # the grounded-cohort marker ``tag`` refuses to write (gr496191).
@@ -957,6 +1013,83 @@ class FindingHandler(AuditedRetirementHandler):
                 )
             ),
             facts_deferred,
+        )
+
+    def _put_directed_mint(
+        self,
+        proposed: str | None,
+        source_handle: str | None,
+        demand: str | None,
+        apply: bool | None,
+    ) -> Response:
+        from precis.runtime.dispatch import _KIND_GATE
+
+        if not isinstance(proposed, str) or not proposed.strip():
+            raise BadInput("missing proposed claim", next="pass proposed='your claim'")
+        parsed = (
+            handle_registry.parse(source_handle)
+            if isinstance(source_handle, str) and "~" not in source_handle
+            else None
+        )
+        if (
+            parsed is None
+            or not parsed[1]
+            or parsed[0] not in hub.EVIDENCE_SRC_KINDS
+            or parsed[2] <= 0
+        ):
+            raise BadInput(
+                "directed mint requires a passage chunk handle",
+                next="pass a live paper (pc), patent (pk), EDGAR (ec), or datasheet (dk) chunk handle",
+            )
+        if apply is not None and not isinstance(apply, bool):
+            raise BadInput(
+                "apply must be a boolean", next="pass apply=True or omit apply"
+            )
+        if demand is not None and (not isinstance(demand, str) or not demand.strip()):
+            raise BadInput(
+                "empty demand", next="pass a task handle as demand= or omit it"
+            )
+        embedder = self.hub.embedder
+        if embedder is None:
+            raise Upstream(
+                "directed mint needs an embedder for claim placement",
+                next="retry once the server has a working embedder",
+            )
+        gate = _KIND_GATE.get()
+
+        def authorize_source(kind: str, ref_id: int) -> None:
+            if gate is not None:
+                gate("get", {"kind": kind})
+            # Check ref visibility through the store before using the passage.
+            if self.store.get_ref(kind=kind, id=ref_id) is None:
+                raise NotFound(
+                    "directed mint source is unavailable",
+                    next="pass a live body chunk you can read",
+                )
+            if kind != parsed[0]:
+                raise BadInput(
+                    "source_handle prefix does not match the passage kind",
+                    next="pass the passage's own chunk handle",
+                )
+
+        try:
+            report = directed.directed_mint(
+                self.store,
+                embedder,
+                proposed=proposed.strip(),
+                chunk_id=parsed[2],
+                demand=demand.strip() if demand is not None else None,
+                apply=apply is True,
+                authorize_source=authorize_source,
+            )
+        except directed.QualifyUnavailable as exc:
+            raise Upstream(
+                "directed claim qualification is unavailable",
+                next="retry the same call once the qualification model is available",
+            ) from exc
+        return Response(
+            body=directed.render_report(report, cli_plan_hint=False),
+            ref_id=report.hub_ref_id if report.applied else None,
         )
 
     # ──────────────────────────────────────────────────────────────────

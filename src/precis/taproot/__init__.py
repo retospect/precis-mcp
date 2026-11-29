@@ -110,7 +110,7 @@ rare; its only job is the concurrent-identical-sentence race in
 addressed as ``fi<id>``; the signed artifact carries the sentence hash.
 ``get(view='similar')`` and the web review page's "Nearest claims" panel
 (``precis_web/nanopub_render.py``, with the guarded merge door) expose the
-same neighbourhood to an agent and to the approving human.
+same neighbourhood to agent and approving human alike.
 
 The judge requires overlapping conditions and comparable methods for a
 contradiction. This prevents automatic ``disputes`` edges between compatible
@@ -127,7 +127,7 @@ Module map (detail lives in each module's own docstring):
   ``apply_placement``/``link_claims``/``apply_extraction``/``merge_hubs``.
 - :mod:`.seniority` — pure read/derive, never stored: supporters split into
   ``establishes`` originators vs corroborators by walking ``cites`` among
-  the supporter set at read time; also derives ``refines``/``conjunct-of``.
+  the supporter set on read; also derives ``refines``/``conjunct-of``.
 - :mod:`.cite` — the cite-key policy for ``precis resolve`` and draft
   export: derived originators, falling back to corroborators then
   in-flight, recomputed every run.
@@ -140,11 +140,11 @@ Module map (detail lives in each module's own docstring):
   "what hubs does this paper ground".
 - :mod:`.migrate` — the composite->atomic migration runner (``precis taproot
   migrate``): dry-run extraction with gated verdicts, JSONL persistence for
-  A/B runs. Phase-2 apply mode not built; dry-run writes nothing.
+  A/B runs; writes nothing (apply not built).
 - :mod:`.reground` / :mod:`.repair_evidence` — "no source, no atom": rank a
   source's body chunks against a claim, verify by LLM, then post-validate
   the quote in code (verbatim, unique in the paper).
-- :mod:`.notation` — notation-canon linter and authored-text masker. Preserves DOI titles.
+- :mod:`.notation` — notation-canon linter and authored-text masker (preserves DOI titles).
 - :mod:`.repair_cites` — repairs dangling draft cites via recorded successors.
   Finding locks precede draft locks so retirement can rewrite shared drafts.
 - :mod:`.directed` — demand-driven claim minting (``precis taproot
@@ -166,9 +166,11 @@ supporters=[…])`` / ``precis taproot mint`` (:mod:`.authoring`);
 ``rel='refines'``/``rel='disputes'`` mint claim->claim links (advisory,
 no evidence flow — ``disputes`` never blocks, free to file by anyone);
 ``precis taproot backfill`` / the ``taproot_backfill`` job (:mod:`.backfill`,
-runs on the cluster worker, never in the MCP handler).
-Title edits save writer attribution in the same transaction as the
-claim's identity change so a failed edit leaves provenance intact.
+runs on the cluster worker, never in the MCP handler);
+``put(kind='finding', mode='directed_mint')`` previews :mod:`.directed`
+qualification and placement (``apply=True`` re-qualifies, then writes).
+Title edits save writer attribution inside the claim's identity-change
+transaction so a failed edit leaves provenance intact.
 
 Read surfaces: ``get(kind='finding', view='evidence')`` (originators/
 corroborators/contradicts tables); the default ``finding`` search cohort

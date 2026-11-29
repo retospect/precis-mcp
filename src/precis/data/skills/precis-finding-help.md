@@ -7,6 +7,7 @@ answers:
   - how do I register a claim so the worker chases down its source?
   - how do I check if someone already created a finding for this claim?
   - how do I search for claim hubs before minting a new one?
+  - how do I preview a directed mint and apply it?
   - how do I resolve a finding with multiple candidate sources?
   - how do I use a finding's handle in my draft?
   - what writer annotation does a machine-written finding or edge need (meta.model/prompt_version/run_id/why)?
@@ -452,6 +453,16 @@ when all you hold is the placeholder token from a citation. Full mint
 contract, the `pub_id`/dedup semantics, evidence attach, and the
 living-citation pin grammar (`[fi<id>>pa5,pc293]`, `[fi<id>+pa5]`):
 [[precis-taproot-mint-help]] and [[precis-taproot-help]].
+
+## Preview and apply a directed claim mint {write}
+
+Call `put(kind='finding', mode='directed_mint', args={...})` with
+`proposed=` (the claim) and `source_handle=` (a live paper, patent,
+EDGAR, or datasheet body chunk) in `args`. Optional `demand=` records
+the requesting task handle. Review the preview's qualification, quote,
+and placement, then repeat the call with `apply=True` in `args` to
+re-qualify against the live passage and apply placement. See
+[[precis-taproot-mint-help]] for the call and outcomes.
 
 ## Export finding citations to standalone files
 

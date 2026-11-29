@@ -341,13 +341,14 @@ def test_taproot_mint_keeps_rubric_and_drops_only_recipe_sections(
     assert "Notation canon" in body
     assert "## Mint a claim hub" in body  # the slot's heading stays
     assert "write recipe omitted" in body
-    assert "trimodal" not in body  # the recipe body is gone
+    assert "directed_mint" not in body  # the recipe bodies are gone
     assert "precis taproot mint --spec" not in body
 
 
 def test_taproot_mint_write_scope_serves_full_body(skill: SkillHandler) -> None:
     body = skill.get(id="precis-taproot-mint-help", full=True).body
-    assert "trimodal" in body
+    assert "directed_mint" in body
+    assert "precis taproot mint --spec" in body
     assert "Claim admissibility" in body
     assert "{write}" not in body  # markers strip on serve
 

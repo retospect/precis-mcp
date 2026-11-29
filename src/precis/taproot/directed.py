@@ -85,6 +85,7 @@ from precis.taproot.canon import (
     place,
 )
 from precis.taproot.hub import _DEFAULT_ROLE, EVIDENCE_SRC_KINDS, apply_placement
+from precis.utils.handle_registry import format_handle
 from precis.utils.llm.router import LlmRequest, Tier, route
 
 if TYPE_CHECKING:
@@ -267,12 +268,16 @@ def _coerce_qualification(
     return QualifyResult(supported=True, claim=claim, quote=quote, reason=reason)
 
 
-def qualify_claim(proposed: str, passage: str) -> QualifyResult:
+def qualify_claim(
+    proposed: str, passage: str, *, tier: Tier = Tier.BIG
+) -> QualifyResult:
     """Argue ``proposed`` against ``passage`` — BIG tier, the negotiate-not-
     extract step (module docstring).
 
     Empty ``proposed``/``passage`` short-circuits to unsupported with no
-    dispatch (nothing to argue). Otherwise dispatches Tier.BIG and:
+    dispatch (nothing to argue). Otherwise dispatches Tier.BIG by default.
+    The qualification eval can override the tier with the same prompt and
+    parser. After dispatch:
 
     * a dispatch error raises :class:`QualifyUnavailable` (strict posture —
       never silently "unsupported");
@@ -298,7 +303,7 @@ def qualify_claim(proposed: str, passage: str) -> QualifyResult:
     )
     res = route(
         LlmRequest(
-            tier=Tier.BIG,
+            tier=tier,
             messages=[
                 {"role": "system", "content": _QUALIFY_SYS},
                 {"role": "user", "content": prompt},
@@ -325,7 +330,12 @@ JudgeFn = Callable[[str, str], Verdict]
 MergeConfirmFn = Callable[[str, str], Verdict]
 
 
-def _read_passage_chunk(store: Store, chunk_id: int) -> tuple[str, int, str, str]:
+def _read_passage_chunk(
+    store: Store,
+    chunk_id: int,
+    *,
+    authorize_source: Callable[[str, int], None] | None = None,
+) -> tuple[str, int, str, str]:
     """``(text, ref_id, ref_kind, ref_title)`` for a live evidence-source
     body chunk. Read-only.
 
@@ -345,9 +355,11 @@ def _read_passage_chunk(store: Store, chunk_id: int) -> tuple[str, int, str, str
     if row is None:
         raise BadInput(
             f"no live body chunk with chunk_id={chunk_id}",
-            next="pass a pc<id> handle for a live paper/patent/edgar chunk",
+            next="pass a live paper, patent, EDGAR, or datasheet body chunk",
         )
     text, ref_id, kind, title, retired_at = row
+    if authorize_source is not None:
+        authorize_source(str(kind), int(ref_id))
     if retired_at is not None or kind not in EVIDENCE_SRC_KINDS:
         raise BadInput(
             f"chunk_id={chunk_id} belongs to a {kind!r} ref (ref_id={ref_id}), "
@@ -476,7 +488,7 @@ def _file_review_todo(
     claim: CanonicalClaim,
     placement: Placement,
     *,
-    chunk_id: int,
+    source_handle: str,
     demand: str | None,
     set_by: ActorSlug,
 ) -> None:
@@ -486,10 +498,10 @@ def _file_review_todo(
     hub/edge write on this path to stay atomic with)."""
     from precis.store.types import Tag
 
-    title = f"taproot: review directed-mint merge for pc{chunk_id}"
+    title = f"taproot: review directed-mint merge for {source_handle}"
     meta: dict[str, Any] = {
         "source": "taproot:directed",
-        "chunk": f"pc{chunk_id}",
+        "chunk": source_handle,
         "claim_sentence": claim.sentence,
         "placement_reason": placement.reason,
         "candidate_hub_ref_id": placement.hub_ref_id,
@@ -525,6 +537,7 @@ def directed_mint(
     set_by: ActorSlug = "agent",
     todo_fn: Callable[[CanonicalClaim, Placement], Any] | None = None,
     qualified: QualifyResult | None = None,
+    authorize_source: Callable[[str, int], None] | None = None,
 ) -> DirectedMintReport:
     """Argue ``proposed`` against ``chunk_id``'s passage, then (if
     supported) fit it into the claim tree — the directed-mint front door
@@ -532,7 +545,8 @@ def directed_mint(
 
     1. Read the passage: ``chunk_id``'s live text + its owning evidence-
        source ref (:func:`_read_passage_chunk`; raises :class:`BadInput`
-       on a non-evidence-source or dead chunk).
+       on a non-evidence-source or dead chunk). An MCP caller can supply
+       ``authorize_source`` to check read access to the actual source ref.
     2. :func:`qualify_fn` (default :func:`qualify_claim`, BIG tier) — argue
        the proposal against the passage. Unsupported -> the report stops
        here (``placement``/``hub_ref_id`` stay ``None``, ``applied=False``
@@ -553,7 +567,7 @@ def directed_mint(
     5. ``apply=True``: :func:`~precis.taproot.hub.apply_placement` mints/
        attaches through the existing write door, with the grounding
        ``quote`` carried in the evidence edge's ``meta``
-       (``source_handle=pc<chunk_id>`` grounds it to this exact passage —
+       (``source_handle`` grounds it to this exact passage —
        :func:`~precis.taproot.hub._grounding_chunk_ord` resolves it same
        as every other evidence edge). Because the qualify step is itself
        a claim-vs-passage verification, the edge is born verified:
@@ -582,7 +596,10 @@ def directed_mint(
     reviewed plan is passed back in via ``qualified=`` (CLI: ``--plan-out``
     on the dry-run, ``--plan`` on ``--apply``) instead of re-qualifying.
     """
-    passage, ref_id, ref_kind, ref_title = _read_passage_chunk(store, chunk_id)
+    passage, ref_id, ref_kind, ref_title = _read_passage_chunk(
+        store, chunk_id, authorize_source=authorize_source
+    )
+    source_handle = format_handle(ref_kind, chunk_id, chunk=True)
     if qualified is not None:
         if not (
             qualified.supported and qualified.claim is not None and qualified.quote
@@ -595,7 +612,7 @@ def directed_mint(
             )
         if not _quote_in_passage(qualified.quote, passage):
             raise BadInput(
-                f"the reviewed grounding quote is no longer in pc{chunk_id}",
+                f"the reviewed grounding quote is no longer in {source_handle}",
                 next="the passage changed since the dry-run; re-run the "
                 "dry-run and review again",
             )
@@ -634,7 +651,12 @@ def directed_mint(
 
     def _default_todo_fn(claim: CanonicalClaim, placement_: Placement) -> None:
         _file_review_todo(
-            store, claim, placement_, chunk_id=chunk_id, demand=demand, set_by=set_by
+            store,
+            claim,
+            placement_,
+            source_handle=source_handle,
+            demand=demand,
+            set_by=set_by,
         )
 
     # A real verdict, not a mint-time default: qualify_claim IS a
@@ -648,7 +670,7 @@ def directed_mint(
         "support": "yes",
         "support_reason": qr.reason,
         "caveats": [],
-        "source_handle": f"pc{chunk_id}",
+        "source_handle": source_handle,
         "origin": "directed-mint",
         "quote": qr.quote,
         "verified_by": "directed-mint",
@@ -704,13 +726,14 @@ def directed_mint(
 # ── report rendering ─────────────────────────────────────────────────────
 
 
-def render_report(report: DirectedMintReport) -> str:
+def render_report(report: DirectedMintReport, *, cli_plan_hint: bool = True) -> str:
     """Render a :class:`DirectedMintReport` as markdown, in the style of
     :func:`precis.taproot.migrate.render_report`."""
     lines = ["# Directed claim mint report", ""]
     lines.append(f"**Proposed**: {report.proposed}")
+    source_handle = format_handle(report.passage_ref_kind, report.chunk_id, chunk=True)
     lines.append(
-        f"**Passage**: pc{report.chunk_id} ({report.passage_ref_kind} "
+        f"**Passage**: {source_handle} ({report.passage_ref_kind} "
         f"ref_id={report.passage_ref_id} — {report.passage_ref_title})"
     )
     if report.demand:
@@ -741,7 +764,7 @@ def render_report(report: DirectedMintReport) -> str:
         elif placement.action == "new":
             lines.append("**Placement**: new hub")
         else:
-            lines.append("**Placement**: needs_review — filed for human review")
+            lines.append("**Placement**: needs_review")
         lines.append(f"**Placement reason**: {placement.reason}")
     lines.append("")
 
@@ -752,9 +775,10 @@ def render_report(report: DirectedMintReport) -> str:
             lines.append("**Applied**: no hub written (needs_review, filed for review)")
     else:
         lines.append("**Applied**: NO (dry-run — zero claim-data writes)")
-        lines.append(
-            "**To write exactly this sentence**: re-run with --apply --plan "
-            "<file> (the file from this run's --plan-out)."
-        )
+        if cli_plan_hint:
+            lines.append(
+                "**To write exactly this sentence**: re-run with --apply --plan "
+                "<file> (the file from this run's --plan-out)."
+            )
 
     return "\n".join(lines)

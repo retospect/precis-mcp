@@ -1983,6 +1983,11 @@ def put(
     body: str | None = None,
     scope: dict[str, Any] | None = None,
     cited_in: str | None = None,
+    # finding mode='directed_mint': qualify one proposed claim against
+    # a live evidence chunk (source_handle=) and preview unless apply=True.
+    proposed: str | None = None,
+    demand: str | None = None,
+    apply: bool | None = None,
     # finding Taproot hub-mint (see precis-taproot-mint-help): supporters= (a list
     # of {paper, role?, source_handle?}) with NO cited_in mints/converges a
     # claim HUB instead of a chase finding — title=/body= carry the claim
@@ -2379,6 +2384,8 @@ def put(
     also update links.
     `text={'$ref': '<handle>'}` reuses the body after a recent exact `get`.
 
+    Finding `mode='directed_mint'` previews a claim against an evidence chunk.
+
     Full reference: get(kind='skill', id='precis-put-help').
     """
     text = _coerce_text_body(text)
@@ -2424,6 +2431,9 @@ def put(
                 "body": body,
                 "scope": scope,
                 "cited_in": cited_in,
+                "proposed": proposed,
+                "demand": demand,
+                "apply": apply,
                 "supporters": supporters,
                 "dedup": dedup,
                 "wants": wants,

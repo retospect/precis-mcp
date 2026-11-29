@@ -35,7 +35,9 @@ machine `'sync'`. Numeric-ref kinds mostly omit `mode=`. Exceptions:
 gripe accepts `create` / `comment` as confirmation of what `id=` selects;
 job accepts `retry` / `retarget` / `setting` / `wake` / `extend` /
 `garden-reject`; memory accepts `process`; measure accepts `recheck`
-(the extraction-guard recheck door); fleet accepts `report` (collector
+(the extraction-guard recheck door); finding accepts `directed_mint`
+(the directed claim mint — qualify a proposed claim against one evidence
+chunk; [[precis-taproot-mint-help]]); fleet accepts `report` (collector
 reports only). Todo also has `mode='plan'` for template minting:
 pass `args={'template': '<name>', ...}` without `title/text/tags/link`.
 The template catalog and a spec-linked plain-todo recipe are in
@@ -57,9 +59,17 @@ The template catalog and a spec-linked plain-todo recipe are in
 | job | `retry`, `retarget`, `setting`, `wake`, `extend`, `garden-reject` |
 | memory | `process` |
 | measure | `recheck` |
+| finding | `directed_mint` |
 | fleet | `report` |
 
 Todo's plan door is handled outside the declared mode gate.
+
+For `put(kind='finding', mode='directed_mint')`, pass `proposed` and
+`source_handle` in `args`. Use a live paper (`pc`), patent (`pk`), EDGAR
+(`ec`), or datasheet (`dk`) body chunk. Pass `demand` to record the
+requesting task. Review the previewed claim, grounding quote, and placement,
+then repeat with `args.apply=True` to re-qualify against the live passage
+and apply placement. See [[precis-taproot-mint-help]] for the full recipe.
 
 `put(kind='gripe'|'todo', id=N, text=...)` appends a comment to an existing
 one (no `args=`); older comments are shown as one-liners, `view='comments'`

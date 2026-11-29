@@ -34,6 +34,16 @@ merging one** → [[precis-taproot-mint-help]]. **Converting a draft's
 legacy `[pc<id>]`/`[pa<id>]` cites into hub cites in bulk** →
 [[precis-taproot-backfill-help]].
 
+## Qualify a proposed claim against a passage {write}
+
+Use `put(kind='finding', mode='directed_mint', args={...})` with
+`proposed` and a live body chunk `source_handle` in `args`. Paper (`pc`),
+patent (`pk`), EDGAR (`ec`), and datasheet (`dk`) chunks are supported.
+Optionally pass `demand` to record the requesting task. Review the
+preview's qualified wording, quote, and placement, then repeat with
+`apply=True` in `args` to re-qualify and apply. See
+[[precis-taproot-mint-help]] for examples and outcomes.
+
 ## Find a claim hub to cite
 ## Search for existing claim hubs before minting a new one
 

@@ -139,3 +139,25 @@ expectation, not the recorded pilot output (the pilot's extraction for
 fi176422 minted the foil as a false indicative atom; for fi176399 it dropped
 "negligible alone" and "~10^9 setae per foot" and gated `lossy`). The xfail
 set is unchanged (still the four pass-through rows).
+
+## `qualification_passages.jsonl` — directed mint qualification
+
+The packaged `src/precis/data/taproot/qualification_passages.jsonl` contains
+synthetic passages, proposed claims, expected support decisions and a
+human review rubric for each case. The cases cover claims that already fit
+the passage, proposals that survive with tighter conditions or weaker
+language, and proposals with no defensible rewrite.
+
+Run the paired BIG and SMALL tier eval with the opt-in forwarded to the
+test container:
+
+```sh
+PRECIS_TAPROOT_LIVE_EVAL=1 PRECIS_TEST_PASSENV=PRECIS_TAPROOT_LIVE_EVAL \
+  scripts/test tests/test_taproot_eval_qualification.py -n0 -s
+```
+
+Both tiers use the production qualification prompt, parser and quote check.
+The harness gates BIG on support decisions and reports SMALL as a baseline.
+Review each emitted claim, quote and reason against its rubric. Count
+overclaims, unnecessary weakening and unsupported decisions separately for
+each tier. A matching support decision can still hide an overclaim.

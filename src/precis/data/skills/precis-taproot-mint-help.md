@@ -5,6 +5,7 @@ title: precis — author and mint Taproot claim hubs from a sourced claim
 summary: mint a claim hub from a sourced claim, pass the admissibility test before tagging, and search before minting to avoid duplicates
 answers:
   - how do I turn a sourced claim into a citable hub?
+  - how do I qualify a proposed claim against one passage and mint it?
   - why isn't my sentence admissible as a claim?
   - how do I check for a near-duplicate hub before minting a new one?
   - the paper calls it X but my claim says Y — what do I quote?
@@ -400,15 +401,10 @@ its measurement conditions (a bare number like `"13.6"`, not prose).
 
 ## Mint a claim hub from a claim I've already sourced {write}
 
-`put(kind='finding', ...)` is **trimodal**: `supporters=` (no `cited_in`/
-`wants=`) mints/converges a claim **hub**; `cited_in=` files an ordinary
-chase-target finding; `wants=`+`provenance=` mints an acquisition-mode
-finding (both non-hub modes: [[precis-finding-help]]) — mixing modes
-errors. Both modes route through the same single write door, so a hub
-is still only ever paper-sourced — mint **requires paper supporters**,
-and a draft's own
-novel assertion (no `supporters`, no `cited_in`) errors rather than
-silently becoming a thin-air hub:
+Use `supporters=` with a claim you have already grounded in paper
+passages. Use directed mint to qualify a proposed claim against one
+passage. `cited_in=` and `wants=`+`provenance=` register findings for
+sourcing (see [[precis-finding-help]]). Mixing modes errors.
 
 ```python
 put(
@@ -473,6 +469,29 @@ corpus, so a rare token (a compound name, a number, a DOI) ranks high —
 quote the most distinctive phrase you have. [[precis-check-source-help]]
 is the full find → read-surrounds → judge loop; run it before attaching,
 not after.
+
+## Qualify a proposed claim against one passage {write}
+
+```python
+put(
+    kind="finding",
+    mode="directed_mint",
+    args={
+        "proposed": "The reported treatment reduced wear under dry conditions.",
+        "source_handle": "pc293",
+    },
+)
+```
+
+Use a live body chunk handle from a paper (`pc`), patent (`pk`), EDGAR
+filing (`ec`), or datasheet (`dk`). Pass optional `demand=` in `args`
+to record the requesting task handle on the hub.
+
+The call previews qualification and placement without writing. Review the
+qualified wording and verbatim quote. When ready, repeat the call with
+`"apply": True` in `args`. Apply re-qualifies against the live passage.
+An unsupported proposal stops before placement. A placement marked
+`needs_review` files a review todo on apply.
 
 ## The paper calls it X, your claim says Y — quote the definition too
 

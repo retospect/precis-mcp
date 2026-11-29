@@ -200,6 +200,12 @@ _EXPECTED_MODES: dict[tuple[str, str], tuple[str, ...] | None] = {
     #    every other value is BadInput and no-mode-with-id= is the
     #    manual one-ref upsert (gr549585) -----------------------------
     ("machine", "put"): ("sync",),
+    # -- put: finding's sole recognised mode is the directed claim mint
+    #    (mode='directed_mint' qualifies proposed= against a live
+    #    evidence chunk, previews by default, apply=True opts into the
+    #    placement); no mode= is the hub/chase/acquisition create path
+    #    (gr693766 open 1) ---------------------------------------------
+    ("finding", "put"): ("directed_mint",),
     # -- edit: file kinds, the region-rewrite grammar -------------------
     ("markdown", "edit"): ("find-replace", "append", "insert", "replace"),
     ("plaintext", "edit"): ("find-replace", "append", "insert", "replace"),

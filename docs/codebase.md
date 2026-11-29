@@ -522,6 +522,9 @@ Most work lands at one of these. Each has a convention that bites:
   table todo per review type. The paper reconcile pass folds older open
   title and stub-identity todos into those tables.
 - **Mutate chunk text** → DELETE + INSERT, never UPDATE (cascade).
+- **Qualify a proposed claim** → `put(kind='finding', mode='directed_mint')`
+  previews qualification and placement against a live evidence chunk.
+  See `src/precis/taproot/directed.py::directed_mint`.
 - **Ingest needs worker-side follow-up** → `precis.ingest` may not
   import `precis.workers` (import-linter contract), so an ingest path
   that must trigger a worker pass stamps a flag on `refs.meta` in the

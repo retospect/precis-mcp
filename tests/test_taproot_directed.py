@@ -15,12 +15,14 @@ Two layers, mirroring ``tests/test_taproot_backfill.py``'s split:
 from __future__ import annotations
 
 import json
+from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from precis.errors import BadInput
+from precis.runtime import PrecisRuntime
 from precis.store.store import Store
 from precis.taproot import directed
 from precis.taproot.canon import CanonicalClaim, MergeCandidate, Verdict, claim_sha
@@ -35,6 +37,8 @@ from precis.taproot.directed import (
     render_report,
 )
 from precis.taproot.hub import mint_hub
+from precis.tools import TOOL_REGISTRY, core
+from precis.tools.mcp_slim import slim_verbs
 from tests.workers._helpers import seed_chunk, seed_ref
 
 _PASSAGE = (
@@ -886,3 +890,117 @@ def test_directed_mint_apply_qualifies_exactly_once(store: Store) -> None:
 def test_render_report_dry_run_points_at_plan() -> None:
     rendered = render_report(_report_for(_qualified()))
     assert "--apply --plan" in rendered
+
+
+@pytest.mark.parametrize(
+    ("kind", "prefix"),
+    [("paper", "pc"), ("patent", "pk"), ("edgar", "ec"), ("datasheet", "dk")],
+)
+def test_directed_mint_put_previews_then_applies(
+    runtime_with_store: PrecisRuntime,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    prefix: str,
+) -> None:
+    source = seed_ref(store, title="directed mint source", kind=kind)
+    chunk = seed_chunk(store, ref_id=source, text=_PASSAGE)
+    source_handle = f"{prefix}{chunk}"
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
+    monkeypatch.setattr(runtime_with_store.hub, "embedder", object())
+    monkeypatch.setattr(
+        directed,
+        "directed_mint",
+        partial(
+            directed_mint,
+            qualify_fn=_qualify_ok(_PASSAGE, _PASSAGE),
+            block_fn=_block_none,
+        ),
+    )
+    args = {
+        "proposed": "Pd/C catalyzes Suzuki coupling.",
+        "source_handle": source_handle,
+        "demand": "qu123",
+    }
+    before = _table_counts(store)
+
+    put = slim_verbs(TOOL_REGISTRY)["put"]
+    preview = put(kind="finding", mode="directed_mint", args=args)
+    assert isinstance(preview, str)
+    assert "Grounding quote" in preview and "dry-run" in preview
+    assert source_handle in preview
+    assert "--plan" not in preview
+    wrong_prefix = "pk" if prefix == "pc" else "pc"
+    mismatch = put(
+        kind="finding",
+        mode="directed_mint",
+        args={**args, "source_handle": f"{wrong_prefix}{chunk}"},
+    )
+    assert mismatch.isError
+    assert "prefix does not match" in mismatch.content[0].text
+
+    with monkeypatch.context() as denied:
+        denied.setattr(store, "get_ref", lambda **kwargs: None)
+        unavailable = put(kind="finding", mode="directed_mint", args=args)
+    assert unavailable.isError
+    assert "directed mint source is unavailable" in unavailable.content[0].text
+    assert _table_counts(store) == before
+
+    applied = put(kind="finding", mode="directed_mint", args={**args, "apply": True})
+    assert isinstance(applied, str)
+    assert "minted/attached fi" in applied
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT ref_id FROM refs WHERE kind = 'finding' AND title = %s",
+            (_PASSAGE,),
+        ).fetchone()
+    assert row is not None
+    finding_id = int(row[0])
+    assert _hub_meta(store, finding_id)["demanded_by"] == ["qu123"]
+    edge = _link_meta(store, src=source, dst=finding_id)
+    assert edge["quote"] == _PASSAGE
+    assert edge["source_handle"] == source_handle
+    with store.pool.connection() as conn:
+        grounding = conn.execute(
+            "SELECT src_chunk_id FROM links WHERE src_ref_id = %s AND dst_ref_id = %s",
+            (source, finding_id),
+        ).fetchone()
+    assert grounding == (chunk,)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"source_handle": "pa123"}, "passage chunk handle"),
+        ({"source_handle": 123}, "passage chunk handle"),
+        ({"supporters": []}, "supporters"),
+        ({"apply": True, "dry_run": True}, "dry_run"),
+        ({}, "qualification is unavailable"),
+    ],
+)
+def test_directed_mint_put_refusals(
+    runtime_with_store: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, Any],
+    error: str,
+) -> None:
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
+    monkeypatch.setattr(runtime_with_store.hub, "embedder", object())
+
+    def unavailable(*args: Any, **kwargs: Any) -> DirectedMintReport:
+        if overrides:
+            pytest.fail("invalid input reached directed_mint")
+        raise QualifyUnavailable("integration test outage")
+
+    monkeypatch.setattr(directed, "directed_mint", unavailable)
+    result = cast(
+        Any,
+        core.put(
+            kind="finding",
+            mode="directed_mint",
+            args={"proposed": "A claim.", "source_handle": "pc123", **overrides},
+        ),
+    )
+    assert result.isError
+    assert error in result.content[0].text
+    assert ("[error:Upstream]" in result.content[0].text) is (not overrides)
