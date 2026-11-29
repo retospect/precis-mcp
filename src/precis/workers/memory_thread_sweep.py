@@ -25,7 +25,8 @@ unanswered.
   ``ask-user`` todo with ``meta.ask`` options ``extend`` / ``retire`` /
   ``transfer``, linked back to the thread node and titled with the
   node's title and age. The daily review shows its first-line state
-  in ``view='asks'`` and ``view='reto-queue'``; the node stays in recall the whole time. One ask per node:
+  in ``view='asks'``; ``view='reto-queue'`` shows it while the ask is open.
+  The node stays in recall the whole time. One ask per node:
   while a live ask for the node exists, no new one is minted, and an
   unanswered ask is never a retire reason — the item just stays in the
   review. Answered asks are enacted on a later fire: ``extend`` resets

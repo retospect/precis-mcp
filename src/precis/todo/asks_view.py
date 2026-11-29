@@ -67,7 +67,7 @@ from precis.errors import BadInput
 from precis.plans.gates import MIN_SHA_LEN, read_prod_head
 from precis.response import Response
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
-from precis.todo import blocker_terminal_sql
+from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import open_blocked_by
 from precis.utils import handle_registry
 from precis.utils.memory_threads import PENDING_THREAD_ASKS
@@ -92,7 +92,7 @@ CLASS_HINTS: dict[str, str] = {
 }
 
 #: STATUS values that close a todo or a gripe.
-_TERMINAL = ("done", "won't-do", "abandoned", "wontfix")
+_TERMINAL = BLOCKER_TERMINAL_STATUSES
 #: Open tags that put a todo or gripe on the list (``ask-user:<q>`` and
 #: ``rescue:<class>`` are matched by prefix in the query — the colon
 #: keeps ``rescue-sig:<hash>`` off the list).
@@ -542,7 +542,7 @@ def _ask_question(store: Store, ref_id: int, tags: list[str]) -> str:
     return _first_line(" / ".join(out), _QUESTION_CAP)
 
 
-def _ref_rows(store: Store) -> list[AskRow]:
+def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[AskRow]:
     with store.pool.connection() as conn:
         cands = conn.execute(
             f"""
@@ -591,16 +591,16 @@ def _ref_rows(store: Store) -> list[AskRow]:
                               ON t.tag_id = rt.tag_id
                              WHERE rt.ref_id = r.ref_id
                                AND t.namespace = 'OPEN'
-                               AND t.value = 'alert-state:open')))
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2
-                        JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s))
+                               AND t.value = 'alert-state:open'))))
+               -- The thread review keeps closed decisions as records.
+               AND ((%s AND pending.ask_id IS NOT NULL) OR NOT EXISTS (
+                   SELECT 1 FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
+                    WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS'
+                      AND (t2.value = ANY(%s)
+                           OR (r.kind = 'gripe' AND t2.value IN ('auto_verify', 'verify')))))
              ORDER BY r.ref_id
             """,
-            (list(_TAGS), list(_TERMINAL)),
+            (list(_TAGS), include_closed_thread_decisions, list(_TERMINAL)),
         ).fetchall()
     tags_by_ref = _open_tags(store, [int(c[0]) for c in cands])
     rows: list[AskRow] = []
@@ -695,7 +695,9 @@ def _thread_of(tags: list[str], chain: list[int], store: Store) -> str:
 # ── the model and the view ────────────────────────────────────────
 
 
-def asks_model(store: Store) -> AsksModel:
+def asks_model(
+    store: Store, *, include_closed_thread_decisions: bool = True
+) -> AsksModel:
     """Every row that waits on the human, classed and quest-resolved —
     sorted most-blocked first within a class (gr595189). A row stamped
     ``asks-triage:resolved``/``:routed`` already left the owner's plate
@@ -703,7 +705,9 @@ def asks_model(store: Store) -> AsksModel:
     batch) — the model drops it (gr652333)."""
     rows = [
         r
-        for r in _ref_rows(store)
+        for r in _ref_rows(
+            store, include_closed_thread_decisions=include_closed_thread_decisions
+        )
         if r.thread_decision or r.triage not in TRIAGE_HIDDEN
     ]
     rows.sort(key=lambda r: (_RANK[r.klass], *_blocked_key(r), r.kind, r.ref_id or 0))
@@ -920,7 +924,9 @@ def reto_queue(store: Store, *, q: str | None = None) -> list[AskRow]:
     reading ``websearch_to_tsquery`` gives the ref-level ``q=``, as a
     case-insensitive substring check over the fields this view renders."""
     rows = [
-        r for r in asks_model(store).rows if r.klass != DISCUSSION
+        r
+        for r in asks_model(store, include_closed_thread_decisions=False).rows
+        if r.klass != DISCUSSION
     ] + _pending_release_rows(store)
     if q and q.strip():
         terms = q.lower().split()

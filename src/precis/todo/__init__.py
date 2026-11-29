@@ -13,6 +13,10 @@ An explicit STATUS filter in index or flat replaces the default live
 scope so callers can list terminal todos. Status-specific lists retain
 their named scope.
 
+The shared asks model uses current status before classifying waiting tags.
+Closed asks can retain those tags, and gripes awaiting automatic release
+verification leave the owner's queue as soon as they enter that state.
+
 Memory review closure checks the trust ledger for the current content
 of the linked memories. Corroboration when the repo could not be checked
 uses an explicit audit reason so it does not count as a trust stamp.

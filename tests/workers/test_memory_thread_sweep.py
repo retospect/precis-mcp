@@ -444,11 +444,13 @@ def test_silently_closed_ask_stays_in_the_review_as_a_record(
     )
     store.remove_tag(ask_id, Tag.open("ask-user"))
     store.add_tag(ask_id, Tag.open("asks-triage:routed"), set_by="agent")
-    for rendered in [render_asks(store).body, render_reto_queue(store).body]:
-        row = next(line for line in rendered.splitlines() if f"td{ask_id}" in line)
-        assert "Campaign" in row
-        assert "Left: unclear" in row
-        assert "extend / retire / transfer" in row
+    row = next(
+        line for line in render_asks(store).body.splitlines() if f"td{ask_id}" in line
+    )
+    assert "Campaign" in row
+    assert "Left: unclear" in row
+    assert "extend / retire / transfer" in row
+    assert f"td{ask_id}" not in render_reto_queue(store).body
 
     result = run_memory_thread_sweep_pass(store)
 

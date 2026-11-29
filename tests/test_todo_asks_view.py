@@ -517,6 +517,31 @@ def test_reto_queue_q_narrows_on_the_row_text(
     assert empty.startswith("# reto-queue — nothing matching q=")
 
 
+def test_reto_queue_excludes_closed_asks_and_automatic_verification(
+    handler: TodoHandler, hub: Hub, store: Store
+) -> None:
+    closed = _ask(handler, "Design call timed out.")
+    store.add_tag(closed, Tag.open("showstopper"))
+    store.add_tag(closed, Tag.closed("STATUS", "auto-timeout"), replace_prefix=True)
+    waiting = _ask(handler, "Design call still pending.")
+    gripe_h = GripeHandler(hub=hub)
+    gripe_ids = {}
+    for status in ("auto_verify", "verify", "open"):
+        rid = id_of(
+            gripe_h.put(
+                text=f"Release gate ruling ({status}).", tags=["showstopper"], new=True
+            ).body
+        )
+        store.add_tag(rid, Tag.closed("STATUS", status), replace_prefix=True)
+        gripe_ids[status] = rid
+
+    body = handler.search(view="reto-queue", page_size=2).body
+
+    assert body.startswith("# reto-queue — 2 waiting")
+    assert f"td{waiting}" in body
+    assert f"gr{gripe_ids['open']}" in body
+
+
 def test_reto_queue_q_matches_the_ask_question(
     handler: TodoHandler, hub: Hub, store: Store
 ) -> None:
