@@ -19,11 +19,15 @@ governs: factory
 # land — wrap up the worktree and land on main
 
 You are wrapping up a worktree session. The goal of a feature branch is to
-land on `main`. **Shipping is a script, not a set of LLM steps** — one
-`scripts/ship` run does commit → sync → gate → squash-merge → local-main
+land on `main`. **Shipping is a script, not a set of LLM steps** — you
+commit the work first (ship never commits it for you), then one
+`scripts/ship` run does sync → gate → squash-merge → local-main
 fast-forward deterministically, which is faster, reproducible, and
-token-cheap. Your job is only to (a) supply a good commit message and
-(b) handle anything the script can't (a real merge conflict or a red gate).
+token-cheap. `/land` is the harness-diff lane (`scripts/ship --remote`, for
+changes to `scripts/ship`, `scripts/test`, `scripts/lib/*`, `.github/*`);
+ordinary work ends with `/qland` then `/go`, or `/go` alone. Your job is
+only to (a) supply a good commit message and (b) handle anything the script
+can't (a real merge conflict or a red gate).
 
 If there's nothing to ship (clean tree, zero commits ahead), say so and stop
 — but note *why* in one line if the session did real work: durable output can
@@ -78,18 +82,16 @@ when no subagent runtime exists.
 4. **Run the script.** It is idempotent — re-running after a fix resumes
    cleanly. **Run it in the background with output redirected to a log**
    (a foreground run would block the session and raw output would flood
-   context). Pick the lane by what the diff touches:
+   context). `/land` runs the remote lane, for harness diffs only
+   (`scripts/ship`, `scripts/test`, `scripts/lib/*`, `.github/*`):
    ```
-   scripts/ship --quick "<message>" > /tmp/ship.log 2>&1    # code, skills, tests, docs
-   scripts/ship --remote "<message>" > /tmp/ship.log 2>&1   # harness diffs only
+   scripts/ship --remote "<message>" > /tmp/ship.log 2>&1
    ```
-   `--quick` is the default lane: ruff + secret scan + fast DB-free guards +
-   changed-file mypy, then the squash-merge. Full mypy, import contracts and
-   pytest wait for the release gate (the factory release pass, after the
-   landings). `--remote` is only for harness diffs (`scripts/ship`,
-   `scripts/test`, `scripts/lib/`, `.github/`); on any other diff ship
-   refuses with "✖ --remote is for harness diffs … Re-run
-   scripts/ship --quick". See `docs/conventions/shipping.md`.
+   On any other diff ship refuses with "✖ --remote is for harness diffs …
+   Re-run scripts/ship --quick": use `/qland` then `/go` (or `/go` alone)
+   instead. `--quick` is ruff + secret scan + fast DB-free guards +
+   changed-file mypy, then the squash-merge; full mypy, import contracts and
+   pytest wait for the release gate. See `docs/conventions/shipping.md`.
 
    `--remote` gates on **GitHub's computers**: the synced branch goes to
    `ci/<branch>`, the check.yml gate runs there (~90 min green, longer when
@@ -103,7 +105,7 @@ when no subagent runtime exists.
    tree that adds a migration or touches `safe_fetch.py` re-runs CI once on
    the integrated tree; any other tree gets one CI run, then lands by an
    in-lock forward merge ("not a deploy warrant", no `.ship-sha`).
-   `--quick` has no wait: it returns in minutes.
+   (`--quick`, via `/qland`, has no wait: it returns in minutes.)
 
    Output is quiet by default (gr497896): `/tmp/ship.log` captures the
    epilogue — ✖ lines, a conflict's file list, the printed `/tmp/ship-*.log`
@@ -236,9 +238,9 @@ workflow's own list, folded in):
 - **Run ship in the background with output to a log**, never piped — a pipe
   reports the filter's status, so a red gate would read as exit 0:
   ```
-  scripts/ship --quick "<message>" > /tmp/ship.log 2>&1
+  scripts/ship --remote "<message>" > /tmp/ship.log 2>&1
   ```
-  (`--remote` only for harness diffs.)
+  (harness diffs only; ordinary work uses `--quick` via `/qland` or `/go`.)
 - **Prod writes default to go.** Filing a `gripe`/`todo` — like other
   additive writes through the precis MCP verbs — lands in PROD without
   asking (`docs/conventions/thresholds.md`); ask only for destructive,

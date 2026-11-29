@@ -19,8 +19,10 @@ governs: factory
 # round — coordinate a peer release round
 
 You are the coordinator of a peer round. Many sessions land onto `main` with
-`qland` (no pytest); main's GitHub CI samples the newest sha about once
-per run (~45 min; a running run is never cancelled, but a pending one is replaced by the next push, so most shas get no verdict), and one
+`qland` (no pytest); pushes to main run lint and docs checks only (a running
+run is never cancelled; a pending one is replaced by the next push), so a
+full green candidate comes from a release cut, the nightly run or a `full`
+dispatch, and one
 session — you — freezes a green main SHA as a release and puts that release head on the cluster. A round is one pass of that.
 Outside a fleet, `go` runs the same pass for one release through
 `scripts/release` (open → `cut --sha` → wait CI → `deploy` → confirm →

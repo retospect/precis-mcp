@@ -73,7 +73,10 @@ when no subagent runtime exists.
 
 5. **Land to main.** `scripts/ship --quick` is idempotent: refuse a dirty tree →
    sync onto main → lint (ruff · secret scan · fast DB-free guards · mypy on
-   changed files) → squash-merge. No pytest here: the authoritative gate is CI on the
+   the changed Python files under `src/` and `tests/` only; a human
+   operator can switch it off) → squash-merge. No pytest here, and
+   full mypy, import contracts and the other hygiene tests wait for the
+   release gate: the authoritative gate is CI on the
    release cut in step 7, which tests main at a frozen sha, so later main
    pushes cannot change what you deploy.
    ```
