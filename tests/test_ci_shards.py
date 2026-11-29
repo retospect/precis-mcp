@@ -187,11 +187,11 @@ def test_gate_fast_leg_wiring() -> None:
     # non-zero is a real failure.
     gatefast = WORKFLOW.split("- id: gatefast", 1)[1].split("lint:", 1)[0]
     assert 'if [[ $rc -ne 0 && $rc -ne 3 ]]; then exit "$rc"; fi' in gatefast
-    # plan's timeout is 10, not 5: the impacted-tests selector may take
-    # up to 300 s, and a slow selector must fall back to FULL — not kill
-    # `plan` and the whole gate with it.
+    # plan's timeout is 14, not 10: the impacted-tests selector may take
+    # up to 540 s (gr704395), and a slow selector must fall back to FULL —
+    # not kill `plan` and the whole gate with it.
     plan = WORKFLOW.split("\n  plan:", 1)[1].split("\n  lint:", 1)[0]
-    assert "timeout-minutes: 10" in plan
+    assert "timeout-minutes: 14" in plan
     # verdict-soak is the soak's legible check-run: it runs under the
     # matrix's own run condition specialized to the soak shape — the
     # `full != 'true'` guard picks the soak display name and reduces the

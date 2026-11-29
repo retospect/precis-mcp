@@ -207,7 +207,11 @@ def impacted(
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=300,
+            # 540, not 300: the static (no coverage DB) selection takes
+            # ~265 s on a healthy runner and crossed 300 s on a slow one
+            # (run 43959025768), widening every shard to FULL (~30 min
+            # gate). Speeding the selector itself is gr704395.
+            timeout=540,
             check=False,
         )
     )

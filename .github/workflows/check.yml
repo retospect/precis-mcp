@@ -162,9 +162,10 @@ jobs:
   # parallel, scripts/lib/gate_fast.py has the selection rules).
   plan:
     runs-on: ubuntu-latest
-    # 10, not 5: the impacted-tests selector may take up to 300 s; a slow
-    # selector must fall back to FULL, never kill `plan`.
-    timeout-minutes: 10
+    # 14, not 10: the impacted-tests selector may take up to 540 s
+    # (scripts/lib/gate_fast.py); a slow selector must fall back to FULL,
+    # never kill `plan`.
+    timeout-minutes: 14
     # checks: read for scripts/last-gated-main-sha's GraphQL checkSuites walk.
     # Job-level permissions replace the workflow's, so contents is restated.
     permissions:
