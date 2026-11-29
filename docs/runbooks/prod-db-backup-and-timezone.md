@@ -79,12 +79,20 @@ HNSW index, and a ~35 GB dump, that means about 153 GB free. The index size
 is the figure from `restore_test.sh.j2`'s comments, not a measurement; the
 guard reads the real one.
 
+After `pg_restore`, the test logs the exact `count(*)` and the seconds taken
+for `public.refs`, `public.chunks` and `public.chunk_embeddings` to
+`backup-tests.log`. If any is zero or cannot be counted, it logs
+`Restore test FAILED.` and exits 1. `chunk_embeddings` is counted without its
+HNSW index, because the restore leaves it out, so that count is a sequential
+scan of about 48 GB; its duration is unmeasured until the next weekly run
+logs it.
+
 Known limit: "verified" means the archive was read back through the database
 host's own NAS mount (`zstd -t`, the tar listing, and the recheck before the
 local delete). Those reads may be served from the client's cache, not from the
 NAS disks, and nothing compares a checksum computed on the NAS side. A
 corruption that happens only on the NAS is caught by the weekly restore test
-or a drill, not by the nightly.
+(which now also checks that rows came back) or a drill, not by the nightly.
 
 B2 (`b2_sync.sh`, off by default via `b2_sync_enabled`) is unchanged and does
 not fit this mode. Its default postgres source is

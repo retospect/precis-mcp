@@ -438,6 +438,18 @@ esac""",
         echo "psql-size $*" >> "$TEST_LOG"
         [ "$TEST_DB_BYTES" != fail ] || exit 2
         echo "$TEST_DB_BYTES" ;;
+    *"SELECT count(*) FROM public."*)
+        query=${!#}
+        table=${query##*public.}
+        echo "count $*" >> "$TEST_LOG"
+        case "$table:$TEST_EMPTY_TABLE:$TEST_MISSING_TABLE" in
+            "$TEST_EMPTY_TABLE":*) echo 0 ;;
+            "$TEST_MISSING_TABLE":*) exit 1 ;;
+            refs:*) echo 100 ;;
+            chunks:*) echo 200 ;;
+            chunk_embeddings:*) echo 300 ;;
+            *) exit 2 ;;
+        esac ;;
     *) echo 300 ;;
 esac""",
     "createdb": 'echo "createdb $*" >> "$TEST_LOG"',
@@ -455,6 +467,8 @@ def _run_restore(
     mtimes_reversed: bool = False,
     db_bytes: str = "0",
     net_bytes: str | None = None,
+    empty_table: str = "",
+    missing_table: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Path, str]:
     """``archives``: NAS file name -> (body, size in KB the stub ``du`` reports).
     ``db_bytes`` is what the full live DB size read returns, ``net_bytes`` the
@@ -496,6 +510,8 @@ def _run_restore(
             "TEST_LOG": str(log),
             "TEST_DB_BYTES": db_bytes,
             "TEST_DB_NET_BYTES": db_bytes if net_bytes is None else net_bytes,
+            "TEST_EMPTY_TABLE": empty_table,
+            "TEST_MISSING_TABLE": missing_table,
         },
         capture_output=True,
         text=True,
@@ -526,8 +542,39 @@ def test_restore_from_the_newest_archive_by_name(tmp_path: Path) -> None:
     assert "Extracting " in r.stdout and "precis_prod_2026-11-21.tar.zst" in r.stdout
     assert "tar-x precis_prod_20261121_033000" in log
     assert "pg_restore precis_prod_20261121_033000" in log
-    assert "Restore test PASSED." in r.stdout
+    passed = r.stdout.index("Restore test PASSED.")
+    for table, count in (("refs", 100), ("chunks", 200), ("chunk_embeddings", 300)):
+        assert r.stdout.index(f"Restored {table} rows: {count} (") < passed
+        query = (
+            "count -X -U postgres -d precis_prod_restore_test "
+            f"-tAc SELECT count(*) FROM public.{table}"
+        )
+        assert log.index("pg_restore precis_prod_20261121_033000") < log.index(query)
+        assert log.index(query) < log.rindex("dropdb ")
     assert _scratch_dirs(backup) == []  # the trap removed the extraction
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_restore_fails_for_empty_or_missing_table(
+    tmp_path: Path, *, missing: bool
+) -> None:
+    r, backup, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 1)},
+        empty_table="" if missing else "refs",
+        missing_table="refs" if missing else "",
+    )
+    assert r.returncode == 1
+    if missing:
+        assert "ERROR: could not count restored public.refs" in r.stderr
+    else:
+        assert "Restored refs rows: 0 (" in r.stdout
+        assert "ERROR: restored public.refs is empty" in r.stderr
+    assert "Restored chunk_embeddings rows: 300 (" in r.stdout
+    assert "Restore test FAILED." in r.stderr
+    assert "Restore test PASSED." not in r.stdout
+    assert log.rindex("dropdb ") > log.index("FROM public.chunk_embeddings")
+    assert _scratch_dirs(backup) == []
 
 
 def test_restore_guard_skips_before_extracting_when_short(tmp_path: Path) -> None:

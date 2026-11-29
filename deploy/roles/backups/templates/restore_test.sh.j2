@@ -236,5 +236,26 @@ pg_restore -U "${PG_USER}" -d "${TEST_DB}" --no-owner --no-privileges \
 TABLE_COUNT=$(psql -X -U "${PG_USER}" -d "${TEST_DB}" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema')")
 echo "[$(date -u)] Restore OK — ${TABLE_COUNT} tables found"
 
+# Exact counts verify that the table data came back. Time each query because
+# counting chunk_embeddings can scan the large restored table without HNSW.
+ROW_CHECK_FAILED=0
+for table in refs chunks chunk_embeddings; do
+    count_started=${SECONDS}
+    if count=$(psql -X -U "${PG_USER}" -d "${TEST_DB}" -tAc "SELECT count(*) FROM public.${table}"); then
+        echo "[$(date -u)] Restored ${table} rows: ${count} ($(( SECONDS - count_started ))s)"
+        if [ "${count}" -eq 0 ]; then
+            echo "[$(date -u)] ERROR: restored public.${table} is empty" >&2
+            ROW_CHECK_FAILED=1
+        fi
+    else
+        echo "[$(date -u)] ERROR: could not count restored public.${table}" >&2
+        ROW_CHECK_FAILED=1
+    fi
+done
+if [ "${ROW_CHECK_FAILED}" -ne 0 ]; then
+    echo "[$(date -u)] Restore test FAILED." >&2
+    exit 1
+fi
+
 echo "[$(date -u)] Restore test PASSED."
 # The EXIT trap drops ${TEST_DB} and removes ${SCRATCH_DIR}.

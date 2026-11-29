@@ -43,9 +43,9 @@ _SCRIPTED_PSQL_FILES: dict[str, int] = {
     "deploy/redeploy-precis.yml": 2,  # drain preflight + drain wait
     "scripts/prod-psql": 1,  # REMOTE_SCRIPTED (REMOTE stays interactive)
     "scripts/gen-schema": 1,
-    # table-count check + gr807802 space check (size, data_directory) + the
+    # table and row counts + gr807802 space check (size, data_directory) + the
     # extraction guard's live_db_bytes read (gr750240)
-    "deploy/roles/backups/templates/restore_test.sh.j2": 4,
+    "deploy/roles/backups/templates/restore_test.sh.j2": 5,
 }
 
 #: A psql invocation (not the `prod-psql` script name), up to the first flag-ish token after the binary name.
