@@ -856,6 +856,36 @@ def test_sync_retries_while_the_lease_still_names_the_launch_tip(
     assert pushes == 2
 
 
+def test_sync_errors_when_refusals_leave_the_launch_tip_unchanged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both pushes refused while origin still holds the launch tip is not a
+    race — main never moved (gr813890) — so the lander must not read it as
+    one and downgrade a checked gate."""
+    pushes: list[list[str]] = []
+    monkeypatch.setattr(
+        fgm,
+        "_run",
+        _sync_run(
+            {"main": SHA_C, "prod": SHA_B},
+            push_rc=1,
+            remote_sha=SHA_A,
+            pushes=pushes,
+        ),
+    )
+    outcome, detail = fgm.sync(
+        tmp_path / "m.git",
+        None,
+        "https://x",
+        dict(TIPS),
+        expect={"main": SHA_C},
+        env={"PATH": "/x"},
+    )
+    assert outcome == "error"
+    assert "still on the launch tip" in detail
+    assert len(pushes) == 2  # the straight retry ran, then the fresh read
+
+
 def test_sync_fails_closed_when_a_mirror_tip_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

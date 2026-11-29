@@ -1071,8 +1071,12 @@ def _push_ref(
                 f"{ref} moved on origin: expected {tip[:9]}, found {remote[:9]}",
             )
         # The lease still names the launch tip: one straight retry, then
-        # the race reading above decides on a fresh read.
-    return ("raced", f"{ref}: lease held {tip[:9]} across a retry")
+        # the fresh read above decides. Both refusals with origin still on
+        # the launch tip are not a race — main never moved (gr813890).
+    return (
+        "error",
+        f"{ref}: push refused twice with origin still on the launch tip {tip[:9]}",
+    )
 
 
 def fetch_ref_into(
