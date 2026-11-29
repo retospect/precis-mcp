@@ -3,6 +3,8 @@ and the small-block merge pass."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from precis.ingest.marker import (
@@ -12,10 +14,13 @@ from precis.ingest.marker import (
     _assign_pages,
     _clean_text,
     _fitz_fallback,
+    _fitz_page_texts,
     _mark_junk,
     _match_captions,
     _merge_small_blocks,
     _strip_margin_line_numbers_blocks,
+    _strip_running_lines,
+    extract_pdf_text,
     strip_margin_line_numbers,
 )
 
@@ -1070,13 +1075,15 @@ class TestStripMarginLineNumbers:
         # Page 1 has no numbering pattern — untouched.
         assert out[1]["text"] == "1 alpha\n2 beta\n3 gamma"
 
-    def test_fitz_fallback_chunk_text_stripped(self, tmp_path):
+    def test_fitz_fallback_chunk_text_stripped(self, tmp_path: Path) -> None:
         fitz = pytest.importorskip("fitz")
         doc = fitz.open()
         page = doc.new_page()
         y = 72.0
         for i in range(1, 41):
-            page.insert_text((72, y), f"{i} body text line", fontsize=12)
+            # Lines stay distinct after margin stripping: 40 identical lines
+            # are degenerate content the OCR-loop guard drops (gr772145).
+            page.insert_text((72, y), f"{i} body text line {i}", fontsize=12)
             y += 15.0
         pdf = tmp_path / "numbered.pdf"
         doc.save(str(pdf))
@@ -1089,3 +1096,233 @@ class TestStripMarginLineNumbers:
             for b in blocks
             for ln in str(b["text"]).split("\n")
         )
+
+
+class TestFitzPageTextsCleanup:
+    """gr772145 review: ``_fitz_page_texts`` keeps real PDF block
+    boundaries as blank separators; the page-cleanup heuristics must not
+    count those separators."""
+
+    def test_running_lines_window_skips_block_separators(self) -> None:
+        """A three-block page header: with a blank separator after every
+        block, the third header line fell outside the first/last-three
+        window and survived. Candidates are the first/last three
+        non-blank lines."""
+        pages = [
+            (
+                i,
+                "Journal of Examples\n\nVolume 12 Issue 3\n\n"
+                "Proceedings header\n\n"
+                f"Body {i} first sentence here.\n"
+                f"Body {i} second sentence here.\n"
+                f"Body {i} third sentence here.\n"
+                f"Body {i} fourth sentence here.",
+            )
+            for i in range(3)
+        ]
+        out = dict(_strip_running_lines(pages, 3))
+        text = "\n".join(out.values())
+        assert "Journal of Examples" not in text
+        assert "Volume 12 Issue 3" not in text
+        assert "Proceedings header" not in text
+        assert "Body 0 first sentence here." in text
+
+    def test_blank_separators_do_not_inflate_margin_span(self) -> None:
+        """Twenty lines, each a separate block: eight consecutive
+        numbered lines sat on raw indices 15 apart because of the blank
+        separators while ``non_empty`` counted 20, so the span check
+        passed and a numbered list was stripped as margin numbering. The
+        span counts non-blank lines only."""
+        numbered = [
+            f"{n} list item {w} text"
+            for n, w in enumerate(
+                [
+                    "alpha",
+                    "beta",
+                    "gamma",
+                    "delta",
+                    "epsilon",
+                    "zeta",
+                    "eta",
+                    "theta",
+                ],
+                start=1,
+            )
+        ]
+        lines = (
+            [f"Opening body sentence {i} of this page." for i in range(6)]
+            + numbered
+            + [f"Closing body sentence {i} of this page." for i in range(6)]
+        )
+        page = "\n\n".join(lines)
+        assert strip_margin_line_numbers(page) == page
+
+    def test_real_pdf_three_block_header_stripped(self, tmp_path: Path) -> None:
+        """Real-PDF regression: each header line is its own text block
+        (wide vertical gaps), so the joined page text puts blank
+        separators between them — under the raw first/last-three window
+        the third header line survived."""
+        fitz = pytest.importorskip("fitz")
+        doc = fitz.open()
+        for page_no in range(3):
+            page = doc.new_page()
+            page.insert_text((72, 40), "Journal of Examples", fontsize=9)
+            page.insert_text((72, 70), "Volume 12 Issue 3", fontsize=9)
+            page.insert_text((72, 100), "Proceedings header", fontsize=9)
+            y = 150.0
+            for i in range(4):
+                page.insert_text(
+                    (72, y),
+                    f"Page {page_no} body sentence {i} of distinct wording.",
+                    fontsize=12,
+                )
+                y += 15.0
+        pdf = tmp_path / "header.pdf"
+        doc.save(str(pdf))
+        doc.close()
+
+        page_texts, _pages, _title = _fitz_page_texts(pdf, preserve_blocks=True)
+        text = "\n".join(t for _n, t in page_texts)
+        assert "Journal of Examples" not in text
+        assert "Volume 12 Issue 3" not in text
+        assert "Proceedings header" not in text
+        assert "Page 0 body sentence 0" in text
+
+    def test_real_pdf_numbered_list_not_margin_numbered(self, tmp_path: Path) -> None:
+        """Real-PDF regression: 20 one-line text blocks (wide vertical
+        gaps make each its own block), eight consecutive of them
+        numbered — a list inside the page, not edge-to-edge margin
+        numbering. Blank separators must not widen the run's span."""
+        fitz = pytest.importorskip("fitz")
+        doc = fitz.open()
+        page = doc.new_page(height=1400)
+        lines = [f"Opening body sentence {i} of this page." for i in range(6)]
+        lines += [
+            f"{n} list item {w} text"
+            for n, w in enumerate(
+                [
+                    "alpha",
+                    "beta",
+                    "gamma",
+                    "delta",
+                    "epsilon",
+                    "zeta",
+                    "eta",
+                    "theta",
+                ],
+                start=1,
+            )
+        ]
+        lines += [f"Closing body sentence {i} of this page." for i in range(6)]
+        y = 60.0
+        for ln in lines:
+            page.insert_text((72, y), ln, fontsize=12)
+            y += 55.0
+        pdf = tmp_path / "numbered-list.pdf"
+        doc.save(str(pdf))
+        doc.close()
+
+        page_texts, _pages, _title = _fitz_page_texts(pdf, preserve_blocks=True)
+        text = page_texts[0][1]
+        for n in range(1, 9):
+            assert f"{n} list item" in text
+
+
+class TestFitzFallbackOcrLoops:
+    """gr772145: the fitz fallback's OCR-loop guard at real block
+    granularity — a condemned stutter block must never take healthy
+    neighbouring blocks down with it."""
+
+    def test_strips_duplicated_content_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """gr772145: a duplicated content stream repeats text verbatim on
+        every copy; the fallback must drop the loop, not store it."""
+        unit = "Heanwhile STATE is the sum of the systems of the systems"
+        page = (
+            "Intro text.\n\n"
+            + " ".join([unit] * 4)
+            + "\n\nReal conclusion text follows here."
+        )
+        monkeypatch.setattr(
+            "precis.ingest.marker._fitz_page_texts",
+            lambda pdf, *, preserve_blocks: ([(0, page)], 1, None),
+        )
+        blocks = _fitz_fallback(Path("x.pdf"), "paper1")
+        text = "\n".join(str(b["text"]) for b in blocks)
+        assert "Heanwhile" not in text
+        assert "Real conclusion text follows here." in text
+
+    def test_drops_stutter_block_keeps_neighbours(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """gr772145 review: a stutter block between valid blocks. The whole
+        page fits one split_text chunk, so condemning the merged chunk
+        would delete the valid text too; per-block filtering drops only
+        the stutter."""
+        stutter = "Heanwhile STATE is the sum of " + " of the systems" * 12
+        page = "Intro text.\n\n" + stutter + "\n\nReal conclusion text follows here."
+        monkeypatch.setattr(
+            "precis.ingest.marker._fitz_page_texts",
+            lambda pdf, *, preserve_blocks: ([(0, page)], 1, None),
+        )
+        blocks = _fitz_fallback(Path("x.pdf"), "paper1")
+        text = "\n".join(str(b["text"]) for b in blocks)
+        assert "systems" not in text
+        assert "Intro text." in text
+        assert "Real conclusion text follows here." in text
+
+    def test_cross_block_loop_keeps_neighbouring_heading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        unit = "Conclusions from the second trial are reported below"
+        page = "\n\n".join([unit] * 3 + ["Conclusions"])
+        monkeypatch.setattr(
+            "precis.ingest.marker._fitz_page_texts",
+            lambda pdf, *, preserve_blocks: ([(0, page)], 1, None),
+        )
+
+        blocks = _fitz_fallback(Path("x.pdf"), "paper1")
+        text = "\n".join(str(block["text"]) for block in blocks)
+        assert text.splitlines().count("Conclusions") == 1
+        assert unit not in text
+
+    def test_plain_pdf_text_keeps_original_line_breaks(self) -> None:
+        fitz = pytest.importorskip("fitz")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "First block.")
+            page.insert_text((72, 140), "Second block.")
+            pdf = doc.tobytes()
+
+        assert extract_pdf_text(pdf) == ("First block.\nSecond block.", None)
+
+    def test_real_pdf_stutter_block_dropped_neighbours_kept(
+        self, tmp_path: Path
+    ) -> None:
+        """gr772145 review: real-PDF regression, no mocked page text.
+
+        Plain ``get_text()`` separates distinct PDF blocks with single
+        newlines, so the old blank-line split handed intro + stutter +
+        conclusion to the loop stripper as ONE paragraph; the stutter,
+        covering over half the words, condemned all three. Block-boundary
+        extraction (``get_text("blocks")``) drops only the stutter block.
+        """
+        fitz = pytest.importorskip("fitz")
+        doc = fitz.open()
+        page = doc.new_page()
+        page.insert_text(
+            (72, 72), "Intro text survives the stutter filter.", fontsize=12
+        )
+        stutter = "Heanwhile STATE is the sum of " + " of the systems" * 12
+        page.insert_textbox(fitz.Rect(72, 100, 540, 400), stutter, fontsize=12)
+        page.insert_text((72, 420), "Real conclusion text follows here.", fontsize=12)
+        pdf = tmp_path / "stutter.pdf"
+        doc.save(str(pdf))
+        doc.close()
+
+        blocks = _fitz_fallback(pdf, "paper1")
+        text = "\n".join(str(b["text"]) for b in blocks)
+        assert "systems" not in text
+        assert "Intro text survives the stutter filter." in text
+        assert "Real conclusion text follows here." in text

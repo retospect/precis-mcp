@@ -13,6 +13,15 @@ surya-ocr VLM writes them from its bundled prompt set (PROMPT_MAPPING
 inside the surya-ocr dependency). This module only parses what the
 markdown carries — a caption-prompt change is a dependency bump, not an
 edit in this package (gr514334).
+
+OCR loops are stripped from prose blocks, not just verbatim repeated
+sentences (:func:`_strip_ocr_loops`): OCR also emits copies with no
+sentence terminator, and runaway stutters whose growing tail defeats
+exact matching (gr772145 — pa4541's conclusions stored "Heanwhile STATE
+is the sum of the systems of the systems …"). The fitz fallback strips
+per PDF text block before chunk merging, so a stutter block cannot take
+valid neighbours down with it, then re-runs the exact-copy passes on the
+rejoined page so a duplicated content stream still degrades identically.
 """
 
 from __future__ import annotations
@@ -56,19 +65,132 @@ _ABSTRACT_RE = re.compile(r"(?im)^[ \t#*]*abstract\b")
 # be intentional, and table cells, equations and code never use this filter.
 _OCR_LOOP_RE = re.compile(r"(?<!\S)([^.!?\n]{39,500}[.!?])(?:\s+\1){2,}")
 
+#: Punctuation-free twin of :data:`_OCR_LOOP_RE`. Marker OCR loops and broken
+#: text layers also repeat a phrase that never lands a sentence terminator —
+#: gr772145 (pa4541, Evans & Winfree 2017) stored conclusions chunks that
+#: repeated "Heanwhile STATE is the sum of the systems of the systems …"
+#: verbatim on every copy, with no ``.!?`` for the sentence regex to anchor
+#: on, so the loop sailed through ingest. The unit must contain a space
+#: (checked in code) so repeated symbols, sequences and hashes stay untouched.
+_OCR_LOOP_BARE_RE = re.compile(r"(?<!\S)([^.!?\n]{39,500})(?:\s+\1){2,}(?!\S)")
 
-def _strip_ocr_loops(text: str) -> str:
-    """Remove exact sentence loops, including a truncated final copy."""
+#: Degenerate-stutter detector (gr772145). A runaway OCR stutter repeats a
+#: short fragment with a growing tail — "the sum of the systems of the
+#: systems of the systems …" — so no exact unit repeats and the backreference
+#: regexes above can never match. Instead count word shingles: one shingle
+#: recurring in a single contiguous run — each occurrence starting within
+#: :data:`_STUTTER_SHINGLE_WORDS` of the previous, a loop's signature — that
+#: covers this share of the block's words is pathological. Parallel prose
+#: echoing a phrase (the same sentence frame, varying values) repeats a
+#: shingle just as often but spread through the block, so it survives; and
+#: space-free sequences (DNA, SMILES) never reach the word count.
+_STUTTER_SHINGLE_WORDS = 4
+_STUTTER_MIN_REPEATS = 4
+_STUTTER_MIN_COVER = 0.5
+
+_WORD_EDGE_RE = re.compile(r"^\W+|\W+$")
+
+
+def _stutter_saturated(text: str) -> bool:
+    """True when one word shingle recurs in a single runaway run.
+
+    Words are edge-stripped of punctuation and casefolded so a stutter with
+    stray commas or capitalisation wobble still saturates. The evidence bar
+    is one *contiguous* run: at least :data:`_STUTTER_MIN_REPEATS`
+    occurrences of a shingle, each starting no more than
+    :data:`_STUTTER_SHINGLE_WORDS` words after the previous, spanning at
+    least :data:`_STUTTER_MIN_COVER` of the block's words. A bare repeat
+    count is not enough — parallel prose ("The samples were heated to
+    20 °C. … 30 °C. …") repeats a sentence-frame shingle per sentence and
+    can reach the coverage bar, but its occurrences are spread out, so it
+    survives (gr772145 review). Below the minimum word count the answer is
+    always ``False``.
+    """
+    words = [
+        _WORD_EDGE_RE.sub("", w).casefold()
+        for w in text.split()
+        if _WORD_EDGE_RE.sub("", w)
+    ]
+    if len(words) < _STUTTER_MIN_REPEATS * _STUTTER_SHINGLE_WORDS * 2:
+        return False
+    positions: dict[tuple[str, ...], list[int]] = {}
+    for i in range(len(words) - _STUTTER_SHINGLE_WORDS + 1):
+        shingle = tuple(words[i : i + _STUTTER_SHINGLE_WORDS])
+        positions.setdefault(shingle, []).append(i)
+    min_span = _STUTTER_MIN_COVER * len(words)
+    for starts in positions.values():
+        if len(starts) < _STUTTER_MIN_REPEATS:
+            continue
+        run_start = starts[0]
+        run_len = 1
+        prev = starts[0]
+        for start in starts[1:]:
+            if start - prev <= _STUTTER_SHINGLE_WORDS:
+                run_len += 1
+            else:
+                run_start = start
+                run_len = 1
+            prev = start
+            if (
+                run_len >= _STUTTER_MIN_REPEATS
+                and start + _STUTTER_SHINGLE_WORDS - run_start >= min_span
+            ):
+                return True
+    return False
+
+
+def _strip_loop_pass(
+    text: str, regex: re.Pattern[str], *, strip_truncated_tail: bool
+) -> str:
+    """Remove each exact-copy run."""
     parts: list[str] = []
     end = 0
-    for match in _OCR_LOOP_RE.finditer(text):
+    for match in regex.finditer(text):
+        if regex is _OCR_LOOP_BARE_RE and " " not in match[1]:
+            continue
         parts.append(text[end : match.start()])
         end = match.end()
-        tail = text[end:].strip()
-        if tail and match[1].startswith(tail):
-            end = len(text)
+        if strip_truncated_tail:
+            tail = text[end:].strip()
+            if tail and match[1].startswith(tail):
+                end = len(text)
     parts.append(text[end:])
-    return "".join(parts).strip()
+    return "".join(parts)
+
+
+def _strip_exact_loops(text: str, *, strip_truncated_tail: bool = True) -> str:
+    """Remove runs of punctuated and bare copies.
+
+    Only infer a truncated copy when processing one block. A suffix on
+    a merged page can be an intact neighbouring block, such as a heading.
+    """
+    for regex in (_OCR_LOOP_RE, _OCR_LOOP_BARE_RE):
+        text = _strip_loop_pass(text, regex, strip_truncated_tail=strip_truncated_tail)
+    return text
+
+
+def _strip_ocr_loops(text: str) -> str:
+    """Remove degenerate repeated OCR output from a prose block.
+
+    Pass order:
+
+    * the runaway-stutter condemnation first — :func:`_stutter_saturated`,
+      whose growing tail defeats exact matching — which condemns the whole
+      block ("");
+    * then the exact-copy passes, which remove only the matched runs:
+      punctuated copies (… end in ``.!?``) via :data:`_OCR_LOOP_RE`, then
+      bare copies with no sentence terminator via
+      :data:`_OCR_LOOP_BARE_RE`.
+
+    A pair of copies can be intentional, so only three or more collapse;
+    table cells, equations and code never enter this filter. The stutter
+    condemnation is only safe at confirmed block granularity: callers
+    holding merged multi-block text must strip per block first, or one
+    stutter block takes its valid neighbours down with it (gr772145).
+    """
+    if _stutter_saturated(text):
+        return ""
+    return _strip_exact_loops(text).strip()
 
 
 def _trim_leading_adverts(
@@ -1465,7 +1587,7 @@ _HEADING_PATTERN = re.compile(r"^(\d+[\.\s]\s*\S|[A-Z][A-Z\s]{2,}$)", re.MULTILI
 
 
 def _fitz_page_texts(
-    pdf: Path | bytes,
+    pdf: Path | bytes, *, preserve_blocks: bool = False
 ) -> tuple[list[tuple[int, str]], int, str | None]:
     """The fitz front half: open, per-page clean text, running-line strip.
 
@@ -1474,6 +1596,10 @@ def _fitz_page_texts(
     Returns ``(page_texts, total_pages, doc_title)``; ``doc_title`` is the
     PDF metadata title or ``None``. No OCR — an image-only page yields
     no entry.
+
+    Plain callers get the cleaned text from ``get_text()``. Paper fallback
+    requests blank lines between PDF blocks so it can filter OCR loops
+    before chunking merges healthy and corrupt blocks.
     """
     import fitz
 
@@ -1484,10 +1610,16 @@ def _fitz_page_texts(
     total_pages = doc.page_count
     doc_title = ((doc.metadata or {}).get("title") or "").strip() or None
 
-    # Collect raw page texts
+    # Collect raw page texts. Block tuples are (x0, y0, x1, y1, text,
+    # block_no, block_type); type 0 is text, 1 an image placeholder.
     page_texts: list[tuple[int, str]] = []
     for page_num in range(total_pages):
-        text = _clean_text(doc[page_num].get_text())
+        page = doc[page_num]
+        if preserve_blocks:
+            blocks = [_clean_text(b[4]) for b in page.get_text("blocks") if b[6] == 0]
+            text = "\n\n".join(b for b in blocks if b)
+        else:
+            text = _clean_text(page.get_text())
         if text:
             page_texts.append((page_num, text))
     doc.close()
@@ -1516,18 +1648,40 @@ def extract_pdf_text(pdf: Path | bytes) -> tuple[str, str | None]:
 def _fitz_fallback(pdf_path: Path, paper_id: str) -> list[dict[str, Any]]:
     """Fallback: extract and chunk text via fitz + recursive splitter.
 
-    1. Extract full page text via ``page.get_text()``
-    2. Strip repeating headers/footers across pages
-    3. Chunk each page's text with ``precis.ingest.text_chunker``
-    4. Classify chunks (heading detection)
+    1. Extract per-block page text via ``page.get_text("blocks")`` —
+       real text-block boundaries, joined with blank lines
+       (:func:`_fitz_page_texts`)
+    2. Strip repeating headers/footers and printed margin line numbers
+    3. Strip OCR loops per block — a condemned stutter block never takes
+       healthy neighbours down with it — then re-run the exact-copy
+       passes on the rejoined page
+    4. Chunk each page's text with ``precis.ingest.text_chunker``
+    5. Classify chunks (heading detection)
     """
-    page_texts, total_pages, _doc_title = _fitz_page_texts(pdf_path)
+    page_texts, total_pages, _doc_title = _fitz_page_texts(
+        pdf_path, preserve_blocks=True
+    )
 
     # Chunk each page and build blocks
     blocks: list[dict[str, Any]] = []
     current_section: list[str] = []
 
     for page_num, text in page_texts:
+        # Strip OCR loops per text block, BEFORE split_text can merge a
+        # degenerate block with valid neighbours into one chunk —
+        # condemning that merged chunk would drop the valid text too
+        # (gr772145 review). The exact-copy passes then run once more on
+        # the rejoined page so a verbatim run spanning block breaks (a
+        # duplicated content stream) still collapses; those passes only
+        # ever remove the matched run, never the neighbours.
+        kept: list[str] = []
+        for block_text in text.split("\n\n"):
+            stripped = _strip_ocr_loops(block_text)
+            if stripped:
+                kept.append(stripped)
+        text = _strip_exact_loops("\n\n".join(kept), strip_truncated_tail=False).strip()
+        if not text:
+            continue
         # split_text honors chunk_size by default but keeps single
         # un-splittable words whole; enforce_hard_max catches that
         # edge case (e.g., a no-space OCR run).
@@ -1564,7 +1718,11 @@ def _strip_running_lines(
 ) -> list[tuple[int, str]]:
     """Remove lines that repeat verbatim on ≥40% of pages (headers/footers).
 
-    Works on the first and last 3 lines of each page.
+    Works on the first and last 3 non-blank lines of each page. Blank
+    lines — the separators :func:`_fitz_page_texts` inserts between text
+    blocks — must not consume candidate slots: a three-block header's
+    third line would fall outside the window and survive (gr772145
+    review).
     """
     if total_pages < 3:
         return page_texts
@@ -1573,7 +1731,7 @@ def _strip_running_lines(
     line_pages: dict[str, set[int]] = {}
 
     for page_num, text in page_texts:
-        lines = text.split("\n")
+        lines = [ln for ln in text.split("\n") if ln.strip()]
         candidates = lines[:3] + lines[-3:]
         for line in candidates:
             line = line.strip()
@@ -1644,11 +1802,13 @@ def _margin_run(lines: list[str]) -> tuple[bool, set[int]] | None:
     Each side is scored on its own: at least ``_MARGIN_NUM_MIN_LINES``
     lines carry a token there, the token values are mostly increasing
     by 1 or by 5, and the numbered lines span most of the page rather
-    than one contiguous run. When both sides qualify the busier side
-    wins; when neither does the page is not margin-numbered — tables,
-    equations, numbered lists, references. A member's token sits within
-    +1 or +5 of a neighbour in its side's sequence, so a stray edge
-    number off the run keeps its line.
+    than one contiguous run — the span and the page length both count
+    non-blank lines, so the blank separators between text blocks cannot
+    widen the span. When both sides qualify the busier side wins; when
+    neither does the page is not margin-numbered — tables, equations,
+    numbered lists, references. A member's token sits within +1 or +5
+    of a neighbour in its side's sequence, so a stray edge number off
+    the run keeps its line.
     """
     non_empty = sum(1 for ln in lines if ln.strip())
     best: tuple[int, bool, set[int]] | None = None
@@ -1664,7 +1824,11 @@ def _margin_run(lines: list[str]) -> tuple[bool, set[int]] | None:
         diffs = [b - a for a, b in itertools.pairwise(v for _, v in marked)]
         if sum(1 for d in diffs if d in (1, 5)) / len(diffs) < _MARGIN_NUM_STEP_SHARE:
             continue
-        span = marked[-1][0] - marked[0][0] + 1
+        # Count only non-blank lines, like ``non_empty``: the blank
+        # separators between text blocks would otherwise inflate the
+        # numerator and pass a short numbered list as an edge-to-edge
+        # margin run (gr772145 review).
+        span = sum(1 for ln in lines[marked[0][0] : marked[-1][0] + 1] if ln.strip())
         if span / max(non_empty, 1) < _MARGIN_NUM_SPAN_SHARE:
             continue
         members = {

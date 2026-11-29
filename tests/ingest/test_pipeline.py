@@ -82,6 +82,99 @@ def test_pdf_body_excludes_confirmed_ads_and_sentence_loops(
     assert {chunk.page_first for chunk in body.chunks} == ({2} if trimmed else {0, 2})
 
 
+# ---------------------------------------------------------------------------
+# _strip_ocr_loops — beyond exact punctuated sentences (gr772145)
+# ---------------------------------------------------------------------------
+
+_BARE_LOOP_UNIT = "Heanwhile STATE is the sum of the systems of the systems"
+
+
+def test_strip_ocr_loops_bare_copies_without_punctuation() -> None:
+    """gr772145: pa4541's conclusions repeated a 56-char OCR-garbled phrase
+    with no sentence terminator on every copy; the punctuation-anchored
+    sentence regex never fired. The bare-copy pass removes the loop whether
+    the copies run dense or sparse; a single copy survives."""
+    from precis.ingest.marker import _strip_ocr_loops
+
+    dense = " ".join([_BARE_LOOP_UNIT] * 5 + [_BARE_LOOP_UNIT[:25]])
+    assert _strip_ocr_loops(dense) == ""
+    sparse = " ".join([_BARE_LOOP_UNIT] * 3)
+    assert _strip_ocr_loops(sparse) == ""
+    single = f"## Conclusions\n\n{_BARE_LOOP_UNIT}"
+    assert _strip_ocr_loops(single) == single
+
+
+def test_strip_ocr_loops_runaway_stutter_condemns_block() -> None:
+    """A growing-tail stutter ("… of the systems of the systems …") has no
+    exact repeated unit; the shingle detector condemns the text because the
+    repeats form one contiguous run. A short unit tiled back-to-back is
+    caught the same way."""
+    from precis.ingest.marker import _strip_ocr_loops
+
+    stutter = "Heanwhile STATE is the sum of " + " of the systems" * 12
+    assert _strip_ocr_loops(stutter) == ""
+    tiled = " ".join(["the systems loop"] * 11)
+    assert _strip_ocr_loops(tiled) == ""
+
+
+def test_stutter_detector_preserves_parallel_prose() -> None:
+    """gr772145 review: parallel experimental conditions — one sentence
+    frame, only the temperature varying — repeat a 4-word shingle once per
+    sentence and reach the coverage bar (four 8-word sentences: 32 words,
+    shingle ×4 → 16 ≥ 50%). The occurrences are spread through the block,
+    not one contiguous run, so the conditions survive."""
+    from precis.ingest.marker import _strip_ocr_loops, _stutter_saturated
+
+    prose = " ".join(
+        f"The samples were heated to {temp} °C overnight." for temp in (20, 30, 40, 50)
+    )
+    assert not _stutter_saturated(prose)
+    assert _strip_ocr_loops(prose) == prose
+
+
+def test_strip_ocr_loops_keeps_legitimate_repetition() -> None:
+    from precis.ingest.marker import _strip_ocr_loops
+
+    pair = "The samples were stable under all conditions measured. " * 2
+    assert _strip_ocr_loops(pair) == pair.strip()
+    # A 4-gram echoed 4× inside otherwise varied prose stays (occurrences
+    # spread out, so no contiguous run).
+    varied = (
+        "We measured the kinetics at 25 °C. The result held. "
+        "We measured the kinetics at 25 °C again. The control agreed. "
+        "We measured the kinetics at 25 °C in triplicate. The replica matched. "
+        "We measured the kinetics at 25 °C overnight. The baseline stayed flat. "
+        "The remaining discussion covers the Arrhenius fit, the isotope "
+        "substitution control, and the buffer-concentration sweep in turn."
+    )
+    assert _strip_ocr_loops(varied) == varied
+    # Space-free repeats (sequences, hashes) never match the bare pass.
+    seq = "ATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGC"
+    assert _strip_ocr_loops(seq) == seq
+
+
+def test_pdf_body_drops_stutter_saturated_conclusions_block(tmp_path: Path) -> None:
+    """End-to-end through the Markdown parse: a conclusions block that is a
+    runaway stutter emits no chunk instead of storing the garbled text."""
+    stutter = "Heanwhile STATE is the sum of " + " of the systems" * 12
+    markdown = (
+        f"{{0}}{_MARKER_PAGE_SEPARATOR}\n\n"
+        "# Physical principles\n\nThe authors\n\n"
+        f"## Abstract\n\nWe imaged the samples.\n\n"
+        f"## Conclusions\n\n{stutter}\n\n"
+        "## Discussion\n\nThe mechanism generalises.\n\n"
+    )
+    blocks = _parse_marker_markdown(markdown, {}, {}, "paper")
+    with (
+        patch("precis.ingest.marker._marker_extract", return_value=blocks),
+        patch("precis.ingest.marker._release_marker_caches"),
+    ):
+        body = extract_body(tmp_path / "paper.pdf", "paper")
+    text = "\n".join(chunk.text for chunk in body.chunks)
+    assert "systems" not in text
+    assert "The mechanism generalises." in text
+
+
 def test_marker_table_repairs_doubled_numbers_within_cells() -> None:
     markdown = (
         "| Atom | Count | Accuracy | Rate | Notes |\n"
