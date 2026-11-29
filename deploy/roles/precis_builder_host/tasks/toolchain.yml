@@ -16,6 +16,7 @@
     name: gh
     state: present
     update_cache: true
+    cache_valid_time: 43200
     lock_timeout: 120
   become: true
   register: _builder_gh_apt
