@@ -29,22 +29,28 @@ inside drafts; there is no standalone `table`, `sheet` or `spreadsheet` kind.
 
 ## First table in three calls
 
+On connectors, pass draft-specific fields inside `args={...}`. This
+includes table creation, read filters and edit options throughout this skill.
+
 Create the owning project todo, create its draft, then add the table:
 
 ```python
 put(kind='todo', title='Budget')  # save the returned todo id
-put(kind='draft', id='budget', title='Budget', project='<todo-id>')
-put(kind='draft', id='budget', chunk_kind='table',
-    columns=[{'name': 'item', 'key': True},
-             {'name': 'qty'}, {'name': 'unit_price'},
-             {'name': 'cost', 'formula': 'qty*unit_price'}],
-    rows=[['Bolts', 4, 0.5], ['Brackets', 2, 3]],
-    footer={'cost': 'sum'})  # save the returned dc<id> chunk handle
+put(kind='draft', id='budget', title='Budget', args={'project': todo_id})
+put(kind='draft', id='budget', args={
+    'chunk_kind': 'table',
+    'columns': [{'name': 'item', 'key': True},
+                {'name': 'qty'}, {'name': 'unit_price'},
+                {'name': 'cost', 'formula': 'qty*unit_price'}],
+    'rows': [['Bolts', 4, 0.5], ['Brackets', 2, 3]],
+    'footer': {'cost': 'sum'},
+})  # save the returned dc<id> chunk handle
 ```
 
-Use the returned numeric todo id for `project=`; a project title does not
-create a project on this path. Reuse an existing project/draft to skip those
-calls. Subsequent table reads and edits address the returned `dc<id>`.
+Set `todo_id` to the numeric id returned by the first call. Reuse an
+existing project or draft to skip its creation call. With an existing
+draft, add the table in one call using its slug. Subsequent table reads
+and edits address the returned `dc<id>`.
 
 `columns[].key=true` declares the key column: its values identify rows for
 patch/upsert when no row id matches. Choose unique, non-empty values.
@@ -86,9 +92,10 @@ hash: 3e287c51a935
 ## patch= — subset edit by ids
 
 ```python
-edit(kind='draft', id='dc<id>',
-     patch="{#\tvendor\tqty}\nr2k7\tjlcpcb\t120\n",
-     base='3e287c51a935', dry_run=True)   # dry_run previews
+edit(kind='draft', id='dc<id>', args={
+    'patch': "{#\tvendor\tqty}\nr2k7\tjlcpcb\t120\n",
+    'base': '3e287c51a935',
+}, dry_run=True)  # dry_run previews
 ```
 
 - Columns resolve by `id:name`, bare id, or bare name — unknown →
@@ -106,8 +113,9 @@ edit(kind='draft', id='dc<id>',
 
 ## toon= — full replace
 
-`edit(..., toon='<toon>')` replaces the whole grid. Ids in the header
-and `#` cells are kept (a `view='toon'` → `toon=` round-trip is
+`edit(kind='draft', id='dc<id>', args={'toon': '<toon>'})` replaces
+the whole grid. Ids in the header and `#` cells are kept (a
+`view='toon'` → `toon=` round-trip is
 identity); an empty `#` mints. Omitted calculated columns
 persist. Dropped ids retire — they never reappear.
 
