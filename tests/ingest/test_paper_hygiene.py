@@ -1370,6 +1370,50 @@ class TestRaiseJunkTitlePapers:
         assert "anon00old" not in body and "anon00new" in body
         assert "STATUS:open" in {str(tag) for tag in store.tags_for(batch[0])}
 
+    def test_worker_rewrites_a_batch_a_converted_writer_filed(
+        self, store: Store
+    ) -> None:
+        """gr814311: the CLI files the rolling todo as a converted writer
+        (computed, version 1). The worker pass carries no trust context, so
+        its rewrite of that body was refused and ``paper_reconcile`` ended
+        before its throttle stamp on every run."""
+        from precis.ingest.paper_review import (
+            TITLE_REVIEW,
+            consolidate_legacy_paper_reviews,
+        )
+        from precis.store.revision_context import revision_context
+
+        first = self._old(store, slug="anon01cli", title="__")
+        self._stamp(store, first)
+        with revision_context(trust_origin="computed", trust_actor_type="operator"):
+            assert raise_junk_title_papers(store, dry_run=False) == [first]
+        (batch,) = self._todos(store, first)
+        with store.pool.connection() as conn:
+            assert conn.execute(
+                "SELECT trust_origin, trust_write_version FROM refs WHERE ref_id = %s",
+                (batch[0],),
+            ).fetchone() == ("computed", 1)
+
+        old = self._old(store, slug="anon01old", title="__")
+        store.insert_ref(
+            kind="todo",
+            slug=None,
+            title="Fix title",
+            meta={"source": TITLE_REVIEW.source, "paper_ref_id": old},
+        )
+        consolidate_legacy_paper_reviews(store)
+
+        late = self._old(store, slug="anon01late", title="__")
+        self._stamp(store, late)
+        assert raise_junk_title_papers(store, dry_run=False) == [late]
+
+        store.update_paper_fields(first, title="A Corrected Title")
+        assert close_resolved_title_fix_todos(store, dry_run=False) == [first]
+
+        body = store.chunks.list_chunks_for_ref(batch[0])[0].text
+        assert "anon01old" in body and "anon01late" in body
+        assert "anon01cli" not in body
+
     def test_not_refiled_while_open(self, store: Store) -> None:
         rid = self._old(store, slug="anon24f", title="-")
         self._stamp(store, rid)

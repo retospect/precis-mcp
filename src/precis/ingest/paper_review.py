@@ -1,10 +1,19 @@
-"""Rolling clerical review todos with a generated table and durable row keys."""
+"""Rolling clerical review todos with a generated table and durable row keys.
+
+:meth:`PaperReview.add` and :meth:`PaperReview.remove` are a shared write
+door: the CLI reaches them as a converted writer, the worker's ref passes
+with no trust context at all. Both write under
+``trust_producer("computed", …, conn=conn)``, so a todo the CLI stamped
+version 1 stays writable from ``paper_reconcile`` (gr814311); a caller that
+already carries a producer keeps its own.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from precis.store.revision_context import trust_producer
 from precis.store.types import TODO_BODY_KIND, Tag
 from precis.todo import terminal_todo_sql
 from precis.utils.handle_registry import format_handle
@@ -76,17 +85,18 @@ class PaperReview:
         pending = {key: cells for key, cells in rows.items() if key not in current}
         if not pending:
             return todo_id
-        if todo_id is None:
-            todo_id = store.insert_ref(
-                kind="todo",
-                slug=None,
-                title=self.title,
-                meta={"source": self.batch_source},
-                conn=conn,
-            ).id
-            _status(store, todo_id, "open", conn=conn)
-            store.add_tag(todo_id, Tag.open(self.tag), set_by="system", conn=conn)
-        self._write(store, todo_id, current | pending, conn=conn)
+        with trust_producer("computed", actor_type="worker", conn=conn):
+            if todo_id is None:
+                todo_id = store.insert_ref(
+                    kind="todo",
+                    slug=None,
+                    title=self.title,
+                    meta={"source": self.batch_source},
+                    conn=conn,
+                ).id
+                _status(store, todo_id, "open", conn=conn)
+                store.add_tag(todo_id, Tag.open(self.tag), set_by="system", conn=conn)
+            self._write(store, todo_id, current | pending, conn=conn)
         return todo_id
 
     def remove(self, store: Store, key: str, *, conn: Connection) -> bool:
@@ -96,11 +106,12 @@ class PaperReview:
             return False
         todo_id, rows = batch
         del rows[key]
-        if rows:
-            self._write(store, todo_id, rows, conn=conn)
-        else:
-            # Keep the final table and row keys on the closed todo for audit.
-            _status(store, todo_id, "done", conn=conn)
+        with trust_producer("computed", actor_type="worker", conn=conn):
+            if rows:
+                self._write(store, todo_id, rows, conn=conn)
+            else:
+                # Keep the final table and row keys on the closed todo for audit.
+                _status(store, todo_id, "done", conn=conn)
         return True
 
 
