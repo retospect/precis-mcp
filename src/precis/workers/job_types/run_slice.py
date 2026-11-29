@@ -257,7 +257,10 @@ that holds the lane's credentials with ``params.target_node``):
   with the log tail and releases the lease; a deny hit on a
   :data:`precis.plans.lanes.HUMAN_ONLY_PATHS` glob also stamps
   ``meta.human_only_hit`` on the job, so the tick asks for a human edit
-  instead of retrying (td584381 S1a), and a code node that left no
+  instead of retrying (td584381 S1a), a finished session whose result
+  declares the needed write sits in the deny set stamps
+  ``meta.deny_blocked`` for the same ask-at-once ruling (gr813009), and
+  a code node that left no
   commit stamps ``meta.no_commit`` — one such attempt is the last, the
   tick sends it straight to rescue. Log text is secret-scrubbed
   before anything stores it (:func:`_child_env_secrets` +
@@ -536,6 +539,16 @@ MCP_OUTAGE_KEY = "mcp-outage"
 #: asks at once instead of climbing the ladder; the key is restated in
 #: ``plan_dispatch`` (the same one-way rule as ``ATTEMPT_FREE_KEY``).
 HUMAN_ONLY_KEY = "human_only_hit"
+
+#: Job-meta key listing the deny paths a finished session's result
+#: DECLARES the work needs (gr813009): the ``blocked:`` marker the deny
+#: section teaches, or the "a path this lane may not write" prose the
+#: deny text already produced (:func:`_deny_blocked`). Every lane carries
+#: the same deny set, so no rung changes the verdict — the tick asks at
+#: once like :data:`HUMAN_ONLY_KEY`, without burning the ladder one
+#: redispatch per rung. Restated in ``plan_dispatch`` (the same one-way
+#: rule).
+DENY_BLOCK_KEY = "deny_blocked"
 
 #: Job-meta flag a clean-exit failure that left no commit on the slice
 #: branch carries (td584381 S1a F4): one such attempt is the last —
@@ -1432,6 +1445,59 @@ def deny_violations(paths: list[str], deny_paths: tuple[str, ...]) -> list[str]:
         {p for p in paths if any(fnmatch.fnmatchcase(p, g) for g in deny_paths)}
         | set(_lanes.human_only_hits(paths))
     )
+
+
+# Legacy handoffs must connect a required change to a write restriction.
+# The current brief asks for an explicit first-line marker instead.
+_DENY_BLOCK_MARKER = re.compile(r"blocked\s*:\s*", re.IGNORECASE)
+_REQUIRED_DENIED_WRITE = re.compile(
+    r"\b(?:corrections?|changes?|edits?|fix(?:es)?|work)\b"
+    r"\s+(?:it\s+)?(?:needs?|requires?|must)\b"
+    r".*?\bmay\s+not\s+(?:write|edit|touch|create|delete|modify)\b"
+    r"|\bneeds?\s+(?:a|another)\s+lane\s+that\s+may\s+(?:edit|write|touch)\b",
+    re.IGNORECASE,
+)
+
+#: A token that could name a repo path on a declaring line: a backticked
+#: span first (the deny list's own spelling), then a bare path token —
+#: one carrying a ``/``, a bare dotted name (``AGENTS.md``) or a dotfile.
+#: Glob metachars are kept: a session quoting the glob itself
+#: (``.claude/**``) still hits (mirrors ``plans.route._PATH_TOKEN``).
+_DECLARED_TOKEN = re.compile(
+    r"`([^`\n]+)`"
+    r"|([A-Za-z0-9_.$~*+-]*(?:/[A-Za-z0-9_.$~*+-]+)+"
+    r"|[A-Za-z0-9_-]+\.[A-Za-z]{1,5}"
+    r"|\.[A-Za-z0-9][A-Za-z0-9_.-]*)"
+)
+
+
+def _deny_blocked(result: str | None, deny_paths: tuple[str, ...]) -> list[str]:
+    """Check explicit blockers or legacy required-write accounts (gr813009)."""
+    first, _, _ = (result or "").lstrip().partition("\n")
+    marker = _DENY_BLOCK_MARKER.match(first)
+    if marker:
+        declarations = [first[marker.end() :].split(" — ", 1)[0]]
+    else:
+        declarations = [
+            sentence
+            for sentence in re.split(r"(?<=[.!?])\s+|\n", result or "")
+            if _REQUIRED_DENIED_WRITE.search(sentence)
+        ]
+    out: set[str] = set()
+    for line in declarations:
+        for m in _DECLARED_TOKEN.finditer(line):
+            # Keep a leading dot and any glob metachars (``.claude/**``
+            # hits its own glob); edge punctuation is wrap, not path.
+            token = (m.group(1) or m.group(2)).strip(" \t`'\"()[]{}<>").rstrip(".,;:/")
+            if not token or token.startswith("<"):
+                continue
+            if any(
+                fnmatch.fnmatchcase(token, glob)
+                or fnmatch.fnmatchcase(token + "/", glob)
+                for glob in deny_paths
+            ):
+                out.add(token)
+    return sorted(out)[:20]
 
 
 # ── Seams (tests monkeypatch these) ────────────────────────────────
@@ -3677,7 +3743,10 @@ def _deny_lines(deny_paths: tuple[str, ...]) -> list[str]:
         "Do not create, edit or delete these paths by any means (Bash "
         "included). A branch or working tree that touches one fails this "
         "attempt and reopens the todo. If the work needs a change there, "
-        "stop and say so in your final message.",
+        "stop and say so in your final message — put `blocked:` on its "
+        "first line and name the denied paths (`blocked: <paths> — "
+        "<why>`); the attempt then files a human ask at once "
+        "instead of retrying the same wall on every lane.",
         "",
         *[f"- `{p}`" for p in deny_paths],
     ]
@@ -3720,7 +3789,10 @@ def _devin_verdict_text(base: str) -> str:
         "`no-op: <why>` when the plan should continue without a change, "
         "or `moot: gr<N> already fixed by <sha>` when its reason is gone. "
         f"The SHA must name the fixing commit on origin/{base}; a bare "
-        "moot is refused for code builds. Supplied test files alone "
+        "moot is refused for code builds. `blocked: <denied paths>` when "
+        "every correction sits in paths this lane may not write — it "
+        "files a human ask at once instead of burning the ladder. "
+        "Supplied test files alone "
         "must not hide that verdict in a worker commit. A silent exit "
         "with no changes is a failed attempt. "
         "Otherwise report what changed and what remains. End with "
@@ -3950,7 +4022,9 @@ def _builder_verdict_text(base: str) -> str:
         f"gone — `<sha>` the commit on origin/{base} that fixed it, whose own "
         "message names the gripe; a bare `moot: <why>` is not accepted for a "
         "code build (it goes to rescue). The todo then closes done. Any other "
-        "commit-less exit counts as a failed attempt and is retried."
+        "commit-less exit counts as a failed attempt and is retried — a "
+        "`blocked: <denied paths>` first line instead files a human ask at "
+        "once (see the deny-paths section above)."
     )
 
 
@@ -8820,6 +8894,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             "worktree": str(tree),
             "log": str(log_path),
             "exit_file": str(exit_path),
+            "brief_deny_paths": list(deny),
             "started_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         if vendor_retry_lane:
@@ -11936,12 +12011,13 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     start = _start_from_meta(ctx.meta)
     # A folder that is gone has no branch to check: the run is judged as
     # vanished below, not as a deny check that could not read its branch.
+    poll_deny = () if vanished else _poll_deny_paths(ctx.store, repo)
     denied, human_hits = (
         (None, [])
         if vanished
         else _deny_reason(
             tree,
-            _poll_deny_paths(ctx.store, repo),
+            poll_deny,
             base,
             # Governed skills are precis files: nothing to scan in another repo.
             governed_scan=not other_repo,
@@ -12942,6 +13018,25 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         gone = f"worktree {tree} vanished while the session ran (reaped?)"
     else:
         gone = None
+    if (
+        not vanished
+        and not human_hits
+        and exit_code == 0
+        and not is_error
+        and (
+            blocked := _deny_blocked(
+                result, tuple(handle.get("brief_deny_paths", poll_deny))
+            )
+        )
+    ):
+        # gr813009: the finished session's own account says the needed
+        # write is denied — every lane carries the same deny set, so no
+        # rung changes the verdict. Stamp the failed job so the tick asks
+        # at once instead of burning the ladder one redispatch per rung.
+        if unscrubbed:
+            blocked = [p for p in blocked if not any(n in p for n in _KIMI_ENV_NAMES)]
+        if blocked:
+            ctx.set_meta(**{DENY_BLOCK_KEY: blocked})
     what = (
         budget_note
         or denied

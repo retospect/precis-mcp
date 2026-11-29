@@ -88,16 +88,18 @@ launch that still finds no bearer or no configured ``.mcp.json``
 endpoint gives the lease back attempt-free rather than run blind
 (gr793277).
 
-The periodic sweep reaches parked slice locks and resumes across watch
-budgets — a slow folder cannot starve later ones.
+A declared denied edit opens a human ask (gr813009). Save the launch
+fence with the attempt because governed skills can change during a run.
 
-Build folders are disposable (gr741695, ``_slice_ws``): every ``run_slice``
-and ``land_slice`` job cuts its own clone of the host's hub (a bare
-repository, one ref ``refs/factory/build/<todo>/<job>`` per attempt) and no
-job enters a folder another job made. The builder pushes its ref before it
-exits — the worker's finalize pushes for one that did not (a ``wip:``
-snapshot included) — and the hub's hook scans every pushed commit:
-deleted credentials stay fetchable in history.
+The sweep resumes across watch budgets so slow parked locks cannot
+starve later ones.
+
+Each ``run_slice`` and ``land_slice`` job gets a disposable clone from the
+host's bare hub (gr741695, ``_slice_ws``). The hub stores one
+``refs/factory/build/<todo>/<job>`` per attempt. The builder pushes before
+exit or finalization pushes for it, including ``wip:`` snapshots. The
+hub's hook scans every pushed commit because deleted credentials remain
+in history.
 Once the hub holds the head the worker drops the folder; builds, reviews and
 lands resume on ``meta.build_ref.host``, and start-over deletes the task's
 attempts. Clone setup copies the host venv; after checkout and rebase,

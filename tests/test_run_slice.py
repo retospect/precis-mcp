@@ -2486,6 +2486,7 @@ def test_submit_launches_and_claims(
     assert attempt.parent == run_slice.run_dir(42)
     assert re.fullmatch(r"[0-9a-f]{32}", attempt.name)
     assert handle == {
+        "brief_deny_paths": list(lanes.deny_paths_for(store)),
         "pid": 4242,
         "pgid": 4242,
         "worktree": str(tree),
@@ -7894,6 +7895,113 @@ def test_poll_human_only_hit_stamps_the_failed_job(seams: dict[str, Any]) -> Non
     assert run_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"
     assert pctx.meta_set[run_slice.HUMAN_ONLY_KEY] == ["deploy/inventory/prod.yml"]
+
+
+def test_poll_deny_blocked_marker_stamps_the_failed_job(
+    seams: dict[str, Any],
+) -> None:
+    """gr813009: a clean-exit failure whose result names the denied paths
+    under the ``blocked:`` marker the deny section teaches stamps
+    ``meta.deny_blocked`` on the job — the durable mark plan_dispatch
+    reads to ask at once instead of climbing the lane ladder a rung per
+    attempt."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    result = (
+        "blocked: `.claude/**`, `AGENTS.md` — every correction sits in "
+        "paths this lane may not write\n\ntests: NOT RUN — nothing to commit"
+    )
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set[run_slice.DENY_BLOCK_KEY] == [".claude/**", "AGENTS.md"]
+
+
+def test_poll_deny_blocked_free_prose_stamps(seams: dict[str, Any]) -> None:
+    """gr813009's own shape: the deny text's "stop and say so" produced a
+    "may not write" account with no marker — the stamp still lands."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    result = (
+        "The fix does not hold. Every correction it needs is in a path "
+        "this lane may not write — `.claude/**`, `AGENTS.md` — so I "
+        "stopped: nothing is edited, committed or pushed."
+        "\n\ntests: NOT RUN — nothing to commit"
+    )
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set[run_slice.DENY_BLOCK_KEY] == [".claude/**", "AGENTS.md"]
+
+
+def test_poll_result_naming_no_deny_path_stamps_nothing(
+    seams: dict[str, Any],
+) -> None:
+    """A can't-finish account that names no deny-path token stays an
+    ordinary failure — no stamp, the ladder still climbs. So does a
+    deny-path named on a line that declares nothing (a quoting answer)."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    result = (
+        "I could not reproduce it on `AGENTS.md`."
+        "\n\nblocked: nothing actionable, no repro"
+        "\n\ntests: NOT RUN — no repro"
+    )
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert run_slice.DENY_BLOCK_KEY not in pctx.meta_set
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I left `AGENTS.md` alone because it is on the deny list. "
+        "The test database was unavailable.",
+        "The fix does not need an edit to `AGENTS.md`, which this lane may not write.",
+    ],
+)
+def test_poll_incidental_deny_mention_stays_retryable(
+    seams: dict[str, Any], report: str
+) -> None:
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    result = report + "\n\ntests: NOT RUN — no database"
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert run_slice.DENY_BLOCK_KEY not in pctx.meta_set
+
+
+def test_poll_uses_brief_deny_set_for_governed_blocker(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "src/precis/data/skills/example-governed.md"
+    store = _Store()
+    store.add_todo(42, "t")
+    assert not run_slice.deny_violations([path], lanes.deny_paths_for(store))
+    monkeypatch.setattr(
+        run_slice._governs, "governed_skill_paths_at_ref", lambda *a, **kw: (path,)
+    )
+    ctx, handle = _submit(store, seams)
+    # The governed list at the land ref can change before the session exits.
+    monkeypatch.setattr(
+        run_slice._governs, "governed_skill_paths_at_ref", lambda *a, **kw: ()
+    )
+    result = f"blocked: `{path}` — the fix requires a governed edit"
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set[run_slice.DENY_BLOCK_KEY] == [path]
 
 
 def test_poll_factory_deny_hit_leaves_no_human_stamp(seams: dict[str, Any]) -> None:

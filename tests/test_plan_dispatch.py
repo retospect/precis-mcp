@@ -4462,6 +4462,13 @@ def test_no_commit_key_matches_run_slice() -> None:
     assert pd.NO_COMMIT_KEY == run_slice.NO_COMMIT_KEY == "no_commit"
 
 
+def test_deny_block_key_matches_run_slice() -> None:
+    """``plan_dispatch`` restates the job-meta key ``run_slice`` stamps
+    on a declared deny-block — the same one-way rule as
+    ``HUMAN_ONLY_KEY`` (gr813009)."""
+    assert pd.DENY_BLOCK_KEY == run_slice.DENY_BLOCK_KEY == "deny_blocked"
+
+
 def test_model_rule_key_matches_run_slice() -> None:
     """``plan_dispatch`` restates the job-meta record ``run_slice``
     stamps on a different-model refusal — the same one-way rule
@@ -7183,6 +7190,35 @@ def test_human_only_hit_verdict_never_closes(store: Store) -> None:
     assert _status(store, task) != "done"
     assert "verdict:moot" not in _open_tags(store, task)
     assert _meta(store, task)["rearmed_after_job"] == denied
+
+
+def test_deny_block_stamp_asks_at_once(store: Store) -> None:
+    """gr813009: a failed job stamped ``deny_blocked`` — the session's
+    own result declared the needed write sits in the lane's deny set —
+    files the human ask on the first attempt instead of climbing the
+    ladder (every lane carries the same deny set, so no rung changes the
+    verdict) and never enters rescue."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _failed_job(
+        store,
+        task,
+        "run_slice: session for td0 exited clean but failed the hard "
+        "gate(s): tests_ran — a validate run owes a `tests: ran` receipt "
+        "or a verdict; todo td0 back to open, attempt:1\n"
+        "--- log tail ---\n"
+        "blocked: `.claude/**`, `AGENTS.md` — every correction sits in "
+        "paths this lane may not write",
+        lane="devin",
+        model="swe-2-high",
+        meta={pd.DENY_BLOCK_KEY: [".claude/**", "AGENTS.md"]},
+    )
+    res = pd.run_pass(store)
+    assert (res.dispatched, res.asks, res.rescued) == (0, 1, 0)
+    (ask,) = [c for c in _children(store, mint.root_id) if "ask" in _meta(store, c)]
+    body = _body_text(store, ask)
+    assert "may not write" in body
+    assert ".claude/**" in body and "AGENTS.md" in body
 
 
 def test_unverified_moot_with_on_main_claim_only_cools_dispatch(

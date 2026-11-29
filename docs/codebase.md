@@ -176,6 +176,8 @@ The detached executor records a submit intent before launching either job.
 Recovery uses launch evidence from that attempt and host to resume poll,
 including a ship that finished before publishing its mirror squash.
 Plan dispatch queues every doable node with its score and release band.
+When a failed slice identifies a required edit on its launch deny list,
+plan dispatch opens a human ask before trying another lane.
 Each red release CI verdict starts another fix iteration on the release
 branch. Its digest carries prior fixer handoffs into the new briefs. A
 stopped CI attempt stays verdict-less. The pass settles after deploy,

@@ -935,6 +935,14 @@ MCP_OUTAGE_KEY = "mcp-outage"
 #: tick asks at once instead of climbing the ladder (td584381 S1a).
 HUMAN_ONLY_KEY = "human_only_hit"
 
+#: ``run_slice.DENY_BLOCK_KEY``, restated — the same one-way rule (a
+#: test pins the two spellings equal). The failed job lists the deny
+#: paths the session's own result DECLARED the work needs (gr813009):
+#: every lane carries the same deny set, so no rung changes the verdict
+#: — the tick asks at once like :data:`HUMAN_ONLY_KEY`, the diff having
+#: touched nothing because the session stopped first.
+DENY_BLOCK_KEY = "deny_blocked"
+
 #: ``run_slice.NO_COMMIT_KEY``, restated — the same one-way rule. A
 #: clean-exit failure that left no commit on the slice branch is the
 #: builder's can't-finish: it burns an attempt and climbs the ladder
@@ -1296,8 +1304,9 @@ DESCRIPTION: str = (
     "verdicts (LAND/FIX/REVERT), close finished phases, mint one job per "
     "doable plan task in (dispatch_score desc, id) order (run_slice by default), "
     "release stale claims, enter rescue once a lane-run task's retry "
-    "ladder is spent, and file an ask-user for a human-only hit or a "
-    "missing lane. Read-only while PRECIS_FACTORY=off or service_config "
+    "ladder is spent, and file an ask-user for a human-only hit, a "
+    "declared deny-block, or a missing lane. Read-only while "
+    "PRECIS_FACTORY=off or service_config "
     "plan_dispatch prio 0."
 )
 
@@ -6459,6 +6468,21 @@ def _human_hit(plan: _Plan, n: _Node) -> list[str]:
     return [str(hits)] if hits else []
 
 
+def _deny_block(plan: _Plan, n: _Node) -> list[str]:
+    """The deny paths the newest attempt's session DECLARED the work
+    needs, or ``[]`` — the job-meta stamp :data:`DENY_BLOCK_KEY`
+    ``run_slice`` writes from the session's own ``blocked:`` marker or
+    "may not write" account (gr813009). Same scope rule as
+    :func:`_human_hit`: only the newest attempt job's stamp counts."""
+    ended = _attempt_jobs(plan, n, include_conflict=True)
+    if not ended or ended[-1].status != "failed":
+        return []
+    hits = ended[-1].meta.get(DENY_BLOCK_KEY)
+    if isinstance(hits, list):
+        return sorted(str(p) for p in hits)
+    return [str(hits)] if hits else []
+
+
 def _no_commit(plan: _Plan, n: _Node) -> bool:
     """The newest attempt ended ``failed`` carrying ``run_slice``'s
     :data:`NO_COMMIT_KEY` stamp — a clean exit that left no commit on
@@ -7914,6 +7938,11 @@ def _capped(
     # A human-only hit caps at once: no lane may write those paths, so
     # no rung and no rescue can fix the failure (td584381 S1a).
     if _human_hit(plan, n):
+        return True
+    # A declared deny-block is the same verdict without a diff — the
+    # session stopped before touching the paths (gr813009): every lane
+    # carries the same deny set, so the ladder cannot change it either.
+    if _deny_block(plan, n):
         return True
     # A stamped refusal caps immediately. Submit checked the reachable
     # launch and retry routes before stamping it (gr657521, gr739375).
@@ -11385,6 +11414,7 @@ def _mint_ask(
     *,
     relands: int = 0,
     human: list[str] | None = None,
+    deny: list[str] | None = None,
     lane_gap: str | None = None,
     mech: str | None = None,
     capacity: str | None = None,
@@ -11432,6 +11462,16 @@ def _mint_ask(
         )
         title = (
             f"td{n.id}: the diff touched human-only path(s) — "
+            "human edit, new brief, or drop it?"
+        )
+        options = list(_HUMAN_ASK_OPTIONS)
+    elif deny:
+        head = (
+            f"job:{newest.id} {newest.status} — the session says the work "
+            "needs path(s) its lane may not write: " + ", ".join(f"`{p}`" for p in deny)
+        )
+        title = (
+            f"td{n.id}: the fix needs paths its lane may not write — "
             "human edit, new brief, or drop it?"
         )
         options = list(_HUMAN_ASK_OPTIONS)
@@ -11525,6 +11565,18 @@ def _mint_ask(
             f"is in and close this todo — closing re-arms td{n.id} with a "
             "fresh retry budget; 'rewrite the brief' rebuilds on a new "
             "brief (a `brief:` comment or an edited body); pick "
+            f"'won't do' by closing td{n.id} STATUS:won't-do."
+        )
+    elif deny:
+        body = (
+            f"The plan tick stopped dispatching td{n.id} "
+            f"({n.title.splitlines()[0] if n.title else ''}): {head} — "
+            "the session stopped rather than touch the deny list, and "
+            "every lane carries the same deny set, so no retry and no "
+            "rescue can fix this. Answer 'a human made the edit' once the "
+            f"edit is in and close this todo — closing re-arms td{n.id} "
+            "with a fresh retry budget; 'rewrite the brief' rebuilds on a "
+            "new brief (a `brief:` comment or an edited body); pick "
             f"'won't do' by closing td{n.id} STATUS:won't-do."
         )
     else:
@@ -12805,6 +12857,7 @@ def _step_hygiene(
             continue
         attempts = _attempts(plan, n)
         human = _human_hit(plan, n)
+        deny_blocked = _deny_block(plan, n)
         land_capped = _land_again_capped(plan, n)
         mech_sig = _mech_done(plan, n)
         coord = _coordinator_hit(plan, n)
@@ -12815,13 +12868,14 @@ def _step_hygiene(
         # coordinator route) wins over the conflict path's.
         conflict_files = (
             None
-            if human or coord is not None or model_rule
+            if human or deny_blocked or coord is not None or model_rule
             else _conflict_done(plan, n)
         )
         capacity_host = _capacity_wait_done(plan, n, now)
         lane_gap: str | None = None
         if (
             not human
+            and not deny_blocked
             and not land_capped
             and capacity_host is None
             and mech_sig is None
@@ -12846,6 +12900,7 @@ def _step_hygiene(
             and free_sig is None
             and conflict_files is None
             and not human
+            and not deny_blocked
             and not land_capped
             and capacity_host is None
             and not no_commit
@@ -12856,6 +12911,8 @@ def _step_hygiene(
             what = (
                 f"enter rescue ({'review' if _is_reviewer(n) else 'builder'})"
                 if rescue
+                else "file a deny-blocked ask"
+                if deny_blocked
                 else f"file a coordinator ask (retry cap {cap})"
                 if coord is not None
                 or no_commit
@@ -12987,6 +13044,21 @@ def _step_hygiene(
                 now=now,
                 block_node=True,
             )
+        elif deny_blocked:
+            # gr813009: the session's own result says the needed write is
+            # in the lane's deny set — the ``blocked:`` marker or the
+            # "may not write" account the deny section produces. Every
+            # lane carries the same deny set, so no rung changes the
+            # verdict; the ask names the declared paths.
+            ask_id = _mint_ask(
+                w.store,
+                plan,
+                n,
+                attempts,
+                cap,
+                human=human,
+                deny=deny_blocked,
+            )
         elif no_commit:
             # gr645163: the ladder is spent and the newest attempt still
             # ended with no commit and no verdict — a builder's
@@ -13077,6 +13149,8 @@ def _step_hygiene(
             if mech_sig
             else "human-only hit"
             if human
+            else "deny-blocked declared"
+            if deny_blocked
             else "re-land cap hit"
             if land_capped
             else f"land refused for capacity on {capacity_host}"
