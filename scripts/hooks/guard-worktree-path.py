@@ -26,7 +26,7 @@ under ``file_path``; ``NotebookEdit`` uses ``notebook_path`` instead, which
 this hook also inspects. See the ``worktree_edit_path_trap`` memory (the
 original backlog write-up lives in git history).
 
-Castor-lane strict mode (gr506125): when ``PRECIS_CASTOR_LANE`` is set
+Local-lane strict mode (gr506125): when ``PRECIS_LOCAL_LANE`` is set
 (``scripts/claude-local`` exports it), the lane's model can't be trusted to
 stay inside its task tree — the gpt-oss re-pilot aimed every Edit at the
 main checkout's absolute path and stalled. On top of the twin redirect
@@ -34,6 +34,9 @@ main checkout's absolute path and stalled. On top of the twin redirect
 resolves outside the session's worktree root — a main-only path, a sibling
 worktree, an external root, or a relative path that escapes cwd — is DENIED
 with a reason naming the tree root, so the next attempt lands inside it.
+``PRECIS_LOCAL_LANE`` is the name (gr732374); the legacy
+``PRECIS_CASTOR_LANE`` is still accepted until the hook-sync has rolled this
+hook out and ``scripts/claude-local`` stops exporting it.
 """
 
 from __future__ import annotations
@@ -103,8 +106,8 @@ def evaluate(
     return None
 
 
-def _castor_check(file_path: str, wt_root: str, cwd: str) -> dict | None:
-    """Castor-lane containment: the JSON to emit when ``file_path`` escapes
+def _local_lane_check(file_path: str, wt_root: str, cwd: str) -> dict | None:
+    """Local-lane containment: the JSON to emit when ``file_path`` escapes
     the session's tree, else ``None``. Runs after :func:`evaluate`, so only
     paths the twin-redirect could not fix reach here."""
     root = os.path.realpath(wt_root)
@@ -120,7 +123,7 @@ def _castor_check(file_path: str, wt_root: str, cwd: str) -> dict | None:
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
-                "castor lane (PRECIS_CASTOR_LANE): file tools only write "
+                "local lane (PRECIS_LOCAL_LANE): file tools only write "
                 f"inside this session's task tree {root}; "
                 f"{fp} is outside it — retry with a path under the tree "
                 "(a relative path resolves against it)"
@@ -161,8 +164,8 @@ def main() -> int:
         main_root,
     )
     if twin is None:
-        if os.environ.get("PRECIS_CASTOR_LANE"):
-            denied = _castor_check(file_path, wt_root, cwd)
+        if os.environ.get("PRECIS_LOCAL_LANE") or os.environ.get("PRECIS_CASTOR_LANE"):
+            denied = _local_lane_check(file_path, wt_root, cwd)
             if denied is not None:
                 print(json.dumps(denied))
         return 0
