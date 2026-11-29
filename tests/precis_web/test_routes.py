@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import re
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
 
 pytest.importorskip("fastapi")
 
@@ -4061,7 +4066,9 @@ def test_env_select_dream_renders_detail(client, monkeypatch) -> None:
     assert "com.precis.worker.plist" in resp.text
 
 
-def test_env_missing_mcp_config_shows_warning(client, monkeypatch) -> None:
+def test_env_missing_mcp_config_shows_warning(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """When the plist's ``PRECIS_MCP_CONFIG`` points at a non-existent
     file the template surfaces a "MCP config not found" warning rather
     than crashing."""
@@ -4070,7 +4077,7 @@ def test_env_missing_mcp_config_shows_warning(client, monkeypatch) -> None:
     monkeypatch.setattr(
         env_mod,
         "_read_plist_env",
-        lambda label: {"PRECIS_MCP_CONFIG": "/tmp/no-such-mcp-config.json"},
+        lambda label: {"PRECIS_MCP_CONFIG": str(tmp_path / "missing-mcp-config.json")},
     )
     resp = client.get("/env?agent=dream_agent")
     assert resp.status_code == 200
