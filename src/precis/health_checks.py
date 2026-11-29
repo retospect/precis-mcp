@@ -1003,6 +1003,113 @@ def tool_latency(
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class EndpointLatency:
+    """One serving endpoint's slice of a ``(verb, kind)`` pair's window.
+
+    ``label`` is the serving endpoint taken off the server-minted
+    ``tool_calls.session_id`` — ``[wt-<tree>-][slice-td<id>-]<host>``
+    (minted in :mod:`precis.tool_ledger`; the per-session
+    ``-pid-uuid``/``-st:…`` suffix is cut), so it names which serving
+    process answered. ``'inproc'`` when the call carried no bound MCP
+    session (CLI / in-process dispatch). Deliberately not
+    ``tool_calls.client``: that is the caller's self-declared name — it
+    identifies the client, not the endpoint that served the call.
+    """
+
+    label: str
+    calls: int
+    p95_ms: int
+
+
+def tool_latency_by_endpoint(
+    conn: Any, verb: str, kind: str, *, window_s: int = 3600
+) -> list[EndpointLatency]:
+    """Per-serving-endpoint p95 for one ``verb/kind`` pair over
+    ``window_s``, slowest first — the first half of the call-log
+    localization a latency finding needs (gr714018, gr728789): slow on
+    ONE endpoint points at that serving process or host; slow on every
+    endpoint points at the pair's own handler path or a resource they
+    all share. ``kind`` is matched the way :func:`tool_latency` groups
+    it: ``NULL`` and ``'-'`` are the same bucket."""
+    rows = conn.execute(
+        """
+        SELECT CASE
+                 WHEN session_id IS NULL THEN 'inproc'
+                 ELSE regexp_replace(
+                        session_id, '(-st:.*|-[0-9]+-[^-]+)$', '')
+               END,
+               count(*),
+               percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
+          FROM tool_calls
+         WHERE ts >= now() - make_interval(secs => %(w)s)
+           AND verb = %(v)s
+           AND coalesce(kind, '-') = %(k)s
+           AND latency_ms IS NOT NULL
+         GROUP BY 1
+         ORDER BY 3 DESC, 1
+        """,
+        {"w": window_s, "v": verb, "k": kind},
+    ).fetchall()
+    return [
+        EndpointLatency(label=str(label), calls=int(n), p95_ms=round(p95))
+        for label, n, p95 in rows
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class OverlapLatency:
+    """Other pairs' calls overlapping one ``(verb, kind)`` pair's
+    over-line calls — the shared-resource discriminator
+    :func:`tool_latency_overlap` measures."""
+
+    calls: int
+    p95_ms: int
+
+
+def tool_latency_overlap(
+    conn: Any, verb: str, kind: str, *, line_ms: int, window_s: int = 3600
+) -> OverlapLatency | None:
+    """p95 of OTHER ``verb/kind`` pairs' calls that finished inside this
+    pair's ≥``line_ms`` calls' spans over ``window_s`` — the second half
+    of the localization evidence (gr728789). A ledger row's ``ts`` is
+    its write time, so a call's run span approximates to
+    ``ts − latency_ms .. ts``; a call whose own ``ts`` falls inside one
+    ran at the same time. Concurrent traffic just as slow means the wait
+    sat in a shared resource (the DB, the serving host); concurrent
+    traffic fast means the pair's own handler path ran long — the
+    handler-vs-shared split a per-endpoint p95 alone cannot give.
+    ``None`` when no other call overlapped."""
+    row = conn.execute(
+        """
+        WITH slow AS (
+          SELECT ts, latency_ms
+            FROM tool_calls
+           WHERE ts >= now() - make_interval(secs => %(w)s)
+             AND verb = %(v)s
+             AND coalesce(kind, '-') = %(k)s
+             AND latency_ms >= %(line)s
+        )
+        SELECT count(*),
+               percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
+          FROM (SELECT DISTINCT o.call_id, o.latency_ms
+                  FROM slow s
+                  JOIN tool_calls o
+                    ON o.ts BETWEEN
+                       s.ts - s.latency_ms * interval '1 ms' AND s.ts
+                   AND o.latency_ms IS NOT NULL
+                   AND NOT (o.verb = %(v)s
+                            AND coalesce(o.kind, '-') = %(k)s)) t
+        """,
+        {"w": window_s, "v": verb, "k": kind, "line": line_ms},
+    ).fetchone()
+    assert row is not None
+    n, p95 = int(row[0]), row[1]
+    if n == 0:
+        return None
+    return OverlapLatency(calls=n, p95_ms=round(p95))
+
+
 #: Endpoint-dark probe (gr633497): the minimum gap, maximum age of its
 #: start, and call/session thresholds for the preceding busy hour.
 ENDPOINT_DARK_WINDOW_S = 1800
@@ -1084,9 +1191,11 @@ __all__ = [
     "TOOL_LATENCY_BUDGET_MS",
     "TOOL_LATENCY_BUDGET_OVERRIDES_MS",
     "TOOL_LATENCY_MIN_CALLS",
+    "EndpointLatency",
     "FreshnessProbe",
     "IdleLane",
     "LoopUtilisation",
+    "OverlapLatency",
     "ToolLatency",
     "activity_by_handler",
     "backlog_counts",
@@ -1098,4 +1207,6 @@ __all__ = [
     "loop_utilisation",
     "tool_latency",
     "tool_latency_budget_ms",
+    "tool_latency_by_endpoint",
+    "tool_latency_overlap",
 ]

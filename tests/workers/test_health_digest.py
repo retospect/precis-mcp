@@ -3097,6 +3097,27 @@ def test_render_digest_no_prefix_when_not_routed() -> None:
     assert "⛳" not in body
 
 
+def test_render_digest_routed_match_is_on_fingerprint_not_name() -> None:
+    """A data-derived finding's routed key is ``(group, fingerprint)``
+    (``tool_latency/put/finding``), not ``(group, name)`` — matching on
+    the name would drop the marker for every per-pair tracker."""
+    checks = [
+        CheckResult(
+            "infra",
+            "tool_latency",
+            "stale",
+            "tool latency 1h: put/finding p95 47.9s > 15s budget (n=127)",
+            "warn",
+            fingerprint="tool_latency/put/finding",
+        )
+    ]
+    body = _render_digest(
+        checks, routed=frozenset({("infra", "tool_latency/put/finding")})
+    )
+    assert "⛳ gripe filed:" in body
+    assert "infra/tool_latency/put/finding" in body
+
+
 # ── failure ids: pinned fingerprints, snapshot, health panel ─────────────
 
 

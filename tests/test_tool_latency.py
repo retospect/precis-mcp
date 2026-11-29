@@ -7,25 +7,43 @@ from __future__ import annotations
 from typing import Any
 
 from precis import health_checks
-from precis.workers.health_digest import _tool_latency_checks
+from precis.alerts import list_open_alerts
+from precis.workers.health_digest import (
+    CheckResult,
+    _endpoint_dark_check,
+    _sync_alerts,
+    _tool_latency_checks,
+    check_fingerprint,
+)
 
 
 def _seed(
-    store: Any, verb: str, kind: str | None, ms: list[int], *, age_s: int = 60
+    store: Any,
+    verb: str,
+    kind: str | None,
+    ms: list[int],
+    *,
+    age_s: int = 60,
+    session_id: str | None = None,
 ) -> None:
     with store.pool.connection() as conn:
         for m in ms:
             conn.execute(
-                "INSERT INTO tool_calls (ts, verb, kind, outcome, latency_ms) "
-                "VALUES (now() - make_interval(secs => %s), %s, %s, 'ok', %s)",
-                (age_s, verb, kind, m),
+                "INSERT INTO tool_calls (ts, verb, kind, outcome, latency_ms, "
+                "session_id) "
+                "VALUES (now() - make_interval(secs => %s), %s, %s, 'ok', %s, "
+                "%s)",
+                (age_s, verb, kind, m, session_id),
             )
         conn.commit()
 
 
 def _checks(store: Any) -> dict[str, Any]:
+    """The check set keyed by alert fingerprint: ``tool_latency`` when all
+    pairs are within budget, ``tool_latency/<verb>/<kind>`` per breaching
+    pair."""
     with store.pool.connection() as conn:
-        return {c.name: c for c in _tool_latency_checks(conn)}
+        return {check_fingerprint(c): c for c in _tool_latency_checks(conn)}
 
 
 def test_budget_override_beats_default() -> None:
@@ -67,7 +85,7 @@ def test_rollup_reads_window_and_baseline(store) -> None:
 def test_slow_verb_over_budget_turns_check_red(store) -> None:
     budget = health_checks.TOOL_LATENCY_BUDGET_MS
     _seed(store, "search", "memory", [budget * 2] * 12)
-    c = _checks(store)["tool_latency"]
+    c = _checks(store)["tool_latency/search/memory"]
     assert c.status == "stale" and c.is_finding
     assert "search/memory" in c.detail and "budget" in c.detail
 
@@ -79,7 +97,7 @@ def test_one_cold_call_does_not_turn_check_red(store) -> None:
     _seed(store, "get", "skill", [50] * 11 + [36_000])
     assert _checks(store)["tool_latency"].status == "ok"
     _seed(store, "get", "skill", [36_000])
-    assert _checks(store)["tool_latency"].status == "stale"
+    assert _checks(store)["tool_latency/get/skill"].status == "stale"
 
 
 def test_under_budget_or_too_few_calls_is_green(store) -> None:
@@ -89,6 +107,214 @@ def test_under_budget_or_too_few_calls_is_green(store) -> None:
     checks = _checks(store)
     assert checks["tool_latency"].status == "ok"
     assert checks["tool_latency_regressed"].status == "ok"
+
+
+def test_each_breaching_pair_gets_its_own_finding(store) -> None:
+    """gr728789: the budget finding fans out per pair — each pairing's
+    alert/tracker is separate, so a rotating chronic flap accumulates a
+    per-pairing history instead of one alert whose body names whatever
+    breached this hour."""
+    budget = health_checks.TOOL_LATENCY_BUDGET_MS
+    _seed(store, "put", "finding", [budget * 2] * 12)
+    _seed(store, "search", "taxon", [budget * 2] * 12)
+    checks = _checks(store)
+    over = {fp: c for fp, c in checks.items() if fp.startswith("tool_latency/")}
+    assert set(over) == {"tool_latency/put/finding", "tool_latency/search/taxon"}
+    assert all(c.status == "stale" and c.is_finding for c in over.values())
+    assert "put/finding" in over["tool_latency/put/finding"].detail
+    assert "taxon" not in over["tool_latency/put/finding"].detail
+    assert "taxon" in over["tool_latency/search/taxon"].detail
+
+
+def test_pair_alerts_raise_and_resolve_per_pairing(store) -> None:
+    """Each pairing dedups and resolves under its own fingerprint: one
+    pair going quiet resolves only its alert, the other stays open."""
+    budget = health_checks.TOOL_LATENCY_BUDGET_MS
+    _seed(store, "put", "finding", [budget * 2] * 12)
+    _seed(store, "search", "taxon", [budget * 2] * 12)
+    with store.pool.connection() as conn:
+        checks = _tool_latency_checks(conn)
+    _sync_alerts(store, checks)
+
+    def _open_infra_fps() -> set[str]:
+        return {
+            str(a["fingerprint"])
+            for a in list_open_alerts(store)
+            if a["source"] == "watchdog:infra"
+        }
+
+    assert _open_infra_fps() == {
+        "tool_latency/put/finding",
+        "tool_latency/search/taxon",
+    }
+
+    # search/taxon goes quiet; the put/finding alert must stay open.
+    with store.pool.connection() as conn:
+        conn.execute("DELETE FROM tool_calls WHERE kind = 'taxon'")
+        conn.commit()
+    with store.pool.connection() as conn:
+        checks = _tool_latency_checks(conn)
+    _sync_alerts(store, checks)
+    assert _open_infra_fps() == {"tool_latency/put/finding"}
+
+
+def test_finding_detail_carries_the_endpoint_and_overlap_evidence(store) -> None:
+    """gr728789's ask: the per-pair finding's detail shows the call-log
+    breakdown by *serving endpoint* (off the server-minted ``session_id``
+    — one endpoint slow vs all separates a serving-side problem from the
+    pair's own path), plus the p95 of other pairs' calls that overlapped
+    the slow ones (concurrent traffic fast → the pair's own handler
+    path; slow → a shared-resource wait) — and names how many other
+    pairs breached the same hour."""
+    budget = health_checks.TOOL_LATENCY_BUDGET_MS
+    _seed(
+        store,
+        "put",
+        "finding",
+        [budget * 2] * 12,
+        age_s=120,
+        session_id="maple-4242-abcdef0123",
+    )
+    # Other-pair calls whose ts lands inside the slow calls' inferred
+    # spans (``ts − latency_ms .. ts``) — concurrent traffic that stayed
+    # fast.
+    _seed(store, "get", "skill", [100] * 12, age_s=130)
+    _seed(store, "search", "taxon", [budget * 2] * 12)
+    detail = _checks(store)["tool_latency/put/finding"].detail
+    assert "by endpoint: maple p95" in detail
+    assert "taxon" not in detail
+    assert "concurrent others p95 0.1s n=12" in detail
+    assert "1 other pair(s) also over" in detail
+
+
+def test_endpoint_breakdown_labels_the_serving_endpoint(store) -> None:
+    """The endpoint label comes off the server-minted ``session_id``
+    head — ``[wt-<tree>-]<host>-<pid>-<uuid>`` → ``[wt-<tree>-]<host>``,
+    ``<host>-st:…`` → ``<host>`` — and a sessionless call (CLI /
+    in-process dispatch) is ``inproc``."""
+    with store.pool.connection() as conn:
+        for sid in (
+            "maple-4242-abcdef0123",
+            "wt-branch-birch-9-deadbeef00",
+            "maple-st:anon@290000",
+            None,
+        ):
+            conn.execute(
+                "INSERT INTO tool_calls (ts, verb, kind, outcome, "
+                "latency_ms, session_id) VALUES (now(), 'get', 'skill', "
+                "'ok', 10, %s)",
+                (sid,),
+            )
+        conn.commit()
+        eps = health_checks.tool_latency_by_endpoint(conn, "get", "skill")
+    assert {(e.label, e.calls) for e in eps} == {
+        ("maple", 2),
+        ("wt-branch-birch", 1),
+        ("inproc", 1),
+    }
+
+
+def test_overlap_p95_of_concurrent_other_pairs(store) -> None:
+    """``tool_latency_overlap`` measures other pairs' calls finishing
+    inside the over-line calls' spans: fast concurrent traffic stays
+    small; a call outside every slow span is not counted; no overlap →
+    ``None``."""
+    budget = health_checks.TOOL_LATENCY_BUDGET_MS
+    _seed(store, "put", "finding", [budget * 2] * 12, age_s=120)
+    _seed(store, "get", "skill", [100] * 12, age_s=130)  # inside the spans
+    _seed(store, "get", "skill", [100] * 5, age_s=600)  # before them
+    _seed(store, "put", "finding", [50] * 3, age_s=130)  # same pair — out
+    with store.pool.connection() as conn:
+        overlap = health_checks.tool_latency_overlap(
+            conn, "put", "finding", line_ms=budget
+        )
+        no_overlap = health_checks.tool_latency_overlap(
+            conn, "put", "finding", line_ms=budget * 10
+        )
+    assert overlap is not None
+    assert (overlap.calls, overlap.p95_ms) == (12, 100)
+    assert no_overlap is None
+
+
+def test_pair_detail_breakdown_failure_keeps_the_shared_conn_alive(
+    store, monkeypatch
+) -> None:
+    """A SQL error inside the breakdown query is contained by a
+    savepoint: the finding still renders (without the breakdown), and
+    the shared connection stays usable — ``endpoint_dark`` and the next
+    pair's breakdown run on the same conn. Without the savepoint the
+    caught exception would still leave the transaction aborted."""
+    budget = health_checks.TOOL_LATENCY_BUDGET_MS
+    _seed(store, "put", "finding", [budget * 2] * 12, session_id="maple-1-abc")
+    _seed(store, "search", "taxon", [budget * 2] * 12)
+
+    def _boom(conn: Any, verb: str, kind: str, **kw: Any) -> Any:
+        conn.execute("SELECT no_such_column FROM tool_calls")
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(health_checks, "tool_latency_by_endpoint", _boom)
+    with store.pool.connection() as conn:
+        checks = _tool_latency_checks(conn)
+        finding = next(
+            c for c in checks if check_fingerprint(c) == "tool_latency/put/finding"
+        )
+        assert finding.status == "stale"
+        assert "by endpoint" not in finding.detail
+        # The transaction survived the failed query — an aborted
+        # transaction would raise on the next statement instead.
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+        assert _endpoint_dark_check(conn).status != "unknown"
+
+
+def test_pair_alert_title_uses_the_instance_fingerprint(store) -> None:
+    """Two pair-alerts must not read as duplicates: the title headlines
+    the data-derived fingerprint ``tool_latency/<verb>/<kind>``, not the
+    shared fixed check name ``tool_latency``."""
+    budget = health_checks.TOOL_LATENCY_BUDGET_MS
+    _seed(store, "put", "finding", [budget * 2] * 12)
+    _seed(store, "search", "taxon", [budget * 2] * 12)
+    with store.pool.connection() as conn:
+        checks = _tool_latency_checks(conn)
+    _sync_alerts(store, checks)
+    titles = {
+        a["fingerprint"]: a["title"]
+        for a in list_open_alerts(store)
+        if a["source"] == "watchdog:infra"
+    }
+    assert titles == {
+        "tool_latency/put/finding": "[infra] tool_latency/put/finding stale",
+        "tool_latency/search/taxon": "[infra] tool_latency/search/taxon stale",
+    }
+
+
+def test_fixed_name_alert_title_keeps_the_check_name(store) -> None:
+    """A pinned fixed-name check's fingerprint can be a full alert id
+    (``graph_garden``'s pin is ``watchdog:cadence/graph_garden``) — the
+    alert title keeps the check name; only a data-derived finding
+    headlines its instance fingerprint."""
+    _sync_alerts(
+        store, [CheckResult("cadence", "graph_garden", "stale", "overdue", "warn")]
+    )
+    [alert] = [a for a in list_open_alerts(store) if a["source"] == "watchdog:cadence"]
+    assert alert["fingerprint"] == "watchdog:cadence/graph_garden"
+    assert alert["title"] == "[cadence] graph_garden stale"
+
+
+def test_endpoint_breakdown_rolls_null_and_dash_kind_together(store) -> None:
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO tool_calls (ts, verb, kind, outcome, latency_ms, "
+            "session_id) VALUES (now(), 'get', NULL, 'ok', 10, "
+            "'maple-1-abc')"
+        )
+        conn.execute(
+            "INSERT INTO tool_calls (ts, verb, kind, outcome, latency_ms, "
+            "session_id) VALUES (now(), 'get', '-', 'ok', 20, "
+            "'birch-2-def')"
+        )
+        conn.commit()
+        eps = health_checks.tool_latency_by_endpoint(conn, "get", "-")
+    assert {(e.label, e.calls) for e in eps} == {("maple", 1), ("birch", 1)}
 
 
 def test_p95_doubled_against_the_week_flags_regression(store) -> None:

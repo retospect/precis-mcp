@@ -746,7 +746,7 @@ def unack_alert(store: Store, ref_id: int) -> bool:
 def list_open_alerts(
     store: Store, *, limit: int = 200, include_acked: bool = False
 ) -> list[dict[str, Any]]:
-    """Open alerts, newest-first, with source / severity / counters.
+    """Open alerts, newest-first, with source / fingerprint / severity / counters.
 
     Acknowledged alerts (``meta.acked_until`` in the future) are skipped
     unless ``include_acked``; each row carries ``acked_until`` (or ``None``).
@@ -760,6 +760,8 @@ def list_open_alerts(
             SELECT r.ref_id,
                    r.title,
                    r.alert_source            AS source,
+                   COALESCE(r.fingerprint, r.meta->>'fingerprint')
+                                             AS fingerprint,
                    r.meta->>'severity'       AS severity,
                    r.meta->>'detail'         AS detail,
                    r.meta->>'subject_ref_id' AS subject_ref_id,
@@ -792,13 +794,14 @@ def list_open_alerts(
             "ref_id": int(r[0]),
             "title": r[1],
             "source": r[2],
-            "severity": r[3],
-            "detail": r[4],
-            "subject_ref_id": int(r[5]) if r[5] is not None else None,
-            "seen_count": int(r[6]),
-            "created_at": r[7],
-            "updated_at": r[8],
-            "acked_until": r[9],
+            "fingerprint": r[3],
+            "severity": r[4],
+            "detail": r[5],
+            "subject_ref_id": int(r[6]) if r[6] is not None else None,
+            "seen_count": int(r[7]),
+            "created_at": r[8],
+            "updated_at": r[9],
+            "acked_until": r[10],
         }
         for r in rows
     ]

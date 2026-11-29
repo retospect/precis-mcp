@@ -267,6 +267,11 @@ def test_quota_check_auth_triage_names_the_vault_token() -> None:
         ),
         ("watchdog:cadence", "materialize", "watchdog:cadence/{cadence}"),
         (
+            "watchdog:infra",
+            "tool_latency/put/finding",
+            "watchdog:infra/tool_latency/{pair}",
+        ),
+        (
             "watchdog:condition",
             "llm-degraded:z-ai/glm-4.7-flash/openai_compat/cloud",
             "watchdog:condition/llm-degraded:{model}/{transport}/{tier}",
@@ -373,6 +378,10 @@ def test_every_singleton_watchdog_rule_is_a_pinned_check() -> None:
         r.id
         for r in ALERT_RULES
         if r.rule.startswith("watchdog:")
+        # A pattern subject ({var}) is data-derived by construction — one
+        # concrete instance per datum, like the cadence rules — so only a
+        # singleton rule must be a fixed health_digest check's pinned id.
+        and r.is_singleton
         and r.rule not in derived_groups
         and r.id not in pinned_ids
     )

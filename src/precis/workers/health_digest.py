@@ -42,7 +42,14 @@ import anywhere, enforced by ``tests/workers/test_health_digest.py``.
      ``tool_latency`` / ``tool_latency_regressed`` read the ``tool_calls``
      ledger (:func:`precis.health_checks.tool_latency`, the rollup
      ``precis-status`` shows): a verb/kind p95 over its budget, or more
-     than double its trailing-week p95. ``endpoint_dark`` reads the same
+     than double its trailing-week p95. The budget finding fans out one
+     row per breaching pair (fingerprint ``tool_latency/<verb>/<kind>``)
+     so each pairing carries its own alert + tracker, its detail showing
+     the per-serving-endpoint breakdown (off ``session_id``, not the
+     self-declared ``client``) plus the p95 of other pairs' calls that
+     overlapped the slow ones — the evidence that separates the pair's
+     own handler path from shared-resource waits (gr728789).
+     ``endpoint_dark`` reads the same
      ledger per client label (:func:`precis.health_checks.endpoint_dark`,
      gr633497): a gap of at least 30 min following a busy hour while
      other calls kept landing. The hourly digest also reads completed
@@ -69,7 +76,10 @@ import anywhere, enforced by ``tests/workers/test_health_digest.py``.
    The fingerprint is the check's *pinned* failure id
    (:data:`_PINNED_FINGERPRINTS` → :func:`check_fingerprint`), registered
    in :mod:`precis.alert_ids`, not ``CheckResult.name`` — so renaming a
-   check never mints a new id. The full check set is also persisted as a
+   check never mints a new id. A data-derived finding instead carries its
+   instance in an explicit ``CheckResult.fingerprint``
+   (``tool_latency/<verb>/<kind>``), resolved against the alert-id
+   registry's ``{var}`` patterns. The full check set is also persisted as a
    JSON snapshot (:data:`CHECKS_SNAPSHOT_KEY`) that :func:`health_panel`
    — rendered by ``get(kind='alert', id='/health')`` and the ``/status``
    Health sub-tab alike — reads with its
@@ -198,6 +208,13 @@ class CheckResult:
     detail: str
     severity: str  # "info" | "warn" — only meaningful when status != "ok"
     age_hours: float | None = None
+    #: Explicit alert fingerprint for a *data-derived* finding — one check
+    #: fanning out per instance (``tool_latency`` per breaching verb/kind
+    #: pair). Must resolve to a registered rule in :mod:`precis.alert_ids`
+    #: (its ``{var}`` pattern); ``None`` → the check's pinned fingerprint
+    #: (:func:`check_fingerprint`). Fixed-name checks never set this — their
+    #: id stability comes from :data:`_PINNED_FINGERPRINTS`.
+    fingerprint: str | None = None
 
     @property
     def is_finding(self) -> bool:
@@ -1617,6 +1634,26 @@ def _tool_latency_checks(conn: Any) -> list[CheckResult]:
     stragglers in a heavy-tailed pair are not a regression (gr646231),
     and against a near-zero baseline an unfloored median bar is no bar
     at all (gr798548).
+
+    The budget finding fans out **one row per breaching pair**,
+    fingerprinted ``tool_latency/<verb>/<kind>`` (registered as
+    ``watchdog:infra/tool_latency/{pair}``): each pairing gets its own
+    alert and router-filed tracker gripe, which auto-closes when that
+    pair returns under budget. One aggregate alert mixed the pairings —
+    its body named only whatever breached this hour, so a rotating
+    chronic flap (search/paper gr714018, put/finding + search/taxon
+    gr728789) could never accumulate a per-pairing history and every
+    new pairing read as "not covered by the existing tracker".
+
+    The tracker is gated on persistence, not just the breach: the router
+    files it only after the pair's alert has stayed open past the
+    group's self-heal budget (``infra`` → 24h at warn,
+    :func:`_route_findings`), and the alert resolves — resetting that
+    clock — the moment the pair returns under budget. An intermittent
+    flap that never holds one 24h stretch therefore files no tracker;
+    its per-pairing history lives in the alert log under the stable
+    fingerprint (each stretch its own ``tool_latency/<verb>/<kind>``
+    alert row) until one breach runs long enough.
     """
     try:
         rows = health_checks.tool_latency(conn, baseline_s=_TOOL_LATENCY_BASELINE_S)
@@ -1656,23 +1693,72 @@ def _tool_latency_checks(conn: Any) -> list[CheckResult]:
         # noisy tail flapped on it a third time (gr798548).
         and t.p50_ms > max(t.baseline_p95_ms, _TOOL_LATENCY_REGRESSION_FLOOR_MS)
     ]
-    budget = (
+
+    # The finding's NAME stays the fixed check name (the pinned-id contract:
+    # a rename is a reviewed change); the pairing identity lives in the
+    # fingerprint, which is what alerts, tracker gripes and /health rows
+    # address. The detail carries the call-log localization gr728789 asks
+    # for: per-serving-endpoint p95 (slow on one endpoint → that serving
+    # process/host; slow on every endpoint → the pair's own path or a
+    # shared resource), the p95 of OTHER pairs' calls that overlapped its
+    # over-budget calls (concurrent traffic slow → the wait sat in a
+    # shared resource; fast → the pair's own handler path — the
+    # handler-vs-shared split a per-endpoint p95 alone can't give), and
+    # how many other pairs breached the same hour.
+    def _pair_detail(t: health_checks.ToolLatency) -> str:
+        detail = "tool latency 1h: " + _fmt_pair(t)
+        try:
+            # Savepoint (the same guard _freshness_layer1's budget lookups
+            # carry): a failed breakdown query must not abort the shared
+            # connection the remaining Layer-1 checks run on — without it
+            # the exception is caught but the transaction stays aborted
+            # and every later check on this conn reports "probe failed".
+            with conn.transaction():
+                eps = health_checks.tool_latency_by_endpoint(conn, t.verb, t.kind)
+                overlap = health_checks.tool_latency_overlap(
+                    conn, t.verb, t.kind, line_ms=t.budget_ms
+                )
+        except Exception:
+            log.exception(
+                "health_digest: tool_latency endpoint breakdown failed for %s/%s",
+                t.verb,
+                t.kind,
+            )
+        else:
+            if eps:
+                detail += " — by endpoint: " + ", ".join(
+                    f"{e.label} p95 {e.p95_ms / 1000:.1f}s n={e.calls}" for e in eps
+                )
+            if overlap is not None:
+                detail += (
+                    f"; concurrent others p95 {overlap.p95_ms / 1000:.1f}s "
+                    f"n={overlap.calls}"
+                )
+        if len(over) > 1:
+            detail += f"; {len(over) - 1} other pair(s) also over"
+        return detail
+
+    budget: list[CheckResult] = [
         CheckResult(
             "infra",
             "tool_latency",
             "stale",
-            "tool latency 1h: " + "; ".join(_fmt_pair(t) for t in over),
+            _pair_detail(t),
             _WARN,
+            fingerprint=f"tool_latency/{t.verb}/{t.kind}",
         )
-        if over
-        else CheckResult(
-            "infra",
-            "tool_latency",
-            "ok",
-            f"tool latency 1h: {len(judged)} verb/kind pair(s) within budget",
-            _WARN,
+        for t in over
+    ]
+    if not budget:
+        budget.append(
+            CheckResult(
+                "infra",
+                "tool_latency",
+                "ok",
+                f"tool latency 1h: {len(judged)} verb/kind pair(s) within budget",
+                _WARN,
+            )
         )
-    )
     trend = (
         CheckResult(
             "infra",
@@ -1691,7 +1777,7 @@ def _tool_latency_checks(conn: Any) -> list[CheckResult]:
             _INFO,
         )
     )
-    return [budget, trend]
+    return [*budget, trend]
 
 
 def _endpoint_dark_check(conn: Any) -> CheckResult:
@@ -2614,9 +2700,12 @@ _PINNED_FINGERPRINTS: dict[tuple[str, str], str] = {
 
 
 def check_fingerprint(check: CheckResult) -> str:
-    """The alert fingerprint a check raises under — pinned when the check
-    has a fixed name (:data:`_PINNED_FINGERPRINTS`), else its data-derived
-    name."""
+    """The alert fingerprint a check raises under — an explicit
+    :attr:`CheckResult.fingerprint` (data-derived findings only) wins;
+    otherwise the pin for a fixed-name check
+    (:data:`_PINNED_FINGERPRINTS`), else its data-derived name."""
+    if check.fingerprint is not None:
+        return check.fingerprint
     return _PINNED_FINGERPRINTS.get((check.group, check.name), check.name)
 
 
@@ -2657,7 +2746,18 @@ def _sync_alerts(store: Store, checks: list[CheckResult]) -> tuple[int, int, boo
                 store,
                 source=source,
                 fingerprint=fp,
-                title=f"[{group}] {c.name} stale",
+                # A data-derived finding headlines its instance
+                # fingerprint (``tool_latency/put/finding``) — two
+                # pair-alerts must not read as duplicates. A fixed-name
+                # check keeps its check name: its pinned fingerprint can
+                # be a full alert id (``graph_garden``'s is
+                # ``watchdog:cadence/graph_garden``), which never
+                # belonged in a title.
+                title=(
+                    f"[{group}] "
+                    f"{c.fingerprint if c.fingerprint is not None else c.name}"
+                    " stale"
+                ),
                 detail=c.detail,
                 severity=c.severity,
             )
@@ -3060,8 +3160,14 @@ def _route_findings(store: Store) -> frozenset[tuple[str, str]]:
     "how long has this condition persisted", so the router reads it
     rather than keeping its own clock.
 
-    Returns the ``(group, name)`` pairs that carry an open marker gripe
-    after this eval (auto-closes removed, new files added) — used only to
+    Returns the pairs that carry an open marker gripe after this eval
+    (auto-closes removed, new files added): ``(group, fingerprint)`` for
+    watchdog checks — the fingerprint is the alert's, i.e.
+    :func:`check_fingerprint`, which for a data-derived finding carries
+    the instance (``tool_latency/put/finding``) while the check's name
+    stays fixed — plus ``(source, fingerprint)`` for per-fingerprint
+    tracked sources, ``(source, "all")`` for aggregate ones and
+    ``("nursery-backlog", source)`` for nursery backlogs. Used only to
     prefix a routed finding louder in the push-rendered digest
     (``⛳ gripe filed:``); the marker scan itself, not this return value,
     is the actual source of truth (see :func:`_open_marker_gripes`).
@@ -3502,11 +3608,15 @@ def _render_digest(
 ) -> str:
     """Pure-template digest body — grouped, worst/oldest first, age shown.
 
-    ``routed`` (``(group, name)`` pairs, from :func:`_route_findings`)
-    prefixes a stale line ``⛳ gripe filed:`` — the age-escalation
-    observability the router's proposal asks for: a routed finding must
-    stand out in the push body, not just exist as a gripe an operator
-    has to go looking for.
+    ``routed`` (``(group, fingerprint)`` pairs for watchdog checks, from
+    :func:`_route_findings`) prefixes a stale line ``⛳ gripe filed:`` —
+    the age-escalation observability the router's proposal asks for: a
+    routed finding must stand out in the push body, not just exist as a
+    gripe an operator has to go looking for. The match is on
+    :func:`check_fingerprint`, not the check name — a data-derived
+    finding's name stays the fixed check name while its fingerprint
+    carries the instance (``tool_latency/put/finding``), so a name match
+    would silently drop the marker for every per-pair tracker.
 
     No LLM anywhere in this module (asserted by
     ``tests/workers/test_health_digest.py``) — the digest must still send
@@ -3529,10 +3639,18 @@ def _render_digest(
         lines.append(f"⚠️ {len(stale)} stale check(s):")
         for c in ordered:
             age = f" [{c.age_hours:.1f}h]" if c.age_hours is not None else ""
-            marker = "⛳ gripe filed: " if (c.group, c.name) in routed else ""
-            lines.append(
-                f"  - {marker}({c.severity}) {c.group}/{c.name}{age}: {c.detail}"
+            fp = check_fingerprint(c)
+            marker = "⛳ gripe filed: " if (c.group, fp) in routed else ""
+            # A data-derived finding shows its instance fingerprint
+            # (``infra/tool_latency/put/finding``); a fixed-name check's
+            # fingerprint can be a legacy pin (``graph_garden``'s is a
+            # full alert id), so it keeps the plain ``group/name`` label.
+            label = (
+                f"{c.group}/{fp}"
+                if c.fingerprint is not None
+                else (f"{c.group}/{c.name}")
             )
+            lines.append(f"  - {marker}({c.severity}) {label}{age}: {c.detail}")
     if unknown:
         lines.append(f"❓ {len(unknown)} check(s) could not run (probe error):")
         for c in unknown:

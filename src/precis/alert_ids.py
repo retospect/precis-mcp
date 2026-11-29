@@ -250,6 +250,19 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         budget="15s p95 (per-kind overrides)",
         service=None,
     ),
+    # The budget check's failure fan-out: one finding per breaching pair,
+    # fingerprinted ``tool_latency/<verb>/<kind>``, so each pairing gets its
+    # own alert and router-filed tracker gripe — a rotating chronic flap
+    # (gr714018, gr728789) is tracked per pairing, never mixed into one
+    # alert whose body only names whatever breached this hour.
+    _watchdog(
+        "infra",
+        "tool_latency/{pair}",
+        "One specific tool verb/kind pairing's p95 over the last hour "
+        "exceeds its latency budget.",
+        budget="15s p95 (per-kind overrides)",
+        service=None,
+    ),
     _watchdog(
         "infra",
         "endpoint_dark",
