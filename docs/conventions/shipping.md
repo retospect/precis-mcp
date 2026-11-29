@@ -743,9 +743,11 @@ further go needed. Never someone else's tree.
 
 Two fleet-coordination rules (Reto 2026-09-30):
 
-- **The no-deploy window.** Deploys wait out the 03:00–04:20Z nightly
-  backup window; when a peer asks when the deploy runs, the answer is
-  "after 04:20Z", never a time inside it. `scripts/deploy` already
+- **The no-deploy windows.** Deploys wait out both backup windows
+  `scripts/deploy` reads from `deploy/roles/backups/defaults/main.yml`:
+  03:00–04:20Z (nightly pg_dump) and 21:30–23:30Z (directory dump), each
+  end exclusive; when a peer asks when the deploy runs, the answer is the
+  window's end ("after 04:20Z"), never a time inside it. `scripts/deploy` already
   enforces the migration side mechanically (`container-ops.md` §Ship vs
   deploy; runbook `migration-deploy-window.md`); the ruling covers the
   deploy itself, code-only included.

@@ -300,14 +300,17 @@ that gap (never blocks on it):
   leg; with no marker (a clone that never deployed, gr575614) it checks
   direction against `origin/prod` and prints which source it used, and with
   neither a marker nor `origin/prod` it refuses.
-- **Backup-window guard**: inside the nightly backup window (03:00–04:20
-  UTC; bounds next to the pg_dump cron in
-  `deploy/roles/backups/defaults/main.yml`) `scripts/deploy` refuses a
-  deploy that adds a migration relative to `origin/prod` — the dump holds
-  ACCESS SHARE on every table and the migration's DDL would hang behind it —
-  and warns-and-proceeds for a code-only deploy. `--ignore-backup-window`
-  overrides. Logic in `scripts/lib/backup-window.sh`; runbook
-  `docs/runbooks/migration-deploy-window.md`.
+- **Backup-window guard.** For a deploy with pending migrations relative to
+  `origin/prod`, `scripts/deploy` probes `pg_stat_activity` on prod. A running
+  backup blocks the deploy at any hour. With a clear or unavailable probe,
+  the deploy proceeds outside both windows (03:00–04:20 UTC for the morning
+  dump and 21:30–23:30 UTC for the directory dump, ends exclusive). Inside
+  either window, only a clear probe at or after that window's cron slot
+  (03:30 or 21:45 UTC, respectively) permits the migration deploy. Before
+  the slot or when the probe cannot run, the window blocks it. A deploy
+  with no pending migration skips the probe and proceeds, with a warning
+  inside either window. `--ignore-backup-window` overrides the refusal.
+  See [the migration deploy runbook](../runbooks/migration-deploy-window.md).
 - **Wheel smoke** (gr451360): before touching any host, `scripts/deploy`
   also runs `scripts/wheel-smoke`, which builds the wheel, installs it into
   a scratch venv, and imports `precis_web.app` with no repo `src/` on

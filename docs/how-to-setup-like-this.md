@@ -50,9 +50,17 @@ and give each its own cut-list.
 - **Start every task in a worktree:** a `claude -w <name>` wrapper creates
   `.claude/worktrees/<name>/` on branch `worktree-<name>`, isolated from `main`
   and siblings. Many run at once.
-- **Finish with one command, not hand-rolled git:** `/land` (ship) or
-  `/go` (ship + deploy), both slash-commands that call **`scripts/ship`**:
-  commit WIP → sync (`fetch` + `merge` main) → **gate** → **squash-merge to main
+- **Finish with one command, not hand-rolled git:** `/qland` (quick ship)
+  then `/go` (ship + deploy), or `/go` alone; `/land` (`ship --remote`) is
+  for harness diffs only (`scripts/ship`, `scripts/test`, `scripts/lib/*`,
+  `.github/*`). All are slash-commands that call **`scripts/ship`**, which
+  refuses uncommitted changes outside `.claude/` (you commit your own work
+  first) → sync (`fetch` main, squash the branch to one commit where needed,
+  `rebase` onto `origin/main` — on a conflict resolve and
+  `git add -A && GIT_EDITOR=true git rebase --continue`, or
+  `git rebase --abort` to back out, then re-run ship. Ship refuses to start
+  while a rebase is in progress) → **gate** →
+  **squash-merge to main
   via `git commit-tree` + `--force-with-lease` CAS push** → reset the feature
   branch to shipped main → fast-forward local main. Idempotent: fix and re-run.
 - **Why plumbing, not `merge --squash`:** concurrent worktrees share one
@@ -130,7 +138,7 @@ hook-payload field reference: `docs/reference/hooks.md`.
 `.claude/` is the repeatable-work surface — build it out so procedures aren't
 re-driven from memory each session:
 - **Commands** (`.claude/commands/*.md`) — slash-commands for multi-step
-  routines: `/land` (ship), `/go` (ship+deploy), a `/whatneedsdoing`
+  routines: `/qland` (quick ship), `/go` (ship+deploy), a `/whatneedsdoing`
   backlog survey. A routine done twice becomes a command.
 - **Subagents** (`.claude/agents/*.md`; frontmatter = model + tool allowlist) —
   task-scoped, usually **read-only + cheap-model**, so heavy work doesn't burn

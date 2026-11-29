@@ -41,42 +41,38 @@ Other owner-only CLI steps (`precis backfill-embedding-kinds --apply`) run on
 the gateway as the deploy user with the owner DSN; raw `psql` against prod
 likewise: [`prod-db-access`](./prod-db-access.md).
 
-## ⚠ No-deploy window: 03:00–~04:20 UTC
+## ⚠ No-deploy windows: 03:00–04:20 and 21:30–23:30 UTC
 
-A migration deploy that lands in this window hangs ~48 min on `precis_web :
-Apply pending precis DB migrations` (the migrate-first play, early in the run),
-then proceeds on its own.
+`scripts/deploy` reads both windows and their cron slots from
+`deploy/roles/backups/defaults/main.yml`. Each window's end is exclusive.
+The guard (`scripts/lib/backup-window.sh::backup_window_guard`) gets the
+pending migration set from git by looking for new
+`src/precis/migrations/*.sql` files relative to `origin/prod`. It treats
+an unknown set as a migration deploy.
 
-- 03:00Z: the database host (the prod DB node) reboots nightly
-  (`daily-update-reboot.sh`; graceful PG drain first).
-- 03:30Z: `pg_dump --jobs=4` starts (cron on the database host). It holds **ACCESS SHARE
-  on every table** for its whole run, ~48 min (03:30→04:18Z, very stable). An
-  `ALTER TABLE … ADD COLUMN` needs **ACCESS EXCLUSIVE**, which conflicts.
+- A deploy with no pending migration skips the live probe and proceeds,
+  with a warning inside either window.
+- For a migration deploy, the guard probes `pg_stat_activity` on prod
+  (`scripts/prod-psql --ro`). A running `pg_dump` or `pg_basebackup`
+  blocks the deploy at any hour (gr511981).
+- Outside both windows, a migration deploy proceeds with a clear or
+  unavailable probe. Inside either window, it proceeds only with a clear
+  probe at or after that window's cron slot (03:30 UTC for the morning dump,
+  21:45 UTC for the directory dump). Before the slot or when the probe
+  cannot run, the clock window blocks the migration deploy.
 
-**Rule: don't start a migration deploy in that window. Wait it out; don't
-abort mid-deploy** — aborting leaves new code installed with migrations
-unapplied, strictly worse than a slow deploy. Never cancel the dump.
+Operators can override a refusal with `--ignore-backup-window` after
+checking on the DB node that the dump has exited.
+`DEPLOY_NOW_UTC=HH:MM` sets the clock to rehearse the guard's message.
 
-`scripts/deploy` enforces this (`scripts/lib/backup-window.sh`): inside the
-window it refuses a deploy whose target ADDS a `src/precis/migrations/*.sql`
-relative to `origin/prod` (computed from git, never by querying prod) and
-names the window and its end; a deploy with no pending migration prints a
-warning and proceeds. Outside the window it says nothing. If you have checked
-on the DB node that the dump is not running, `--ignore-backup-window`
-overrides. The bounds and the pg_dump cron slot live together in
-`deploy/roles/backups/defaults/main.yml`, so a schedule change moves both;
-`DEPLOY_NOW_UTC=HH:MM` fakes the clock to rehearse the message.
-
-**The live check (gr511981).** The clock is a proxy, and the dump does not
-always fit it: r91 resumed at 04:22Z — outside the window — while pg_dump
-still ran, and died on a lock timeout mid-migration. A migration deploy
-therefore also probes `pg_stat_activity` on prod (`scripts/prod-psql --ro`)
-for a running pg_dump/pg_basebackup backend and **refuses at any hour** when
-one is found. Inside the window a clear probe overrides the clock only once
-the 03:30 cron slot has passed (before it, "nothing running" says nothing
-about the scheduled start); outside the window a clear or unrunnable probe
-proceeds. When the probe cannot run at all, the fixed window is the fallback
-and decides exactly as above. Code-only deploys are never probed.
+The prod DB node reboots at 03:00 UTC (`daily-update-reboot.sh`).
+The morning `pg_dump --jobs=4` starts at 03:30 UTC and typically holds
+its locks for about 48 minutes, until 04:18 UTC. The directory dump starts
+at 21:45 UTC and typically takes 60–90 minutes. Both dumps hold
+**ACCESS SHARE** locks that can block migration DDL such as
+`ALTER TABLE … ADD COLUMN`, which needs **ACCESS EXCLUSIVE**. If a deploy
+is already waiting in the migration task, let the dump finish. Aborting
+mid-deploy leaves new code installed with migrations unapplied.
 
 *Diagnosis* (the deploy log just goes silent — ansible buffers per task):
 `pg_stat_activity` for the waiting pid → `pg_blocking_pids(<pid>)` → blockers

@@ -54,7 +54,7 @@ survives only when the archive step fails; the age prune
 (`pg_backup_local_retention_days`, default 2) then reclaims it. Setting the flag
 false in host_vars restores the old keep-three-locally behaviour. A dump is
 ~34 GB (2026-11) and the volume also holds Postgres and the cluster share.
-**No migration deploys 03:00–~04:20Z** — `pg_dump` blocks `ADD COLUMN`;
+**No migration deploys 03:00–04:20Z or 21:30–23:30Z** (the directory dump) — `pg_dump` blocks `ADD COLUMN`;
 see [`migration-deploy-window`](./migration-deploy-window.md).
 
 A same-day re-run is safe: the NAS archive is named by date, but the new one
