@@ -47,7 +47,11 @@ The reply is a strict JSON object::
 Applied per row (each row's write is its own short transaction — no
 transaction is ever held across the model call; the write tx re-locks
 the row and revalidates it is still a live, unstamped, listed row
-before applying, so a concurrent answer or stamp is never overwritten):
+before applying, so a concurrent answer or stamp is never overwritten;
+the tx runs inside a ``generated``/worker trust context,
+:func:`_verdict_context` — the pass is a converted writer so a retitle
+on a version-1 trust-stamped row records a ``revise`` act instead of
+refusing and re-billing the same row every tick, gr812697):
 
 * ``kept`` stays on the owner's list; an ``ask`` payload replaces
   ``meta.ask`` through the same guards lint the todo handler applies
@@ -56,10 +60,10 @@ before applying, so a concurrent answer or stamp is never overwritten):
   link when ``blocks`` names a slice; a ``question`` retitles the row
   AND swaps its ``ask-user:<question>`` tag through the shared
   ``see-chunk-N`` overflow redirect, so the asks view and the web
-  answer form show the new question, not the stale one. A rewrite the
-  lint refuses is dropped — the row still stamps ``kept`` with the
-  refusal recorded, so a bad generation can't veto-stamp the same row
-  every tick.
+  answer form show the new question. An ask guard refusal, store input
+  refusal, or database check violation drops the rewrite and records
+  the refusal on the ``kept`` row. A savepoint rolls back any partial
+  rewrite. Other write failures leave the row untriaged for retry.
 * ``resolved`` closes the row ``STATUS:done`` with a comment citing
   the proof handle (gr<N>/td<N>/pa<N>/me<N>/… or a sha). A ``resolved``
   verdict with no verifiable proof is DOWNGRADED to ``kept`` — the
@@ -110,6 +114,7 @@ stamp).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -118,7 +123,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from psycopg.errors import CheckViolation
+
 from precis.corpus_layout import host_name
+from precis.errors import BadInput, NotFound
+from precis.store.revision_context import RevisionContext, revision_context
 from precis.store.types import Tag
 from precis.todo import asks_view, blocker_terminal_sql, guards
 from precis.utils import handle_registry
@@ -639,23 +648,30 @@ def _apply_kept(
                 question=verdict.question,
             )
             blocks = None
-    except Exception as exc:
+    except (BadInput, NotFound) as exc:
         return (
             f"asks-triage: kept — {verdict.reason} "
             f"(rewrite refused: {excerpt(str(exc), limit=160)})"
         )
-    if verdict.question:
-        store.update_ref(ref_id, title=verdict.question, conn=conn)
-        _swap_ask_question_tag(store, conn, ref_id, tags, verdict.question)
-    if verdict.ask is not None:
-        store.stamp_ref_meta(ref_id, {"ask": verdict.ask}, conn=conn)
-        if blocks is not None:
-            store.add_link(
-                src_ref_id=blocks,
-                dst_ref_id=ref_id,
-                relation="blocked-by",
-                conn=conn,
-            )
+    try:
+        with conn.transaction():
+            if verdict.question:
+                store.update_ref(ref_id, title=verdict.question, conn=conn)
+                _swap_ask_question_tag(store, conn, ref_id, tags, verdict.question)
+            if verdict.ask is not None:
+                store.stamp_ref_meta(ref_id, {"ask": verdict.ask}, conn=conn)
+                if blocks is not None:
+                    store.add_link(
+                        src_ref_id=blocks,
+                        dst_ref_id=ref_id,
+                        relation="blocked-by",
+                        conn=conn,
+                    )
+    except (BadInput, CheckViolation) as exc:
+        return (
+            f"asks-triage: kept — {verdict.reason} "
+            f"(rewrite refused: {excerpt(str(exc), limit=160)})"
+        )
     return f"asks-triage: kept — {verdict.reason} — ask rewritten"
 
 
@@ -748,6 +764,38 @@ def _revalidate(
     return open_tags
 
 
+def _writer(model: str) -> dict[str, str]:
+    """The ``revisions.writer`` stamp of a pass write; ``model`` is the
+    triage model, kept off ``model=`` — a model on a generated context
+    routes a link through the machine-edge gate."""
+    stamp = {"source": SERVICE_NAME}
+    if model:
+        stamp.update(model=model, model_source="caller")
+    return stamp
+
+
+def _verdict_context(
+    row: asks_view.AskRow, verdict: Verdict, model: str
+) -> contextlib.AbstractContextManager[RevisionContext]:
+    """The revision/trust context every verdict write tx runs under.
+
+    The pass is a converted writer (gr812697): a kept question retitle
+    lands on trust-stamped rows, and a writer without a trust context
+    cannot change version-1 content — without this the retitle's
+    CheckViolation left the row unstamped to refill the next tick's
+    oldest-first batch. ``generated`` is the honest producer (the
+    rewrite is model-authored — the todo handler's own origin); the
+    semantic change records a ``revise`` act and re-stamps the row
+    ``generated/hunch`` rather than refusing."""
+    return revision_context(
+        f"asks_triage:{verdict.outcome} {row.handle}",
+        actor=SERVICE_NAME,
+        trust_origin="generated",
+        trust_actor_type="worker",
+        writer=_writer(model),
+    )
+
+
 def _apply_verdict(
     store: Store,
     row: asks_view.AskRow,
@@ -760,7 +808,7 @@ def _apply_verdict(
     revalidation finds it answered, closed or already stamped)."""
     ref_id = int(row.ref_id or 0)
     if verdict.outcome == "rearmed":
-        with store.tx() as conn:
+        with _verdict_context(row, verdict, model), store.tx() as conn:
             fresh = _revalidate(conn, ref_id, require_tag=_UNCERTAIN)
             if fresh is None:
                 return None
@@ -798,7 +846,7 @@ def _apply_verdict(
             _stamp(store, conn, ref_id, routed, when, model)
             return "routed"
 
-    with store.tx() as conn:
+    with _verdict_context(row, verdict, model), store.tx() as conn:
         fresh = _revalidate(conn, ref_id)
         if fresh is None:
             return None

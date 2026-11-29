@@ -21,8 +21,10 @@ import re
 from typing import Any
 
 import pytest
+from psycopg import Connection, OperationalError
 
 from precis.store import Store
+from precis.store.revision_context import trust_producer
 from precis.store.types import Tag
 from precis.todo import asks_view
 from precis.utils.llm.router import LlmResult, Tier
@@ -540,6 +542,124 @@ def test_kept_question_replaces_ask_user_tag(store: Store) -> None:
             "SELECT title FROM refs WHERE ref_id = %s", (rid,)
         ).fetchone()
     assert title is not None and "Approve the staged rollout?" in str(title[0])
+
+
+def test_kept_rewrite_on_trust_stamped_row(store: Store) -> None:
+    """gr812697: a kept question rewrite on a version-1 trust-stamped
+    todo writes under the pass's own trust context — an unconverted
+    writer's retitle raises ``trust: … cannot change its content`` and
+    the row stays unstamped, refilling every tick's oldest-first batch.
+    Under the context the retitle lands as a ``revise`` act and the row
+    re-stamps ``generated/hunch``."""
+    _light(store)
+    with trust_producer("generated", actor_type="agent"):
+        rid = _ask_todo(store, "Vague ask minted by a converted writer")
+    state = store.trust_state("ref", rid)
+    assert state is not None and state.version == 1
+    result = asks_triage.run_asks_triage_pass(
+        store,
+        llm=_llm(
+            {
+                rid: {
+                    "outcome": "kept",
+                    "reason": "real decision, sharpened",
+                    "question": "Ship the staged rewrite?",
+                }
+            }
+        ),
+    )
+    assert result.ok == 1 and result.failed == 0
+    assert "asks-triage:kept" in _tags(store, rid)
+    with store.pool.connection() as conn:
+        title = conn.execute(
+            "SELECT title FROM refs WHERE ref_id = %s", (rid,)
+        ).fetchone()
+    assert title is not None and str(title[0]) == "Ship the staged rewrite?"
+    after = store.trust_state("ref", rid)
+    assert after is not None
+    assert (after.origin, after.confidence, after.version) == (
+        "generated",
+        "hunch",
+        1,
+    )
+
+
+@pytest.mark.parametrize("failure", ["check", "operational", "programming"])
+def test_kept_refused_rewrite_still_stamps_kept(
+    store: Store, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Roll back partial writes and stamp only a recognized refusal."""
+    _light(store)
+    original = "Approve the original proposal?"
+    rewritten = "Approve the revised proposal?"
+    rid = _ask_todo(store, original, tag=f"ask-user:{original}")
+    original_ask = _meta(store, rid)["ask"]
+
+    def refuse_ask(
+        self: Store,
+        ref_id: int,
+        updates: dict[str, Any],
+        *,
+        conn: Connection | None = None,
+    ) -> None:
+        if "ask" not in updates:
+            stamp_ref_meta(self, ref_id, updates, conn=conn)
+            return
+        assert conn is not None
+        title = conn.execute(
+            "SELECT title FROM refs WHERE ref_id = %s", (ref_id,)
+        ).fetchone()
+        assert title == (rewritten,)
+        if failure == "operational":
+            raise OperationalError("connection interrupted")
+        if failure == "programming":
+            raise RuntimeError("unexpected rewrite error")
+        conn.execute(
+            "DO $$ BEGIN RAISE EXCEPTION 'test rewrite check refused' "
+            "USING ERRCODE = 'check_violation'; END $$"
+        )
+
+    stamp_ref_meta = Store.stamp_ref_meta
+    monkeypatch.setattr(Store, "stamp_ref_meta", refuse_ask)
+    result = asks_triage.run_asks_triage_pass(
+        store,
+        llm=_llm(
+            {
+                rid: {
+                    "outcome": "kept",
+                    "reason": "real decision",
+                    "question": rewritten,
+                    "ask": {"kind": "ruling", "blocks": "nothing"},
+                }
+            }
+        ),
+    )
+    tags = _tags(store, rid)
+    assert f"ask-user:{original}" in tags
+    assert f"ask-user:{rewritten}" not in tags
+    meta = _meta(store, rid)
+    assert meta["ask"] == original_ask
+    with store.pool.connection() as conn:
+        title = conn.execute(
+            "SELECT title FROM refs WHERE ref_id = %s", (rid,)
+        ).fetchone()
+        comments = conn.execute(
+            "SELECT text FROM chunks WHERE ref_id = %s AND chunk_kind = 'todo_comment'",
+            (rid,),
+        ).fetchall()
+    assert title == (original,)
+    if failure == "check":
+        assert result.ok == 1 and result.failed == 0
+        assert "asks-triage:kept" in tags
+        assert meta["asks_triage"]["outcome"] == "kept"
+        assert any(
+            "rewrite refused: test rewrite check refused" in row[0] for row in comments
+        )
+    else:
+        assert result.ok == 0 and result.failed == 1
+        assert "asks-triage:kept" not in tags
+        assert "asks_triage" not in meta
+        assert not comments
 
 
 def test_answered_during_model_call_is_not_overwritten(store: Store) -> None:
