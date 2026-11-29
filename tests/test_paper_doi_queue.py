@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
+import psycopg
 import pytest
 from mcp.server.fastmcp import FastMCP
 from psycopg.types.json import Jsonb
@@ -122,6 +125,28 @@ def _mint_terminal_job(
         return int(ref.id)
 
 
+@contextlib.contextmanager
+def _capability_gate(scopes: tuple[str, ...]) -> Any:
+    """Bind the ``_KIND_GATE`` a ``precis_cap_`` bearer with ``scopes``
+    installs — the same stamp shape ``tools.core._dispatch_as_user``
+    builds off the request's ASGI scope."""
+    from precis.mcp_identity import SCOPE_CAPABILITY, CapabilityIdentity
+    from precis.runtime.dispatch import _KIND_GATE
+    from precis.tools.core import _capability_kind_gate
+
+    cap = CapabilityIdentity(1, 1, "test", scopes)
+    ctx = SimpleNamespace(
+        request_context=SimpleNamespace(
+            request=SimpleNamespace(scope={SCOPE_CAPABILITY: cap})
+        )
+    )
+    token = _KIND_GATE.set(_capability_kind_gate(cast(Any, ctx)))
+    try:
+        yield
+    finally:
+        _KIND_GATE.reset(token)
+
+
 # ---------------------------------------------------------------------------
 # The get door
 # ---------------------------------------------------------------------------
@@ -150,7 +175,12 @@ def test_unheld_doi_get_offers_acquisition_without_writing(
     with pytest.raises(NotFound, match="not ingested") as miss:
         handler.get(id=DOI, q=q)
     assert isinstance(miss.value.next, list)
-    assert miss.value.next[0] == f"put(kind='paper', doi='{DOI}')"
+    # gr790191: the queue opt-in get leads — the same-verb retry the
+    # caller was already making — then the write-side mint.
+    assert miss.value.next[0] == (
+        f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})"
+    )
+    assert miss.value.next[1] == f"put(kind='paper', doi='{DOI}')"
     assert _jobs(store) == []
     assert _stub_for_doi(store, DOI) is None
 
@@ -165,6 +195,169 @@ def test_unheld_doi_batch_get_offers_acquisition_without_writing(
     for doi in ids:
         assert f"put(kind='paper', doi='{doi}')" in response.body
     assert _jobs(store) == []
+
+
+def test_unheld_doi_hint_still_parses_for_apostrophe_suffix(
+    store: Store, handler: PaperHandler
+) -> None:
+    """A DOI suffix can legally carry an apostrophe — the queue hint and
+    the mint interpolate with ``!r`` so every ``next:`` call still
+    parses back into the resubmit."""
+    from precis.tools.command_parser import parse_command
+
+    doi = "10.1234/o'brien"
+    with pytest.raises(NotFound, match="not ingested") as miss:
+        handler.get(id=doi)
+    nxt = miss.value.next
+    assert isinstance(nxt, list)
+    verb, kwargs = parse_command(nxt[0])
+    assert verb == "get"
+    assert kwargs == {"kind": "paper", "id": doi, "args": {"queue": "bounded"}}
+    verb, kwargs = parse_command(nxt[1])
+    assert verb == "put"
+    assert kwargs == {"kind": "paper", "doi": doi}
+
+
+def test_scope_doi_miss_keeps_mint_led_hint(
+    store: Store, handler: PaperHandler
+) -> None:
+    """``search(scope=<unheld DOI>)`` resolves through the same
+    ``_maybe_resolve_doi``, but a scoped search is not the get a caller
+    retries — the miss keeps the mint-led hint; the same-verb queue
+    opt-in belongs to the get path alone (gr790191)."""
+    with pytest.raises(NotFound, match="not ingested") as excinfo:
+        handler.search(q="anything", scope=DOI)
+    nxt = excinfo.value.next
+    assert isinstance(nxt, list)
+    assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+    assert "queue" not in "\n".join(nxt)
+
+
+def test_inherited_kind_doi_miss_keeps_mint_led_hint(store: Store) -> None:
+    """``cfp``/``datasheet`` inherit the paper get path, but the opt-in
+    mints a ``paper_ingest`` job that can never satisfy their read —
+    their DOI miss keeps the mint-led hint; the same-verb queue get is
+    a paper-only offer (gr790191 review)."""
+    from precis.handlers.cfp import CfpHandler
+    from precis.handlers.datasheet import DatasheetHandler
+
+    for cls in (CfpHandler, DatasheetHandler):
+        h = cls(hub=Hub(store=store))
+        variants: list[dict[str, Any]] = [{}, {"q": "term"}, {"view": "abstract"}]
+        for kwargs in variants:
+            with pytest.raises(NotFound, match="not ingested") as miss:
+                h.get(id=DOI, **kwargs)
+            nxt = miss.value.next
+            assert isinstance(nxt, list), (cls.__name__, kwargs)
+            assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+            assert "queue" not in "\n".join(nxt)
+            # The read-side fallback searches the requested corpus, not
+            # paper — the caller asked for this kind (gr790191 review).
+            assert nxt[-1] == f"search(kind='{cls.spec.kind}', q='<title>')"
+        # The shared resolver's ``scope=`` door searches the requested
+        # kind too.
+        with pytest.raises(NotFound, match="not ingested") as miss:
+            h.search(q="term", scope=DOI)
+        nxt = miss.value.next
+        assert isinstance(nxt, list), cls.__name__
+        assert nxt[-1] == f"search(kind='{cls.spec.kind}', q='<title>')"
+        assert _jobs(store) == []
+
+
+def test_inherited_kind_read_capability_single_miss_owns_its_fallback(
+    store: Store,
+) -> None:
+    """gr790191 review: a ``read:cfp`` / ``read:datasheet`` capability
+    token cannot run ``search(kind='paper')`` — it is scoped out of that
+    corpus — so the single-get DOI miss's read-side fallback must name
+    the requested kind; the write offers the token cannot execute stay
+    gated out on the same ``_KIND_GATE`` probe."""
+    from precis.handlers.cfp import CfpHandler
+    from precis.handlers.datasheet import DatasheetHandler
+
+    for cls, scope in (
+        (CfpHandler, "read:cfp"),
+        (DatasheetHandler, "read:datasheet"),
+    ):
+        h = cls(hub=Hub(store=store))
+        with _capability_gate((scope,)):
+            with pytest.raises(NotFound, match="not ingested") as miss:
+                h.get(id=DOI)
+        nxt = miss.value.next
+        assert isinstance(nxt, list), cls.__name__
+        joined = "\n".join(nxt)
+        assert "put(" not in joined
+        assert "queue" not in joined
+        assert "search(kind='paper'" not in joined
+        assert f"search(kind='{cls.spec.kind}', q='<title>')" in nxt
+        assert _jobs(store) == []
+
+
+def test_inherited_kind_read_capability_batch_miss_owns_its_fallback(
+    store: Store,
+) -> None:
+    """gr790191 review: the batch miss line is body text, outside
+    ``render_error``'s scope filter — under a kind-scoped read token
+    each unheld DOI must render the corpus the caller asked for, not a
+    paper search the token cannot run."""
+    from precis.handlers.cfp import CfpHandler
+    from precis.handlers.datasheet import DatasheetHandler
+
+    for cls, scope in (
+        (CfpHandler, "read:cfp"),
+        (DatasheetHandler, "read:datasheet"),
+    ):
+        h = cls(hub=Hub(store=store))
+        kind = cls.spec.kind
+        dois: list[str | int] = ["10.1021/kinda", "10.1021/kindb"]
+        with _capability_gate((scope,)):
+            resp = h.get(id=dois)
+        assert resp.body.count("not ingested") == len(dois), cls.__name__
+        assert resp.body.count(f"search(kind='{kind}', q='<title>')") == len(dois)
+        assert "search(kind='paper'" not in resp.body
+        assert "put(" not in resp.body
+        assert _jobs(store) == []
+
+
+def test_doi_miss_renders_no_unfollowable_skill_link(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr790191 review: dispatch appends its per-kind skill breadcrumb
+    on top of the handler's miss — a ``get(kind='skill', …)`` call a
+    kind-scoped read token cannot run. Through the full render the
+    error must keep only the fallback the token can execute."""
+    for kind in ("cfp", "datasheet", "paper"):
+        with _capability_gate((f"read:{kind}",)):
+            out = runtime_with_store.dispatch("get", {"kind": kind, "id": DOI})
+        assert f"[error:NotFound] paper with DOI '{DOI}' not ingested" in out, kind
+        assert f"search(kind='{kind}', q='<title>')" in out, kind
+        assert "get(kind='skill'" not in out, kind
+        assert "put(" not in out
+        assert "queue" not in out
+
+
+@pytest.mark.parametrize(
+    ("kind", "scopes", "linked"),
+    [
+        ("cfp", ("read:cfp", "read:skill"), "precis-get-help"),
+        ("datasheet", ("read:datasheet", "read:skill"), "precis-datasheet-help"),
+        ("paper", ("write:paper", "read:skill"), "precis-paper-help"),
+    ],
+)
+def test_doi_miss_skill_link_survives_when_followable(
+    runtime_with_store: PrecisRuntime,
+    kind: str,
+    scopes: tuple[str, ...],
+    linked: str,
+) -> None:
+    """The breadcrumb is dropped only for a caller that cannot run it:
+    a token holding ``read:skill`` still gets the actual skill link
+    dispatch resolved for its kind (``cfp`` has no kind skill, so the
+    verb help is the link; ``paper`` additionally needs the write the
+    recipe performs)."""
+    with _capability_gate(scopes):
+        out = runtime_with_store.dispatch("get", {"kind": kind, "id": DOI})
+    assert f"get(kind='skill', id='{linked}')" in out
 
 
 class TestUnheldDoiGetQueues:
@@ -339,7 +532,8 @@ class TestViewGetDoesNotQueue:
             handler.get(id=DOI, view="bibtex")
         nxt = excinfo.value.next
         assert isinstance(nxt, list)
-        assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+        assert nxt[0] == (f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})")
+        assert nxt[1] == f"put(kind='paper', doi='{DOI}')"
         assert _jobs(store) == []
 
     def test_view_path_alias_does_not_queue(
@@ -357,7 +551,8 @@ class TestViewGetDoesNotQueue:
             handler.get(id=DOI, view=view)
         nxt = excinfo.value.next
         assert isinstance(nxt, list)
-        assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+        assert nxt[0] == (f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})")
+        assert nxt[1] == f"put(kind='paper', doi='{DOI}')"
         assert _jobs(store) == []
 
     def test_find_in_ref_with_view_does_not_queue(
@@ -787,20 +982,228 @@ class TestGetQueueBounds:
         assert resp.body.count("queued ingest job") == 5
         assert len(_jobs(store)) == 5
 
+    @pytest.mark.parametrize("confirm_bulk", [False, True])
+    def test_read_capability_batch_never_asks_confirm_bulk(
+        self, store: Store, handler: PaperHandler, confirm_bulk: bool
+    ) -> None:
+        """gr790191 review: the over-cap batch pre-scan must not offer
+        ``confirm_bulk`` to a read-capability token — the resubmit it
+        names reaches ``_queue_doi_ingest``, which refuses every mint
+        on the same ``_KIND_GATE`` probe, so the advertised call loops
+        a dead resubmit. The batch renders each unheld DOI's plain
+        miss, with or without the flag."""
+        dois: list[str | int] = [f"10.1021/capbatch{i}" for i in range(7)]
+        args: dict[str, Any] = {"queue": "bounded"}
+        if confirm_bulk:
+            args["confirm_bulk"] = True
+        with _capability_gate(("read",)):
+            resp = handler.get(id=dois, args=args)
+        assert "confirm_bulk" not in resp.body
+        assert "queued ingest job" not in resp.body
+        assert resp.body.count("not ingested") == 7
+        assert _jobs(store) == []
+
     def test_read_only_scope_gives_old_notfound_no_insert(
         self, store: Store, handler: PaperHandler, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``get`` sits in ``READ_ONLY_VERBS`` — under a read scope
         (read-only serve / read-only DB role) the unheld-DOI door
-        must not mint: the call keeps the pre-queue NotFound with the
-        acquire hint, and no job row lands."""
+        must not mint: the call keeps the pre-queue NotFound, and no
+        job row lands. Every acquire call the miss could name is a
+        write the scope refuses, so the hints are gated at build
+        (gr790191 review) and the search fallback is the offer."""
         monkeypatch.setattr("precis.runtime.scope.current_scope", lambda: "read")
         with pytest.raises(NotFound, match="not ingested") as excinfo:
             handler.get(id=DOI, args={"queue": "bounded"})
         nxt = excinfo.value.next
         assert isinstance(nxt, list)
-        assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+        joined = "\n".join(nxt)
+        assert "put(" not in joined
+        assert "queue" not in joined
+        assert "search(kind='paper'" in joined
         assert _jobs(store) == []
+
+    def test_denied_opt_in_miss_does_not_repeat_queue_get(
+        self, store: Store, handler: PaperHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An already-opted-in get whose queue mint the DB refuses (a
+        read-only role raises inside ``ensure_queued``) must not echo the
+        identical ``args={'queue': 'bounded'}`` call in ``next`` —
+        following it loops the same error; the ``put`` mint stays the
+        usable door."""
+
+        def _denied(*_a: Any, **_kw: Any) -> None:
+            raise psycopg.errors.ReadOnlySqlTransaction("no writes")
+
+        monkeypatch.setattr(paper_ingest, "ensure_queued", _denied)
+        with pytest.raises(NotFound, match="not ingested") as excinfo:
+            handler.get(id=DOI, args={"queue": "bounded"})
+        nxt = excinfo.value.next
+        assert isinstance(nxt, list)
+        assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+        assert "queue" not in "\n".join(nxt)
+        assert _jobs(store) == []
+
+    @pytest.mark.parametrize("scopes", [("read",), ("read:paper",)])
+    def test_read_capability_token_neither_hints_nor_mints(
+        self, store: Store, handler: PaperHandler, scopes: tuple[str, ...]
+    ) -> None:
+        """gr790191 review: a read-scoped capability token reaches the
+        paper get on a writable serve — the call passes the allow-list
+        because ``get`` is a read verb — so the miss must not advertise
+        the queue resubmit or either ``put`` mint (all writes the token
+        is refused inside), and the opted-in call must not mint the
+        ``paper_ingest`` job ``write:paper`` never granted. The search
+        fallback stays."""
+        with _capability_gate(scopes):
+            with pytest.raises(NotFound, match="not ingested") as excinfo:
+                handler.get(id=DOI)
+            nxt = excinfo.value.next
+            assert isinstance(nxt, list)
+            joined = "\n".join(nxt)
+            assert "put(" not in joined
+            assert "queue" not in joined
+            assert "search(kind='paper'" in joined
+            with pytest.raises(NotFound, match="not ingested"):
+                handler.get(id=DOI, args={"queue": "bounded"})
+        assert _jobs(store) == []
+
+    @pytest.mark.parametrize("view", [None, "abstract"])
+    def test_read_capability_miss_offers_only_the_search_fallback(
+        self, store: Store, handler: PaperHandler, view: str | None
+    ) -> None:
+        """gr790191 review round 6: single and ``view='abstract'`` misses
+        under a read-capability token name no write call — no
+        ``queue=`` resubmit and no ``put`` mint — and keep the
+        ``search(kind='paper')`` fallback."""
+        with _capability_gate(("read",)):
+            with pytest.raises(NotFound, match="not ingested") as excinfo:
+                handler.get(id=DOI, view=view)
+            nxt = excinfo.value.next
+            assert isinstance(nxt, list)
+            joined = "\n".join(nxt)
+            assert "put(" not in joined
+            assert "queue" not in joined
+            assert "search(kind='paper'" in joined
+        assert _jobs(store) == []
+
+    @pytest.mark.parametrize(
+        ("scopes", "offers_help"),
+        [
+            (("read",), False),
+            (("write:paper",), False),
+            (("write:paper", "read:skill"), True),
+        ],
+    )
+    def test_miss_to_help_link_requires_paper_write_and_skill_read(
+        self, handler: PaperHandler, scopes: tuple[str, ...], offers_help: bool
+    ) -> None:
+        """The breadcrumb requires access to both the skill and its queue call."""
+        from precis.runtime.hints import HintsMixin
+
+        stub = cast(
+            Any, SimpleNamespace(hub=SimpleNamespace(kinds={"paper": object()}))
+        )
+        with _capability_gate(scopes):
+            with pytest.raises(NotFound, match="not ingested") as excinfo:
+                handler.get(id=DOI)
+            err = excinfo.value
+            HintsMixin._maybe_add_skill_hint(stub, err, "get", {"kind": "paper"})
+        joined = "\n".join(err.next) if isinstance(err.next, list) else str(err.next)
+        assert ("precis-paper-help" in joined) is offers_help
+        assert ("'queue': 'bounded'" in joined) is ("write:paper" in scopes)
+
+    @pytest.mark.parametrize("size", [5, 7])
+    def test_read_capability_batch_miss_offers_only_search(
+        self, store: Store, handler: PaperHandler, size: int
+    ) -> None:
+        """gr790191 review round 6: a batch miss under a read-capability
+        token renders each unheld DOI's plain miss with the search
+        fallback — no ``put`` request, and at sizes over the cap no
+        ``confirm_bulk`` resubmit the token could never satisfy."""
+        dois: list[str | int] = [f"10.1021/robatch{i}" for i in range(size)]
+        with _capability_gate(("read",)):
+            resp = handler.get(id=dois)
+        assert resp.body.count("not ingested") == size
+        assert "put(" not in resp.body
+        assert "queue" not in resp.body
+        assert "confirm_bulk" not in resp.body
+        assert resp.body.count("search(kind='paper', q='<title>')") == size
+        assert _jobs(store) == []
+
+    def test_write_paper_capability_token_still_queues(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """``write:paper`` implies read on the kind, so the bearer both
+        sees the resubmit hint and mints through the opt-in — the same
+        ``_KIND_GATE`` probe answers inside the allow-list."""
+        with _capability_gate(("write:paper",)):
+            with pytest.raises(NotFound, match="not ingested") as excinfo:
+                handler.get(id=DOI)
+            nxt = excinfo.value.next
+            assert isinstance(nxt, list)
+            assert nxt[0] == (
+                f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})"
+            )
+            resp = handler.get(id=DOI, args={"queue": "bounded"})
+            assert "queued ingest job" in resp.body
+        assert len(_jobs(store)) == 1
+
+    def test_write_paper_capability_token_queue_omits_job_link(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """gr790191 review: ``write:paper`` queues the mint its scope
+        covers but grants no ``get(kind='job')`` — the ack keeps the
+        ``jo<id>`` receipt and the retry-get guidance and omits the
+        job-status link a follow would loop."""
+        with _capability_gate(("write:paper",)):
+            resp = handler.get(id=DOI, args={"queue": "bounded"})
+        job_id = _jobs(store)[0]["id"]
+        assert f"queued ingest job jo{job_id}" in resp.body
+        assert "retry get in a few minutes" in resp.body
+        assert "get(kind='job'" not in resp.body
+
+    def test_write_paper_capability_token_reuse_omits_job_link(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """The reused-job ack gates its link on the same probe."""
+        with _capability_gate(("write:paper",)):
+            handler.get(id=DOI, args={"queue": "bounded"})
+            resp = handler.get(id=DOI, args={"queue": "bounded"})
+        job_id = _jobs(store)[0]["id"]
+        assert "already queued/running" in resp.body
+        assert f"jo{job_id}" in resp.body
+        assert "get(kind='job'" not in resp.body
+
+    def test_write_paper_capability_token_blocked_omits_job_link(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """The blocked-job ack keeps the failure receipt inline and
+        drops the link the token cannot follow."""
+        job_id = _mint_terminal_job(
+            store,
+            DOI,
+            finished=datetime.now(UTC) - timedelta(hours=1),
+            error="did not resolve via Semantic Scholar or the DOI registries",
+        )
+        with _capability_gate(("write:paper",)):
+            resp = handler.get(id=DOI, args={"queue": "bounded"})
+        assert f"jo{job_id}" in resp.body
+        assert "not requeueing" in resp.body
+        assert "did not resolve" in resp.body
+        assert "retry get later" in resp.body
+        assert "get(kind='job'" not in resp.body
+
+    def test_job_read_capability_token_keeps_job_link(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """A token that also holds ``read:job`` gets the status link —
+        the gate renders it whenever the follow is allowed."""
+        with _capability_gate(("write:paper", "read:job")):
+            resp = handler.get(id=DOI, args={"queue": "bounded"})
+        job_id = _jobs(store)[0]["id"]
+        assert "queued ingest job" in resp.body
+        assert f"get(kind='job', id={job_id})" in resp.body
 
     def test_retired_doi_does_not_queue(
         self, store: Store, handler: PaperHandler

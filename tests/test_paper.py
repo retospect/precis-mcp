@@ -283,14 +283,18 @@ class TestResolveDoi:
 
     def test_unknown_doi_hint_leads_with_mint(self, store: Store) -> None:
         """gr739681: get is a read and does not queue ingest by default,
-        so the hint opens with the exact mint call. Nothing is written by
-        the refused get."""
+        so the hint opens with the exact mint call. The resolver is
+        shared (``scope=``/``exclude=`` lookups, edit doors) — the
+        gr790191 same-verb queue opt-in is prepended only on the get
+        path (:func:`_prepend_doi_queue_hint`), where a retrying get is
+        the call being made. Nothing is written by the refused get."""
         before = len(store.list_refs(kind="paper", limit=50))
         with pytest.raises(NotFound) as exc_info:
             _maybe_resolve_doi(store, "10.9999/nope")
         hint = exc_info.value.next
         assert isinstance(hint, list)
         assert hint[0] == "put(kind='paper', doi='10.9999/nope')"
+        assert "queue" not in "\n".join(hint)
         assert len(store.list_refs(kind="paper", limit=50)) == before
 
     def test_unknown_doi_hint_stays_bounded(self, store: Store) -> None:

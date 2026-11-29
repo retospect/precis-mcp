@@ -91,7 +91,13 @@ search(kind="paper", q="<title from the entry>")  # fallback when unresolved
 ```
 
 The status row names the held `pa<id>` and its body state, or reports
-`unresolved`. A plain DOI get on a miss reports not held and hints the `put`; it queues ingest only with `args={'queue': 'bounded'}`.
+`unresolved`. A plain DOI get on a miss reports not held.
+<!-- write -->
+Its hint opens with the same `get` reissued viewless with
+`args={'queue': 'bounded'}` — run the hinted call as written (`view=`
+disables queueing), then retry the original read once the paper is
+held; the `put` mint it names next is the unbounded door.
+<!-- /write -->
 
 Held → keep its `pa<id>` handle. Not held → request it; the stub
 lands and fills in on its own (see [[precis-stubs-help]]):

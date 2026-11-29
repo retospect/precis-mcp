@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from precis.errors import BadInput, PrecisError, Unsupported
+from precis.errors import BadInput, Denied, NotFound, PrecisError, Unsupported
 from precis.runtime._shared import RuntimeShape
 
 #: Kind → skill alias map for the auto-discovery hint.
@@ -208,6 +208,31 @@ class HintsMixin(RuntimeShape):
             hint = f"get(kind='skill', id='precis-{verb}-help')"
         elif hint is None:
             hint = "get(kind='skill', id='precis-overview')"
+
+        if isinstance(err, NotFound) and "not ingested" in err.cause:
+            # A DOI miss — the shared paper resolver serves the
+            # ``cfp``/``datasheet`` get paths too, so this cannot key on
+            # ``kind == 'paper'``. The breadcrumb is only worth
+            # appending when the caller can follow it, so the bound
+            # capability gate judges the actual skill link: a
+            # ``read:cfp`` token reached this get inside its allow-list
+            # but is refused ``get(kind='skill')`` (gr790191 review).
+            # On ``paper`` the linked help teaches the ingest recipe,
+            # so it additionally requires the write that recipe
+            # performs.
+            from precis.handlers.paper import _paper_write_permitted
+            from precis.runtime.dispatch import _KIND_GATE
+
+            if kind == "paper" and not _paper_write_permitted():
+                return
+            gate = _KIND_GATE.get()
+            if gate is not None:
+                linked = re.search(r"id='([^']+)'", hint)
+                if linked is not None:
+                    try:
+                        gate("get", {"kind": "skill", "id": linked.group(1)})
+                    except Denied:
+                        return
 
         existing = err.next
         if existing is None:

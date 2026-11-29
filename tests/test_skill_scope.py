@@ -259,6 +259,40 @@ def test_chunk_slots_are_stable_across_scopes() -> None:
     assert [c.heading for c in read_chunks] == [c.heading for c in write_chunks]
 
 
+def test_doi_queue_resubmit_is_fenced_on_read_scope() -> None:
+    """gr790191 review: the DOI-miss resubmit — the same ``get`` reissued
+    with ``args={'queue': 'bounded'}`` — mints a job a read connection
+    cannot run (``get`` stays a read verb, so ``is_write_call`` never
+    filters it; the mint just refuses inside). The skills teaching the
+    resubmit fence it, so the read serve shows the pointer instead of an
+    unfollowable call."""
+    from precis.handlers.skill import _load_skills_map
+
+    skills = _load_skills_map()
+    for skill_id in (
+        "precis-paper-help",
+        "precis-cite-resolve-help",
+        "precis-identify-publication-help",
+    ):
+        read, dropped = render(skills[skill_id], "read")
+        assert "'queue': 'bounded'" not in read, skill_id
+        assert '"queue": "bounded"' not in read, skill_id
+        assert dropped, skill_id
+
+
+def test_doi_queue_write_scope_names_no_unfollowable_job_call() -> None:
+    """gr790191 review td790433: a ``write:paper`` token can queue the
+    ingest job yet is refused ``get(kind='job')``, so the write-scope
+    skill must not model the job read as a bare call line — the prose
+    teaches following the ack's link only when it renders."""
+    from precis.handlers.skill import _load_skills_map
+
+    write, _ = render(_load_skills_map()["precis-paper-help"], "write")
+    assert not any(
+        line.lstrip().startswith('get(kind="job"') for line in write.splitlines()
+    )
+
+
 # ── corpus guard: every shipped skill renders ─────────────────────
 
 _SKILLS_DIR = Path(__file__).parent.parent / "src" / "precis" / "data" / "skills"

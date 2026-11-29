@@ -53,11 +53,19 @@ held handle (possibly a stub) or not held. Pass `id=[...]` to check a batch.
 ## The DOI isn't indexed yet — how do I get the paper?
 
 A `get` is a read: on a well-formed unheld DOI it answers not held and
-names the acquisition call (`put(kind="paper", doi=…)`); it queues nothing
-by default. To acquire, use that `put` — it mints the stub and pins it to
-the open-access fetch pass; no fetch runs inside the call. Check first
-whether a published or preprint version of the same work is already held
+queues nothing by default. Check first whether a published or preprint
+version of the same work is already held
 (`search(kind="paper", q="<title>")`) so you do not ingest a duplicate.
+
+<!-- write -->
+The miss's `next:` opens with the same `get` reissued viewless with
+`args={"queue": "bounded"}` — run that call as written, even when the
+miss came from a `view=` read: `view=` always disables queueing, so
+keeping it re-fails with the same NotFound. It mints the `paper_ingest`
+job; retry the original read (with its `view=`) once the paper is held.
+The `next:` then names the write-side `put(kind="paper", doi=…)` that
+mints the stub directly and pins it to the open-access fetch pass (no
+fetch runs inside either call).
 
 To have the `get` itself queue a `paper_ingest` job, opt in with
 `args={"queue": "bounded"}`: the answer is `not ingested yet; queued
@@ -84,12 +92,16 @@ before reporting capped IDs; retry those in batches of at most five.
 
 ```python
 get(kind="paper", id="10.1126/sciadv.aeh2779", args={"queue": "bounded"})  # → queued ingest job jo<N>
-get(kind="job", id=N)  # the ingest job's status
-get(kind="paper", id="10.1126/sciadv.aeh2779")  # works once it is held
+get(kind="paper", id="10.1126/sciadv.aeh2779")  # retry the original read (view= ok) once held
 ```
+
+If the queue answer ends with a `get(kind='job', id=N)` link, follow it
+for the job's status. If it shows no link, the token cannot read jobs —
+wait a few minutes and retry the original paper read.
 
 `put(kind="paper", doi=…)` is the same stub + fetch queue from the write
 side — use it when you want the paper ingested, not just looked up.
+<!-- /write -->
 
 ## I only have a citation string (journal, volume, page, year)
 

@@ -110,9 +110,19 @@ class TestSkillSlugAndDoi:
             assert verb == "search"
             assert kwargs == {"kind": "paper", "q": "<title>"}
             assert "put(kind=" not in out
+            # The queue opt-in get is omitted under read scope — there
+            # the job mint is refused and the hint would loop.
+            assert "queue" not in out
         else:
-            assert verb == "put"
-            assert kwargs == {"kind": "paper", "doi": DOI}
+            # gr790191: the first next is the same-verb call that does
+            # the work — the queue opt-in get; the mint stays offered.
+            assert verb == "get"
+            assert kwargs == {
+                "kind": "paper",
+                "id": DOI,
+                "args": {"queue": "bounded"},
+            }
+            assert f"put(kind='paper', doi='{DOI}')" in out
 
     def test_unknown_string_still_reaches_missing_kind(
         self, runtime: PrecisRuntime

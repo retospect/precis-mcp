@@ -60,6 +60,9 @@ only saw the caller's kind, which a conversion can change.
 Capability kind gates also span SDK resource and prompt handlers because
 these modalities call runtime dispatch without passing through the tools.
 The binding resets on success and failure so it cannot leak to another call.
+An unheld DOI error — the shared resolver also serves cfp/datasheet —
+links to a skill only when the caller can run the actual link; the paper
+miss's acquisition help also requires the ingest write it describes.
 Retired memory redirects drop view, extent and q when the successor is
 another kind, with a receipt: memory read options can break that reader.
 

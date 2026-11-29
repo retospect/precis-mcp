@@ -50,7 +50,9 @@ Queryless CFP search derives status from saved dates at read time so a call
 closes on schedule without a metadata write.
 An unheld DOI lookup offers acquisition without minting. A viewless get
 can opt into the capped queue with ``queue='bounded'`` or bypass the daily
-cap with ``queue='explicit'``. Batch passage searches keep their mint limit.
+cap with ``queue='explicit'``. Batch searches keep their mint limit.
+``_kind_write_permitted`` gates miss write offers; search stays
+kind-scoped (gr790191).
 Bulk DOI puts queue resolver work so upstream backoff leaves the server
 available for other calls. Paper reads and bulk DOI puts check the DOI
 alias when an arXiv DataCite DOI misses its stored arXiv alias.

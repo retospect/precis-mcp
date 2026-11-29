@@ -1037,7 +1037,7 @@ class FusedBlockSearch:
                     next=f"search(kind={kind!r}, q='...') to find one",
                 )
             else:
-                scope_slug = _maybe_resolve_doi(self.store, str(scope))
+                scope_slug = _maybe_resolve_doi(self.store, str(scope), kind=kind)
                 scope_ref = resolve_live_slug_ref(
                     self.store,
                     kind=kind,
