@@ -274,16 +274,22 @@ def test_hook_prints_once_memory_md_carries_the_graph_marker(
 
 
 def test_hook_flags_a_non_empty_outage_memory_file(
-    store: Store, tmp_path: Path
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import_memory_dir(store, FIXTURE)
     memory_md = tmp_path / "mem" / "MEMORY.md"
     memory_md.parent.mkdir()
     memory_md.write_text("<!-- memory-index: graph -->\n", encoding="utf-8")
     want = (
-        "outage-memory.md has 2 entries — integrate them into the graph "
-        "(remember skill), then empty the file"
+        "outage-memory.md has 2 entries to ingest here "
+        '(written as "seat-me", older than 24 h, or undated) — '
+        "integrate them into the graph (remember skill), "
+        "then remove those entries from the file"
     )
+    monkeypatch.setenv("PRECIS_SESSION_NAME", "seat-me")
+    # Both entries below are older than 24 h, so they are orphans: the full
+    # notice goes to any session (gr676999; per-owner cases live in
+    # tests/test_session_start_memory_outage.py).
     outage = memory_md.parent / "outage-memory.md"
 
     outage.write_text("", encoding="utf-8")

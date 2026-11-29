@@ -36,9 +36,21 @@
 # drops the line and nothing else.
 #
 # Outage file: when the graph is reachable and <memory dir>/outage-memory.md
-# (beside MEMORY.md) holds entries (`## <UTC stamp> <session>` headings,
-# written during an outage), one extra line asks the session to integrate them
-# and empty the file. Print only; not part of the cached copy. Flow:
+# (beside MEMORY.md) holds entries (`## <UTC date-time> <session name>`
+# headings, e.g. `## 2026-11-14T19:35Z s1`, written during an outage), each
+# entry belongs to the session that wrote it (gr676999). The full notice
+# "outage-memory.md has N entries to ingest here (written as "<this session's
+# name>", older than 24 h, or undated) — integrate them into the graph
+# (remember skill), then remove those entries from the file" prints for this
+# session's own entries plus orphans: entries older than 24 h, or whose heading has no
+# parseable leading stamp (then one more line, "outage-memory.md: M entries
+# have no date and time"). Entries of another session younger than 24 h get
+# one line, "outage-memory.md: K entries from other sessions, theirs to
+# ingest". This session's name is PRECIS_SESSION_NAME (test seam), else the
+# basename of $CLAUDE_PROJECT_DIR (the launch dir, the seat/worktree name),
+# else of the repo root. Stamps are read in pure bash (no `date` per entry,
+# same on BSD and GNU, bash 3.2); a heading that does not parse counts as
+# undated, never as an error. Print only; not part of the cached copy. Flow:
 # docs/runbooks/memory-restore.md.
 #
 # Never blocks a session: any failure exits 0, printing the cached copy and
@@ -106,9 +118,56 @@ esac
 printf '%s\n' "$out"
 outage_md="$(dirname "$memory_md")/outage-memory.md"
 if [ -s "$outage_md" ]; then
-    n="$(grep -c '^## ' "$outage_md" 2>/dev/null)"
-    if [ "${n:-0}" -gt 0 ]; then
-        echo "outage-memory.md has $n entries — integrate them into the graph (remember skill), then empty the file"
+    session_name="${PRECIS_SESSION_NAME:-$(basename "${CLAUDE_PROJECT_DIR:-$repo}")}"
+    now="$(date -u +%s 2>/dev/null)" || now=""
+    # `## <YYYY-MM-DDTHH:MMZ[:SS]> <session name>`; groups: 1-5 date and
+    # time, 8 session name. A heading that does not match is undated.
+    stamp_re='^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(:[0-9]{2})?Z([[:space:]]+(.*))?$'
+    mine=0 undated=0 foreign=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+        '## '*) ;;
+        *) continue ;;
+        esac
+        line="${line%$'\r'}"
+        rest="${line#'## '}"
+        age="" who=""
+        if [ -n "$now" ] && [[ $rest =~ $stamp_re ]]; then
+            y=$((10#${BASH_REMATCH[1]})) mo=$((10#${BASH_REMATCH[2]}))
+            d=$((10#${BASH_REMATCH[3]})) h=$((10#${BASH_REMATCH[4]}))
+            mi=$((10#${BASH_REMATCH[5]}))
+            who="${BASH_REMATCH[8]}"
+            who="${who%"${who##*[![:space:]]}"}"
+            if [ "$y" -ge 1970 ] && [ "$mo" -ge 1 ] && [ "$mo" -le 12 ] &&
+                [ "$d" -ge 1 ] && [ "$d" -le 31 ] && [ "$h" -le 23 ] && [ "$mi" -le 59 ]; then
+                # Days since 1970-01-01 (civil-from-days, March-based year).
+                [ "$mo" -le 2 ] && y=$((y - 1))
+                era=$((y / 400))
+                yoe=$((y - era * 400))
+                if [ "$mo" -gt 2 ]; then mp=$((mo - 3)); else mp=$((mo + 9)); fi
+                doy=$(((153 * mp + 2) / 5 + d - 1))
+                doe=$((yoe * 365 + yoe / 4 - yoe / 100 + doy))
+                days=$((era * 146097 + doe - 719468))
+                age=$((now - (days * 86400 + h * 3600 + mi * 60)))
+            fi
+        fi
+        if [ -z "$age" ]; then
+            undated=$((undated + 1))
+            mine=$((mine + 1))
+        elif [ "$age" -gt 86400 ] || [ "$who" = "$session_name" ]; then
+            mine=$((mine + 1))
+        else
+            foreign=$((foreign + 1))
+        fi
+    done <"$outage_md" 2>/dev/null
+    if [ "$mine" -gt 0 ]; then
+        echo "outage-memory.md has $mine entries to ingest here (written as \"$session_name\", older than 24 h, or undated) — integrate them into the graph (remember skill), then remove those entries from the file"
+    fi
+    if [ "$undated" -gt 0 ]; then
+        echo "outage-memory.md: $undated entries have no date and time"
+    fi
+    if [ "$foreign" -gt 0 ]; then
+        echo "outage-memory.md: $foreign entries from other sessions, theirs to ingest"
     fi
 fi
 # Save the last-good copy; per-process temp + rename, so sessions starting
