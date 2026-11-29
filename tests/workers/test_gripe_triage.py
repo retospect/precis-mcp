@@ -4209,3 +4209,16 @@ def test_triage_stamps_goal(store: Store, override: bool) -> None:
     )
     goals = {t for t in _open_tag_values(store, gid) if t.startswith("goal:")}
     assert goals == {"goal:other" if override else "goal:pcb"}
+
+
+def test_fallback_ask_never_echoes_title_as_recommendation() -> None:
+    """gr778250: no recorded action (or one re-saying the title) must
+    not read as "Its recommendation: <title>"."""
+    title = "workspace: no graduation path from a useful exec block"
+    for rec in (None, "workspace: no graduation path from a useful exec block"):
+        ask = gripe_triage._fallback_ask(7, title, rec)
+        assert "Its recommendation" not in ask.context
+        assert "recorded no specific action" in ask.context
+        assert ask.options[0].option == "route to a builder as filed"
+    real = gripe_triage._fallback_ask(7, title, "add a graduate verb to exec")
+    assert real.options[0].option == "add a graduate verb to exec"

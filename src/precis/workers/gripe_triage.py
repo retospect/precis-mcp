@@ -4182,7 +4182,32 @@ def _fallback_ask(gid: int, title: str, rec: str | None) -> RetoAsk:
     context carries the recommendation whole: ``meta.ask`` word-cuts
     it at the lint's context cap and the todo body keeps it all, so
     the owner reads the full call they are approving (gr673371)."""
-    full = _one_line(rec or title) or f"see gr{gid}"
+    full = _one_line(rec or "")
+    if not full or _restates(full, title):
+        # No recorded action, or one that only re-says the gripe's
+        # title (gr778250: the ask echoed the truncated title as
+        # "its recommendation", so approving it was a blind
+        # approval). Say plainly that triage left none and keep the
+        # option an honest, concrete action rather than a title.
+        return RetoAsk(
+            question=f"Rule on gr{gid}: route it to a builder as filed?",
+            context=(
+                f"Triage needs a ruling on gr{gid} ({_one_line(title)[:200]}) "
+                "but recorded no specific action beyond the report itself. "
+                f"Source: gr{gid}."
+            ),
+            options=(
+                AskOption(
+                    option="route to a builder as filed",
+                    cost="no narrower action recorded; the report stands as written",
+                    recommended=True,
+                ),
+                AskOption(
+                    option="leave as filed",
+                    cost="nothing changes — the gripe stays triaged",
+                ),
+            ),
+        )
     return RetoAsk(
         question=f"Apply triage's recommendation on gr{gid}?",
         context=(
