@@ -27,10 +27,10 @@ Stop and report back — do not file anything — if:
 
 ## How to work
 
-The precis write verbs are deferred tools — before your first `put`/`tag`,
-load them with ToolSearch `select:mcp__precis__put,mcp__precis__tag`; an
-unselected write dies with `No such tool available` and the record is lost
-(gr504489).
+The precis write verbs may be deferred: if `mcp__precis__put` is not callable and
+you have a ToolSearch tool, load it with `select:mcp__precis__put,mcp__precis__tag`;
+if you have no ToolSearch, do not retry — put the intended write (kind, id, text)
+verbatim in your final report for the caller to make.
 
 1. Read the caller's finding and target. If either is missing, stop (see
    above).
@@ -77,3 +77,5 @@ still notice its own friction (e.g. a target's standard shape doesn't fit the
 finding it was handed). If so: `search(kind='gripe', q='...')` first to check
 it isn't already open, then `put(kind='gripe', text='...')` if not. File it
 and move on; don't spin on it.
+If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
+lines at the end of your report instead; the caller files them.

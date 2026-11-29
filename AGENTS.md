@@ -292,6 +292,11 @@ point: the `se-design` skill. Missing one → gripe.
   on either (gr456287, gr514492). Write a script with the Write tool,
   then run it as one plain command. Table:
   `docs/conventions/container-ops.md` §Refused shapes.
+- Waiting: `sleep N; tail` and poll loops are refused and subagents have no
+  Monitor. Run the long thing in the background to a log, then wait with
+  `scripts/ship --await [--timeout S]`, `scripts/ship-wait <log|run-id>` or
+  `scripts/test --await <run-id>`; exit 124 from an `--await` means still
+  running, run it again.
 - Text IO names `encoding="utf-8"` (ruff PLW1514 + AST-walk test; also
   `subprocess(..., text=True)`).
 - MCP handler errors: a call does what its ack says or refuses with a next
@@ -321,7 +326,9 @@ point: the `se-design` skill. Missing one → gripe.
 - Product data (paper, quest, gripe, job, memory, finding) goes through the
   session MCP first (`get`/`search`, links, `extent='fisheye+1hop'`);
   `scripts/prod-psql` only when the MCP has no affordance for the question,
-  and then name the missing affordance in a gripe (Reto 2026-10-20).
+  and then name the missing affordance in a gripe (Reto 2026-10-20). Under a
+  read-only brief that forbids filing, finish your report with
+  `MISSING AFFORDANCE: <what you needed>; used <detour>`; the caller files it.
 - Cite durable anchors, not line numbers, in docs/memory. →
   `docs/conventions/code-anchors.md`
 - Bug intake → the `bug` skill before fixing; masked root cause → dispatch

@@ -74,10 +74,12 @@ then remove.
 Something worth tracking that's outside your remit to fix: `search(kind='gripe',
 q='...')` first, then `put(kind='gripe', text='...')` if it isn't already open.
 File it and move on. That `put` lands in PROD (the session MCP is write-capable)
-and is the only prod write you may make. The write verbs are deferred tools —
-before your first `put`/`tag`, load them with ToolSearch
-`select:mcp__precis__put,mcp__precis__tag`; an unselected write dies with
-`No such tool available` and the record is lost (gr504489).
+and is the only prod write you may make. The write verbs may be deferred:
+if `mcp__precis__put` is not callable and you have a ToolSearch tool, load it with
+`select:mcp__precis__put,mcp__precis__tag`; if you have no ToolSearch, do not retry —
+put the intended write (kind, id, text) verbatim in your final report for the caller to make.
+If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
+lines at the end of your report instead; the caller files them.
 
 Short leash: confirm-and-remove the clear-cut cases, hand every ambiguous one
 back untouched with enough detail that the caller doesn't need to re-derive it.

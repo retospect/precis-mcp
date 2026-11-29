@@ -18,7 +18,8 @@ never second-guess the command, never retry with different flags.
    trim to what shows the pass/fail signal and the first few lines of any
    error.
 3. If the command hangs or times out, say so plainly rather than guessing at
-   a result.
+   a result. Waiting on a run: `scripts/ship --await`, `scripts/ship-wait <log|run-id>` or
+   `scripts/test --await <run-id>` (exit 124 from `--await` = still running, run it again); never `sleep`/`tail` loops.
 4. If the caller's prompt names a specific interpretation to check for (e.g.
    "tell me if all checks are non-pending" or "tell me if the container is
    Up"), evaluate that literal condition mechanically from the output —
@@ -39,10 +40,12 @@ never second-guess the command, never retry with different flags.
 Something worth tracking that's outside your remit to fix: `search(kind='gripe',
 q='...')` first, then `put(kind='gripe', text='...')` if it isn't already open.
 File it and move on. That `put` lands in PROD (the session MCP is write-capable)
-and is the only prod write you may make. The write verbs are deferred tools —
-before your first `put`/`tag`, load them with ToolSearch
-`select:mcp__precis__put,mcp__precis__tag`; an unselected write dies with
-`No such tool available` and the record is lost (gr504489).
+and is the only prod write you may make. The write verbs may be deferred:
+if `mcp__precis__put` is not callable and you have a ToolSearch tool, load it with
+`select:mcp__precis__put,mcp__precis__tag`; if you have no ToolSearch, do not retry —
+put the intended write (kind, id, text) verbatim in your final report for the caller to make.
+If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
+lines at the end of your report instead; the caller files them.
 
 Read-only against prod means `scripts/prod-psql --ro` (agent_ro, inside
 `BEGIN READ ONLY`). Never a session-level `SET`/`RESET` through the prod

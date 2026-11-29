@@ -320,3 +320,47 @@ def test_commit_text_gate_flags_a_footerless_recipe() -> None:
     ]
     for line in passed:
         assert not commit_text_gaps(line), f"false positive: {line}"
+
+
+# ── agent text names waits and write fallbacks that work in a subagent (gr676948) ─
+#
+# Subagents have no Monitor and no ToolSearch. An agent definition that runs
+# the gates names the bounded wait recipes; one that mentions ToolSearch says
+# what to do with a write it cannot make.
+
+
+def test_agents_that_run_gates_name_the_wait_recipe() -> None:
+    paths = sorted(_ROOT.glob(".claude/agents/*.md"))
+    assert len(paths) > 10, f"only {len(paths)} agent definitions — vacuous"
+    gaps = []
+    for path in paths:
+        text = read_text(path)
+        if re.search(r"scripts/(?:ship|test)", text) and not (
+            "--await" in text or "ship-wait" in text
+        ):
+            gaps.append(path.relative_to(_ROOT).as_posix())
+    assert not gaps, (
+        "agent definitions run scripts/ship or scripts/test without naming "
+        "`--await` or `scripts/ship-wait` (AGENTS.md Waiting bullet); a "
+        "subagent has no Monitor and retries `sleep N; tail`:\n  " + "\n  ".join(gaps)
+    )
+
+
+def test_toolsearch_line_has_fallback() -> None:
+    paths = sorted(_ROOT.glob(".claude/agents/*.md"))
+    assert len(paths) > 10, f"only {len(paths)} agent definitions — vacuous"
+    gaps = []
+    named = 0
+    for path in paths:
+        text = read_text(path)
+        if "ToolSearch" not in text:
+            continue
+        named += 1
+        if "final report" not in text:
+            gaps.append(path.relative_to(_ROOT).as_posix())
+    assert named > 10, f"only {named} files name ToolSearch — vacuous"
+    assert not gaps, (
+        "agent definitions name ToolSearch but not what to do without it "
+        "(put the intended write in the final report); a subagent has no "
+        "ToolSearch and the write is lost:\n  " + "\n  ".join(gaps)
+    )

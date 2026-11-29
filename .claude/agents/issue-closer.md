@@ -44,10 +44,11 @@ justify against the diff.
   output, not a missed opportunity.
 
 ## Closing mechanics
-- The precis write verbs are deferred tools — before your first
-  `put`/`tag`, load them with ToolSearch
-  `select:mcp__precis__put,mcp__precis__tag`; an unselected write dies
-  with `No such tool available` and the close is lost (gr504489).
+- The precis write verbs may be deferred: if `mcp__precis__put` is not callable
+  and you have a ToolSearch tool, load it with
+  `select:mcp__precis__put,mcp__precis__tag`; if you have no ToolSearch, do not
+  retry — put the intended write (kind, id, text) verbatim in your final report
+  for the caller to make.
 - Gripe: `put(kind='gripe', id=N, text='resolved: <sha> (r<N>) — <how verified>',
   tags=['STATUS:done'])`. The tag is refused unless the newest comment
   starts `resolved:`. `delete` is only for duplicates, spam, filed-in-error.
@@ -56,7 +57,15 @@ justify against the diff.
   caller can retire it per `docs-triage` — you never retire a memory node
   yourself. Hard stop: if `scripts/ship` is still running in the caller's
   worktree, do NOT commit anything — its final reset destroys post-start
-  WIP; report what to change and let the caller do it.
+  WIP; report what to change and let the caller do it. Waiting on a run: `scripts/ship --await`, `scripts/ship-wait <log|run-id>` or
+  `scripts/test --await <run-id>` (exit 124 from `--await` = still running, run it again); never `sleep`/`tail` loops.
+
+## Filing a gripe
+Something worth tracking that's outside your remit to fix: `search(kind='gripe',
+q='...')` first, then `put(kind='gripe', text='...')` if it isn't already open.
+File it and move on. That `put` lands in PROD (the session MCP is write-capable).
+If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
+lines at the end of your report instead; the caller files them.
 
 ## What to return
 Short and structured — this text is relayed to the user verbatim, so no
