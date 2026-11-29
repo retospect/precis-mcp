@@ -312,11 +312,11 @@ and docx exports build lists from the container/item shape — bullet text
 inside a paragraph reaches them as one run-on line. Structured, each item
 is its own `dc` handle: citable, editable, reviewable.
 
-A ulist needs at least two items (nested ones count), and *every* line
-must be a bullet or a continuation of the one above it — a one-bullet
-paragraph, or one that merely opens with a dash, stays literal text, no
-container minted. `chunk_kind='ulist'`/`'olist'` runs the same door —
-`text=` may be only bullets, and the named kind wins over the markers.
+Implicit paragraph conversion needs two or more bullets, every line a
+bullet or its continuation; a one-bullet or dash-opening paragraph stays
+text. Explicit `chunk_kind='ulist'`/`'olist'` takes one or more bullets
+and the named kind wins. A one-item nested list: that put with
+`at={'after'|'into': …}`; no placeholder.
 Meant prose?
 `edit(kind='draft', id='dc<container>', list_kind='normal')` dissolves it
 back.

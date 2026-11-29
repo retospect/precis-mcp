@@ -50,7 +50,7 @@ def _kind(marker: str) -> str:
     return "ulist" if marker in ("-", "*", "+") else "olist"
 
 
-def parse_list_block(text: str) -> Node | None:
+def parse_list_block(text: str, *, allow_single_item: bool = False) -> Node | None:
     """Parse one blank-line-delimited block as a markdown list.
 
     Returns the root container, or ``None`` when the block is not a list —
@@ -58,8 +58,8 @@ def parse_list_block(text: str) -> Node | None:
     block qualifies only when it opens with a bullet and **every** non-blank
     line is either a bullet or a continuation of the item above it (markdown
     lazy continuation: the corpus hard-wraps items at column 0). That
-    all-lines rule is what keeps a paragraph that merely opens with a dash
-    out — its second sentence would have to be a bullet too.
+    default two-bullet minimum keeps dash-led prose out. Callers that
+    explicitly request a list can allow a single item.
 
     Continuations join with a single space; the items are prose.
     """
@@ -69,12 +69,7 @@ def parse_list_block(text: str) -> Node | None:
     first = next((ln for ln in lines if ln.strip()), None)
     if first is None or not _BULLET.match(first):
         return None
-    if sum(1 for ln in lines if _BULLET.match(ln)) < 2:
-        # One bullet is not a list worth restructuring, and a paragraph
-        # that opens with a dash and runs on ("- the clause, said X, then
-        # …") would otherwise convert under lazy continuation. Across the
-        # whole corpus exactly one genuine list has a single item, so this
-        # trades that for the entire false-positive class.
+    if not allow_single_item and sum(1 for ln in lines if _BULLET.match(ln)) < 2:
         return None
 
     root: Node | None = None

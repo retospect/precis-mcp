@@ -1735,13 +1735,39 @@ def test_retired_wrapper_restores_mixed_content_in_cascade_order(
     ]
 
 
-def test_retired_list_recipe_nests_and_degrades_to_puts_that_run(
+@pytest.mark.parametrize(
+    ("kind", "other_kind"), [("ulist", "olist"), ("olist", "ulist")]
+)
+def test_explicit_single_item_list_nests_under_an_item(
+    draft: DraftHandler, hub: Hub, kind: str, other_kind: str
+) -> None:
+    draft.put(id="nt", title="T", project=_proj(hub))
+    draft.put(id="nt", text="- first\n- second", at={"last": True})
+    parent = next(c for c in _order(hub, "nt") if c.text == "first")
+    sibling = _dc(
+        draft.put(
+            id="nt",
+            chunk_kind=other_kind,
+            text="- existing\n- sibling",
+            at={"into": parent.dc},
+        ).body
+    )
+    result = draft.put(
+        id="nt", chunk_kind=kind, text="- only child", at={"after": sibling}
+    ).body
+
+    order = _order(hub, "nt")
+    children = [c for c in order if c.parent_chunk_id == parent.chunk_id]
+    assert [c.dc for c in children] == [sibling, _dc(result)]
+    nested = children[1]
+    assert nested.chunk_kind == kind
+    (item,) = [c for c in order if c.parent_chunk_id == nested.chunk_id]
+    assert (item.chunk_kind, item.text) == ("item", "only child")
+
+
+def test_retired_list_recipe_preserves_nested_and_single_item_lists(
     draft: DraftHandler, hub: Hub
 ) -> None:
-    """The recovery recipe must be runnable: a list container's items travel
-    in one markdown put (nested lists indented), and a list left with a
-    single item — which no put can mint as a list — comes back as a
-    paragraph, flagged, rather than as a put the guard refuses."""
     draft.put(id="nt", title="T", project=_proj(hub))
     drafts = hub.live_store.drafts
     sec = _dc(
@@ -1773,12 +1799,13 @@ def test_retired_list_recipe_nests_and_degrades_to_puts_that_run(
     assert lone_chunk is not None
     drafts.retire_chunk(lone_chunk.handle, mode="cascade")
     out = draft.get(id=lone_h).body
-    assert "a list of one item cannot be put as a list" in out
-    assert "chunk_kind='ulist'" not in out
-    _execute_restore(draft, out)
-    assert [c.text for c in _order(hub, "nt") if c.chunk_kind == "paragraph"] == [
-        "stays alone"
-    ]
+    assert "chunk_kind='ulist', text='- stays alone'" in out
+    handles = _execute_restore(draft, out)
+    order = _order(hub, "nt")
+    container = next(c for c in order if c.dc == handles[f"restored_{lone_h}"])
+    assert container.chunk_kind == "ulist"
+    (item,) = [c for c in order if c.parent_chunk_id == container.chunk_id]
+    assert (item.chunk_kind, item.text) == ("item", "stays alone")
 
 
 def test_edit_accepts_short_sha_prefix(draft: DraftHandler, hub: Hub) -> None:
@@ -4179,9 +4206,6 @@ def test_put_list_chunk_kind_refuses_non_list_text(
     draft.put(id="nt", title="Title", project=_proj(hub))
     with pytest.raises(BadInput, match="list container"):
         draft.put(id="nt", chunk_kind="ulist", text="a plain sentence")
-    # one bullet is no list worth restructuring — same refusal
-    with pytest.raises(BadInput, match="list container"):
-        draft.put(id="nt", chunk_kind="olist", text="- a")
     with pytest.raises(BadInput, match="list container"):
         draft.put(id="nt", chunk_kind="ulist", text="- a\n- b\n\nPlain prose")
     assert [c.chunk_kind for c in _order(hub, "nt")] == ["heading"]

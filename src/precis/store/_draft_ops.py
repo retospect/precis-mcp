@@ -2979,15 +2979,16 @@ class DraftStore(_AbbrevMixin):
                 # a container carries no prose (its 'item' children do),
                 # so its text= may be only bullets; anything else minted
                 # a malformed zero-item list no export reads (gr684738).
+                explicit_list = chunk_kind in ("ulist", "olist")
                 tree = (
-                    mdlist.parse_list_block(block)
-                    if chunk_kind in ("paragraph", "ulist", "olist")
+                    mdlist.parse_list_block(block, allow_single_item=explicit_list)
+                    if explicit_list or chunk_kind == "paragraph"
                     else None
                 )
                 if tree is not None:
                     # The named kind wins over the bullet markers —
                     # chunk_kind='olist' + '- item' mints an olist.
-                    if chunk_kind in ("ulist", "olist"):
+                    if explicit_list:
                         tree.chunk_kind = chunk_kind
                     out.extend(
                         self._insert_list_tree(
@@ -3002,14 +3003,14 @@ class DraftStore(_AbbrevMixin):
                         )
                     )
                     continue
-                if chunk_kind in ("ulist", "olist") and block.strip():
+                if explicit_list and block.strip():
                     raise BadInput(
                         f"a {chunk_kind!r} list container requires a markdown "
-                        "list with at least two items",
+                        "list with at least one item",
                         next="put(kind='draft', id='<slug>', "
-                        "chunk_kind='paragraph', text='- first\\n- "
-                        "second') — markdown bullets convert to a "
-                        "ulist/olist container + item chunks",
+                        "chunk_kind='ulist', text='- first') — one or more "
+                        "markdown bullets make a ulist/olist container "
+                        "+ item chunks",
                     )
                 out.append(
                     self._insert_draft_chunk(

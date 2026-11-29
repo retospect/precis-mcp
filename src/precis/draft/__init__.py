@@ -4,6 +4,8 @@
   parent handles because the retired tree stays out of reading order.
 - An outbound ``derived-from`` link starts at the draft chunk so readers
   can trace the passage to its source.
+- An explicit list put accepts one bullet. Implicit paragraph conversion
+  requires two bullets to preserve dash-led prose.
 - Pin advisories check each table row separately so a source column can
   cover values in its row. Captions and headers have their own scope.
   See :func:`precis.draft.lint.pin_hint`.

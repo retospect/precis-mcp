@@ -8778,28 +8778,15 @@ class DraftHandler(Handler):
                 # without bullets: its items travel inside one markdown put,
                 # which mints the container and its items together.
                 bullets = list_markdown(node)
+                if not bullets:
+                    return placement
                 block = "\n".join(bullets)
                 new_handle = f"restored_{node.dc}"
-                if len(bullets) >= 2:
-                    steps.append(
-                        f"{new_handle} = put(kind={node.kind!r}, id={draft_id!r}, "
-                        f"chunk_kind={node.chunk_kind!r}, "
-                        f"text={block!r}, at={placement})"
-                    )
-                elif bullets:
-                    lone = bullets[0].strip().split(" ", 1)[1]
-                    # A list needs two items; the put would refuse one.
-                    steps.append(
-                        "# a list of one item cannot be put as a list; "
-                        "restoring its item as a paragraph"
-                    )
-                    steps.append(
-                        f"{new_handle} = put(kind={node.kind!r}, id={draft_id!r}, "
-                        f"chunk_kind='paragraph', "
-                        f"text={lone!r}, at={placement})"
-                    )
-                else:
-                    return placement
+                steps.append(
+                    f"{new_handle} = put(kind={node.kind!r}, id={draft_id!r}, "
+                    f"chunk_kind={node.chunk_kind!r}, "
+                    f"text={block!r}, at={placement})"
+                )
                 # Anything under the container that is not an item or a
                 # nested list would be lost with the markdown; put it after.
                 after = f"{{'after': {new_handle}}}"
