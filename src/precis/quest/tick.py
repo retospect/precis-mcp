@@ -1663,7 +1663,86 @@ def _frontier_summary(store: Store, quest_id: int, *, fr: Any | None = None) -> 
     ruled_out = _ruled_out_handles(store, quest_id, fr=fr)
     if ruled_out:
         lines.append(f"- ruled out (do not re-propose): {', '.join(ruled_out)}")
+    lines.append(
+        "A skipped `parent` link preserves the candidate's compute eligibility. "
+        "A parent result triggers neither a lineage-link retry nor a compute "
+        "dispatch for the child. Use the candidate job status below to decide "
+        "whether to wait for existing compute. An explicit proposal with a "
+        "resolvable parent can repair the link and can also queue compute."
+    )
     return "\n".join(lines)
+
+
+def _candidate_job_summary(store: Store, candidate_ids: list[int]) -> str:
+    """Show recorded dispatch independently of measurements and lineage.
+
+    A barrier tree can have live seeds before its aggregate job exists.
+    Read the latest attempt per leaf in the newest tree, so superseded
+    attempts and trees do not obscure what the tick can wait on.
+    """
+    if not candidate_ids:
+        return ""
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            """
+            WITH barrier_tree AS (
+                SELECT DISTINCT ON (parent_id) parent_id AS candidate_id, ref_id
+                FROM refs
+                WHERE parent_id = ANY(%(ids)s) AND kind = 'todo'
+                  AND retired_at IS NULL AND meta->>'job_type' = 'autocatpath_aggregate'
+                ORDER BY parent_id, ref_id DESC
+            ), job_parents AS (
+                SELECT sid AS candidate_id, sid AS parent_id, 'struct_relax' AS job_type
+                FROM unnest(%(ids)s::bigint[]) AS ids(sid)
+                UNION ALL
+                SELECT sid, sid, 'autocatpath_explore'
+                FROM unnest(%(ids)s::bigint[]) AS ids(sid)
+                WHERE NOT EXISTS (SELECT 1 FROM barrier_tree WHERE candidate_id = sid)
+                UNION ALL
+                SELECT candidate_id, ref_id, 'autocatpath_aggregate' FROM barrier_tree
+                UNION ALL
+                SELECT tree.candidate_id, seed.ref_id, 'autocatpath_seed'
+                FROM barrier_tree tree
+                JOIN refs seed ON seed.parent_id = tree.ref_id
+                WHERE seed.kind = 'todo' AND seed.retired_at IS NULL
+            ), latest_jobs AS (
+                SELECT DISTINCT ON (p.parent_id, p.job_type)
+                       p.candidate_id, p.job_type, t.value AS status
+                FROM job_parents p
+                JOIN refs j ON j.parent_id = p.parent_id AND j.meta->>'job_type' = p.job_type
+                JOIN ref_tags rt ON rt.ref_id = j.ref_id
+                JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
+                WHERE j.kind = 'job' AND j.retired_at IS NULL
+                ORDER BY p.parent_id, p.job_type, j.ref_id DESC
+            )
+            SELECT candidate_id, job_type, status, count(*)
+            FROM latest_jobs
+            GROUP BY candidate_id, job_type, status
+            ORDER BY candidate_id, job_type, status
+            """,
+            {"ids": candidate_ids},
+        ).fetchall()
+    labels = {
+        "struct_relax": "relax",
+        "autocatpath_explore": "barrier",
+        "autocatpath_aggregate": "barrier aggregate",
+        "autocatpath_seed": "barrier seed",
+    }
+    by_candidate: dict[int, list[str]] = {}
+    for sid, job_type, status, count in rows:
+        detail = f"{labels[job_type]} {status}"
+        if count > 1:
+            detail += f" ×{count}"
+        by_candidate.setdefault(sid, []).append(detail)
+    by_status: dict[str, list[str]] = {}
+    for sid in candidate_ids:
+        status = (
+            ", ".join(by_candidate.get(sid, [])) or "no recorded relax or barrier jobs"
+        )
+        by_status.setdefault(status, []).append(f"st{sid}")
+    return "\nCandidate jobs (latest recorded status)\n" + "\n".join(
+        f"- {', '.join(handles)}: {status}" for status, handles in by_status.items()
+    )
 
 
 def _results_table_section(
@@ -2378,6 +2457,18 @@ def build_tick_prompt(
 
     fr = quest_frontier(store, qid)
     frontier_text = _frontier_summary(store, qid, fr=fr)
+    frontier_text += _candidate_job_summary(
+        store,
+        [
+            c.ref_id
+            for c in [
+                *fr.unevaluated,
+                *(p.candidate for p in fr.provisional),
+                *fr.frontier,
+                *fr.dominated,
+            ]
+        ],
+    )
     results_table = _results_table_section(store, qid, fr=fr)
 
     if review:
@@ -2752,9 +2843,11 @@ express as a concrete structure and that is NOT already ruled out; omit \
 `structure` if you cannot, and it will be recorded as a lead but not simulated. \
 `parent`: the slug of the candidate this one varies, when you are refining an \
 existing one rather than starting a fresh direction — enables the frontier \
-tree (skip it for a genuinely new direction). A re-proposed spec you've \
-already tried gets you a `duplicate proposal` note in the log, not a fresh \
-simulation — check the frontier table / recent log before re-proposing. \
+tree (skip it for a genuinely new direction). Re-proposing the same spec \
+reuses the candidate and logs a `duplicate proposal` note. With dispatch \
+enabled it attempts relax and, for reaction quests, barrier dispatch again. \
+Dispatch may reuse existing work or queue a job. Check the candidate jobs \
+and recent log before re-proposing. \
 Propose nothing if the next step is analysis, not a new material."""
 
 

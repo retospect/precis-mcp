@@ -815,18 +815,33 @@ def _link_parent_if_present(
 
     Returns a one-line note when ``parent`` is present but unresolvable (never
     raises, never fails the proposal — a lineage miss is just weaker context
-    for the frontier tree); ``None`` otherwise (absent, self-referential, or
-    successfully linked).
+    for the frontier tree). Persist the miss for the next tick's context.
+    Returns ``None`` when absent, self-referential, or
+    successfully linked.
     """
     parent_ref = proposal.get("parent")
     if not parent_ref:
         return None
     parent = _resolve_parent_structure(store, quest_id, parent_ref)
     if parent is None:
-        return (
-            f"lineage skipped: parent {parent_ref!r} does not resolve to a live "
-            "candidate of this quest"
+        note = (
+            f"lineage skipped for st{child_ref_id}: parent {str(parent_ref)[:120]!r} "
+            "does not resolve to a live candidate of this quest. "
+            "Compute eligibility is unchanged. To retry the lineage link, "
+            "resubmit the proposal with a resolvable parent. With dispatch enabled, "
+            "resubmission can also queue compute."
         )
+        try:
+            append_entry(
+                store, quest_id, text=note, entry_type="observation", by=MEASURED_BY
+            )
+        except Exception:
+            log.warning(
+                "could not log lineage skip for structure %s",
+                child_ref_id,
+                exc_info=True,
+            )
+        return note
     if int(parent.id) == int(child_ref_id):
         return None  # self-reference — silently skip, not an error
     try:

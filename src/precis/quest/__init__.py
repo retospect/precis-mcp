@@ -1,28 +1,19 @@
 """Quest layer runtime — the striving's autonomous research loop.
 
-Surface: :mod:`precis.handlers.quest`. Submodules: `reweight` (``serves`` DAG
-priority for rotation/acquisition/reading), `gaps` (quiet active quest
-health/queue), `logbook` (WORM entries), `synthesis` (graph linearisation
-with frontier figures), `dossier` (deprecated synthesis), `tick` (bounded
-LLM step), `compute` (candidates →
-``structure`` sims), `frontier` (Pareto rank),
-`results_table` (objective basis and pathway credit), `protocol` (per-quest
-measurement protocols, deduped dispatch/harvest drift entries,
-frontier/status histograms; gr593142), `environment_basis` and
-`correction_policy` (engine-free hashes/tuples), `atomcost` (element prices →
-``atom_cost``), `figures` (matplotlib Pareto/profile plots + frozen draft
-exports; ``precis quest figure``), `replay` (measured-history optimisation
-benchmark: per-axis top-5% coverage + best-so-far/regret vs seeded random
-baseline, gr608711; ``precis quest replay`` and ``view='replay'``),
-`graduate` (per-candidate
-milestones), `loop` (the reconciler), `catalyst_seed` (human seeding),
-`explore` (tried-set summary), `rulings` (code-minted measurement rulings),
-`narrative_budget` (growth-ratchet gate,
-reusable by any rolling-context rewrite), `trap_check`
-(weekly ``quest_traps`` regression, gr593141: a dormant sandbox quest scores
-frontier gating and agent behavior on synthetic single-atom fixtures). The perpetual
-loop is the ``quest_tick`` coordinator job
-(``workers.job_types.quest_tick``).
+Surface: :mod:`precis.handlers.quest`. Submodules: `reweight` (rotation,
+acquisition and reading via the ``serves`` DAG), `gaps` (quest health/queue),
+`logbook` (WORM entries), `synthesis` (graph linearisation and figures),
+`dossier` (deprecated synthesis), `tick` (bounded LLM step), `compute`
+(candidate sims), `frontier` (Pareto rank), `results_table` (objective basis
+and pathway credit), `protocol` (dispatch/harvest drift and histograms),
+`environment_basis` and `correction_policy` (engine-free hashes/tuples),
+`atomcost` (element prices), `figures` (Pareto/profile plots and draft exports),
+`replay` (coverage and regret vs seeded random baseline, gr608711),
+`graduate` (candidate milestones), `loop` (reconciler), `catalyst_seed`
+(human seeding), `explore` (tried set), `rulings` (measurement rulings),
+`narrative_budget` (rolling-context growth ratchet), `trap_check` (weekly
+synthetic regression, gr593141). ``workers.job_types.quest_tick`` coordinates
+the loop.
 `failure_class` (gr593138) splits untrusted barrier stamps:
 mechanical requeues under caps, science routes to the agent.
 
@@ -154,6 +145,9 @@ Package-level invariants (detail lives on the named module):
   missing plugin degrades to notes,
   never a crash. Anchor-scan placement is **propose-only**: ranked
   proposals go on the logbook; the dispatcher mints.
+- **Proposal lineage is advisory.** Log skipped links by candidate. The tick
+  shows job status, including pre-aggregate barrier seeds. Resubmission can
+  repair lineage and queue compute. Parent results trigger neither action.
 - **Engine deploys re-score.** The autocatpath content key folds an
   engine-version token, so new results never dedupe onto stale jobs;
   ``compute.redispatch_candidates``/``reset_compute`` are the CLIs.

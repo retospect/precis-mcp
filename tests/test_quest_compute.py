@@ -13765,8 +13765,24 @@ class TestDuplicateProposalFeedback:
         assert step2.duplicate_proposals == 1
 
     def test_run_compute_step_surfaces_unresolvable_parent_note(
-        self, store: Any
+        self, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from precis.quest.tick import build_tick_prompt
+        from precis.store import Tag
+
+        def queue_relax(
+            store: Any, sid: int, **_kwargs: Any
+        ) -> compute_mod.RelaxDispatch:
+            job = store.insert_ref(
+                kind="job",
+                title="struct_relax",
+                slug=None,
+                parent_id=sid,
+                meta={"job_type": "struct_relax"},
+            )
+            store.add_tag(job.id, Tag.closed("STATUS", "queued"), set_by="system")
+            return compute_mod.RelaxDispatch("relax queued", "queued")
+
         qid = _mk_quest(store, "A striving")
         proposals = [
             {
@@ -13777,7 +13793,69 @@ class TestDuplicateProposalFeedback:
             }
         ]
         step = compute_mod.run_compute_step(store, qid, proposals, dispatch=False)
-        assert any("lineage skipped" in n for n in step.notes)
+        assert step.sims_dispatched == 0
+        assert any("Compute eligibility is unchanged" in n for n in step.notes)
+        sid = store.links_for(qid, direction="in", relation="serves")[0].src_ref_id
+        prompt = build_tick_prompt(store, store.get_ref(kind="quest", id=qid))
+        assert f"lineage skipped for st{sid}" in prompt
+        assert "A parent result triggers neither a lineage-link retry" in prompt
+        assert f"st{sid}: no recorded relax or barrier jobs" in prompt
+        assert "Dispatch may reuse existing work or queue a job" in prompt
+
+        parent_id = compute_mod.ensure_candidate(
+            store, qid, {"name": "parent", "structure": _CHILD_SPEC}
+        )
+        assert parent_id is not None
+        parent = store.fetch_refs_by_ids({parent_id})[parent_id]
+        monkeypatch.setattr(compute_mod, "dispatch_relax", queue_relax)
+        retry = compute_mod.run_compute_step(
+            store, qid, [{**proposals[0], "parent": parent.slug}], dispatch=True
+        )
+        assert retry.duplicate_proposals == retry.sims_dispatched == 1
+        assert parent_id in {
+            link.dst_ref_id
+            for link in store.links_for(sid, direction="out", relation="derived-from")
+        }
+        prompt = build_tick_prompt(store, store.get_ref(kind="quest", id=qid))
+        assert f"st{sid}: relax queued" in prompt
+
+    def test_tick_explains_retry_policy_without_historical_skip_note(
+        self, store: Any
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+        from precis.store import Tag
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Fe", "structure": _SPEC}
+        )
+        assert sid is not None
+        aggregate = store.insert_ref(
+            kind="todo",
+            title="aggregate",
+            slug=None,
+            parent_id=sid,
+            meta={"job_type": "autocatpath_aggregate"},
+        )
+        seed = store.insert_ref(
+            kind="todo",
+            title="seed",
+            slug=None,
+            parent_id=aggregate.id,
+        )
+        job = store.insert_ref(
+            kind="job",
+            title="seed attempt",
+            slug=None,
+            parent_id=seed.id,
+            meta={"job_type": "autocatpath_seed"},
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "running"), set_by="system")
+        prompt = build_tick_prompt(store, store.get_ref(kind="quest", id=qid))
+        assert f"st{sid} Fe" in prompt
+        assert f"lineage skipped for st{sid}" not in prompt
+        assert f"st{sid}: barrier seed running" in prompt
+        assert "A parent result triggers neither a lineage-link retry" in prompt
 
 
 # ── geometry hash + frontier dup flag (Slice 4c-3) ──────────────────────
