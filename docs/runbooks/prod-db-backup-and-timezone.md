@@ -45,16 +45,66 @@ the v17 server.
 | 03:30 | `pg_dump` (`/opt/shared/scripts/pg_backup.sh` from `deploy/roles/backups/templates/pg_backup.sh.j2`; log `/opt/shared/logs/backup-pg.log`). Moved *behind* the reboot 2026-08-11Z: a ~23 h growth budget instead of a 60-min ceiling. ~48 min. |
 | 04:30 | B2 offsite sync. |
 
-Rotation: 90 days NAS; local retention is the role variable
-`pg_backup_local_retention_days` (default 2, which keeps about three nightly
-dumps; set it in host_vars or group_vars, then re-run `playbooks/11-backups.yml`).
-A dump is ~34 GB (2026-11) and the volume also holds Postgres and the cluster
-share. **No migration deploys 03:00–~04:20Z** — `pg_dump` blocks `ADD COLUMN`;
+Rotation: 90 days NAS, **no local copy**. The nightly dumps into the local
+dir, writes the NAS archive under a temp name, verifies it (`zstd -t` and a
+full tar listing), renames it into place, tests it once more and then deletes
+the local dump dir (`pg_backup_local_keep_verified_only`, default true since
+2026-11-22: Reto, "we just want them on the nas", gr750240). The local dump
+survives only when the archive step fails; the age prune
+(`pg_backup_local_retention_days`, default 2) then reclaims it. Setting the flag
+false in host_vars restores the old keep-three-locally behaviour. A dump is
+~34 GB (2026-11) and the volume also holds Postgres and the cluster share.
+**No migration deploys 03:00–~04:20Z** — `pg_dump` blocks `ADD COLUMN`;
 see [`migration-deploy-window`](./migration-deploy-window.md).
 
+A same-day re-run is safe: the NAS archive is named by date, but the new one
+replaces the old only by a rename after it has verified. If the tar, compress
+or either check fails the old archive is untouched, the temp file is removed,
+and the new local dump is kept.
+
+The weekly restore test (Mon 06:00Z, `restore_test.sh`) restores the newest
+NAS archive by name: it extracts it into a `restore_test_*` scratch dir under
+the local backups dir. Before extracting, it checks that the volume has free
+25 GB, plus the extracted size (the larger of the recorded last dump size and
+the archive size), plus the restored scratch database. The scratch database
+lands in PGDATA, which is on the same volume on the database host. It is
+budgeted at the live `pg_database_size('precis_prod')` minus the HNSW indexes
+(`pg_relation_size` summed over the `hnsw` access method), read at check time.
+The restore leaves those indexes out; the rest still counts bloat, so the
+figure is an upper bound. If that read fails, the full `pg_database_size` is
+budgeted and a `WARN` is logged. If the check is short, or both size reads
+fail, the test logs `SKIPPING restore test`, writes the same line to syslog
+(`restore-test`) and exits 1. With a ~143 GiB live database, ~50 GB of it the
+HNSW index, and a ~35 GB dump, that means about 153 GB free. The index size
+is the figure from `restore_test.sh.j2`'s comments, not a measurement; the
+guard reads the real one.
+
+Known limit: "verified" means the archive was read back through the database
+host's own NAS mount (`zstd -t`, the tar listing, and the recheck before the
+local delete). Those reads may be served from the client's cache, not from the
+NAS disks, and nothing compares a checksum computed on the NAS side. A
+corruption that happens only on the NAS is caught by the weekly restore test
+or a drill, not by the nightly.
+
+B2 (`b2_sync.sh`, off by default via `b2_sync_enabled`) is unchanged and does
+not fit this mode. Its default postgres source is
+`<shared_mount>/backups/postgres/`, which is the local dump dir (unless
+`host_local_root` moves it) and is now empty between runs. With
+`--keep-days 7`, a re-enabled sync would upload whatever part of a dump exists
+at 04:30, then hide those files once they leave the source and delete them
+after 7 days, so B2 would end up holding no complete dump. Pointing
+`b2_postgres_source` at the NAS dir changes the B2 layout from
+`precis_prod_<YYYYMMDD_HHMMSS>/` directories to `precis_prod_<YYYY-MM-DD>.tar.zst`
+files, and its retention from about three dumps to the NAS's 90 (~3 TB at
+~35 GB each), since `--keep-days` only starts counting once an archive leaves
+the NAS. Settle that before enabling B2.
+
 The free-space guard is sized to the dump (gr738880): the run needs 25 GB plus
-the size of the largest existing `precis_prod_*` dir free (if `du` gives nothing
-it logs `could not read the size` and skips). If it is short it deletes local
+the size of the largest recent dump free: any `precis_prod_*` dir, the last
+completed dump's size recorded in `.last_dump_kb` in the local backups dir,
+and the newest NAS archive (the last two are what size it once no local dump is
+kept). If `du` gives nothing for a local dir it logs `could not read the size`
+and skips. If it is short it deletes local
 dumps one at a time, oldest first **by name**, re-reading free space after each
 (each deletion is logged with the reason in `backup-pg.log`). Only a dump named
 `precis_prod_YYYYMMDD_HHMMSS` whose NAS archive
@@ -105,7 +155,12 @@ Seen 2026-08-04Z, when backups had no rotation: the dump dir reached 122 GB
    mounts under `/opt/nas`. Live PGDATA is a legitimate ~89 GB — don't touch.
 3. Mitigation (`deploy` has passwordless sudo on the database host): `rm -rf` the oldest
    `/opt/shared/backups/postgres/precis_prod_<YYYYMMDD>_<HHMMSS>` dirs; keep ~5
-   recent plus any manual dump (deleting 4 freed ~50 GB).
+   recent plus any manual dump (deleting 4 freed ~50 GB). Since gr750240 no
+   local dump is normally kept; one that is there means its archive step
+   failed. Delete it only once
+   `precis_prod_<YYYY-MM-DD>.tar.zst` for its date exists on the NAS and
+   passes `zstd -t`. A `restore_test_*` scratch dir is safe to delete once no
+   `restore_test.sh` is running.
 4. Durable follow-ups owed (gr191008, beyond the now-live rotation):
    investigate/relocate the 174 GB `/opt/nfs`, logrotate the unrotated worker
    logs (~1.4 GB), a disk-space alert before 100%.

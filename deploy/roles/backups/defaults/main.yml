@@ -30,6 +30,17 @@ backup_window_end_utc: "04:20"
 # same default, so an inventory that never sets it renders unchanged.
 pg_backup_local_retention_days: 2
 
+# No retained DB backup on the DB node: pg_backup.sh deletes tonight's local
+# dump once its NAS archive has verified, and the weekly restore test and the
+# drill pull wrapper (ls-archives / get-archive) read the newest NAS archive.
+# Reto ruled it twice: "no retained DB backups on the DB node" (fileserver-move
+# phase 1) and, 2026-11-22, "we just want them on the nas" (gr750240). False
+# keeps local dumps for pg_backup_local_retention_days. The templates carry the
+# same default. B2: b2_sync.sh's default postgres source is the local dump dir,
+# which is now empty between runs; see docs/runbooks/prod-db-backup-and-timezone.md
+# before enabling b2_sync_enabled.
+pg_backup_local_keep_verified_only: true
+
 # Nightly B2 offsite sync. Off: the offsite copy is a full NAS-disk copy
 # (td461209, Reto 2026-10-11). Set true in the overlay to re-enable.
 b2_sync_enabled: false

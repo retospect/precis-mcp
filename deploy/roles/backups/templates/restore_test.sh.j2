@@ -1,6 +1,7 @@
 #!/bin/bash
 # {{ ansible_managed }}
-# Weekly restore test — restores the latest precis_prod dump into a throwaway
+# Weekly restore test — restores the latest precis_prod dump (by default the
+# newest NAS archive: no local dump is kept, gr750240) into a throwaway
 # database and sanity-checks it. This is the safety net that PROVES the
 # nightly dumps are actually restorable; if it is silently broken, a dead
 # backup goes unnoticed (which is exactly what happened — see git log).
@@ -60,23 +61,91 @@ trap on_exit EXIT
 # any dir without it and fall back to the next-newest.
 mkdir -p "${BACKUP_DIR}"
 SCRATCH_DIR=$(mktemp -d "${BACKUP_DIR}/restore_test_XXXXXX")
-{% if pg_backup_local_keep_verified_only | default(false) | bool %}
-# pg_backup.sh deletes the local dump once the NAS archive verifies, so restore
-# from the newest NAS archive instead: extract it under the scratch dir (on the
-# host-local root, never the NAS share).
+{% if pg_backup_local_keep_verified_only | default(true) | bool %}
+# pg_backup.sh deletes the local dump once the NAS archive verifies (gr750240),
+# so restore from the newest NAS archive instead: extract it under the scratch
+# dir (on the host-local root, never the NAS share). Newest by NAME, the
+# fixed-width date, not mtime (gripe 466216); the glob only matches final
+# names, so a .partial.* from a running or killed archive step never wins.
 NAS_BACKUP_DIR="{{ nas_root }}/backups/postgres"
-LATEST_ARCHIVE=$(ls -t "${NAS_BACKUP_DIR}"/precis_prod_*.tar.zst 2>/dev/null | head -1)
+LATEST_ARCHIVE=""
+for a in "${NAS_BACKUP_DIR}"/precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.zst; do
+    if [ -s "${a}" ]; then
+        LATEST_ARCHIVE="${a}"
+    fi
+done
 
 if [ -z "${LATEST_ARCHIVE}" ]; then
     echo "[$(date -u)] ERROR: No precis_prod archive found under ${NAS_BACKUP_DIR}"
     exit 1
 fi
 
+# Free-space guard for the extraction (gr750240): it writes a whole dump
+# (~35 GB, 2026-11) onto the DB volume, which also holds live Postgres. Needs
+# MIN_FREE_GB plus the larger of the last dump's size as pg_backup.sh recorded
+# it and the archive's own size (its members are already zlib-compressed, so
+# it is close to, and a little under, the extracted size), plus the restored
+# scratch database: it lands in PGDATA, on the same volume on the DB node, and
+# is budgeted at pg_database_size of the live DB read now, minus its HNSW
+# indexes, which the restore below leaves out (the rest still counts bloat, so
+# it is an upper bound). If that read fails, the full pg_database_size is used;
+# if that fails too, the test skips. A skipped test beats a DiskFull that
+# stalls every prod write. POSIX df/du, KB throughout.
+MIN_FREE_GB=25
+LAST_DUMP_KB_FILE="${BACKUP_DIR}/.last_dump_kb"
+EXTRACT_KB=$(awk 'NR==1 && $1 ~ /^[0-9]+$/ {print $1+0}' "${LAST_DUMP_KB_FILE}" 2>/dev/null || true)
+EXTRACT_KB="${EXTRACT_KB:-0}"
+ARCHIVE_KB=$({ du -sk "${LATEST_ARCHIVE}" 2>/dev/null || true; } | awk '{k=$1} END {print k+0}')
+if [ "${ARCHIVE_KB}" -gt "${EXTRACT_KB}" ]; then
+    EXTRACT_KB="${ARCHIVE_KB}"
+fi
+if [ "${EXTRACT_KB}" -eq 0 ]; then
+    echo "[$(date -u)] ERROR: could not read the size of ${LATEST_ARCHIVE} — SKIPPING restore test to avoid DiskFull"
+    logger -t restore-test "ABORT: could not size ${LATEST_ARCHIVE}; skipped weekly restore test"
+    exit 1
+fi
+# One integer from the live DB, or nothing. -X: no ~/.psqlrc (its \timing
+# line would break the scalar, see below).
+live_db_bytes() {
+    local out
+    out=$(psql -X -U "${PG_USER}" -d "${LIVE_DB}" -tAc "$1" 2>/dev/null) || return 0
+    out=$(printf '%s' "${out}" | tr -d '[:space:]')
+    case "${out}" in
+        '' | *[!0-9]*) ;;
+        *) printf '%s\n' "${out}" ;;
+    esac
+}
+DB_BYTES=$(live_db_bytes "SELECT (pg_database_size('${LIVE_DB}') - coalesce((SELECT sum(pg_relation_size(i.indexrelid)) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam WHERE a.amname = 'hnsw'), 0))::bigint")
+if [ -z "${DB_BYTES}" ]; then
+    echo "[$(date -u)] WARN: could not read the HNSW index sizes; budgeting the full pg_database_size('${LIVE_DB}')"
+    DB_BYTES=$(live_db_bytes "SELECT pg_database_size('${LIVE_DB}')")
+fi
+if [ -z "${DB_BYTES}" ]; then
+    echo "[$(date -u)] ERROR: could not read pg_database_size('${LIVE_DB}') — SKIPPING restore test to avoid DiskFull"
+    logger -t restore-test "ABORT: could not read the size of ${LIVE_DB}; skipped weekly restore test"
+    exit 1
+fi
+DB_KB=$(( (DB_BYTES + 1023) / 1024 ))
+REQUIRED_KB=$(( MIN_FREE_GB * 1024 * 1024 + EXTRACT_KB + DB_KB ))
+AVAIL_KB=$(df -Pk "${BACKUP_DIR}" | awk 'NR==2 {print $4+0}')
+if [ "${AVAIL_KB:-0}" -lt "${REQUIRED_KB}" ]; then
+    AVAIL_GB=$(( ${AVAIL_KB:-0} / 1048576 ))
+    REQUIRED_GB=$(( (REQUIRED_KB + 1048575) / 1048576 ))
+    echo "[$(date -u)] ERROR: only ${AVAIL_GB}GB free under ${BACKUP_DIR} (< ${REQUIRED_GB}GB required: ${MIN_FREE_GB}GB + extracted dump $(( (EXTRACT_KB + 1048575) / 1048576 ))GB + restored DB $(( (DB_KB + 1048575) / 1048576 ))GB) — SKIPPING restore test to avoid DiskFull"
+    logger -t restore-test "ABORT: ${AVAIL_GB}GB free < ${REQUIRED_GB}GB required; skipped weekly restore test"
+    exit 1
+fi
+
 echo "[$(date -u)] Extracting ${LATEST_ARCHIVE} to ${SCRATCH_DIR}"
 # The shell opens the NAS archive, not zstd (TCC denies Homebrew zstd on the
-# network volume — see pg_backup.sh, gripe 496659).
+# network volume — see pg_backup.sh, gripe 496659). pipefail: a failed
+# decompress or extract aborts here, and the EXIT trap removes the scratch dir.
 zstd -dcq -T0 < "${LATEST_ARCHIVE}" | tar -xf - -C "${SCRATCH_DIR}"
-LATEST_DUMP=$(find "${SCRATCH_DIR}" -maxdepth 1 -name 'precis_prod_*' 2>/dev/null | sort -r | head -1)
+LATEST_DUMP=$(find "${SCRATCH_DIR}" -mindepth 1 -maxdepth 1 -type d -name 'precis_prod_*' 2>/dev/null | sort -r | head -1)
+if [ -n "${LATEST_DUMP}" ] && [ ! -f "${LATEST_DUMP}/toc.dat" ]; then
+    echo "[$(date -u)] ERROR: ${LATEST_ARCHIVE} holds no toc.dat under ${LATEST_DUMP##*/}"
+    exit 1
+fi
 {% else %}
 LATEST_DUMP=""
 while IFS= read -r cand; do

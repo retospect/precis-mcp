@@ -9,11 +9,16 @@
 #   2. tar+zstd the directory onto the NAS as a single archive. zstd
 #      compresses ~20% better than gzip at similar CPU cost, and the
 #      single-file artifact is simpler for off-site sync / inspection.
-#   3. Retain 2 days locally (fast restore — the DB volume is the same SSD
-#      Postgres runs on, so we keep the local footprint tiny), 90 days on the
-#      NAS (durable archive). The local window is the role variable
-#      pg_backup_local_retention_days (default 2); the NAS window is
-#      NAS_RETENTION_DAYS below.
+#   3. Keep 90 days on the NAS (durable archive, NAS_RETENTION_DAYS below).
+#      Locally, by default (pg_backup_local_keep_verified_only, gr750240) the
+#      dump dir is only a staging copy: it is deleted once its NAS archive has
+#      verified, so no backup is retained on the DB node. With the flag off,
+#      dumps are kept for pg_backup_local_retention_days (default 2).
+#
+# A same-day re-run never costs the day's verified archive: the new archive is
+# written under a temp name, verified (zstd -t plus a full tar listing) and
+# only then renamed over the old one; any failure before the rename leaves the
+# old archive untouched and keeps tonight's local dump.
 #
 # Rotation is failure-proof by construction (regression: gripe 191008 — the
 # 2026-08-04 data-node DiskFull that stalled all prod writes). The local prune
@@ -28,9 +33,12 @@
 # holds Postgres, three local dumps and the cluster share, ~34 GB a dump, and a
 # fixed 25 GB floor was smaller than one dump, so the nightly run could drive
 # the volume to ~96% and DiskFull Postgres mid-dump. Required free space is
-# MIN_FREE_GB plus the size of the LARGEST existing precis_prod_* dir (other
-# than the one being written; dumps only grow, so tonight's is at least that
-# big). If that size cannot be read the run skips: a skipped backup beats a
+# MIN_FREE_GB plus the size of the LARGEST recent dump: any existing
+# precis_prod_* dir (other than the one being written), the last completed
+# dump's recorded size (.last_dump_kb), and the newest NAS archive. Dumps only
+# grow, so tonight's is at least that big. The last two matter when no local
+# dump is kept (gr750240): without them the guard would ask for the bare
+# floor. If a local dir's size cannot be read the run skips: a skipped backup beats a
 # DiskFull. If free space is short, the guard deletes local dumps one at a
 # time, oldest first BY NAME (the names are fixed-width UTC timestamps; mtime
 # can be touched or copied), re-reading free space after each. A dir is
@@ -67,6 +75,9 @@ DATE_TAG=$(date -u +%Y-%m-%d)
 
 LOCAL_DUMP_DIR="${LOCAL_BACKUP_DIR}/precis_prod_${TIMESTAMP}"
 NAS_ARCHIVE="${NAS_BACKUP_DIR}/precis_prod_${DATE_TAG}.tar.zst"
+# Size in KB of the last completed dump, for the free-space guard and the
+# weekly restore test once no local dump is kept (gr750240).
+LAST_DUMP_KB_FILE="${LOCAL_BACKUP_DIR}/.last_dump_kb"
 
 # `find -mtime +N` rounds age down to whole days, so +2 keeps ~3 nightly dumps
 # (today + the prior two) — a small, bounded local footprint (~3× one dump);
@@ -76,7 +87,7 @@ NAS_RETENTION_DAYS=90
 # Refuse to dump if the backup volume (same SSD as the Postgres data dir on the
 # data node) would be left dangerously full — a skipped backup beats a DiskFull
 # that stalls every prod write (gripe 191008). This is the floor that must stay
-# free AFTER a dump; the guard below adds the largest existing dump's size
+# free AFTER a dump; the guard below adds the largest recent dump's size
 # (gripe 738880).
 MIN_FREE_GB=25
 
@@ -157,8 +168,8 @@ deletable_dumps_oldest_first() {
   done
 }
 
-# Required free space: the floor plus the largest existing dump dir (any
-# precis_prod_* dir, complete or not, except the one being written).
+# Required free space: the floor plus the largest recent dump. First the local
+# dirs (any precis_prod_* dir, complete or not, except the one being written).
 LARGEST_KB=0
 HAVE_DUMPS=0
 for d in "${LOCAL_BACKUP_DIR}"/precis_prod_*; do
@@ -174,6 +185,26 @@ if [ "${HAVE_DUMPS}" -eq 1 ] && [ "${LARGEST_KB}" -eq 0 ]; then
   echo "[$(date -u)] [ERROR] could not read the size of the existing dumps in ${LOCAL_BACKUP_DIR} (du gave nothing) — SKIPPING dump to avoid DiskFull"
   logger -t pg-backup "ABORT: could not read existing dump sizes; skipped nightly pg_dump (gripe 191008 guard, sized per gripe 738880)"
   exit 1
+fi
+# With no local dump kept (gr750240) the dirs above are gone: fall back on the
+# last dump's recorded size and on the newest NAS archive. The archive slightly
+# understates the dir (its members are already zlib-compressed), so it is the
+# weaker of the two; the larger wins.
+RECORDED_KB=$(awk 'NR==1 && $1 ~ /^[0-9]+$/ {print $1+0}' "${LAST_DUMP_KB_FILE}" 2>/dev/null || true)
+if [ "${RECORDED_KB:-0}" -gt "${LARGEST_KB}" ]; then
+  LARGEST_KB="${RECORDED_KB}"
+fi
+NEWEST_ARCHIVE=""
+for a in "${NAS_BACKUP_DIR}"/precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.zst; do
+  if [ -s "${a}" ]; then
+    NEWEST_ARCHIVE="${a}"
+  fi
+done
+if [ -n "${NEWEST_ARCHIVE}" ]; then
+  kb=$(dir_kb "${NEWEST_ARCHIVE}")
+  if [ "${kb}" -gt "${LARGEST_KB}" ]; then
+    LARGEST_KB="${kb}"
+  fi
 fi
 REQUIRED_KB=$(( MIN_FREE_GB * 1024 * 1024 + LARGEST_KB ))
 
@@ -202,7 +233,7 @@ done
 if [ "${AVAIL_KB:-0}" -lt "${REQUIRED_KB}" ]; then
   AVAIL_GB=$(kb_to_gb_floor "${AVAIL_KB:-0}")
   REQUIRED_GB=$(kb_to_gb_ceil "${REQUIRED_KB}")
-  echo "[$(date -u)] [ERROR] only ${AVAIL_GB}GB free on backup volume (< ${REQUIRED_GB}GB required: ${MIN_FREE_GB}GB + largest existing dump $(kb_to_gb_ceil "${LARGEST_KB}")GB) — SKIPPING dump to avoid DiskFull"
+  echo "[$(date -u)] [ERROR] only ${AVAIL_GB}GB free on backup volume (< ${REQUIRED_GB}GB required: ${MIN_FREE_GB}GB + largest recent dump $(kb_to_gb_ceil "${LARGEST_KB}")GB) — SKIPPING dump to avoid DiskFull"
   logger -t pg-backup "ABORT: ${AVAIL_GB}GB free < ${REQUIRED_GB}GB required (${MIN_FREE_GB}GB + largest dump); skipped nightly pg_dump (gripe 191008 guard, sized per gripe 738880)"
   exit 1
 fi
@@ -229,15 +260,26 @@ DUMP_OK=1  # dump completed — the EXIT trap must NOT reclaim this dir now
 
 LOCAL_SIZE=$(du -sh "${LOCAL_DUMP_DIR}" | cut -f1)
 echo "[$(date -u)] Local dump complete: ${LOCAL_DUMP_DIR} (${LOCAL_SIZE})"
-# Taken now: the verified-only branch below removes the local dir.
-DUMP_BYTES=$(( $(dir_kb "${LOCAL_DUMP_DIR}") * 1024 ))
+# Taken now: the verified-only branch below removes the local dir. Recorded
+# for the next run's guard and the weekly restore test's (gr750240), which
+# otherwise have no local dump to size from.
+DUMP_KB=$(dir_kb "${LOCAL_DUMP_DIR}")
+DUMP_BYTES=$(( DUMP_KB * 1024 ))
+if [ "${DUMP_KB}" -gt 0 ]; then
+  echo "${DUMP_KB}" > "${LAST_DUMP_KB_FILE}.tmp.$$" \
+    && mv -f "${LAST_DUMP_KB_FILE}.tmp.$$" "${LAST_DUMP_KB_FILE}" \
+    || echo "[$(date -u)] [WARN] could not record the dump size in ${LAST_DUMP_KB_FILE}" >&2
+fi
 
 echo "[$(date -u)] Archiving to NAS (tar+zstd)..."
 # Write to a temp name and only rename over NAS_ARCHIVE once it verifies. The
 # archive is named by DATE only, so a same-day re-run used to truncate the
 # earlier good archive in place; a tar failure then left a partial under the
 # final name (gripe 466216). `zstd -t` alone checks just the zstd stream, so
-# also list the tar to prove its structure reads end to end.
+# also list the tar to prove its structure reads end to end. Under `set -e`
+# (and pipefail) any failure here exits before the `mv`: the day's earlier
+# verified archive, if any, is untouched, the EXIT trap removes NAS_TMP, and
+# tonight's dump stays local (DUMP_OK=1), so there is always one good copy.
 NAS_TMP="${NAS_ARCHIVE}.partial.$$"
 rm -f "${NAS_BACKUP_DIR}"/precis_prod_*.tar.zst.partial.* 2>/dev/null || true
 trap 'rm -f "${NAS_TMP}" 2>/dev/null || true; on_exit' EXIT
@@ -255,8 +297,9 @@ mv -f "${NAS_TMP}" "${NAS_ARCHIVE}"
 NAS_SIZE=$(du -h "${NAS_ARCHIVE}" | cut -f1)
 echo "[$(date -u)] NAS archive complete and verified: ${NAS_ARCHIVE} (${NAS_SIZE})"
 
-{% if pg_backup_local_keep_verified_only | default(false) | bool %}
-# Local dump is only a staging copy: once the NAS archive passes `zstd -t`,
+{% if pg_backup_local_keep_verified_only | default(true) | bool %}
+# Local dump is only a staging copy (gr750240, Reto 2026-11-22: "we just want
+# them on the nas"): once the renamed NAS archive passes `zstd -t` once more,
 # drop tonight's local dir. On a failed test the dir is KEPT (and the script
 # aborts under `set -e`), so a bad archive never costs the only good copy.
 if zstd -tq < "${NAS_ARCHIVE}"; then

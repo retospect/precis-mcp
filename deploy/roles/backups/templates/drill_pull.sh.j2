@@ -6,14 +6,25 @@
 # read of complete production database dumps, so it is deliberately NOT a
 # shell: this wrapper is the entire vocabulary the key can speak.
 #
-# Two operations, nothing else:
-#   ls-dumps              → one dump directory name per line, newest last
+# Four operations, nothing else:
+#   ls-archives           → one NAS archive name (precis_prod_YYYY-MM-DD) per
+#                           line, newest last
+#   get-archive <name>    → that NAS archive, as stored (tar + zstd), on stdout
+#   ls-dumps              → one local dump directory name per line, newest last
 #   get-dump <dirname>    → that dump directory as an uncompressed tar on stdout
+#
+# The archive verbs are the drill's path: the nightly keeps no local dump once
+# its NAS archive verifies (pg_backup_local_keep_verified_only, gr750240), so
+# ls-dumps is normally empty. The archive is streamed as stored, not
+# decompressed here: its members are already zlib-compressed, so the wire size
+# is about the same, the prod DB node spends no CPU on it, and the puller can
+# `zstd -t` what it got.
 #
 # Managed by deploy/roles/backups. Do not edit on the host.
 set -euo pipefail
 
 DUMP_ROOT="{{ host_local_root | default(shared_mount) }}/backups/postgres"
+ARCHIVE_ROOT="{{ nas_root }}/backups/postgres"
 
 deny() {
   echo "drill_pull: refused: $1" >&2
@@ -30,6 +41,24 @@ arg="${cmd#"$verb"}"
 arg="${arg# }"
 
 case "$verb" in
+  ls-archives)
+    [ -z "$arg" ] || deny "ls-archives takes no argument"
+    # Final names only (a .partial.* never matches), non-empty; the
+    # fixed-width date sorts newest last.
+    find "$ARCHIVE_ROOT" -maxdepth 1 -type f -size +0 \
+      -name 'precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.zst' \
+      -exec basename {} .tar.zst \; | sort
+    ;;
+  get-archive)
+    # Whitelist the shape exactly: no slashes, no dots, no traversal.
+    case "$arg" in
+      precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
+      *) deny "not an archive name: $arg" ;;
+    esac
+    [ -f "$ARCHIVE_ROOT/$arg.tar.zst" ] || deny "no such archive: $arg"
+    # The shell opens the NAS file (macOS TCC, see pg_backup.sh, gripe 496659).
+    cat < "$ARCHIVE_ROOT/$arg.tar.zst"
+    ;;
   ls-dumps)
     [ -z "$arg" ] || deny "ls-dumps takes no argument"
     # Name only, so a caller learns nothing about the wider filesystem.

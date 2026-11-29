@@ -18,6 +18,7 @@ The fix, pinned here:
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -395,3 +396,297 @@ def test_space_check_runs_after_the_stale_drop_and_before_createdb() -> None:
 def test_space_check_reserve_is_configurable() -> None:
     assert "RESTORE_RESERVE_GB=20\n" in _render()
     assert "RESTORE_RESERVE_GB=35\n" in _render(restore_test_reserve_gb=35)
+
+
+# ── the NAS-archive branch, run end to end with the tools stubbed (gr750240) ──
+
+_GB = 1024 * 1024  # KB per GB
+
+_STUBS = {
+    "df": """printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n"
+printf "fake %s 0 %s 0%% /\\n" "$TEST_AVAIL_KB" "$TEST_AVAIL_KB\"""",
+    "du": """for last; do :; done
+if [ -f "$last.kb" ]; then printf "%s\\t%s\\n" "$(cat "$last.kb")" "$last"
+else printf "1\\t%s\\n" "$last"; fi""",
+    "zstd": 'echo "zstd $*" >> "$TEST_LOG"; cat',
+    # the fake archive body is "dump <dirname>" (or "notoc <dirname>")
+    "tar": """read -r kind name
+echo "tar-x $name" >> "$TEST_LOG"
+for a; do dest="$a"; done
+mkdir -p "$dest/$name"
+[ "$kind" = notoc ] || printf "toc\\n" > "$dest/$name/toc.dat\"""",
+    "pg_restore": """case "$1" in
+    -l) printf "215; 1259 16396 TABLE public chunks postgres\\n" ;;
+    *) for a; do last="$a"; done; echo "pg_restore ${last##*/}" >> "$TEST_LOG" ;;
+esac""",
+    # the guard's size reads: net of HNSW answers TEST_DB_NET_BYTES, the full
+    # pg_database_size TEST_DB_BYTES ("fail": exit 2)
+    "psql": """case "$*" in
+    # gr807802's space check: the net size in KB, then the data directory
+    # (the df stub reports TEST_AVAIL_KB for any path).
+    *current_database*)
+        case "$TEST_DB_NET_BYTES" in
+            '' | *[!0-9]*) echo 0 ;;
+            *) echo $(( TEST_DB_NET_BYTES / 1024 )) ;;
+        esac ;;
+    *data_directory*) echo /var/lib/postgresql/data ;;
+    *hnsw*)
+        echo "psql-net $*" >> "$TEST_LOG"
+        [ "$TEST_DB_NET_BYTES" != fail ] || exit 2
+        echo "$TEST_DB_NET_BYTES" ;;
+    *pg_database_size*)
+        echo "psql-size $*" >> "$TEST_LOG"
+        [ "$TEST_DB_BYTES" != fail ] || exit 2
+        echo "$TEST_DB_BYTES" ;;
+    *) echo 300 ;;
+esac""",
+    "createdb": 'echo "createdb $*" >> "$TEST_LOG"',
+    "dropdb": 'echo "dropdb $*" >> "$TEST_LOG"',
+    "logger": 'echo "logger $*" >> "$TEST_LOG"',
+}
+
+
+def _run_restore(
+    tmp_path: Path,
+    *,
+    archives: dict[str, tuple[str, int]],
+    avail_gb: int = 500,
+    last_dump_kb: int | None = None,
+    mtimes_reversed: bool = False,
+    db_bytes: str = "0",
+    net_bytes: str | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path, str]:
+    """``archives``: NAS file name -> (body, size in KB the stub ``du`` reports).
+    ``db_bytes`` is what the full live DB size read returns, ``net_bytes`` the
+    read net of HNSW indexes (default: the same); "fail": psql exits 2.
+    Returns the result, the local backups dir and the stub-call log."""
+    backup = tmp_path / "local" / "backups" / "postgres"
+    backup.mkdir(parents=True)
+    nas = tmp_path / "nas" / "backups" / "postgres"
+    nas.mkdir(parents=True)
+    for i, (name, (body, kb)) in enumerate(sorted(archives.items())):
+        (nas / name).write_text(body, encoding="utf-8")
+        (nas / f"{name}.kb").write_text(f"{kb}\n", encoding="utf-8")
+        if mtimes_reversed:  # the oldest name carries the newest mtime
+            stamp = 2_000_000_000 - i * 3600
+            os.utime(nas / name, (stamp, stamp))
+    if last_dump_kb is not None:
+        (backup / ".last_dump_kb").write_text(f"{last_dump_kb}\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in _STUBS.items():
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    log = tmp_path / "calls.log"
+    script = tmp_path / "restore_test.sh"
+    script.write_text(
+        _render(
+            host_local_root=str(tmp_path / "local"),
+            nas_root=str(tmp_path / "nas"),
+            pg_backup_local_keep_verified_only=True,
+        ),
+        encoding="utf-8",
+    )
+    r = subprocess.run(
+        ["bash", str(script)],
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
+            "TEST_AVAIL_KB": str(avail_gb * _GB),
+            "TEST_LOG": str(log),
+            "TEST_DB_BYTES": db_bytes,
+            "TEST_DB_NET_BYTES": db_bytes if net_bytes is None else net_bytes,
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    return r, backup, log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def _scratch_dirs(backup: Path) -> list[Path]:
+    return list(backup.glob("restore_test_*"))
+
+
+def test_restore_from_the_newest_archive_by_name(tmp_path: Path) -> None:
+    # Not by mtime, never a .partial, never an empty file.
+    r, backup, log = _run_restore(
+        tmp_path,
+        archives={
+            "precis_prod_2026-11-20.tar.zst": ("dump precis_prod_20261120_033000", 1),
+            "precis_prod_2026-11-21.tar.zst": ("dump precis_prod_20261121_033000", 1),
+            "precis_prod_2026-11-22.tar.zst.partial.7": ("dump partial", 1),
+            "precis_prod_2026-11-23.tar.zst": ("", 1),
+        },
+        mtimes_reversed=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Extracting " in r.stdout and "precis_prod_2026-11-21.tar.zst" in r.stdout
+    assert "tar-x precis_prod_20261121_033000" in log
+    assert "pg_restore precis_prod_20261121_033000" in log
+    assert "Restore test PASSED." in r.stdout
+    assert _scratch_dirs(backup) == []  # the trap removed the extraction
+
+
+def test_restore_guard_skips_before_extracting_when_short(tmp_path: Path) -> None:
+    # 50 GB free < 25 + the 35 GB archive: nothing extracted, nothing restored.
+    r, backup, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 35 * _GB)},
+        avail_gb=50,
+    )
+    assert r.returncode == 1
+    assert "only 50GB free" in r.stdout and "(< 60GB required" in r.stdout
+    assert "SKIPPING restore test" in r.stdout
+    assert "logger -t restore-test ABORT: 50GB free < 60GB required" in log
+    assert "tar-x" not in log and "pg_restore" not in log and "createdb" not in log
+    assert _scratch_dirs(backup) == []
+
+
+def test_restore_guard_uses_the_recorded_dump_size_when_larger(tmp_path: Path) -> None:
+    # The archive reads 30 GB but the last dump dir was 40: 64 free < 25 + 40.
+    r, _, log = _run_restore(
+        tmp_path / "short",
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=64,
+        last_dump_kb=40 * _GB,
+    )
+    assert r.returncode == 1
+    assert "(< 65GB required: 25GB + extracted dump 40GB + restored DB 0GB)" in r.stdout
+    assert "tar-x" not in log
+    r, _, log = _run_restore(
+        tmp_path / "ok",
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=65,
+        last_dump_kb=40 * _GB,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "tar-x precis_prod_x" in log
+    assert "Restore test PASSED." in r.stdout
+
+
+_DB_40GB = str(40 * _GB * 1024)  # bytes
+
+
+def test_restore_guard_budgets_the_restored_db_and_skips_when_short(
+    tmp_path: Path,
+) -> None:
+    # 25 floor + 30 extracted + 40 live DB = 95 GB; 94 free skips before any
+    # extraction, though 94 would cover the floor and the extraction alone.
+    r, backup, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=94,
+        db_bytes=_DB_40GB,
+    )
+    assert r.returncode == 1
+    assert (
+        "(< 95GB required: 25GB + extracted dump 30GB + restored DB 40GB)" in r.stdout
+    )
+    assert "SKIPPING restore test" in r.stdout
+    assert "logger -t restore-test ABORT: 94GB free < 95GB required" in log
+    # the live DB's own size net of HNSW, read with -X (no ~/.psqlrc); no
+    # fallback read needed
+    assert "psql-net -X -U postgres -d precis_prod -tAc" in log
+    assert "pg_database_size('precis_prod')" in log
+    assert "psql-size" not in log
+    assert "tar-x" not in log and "createdb" not in log
+    assert _scratch_dirs(backup) == []
+
+
+def test_restore_guard_runs_when_the_restored_db_fits(tmp_path: Path) -> None:
+    r, _, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=95,
+        db_bytes=_DB_40GB,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "tar-x precis_prod_x" in log
+    assert "Restore test PASSED." in r.stdout
+
+
+_DB_140GB = str(140 * _GB * 1024)
+_DB_90GB = str(90 * _GB * 1024)
+
+
+def test_restore_guard_leaves_the_skipped_hnsw_indexes_out(tmp_path: Path) -> None:
+    # A 140 GB live DB of which 50 GB is HNSW: the restore skips those
+    # indexes, so the budget is 25 + 30 + 90 = 145 GB, not 195.
+    r, _, log = _run_restore(
+        tmp_path / "short",
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=144,
+        db_bytes=_DB_140GB,
+        net_bytes=_DB_90GB,
+    )
+    assert r.returncode == 1
+    assert (
+        "(< 145GB required: 25GB + extracted dump 30GB + restored DB 90GB)" in r.stdout
+    )
+    (net_call,) = [ln for ln in log.splitlines() if ln.startswith("psql-net ")]
+    assert "pg_database_size('precis_prod') - coalesce((SELECT sum(" in net_call
+    assert "pg_relation_size(i.indexrelid)" in net_call
+    assert "JOIN pg_am a ON a.oid = c.relam WHERE a.amname = 'hnsw'" in net_call
+    r, _, log = _run_restore(
+        tmp_path / "ok",
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=145,
+        db_bytes=_DB_140GB,
+        net_bytes=_DB_90GB,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Restore test PASSED." in r.stdout
+
+
+def test_restore_guard_falls_back_on_the_full_db_size(tmp_path: Path) -> None:
+    # The net-of-HNSW read fails: the full 140 GB is budgeted instead.
+    r, _, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 30 * _GB)},
+        avail_gb=150,
+        db_bytes=_DB_140GB,
+        net_bytes="fail",
+    )
+    assert r.returncode == 1
+    assert "WARN: could not read the HNSW index sizes" in r.stdout
+    assert "+ restored DB 140GB)" in r.stdout
+    assert "psql-size " in log and "tar-x" not in log
+
+
+@pytest.mark.parametrize("db_bytes", ["fail", "", "ERROR: boom"])
+def test_restore_guard_skips_when_the_db_size_cannot_be_read(
+    tmp_path: Path, db_bytes: str
+) -> None:
+    r, backup, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("dump precis_prod_x", 1)},
+        db_bytes=db_bytes,
+    )
+    assert r.returncode == 1
+    assert "could not read pg_database_size('precis_prod')" in r.stdout
+    assert "SKIPPING restore test" in r.stdout
+    assert "logger -t restore-test ABORT: could not read the size of precis_prod" in log
+    assert "tar-x" not in log and "createdb" not in log
+    assert _scratch_dirs(backup) == []
+
+
+def test_restore_without_any_archive_fails_loudly(tmp_path: Path) -> None:
+    r, backup, log = _run_restore(tmp_path, archives={})
+    assert r.returncode == 1
+    assert "No precis_prod archive found" in r.stdout
+    assert "createdb" not in log
+    assert _scratch_dirs(backup) == []
+
+
+def test_restore_refuses_an_archive_without_toc(tmp_path: Path) -> None:
+    r, backup, log = _run_restore(
+        tmp_path,
+        archives={"precis_prod_2026-11-21.tar.zst": ("notoc precis_prod_x", 1)},
+    )
+    assert r.returncode == 1
+    assert "holds no toc.dat" in r.stdout
+    assert "createdb" not in log
+    assert _scratch_dirs(backup) == []

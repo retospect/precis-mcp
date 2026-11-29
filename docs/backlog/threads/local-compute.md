@@ -260,11 +260,17 @@ task set.
       - The deploy-role changes (`host_local_root`, verified-only local
         dump prune, b2 postgres source, restore_test from the NAS archive)
         are on main, not deployed. Paths are unchanged at the overlay
-        defaults. Keep `pg_backup_local_keep_verified_only` off until the
-        pre-ship review findings are fixed: drill_pull finds no dump in
-        that mode, a same-day re-run truncates the day's NAS archive with
-        no local copy to fall back on, and a `b2_postgres_source` on the
-        NAS changes B2 retention and layout.
+        defaults. `pg_backup_local_keep_verified_only` is now on by
+        default (gr750240, Reto 2026-11-22: "we just want them on the
+        nas"). The three pre-ship review findings are closed. drill_pull
+        gained `ls-archives` / `get-archive` for the NAS archives. A
+        same-day re-run replaces the day's archive only by renaming a
+        verified temp file, so a failure keeps both the old archive and
+        the new local dump. B2 is left as is and stays off: what its
+        default and NAS sources would do is written down in
+        `docs/runbooks/prod-db-backup-and-timezone.md`. The database host
+        still runs the 2026-10-22 script, so `11-backups.yml` must be
+        applied there (Reto).
       - The database host nfsd restart (local-compute-6) stays held.
    b. **me695305 Slice 0** — gpt-oss 120B vs
       Nemotron 3 Super NVFP4, each on vLLM and SGLang, at 1/8/32 streams on

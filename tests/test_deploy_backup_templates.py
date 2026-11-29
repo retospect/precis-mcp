@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import jinja2
 import pytest
@@ -39,8 +40,8 @@ def _render(name: str, **extra: object) -> str:
     return env.from_string(src).render(**{**_VARS, **extra})
 
 
-def test_pg_backup_default_keeps_local_dump() -> None:
-    out = _render("pg_backup.sh.j2")
+def test_pg_backup_flag_off_keeps_local_dump() -> None:
+    out = _render("pg_backup.sh.j2", pg_backup_local_keep_verified_only=False)
     assert "removed local dump" not in out
     assert "Keeping local dump" in out
     assert 'LOCAL_BACKUP_DIR="/mnt/cluster/backups/postgres"' in out
@@ -53,6 +54,24 @@ def test_pg_backup_verified_only_deletes_after_zstd_test() -> None:
     assert "Keeping local dump" not in out
     # existing safeguards untouched
     assert "trap on_exit EXIT" in out and "MIN_FREE_GB" in out
+
+
+_FLAG = "pg_backup_local_keep_verified_only"
+
+
+def test_keep_verified_only_is_on_by_default_in_role_and_templates() -> None:
+    # gr750240: Reto, "we just want them on the nas". The role default is what
+    # deploys; the templates carry the same default so a bare render agrees.
+    defaults = (_ROLES / "backups" / "defaults" / "main.yml").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(rf"^{_FLAG}: true$", defaults, re.M)
+    for name in ("pg_backup.sh.j2", "restore_test.sh.j2"):
+        src = (_ROLES / "backups" / "templates" / name).read_text(encoding="utf-8")
+        assert f"{_FLAG} | default(true) | bool" in src, name
+        assert "default(false)" not in src, name
+    assert "removed local dump" in _render("pg_backup.sh.j2")
+    assert "tar.zst" in _render("restore_test.sh.j2")
 
 
 def test_pg_backup_zstd_never_opens_nas_paths() -> None:
@@ -97,6 +116,11 @@ def _run_pg_backup(
     du_blank: tuple[str, ...] = (),
     zstd_fail: bool = False,
     psql_exit: int = 0,
+    keep_verified_only: bool = False,
+    nas_archives: dict[str, tuple[str, int]] | None = None,
+    last_dump_kb: str | None = None,
+    tar_fail: bool = False,
+    zstd_test_fail_at: int = 0,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     """Run the rendered nightly script against a fake volume.
 
@@ -104,10 +128,18 @@ def _run_pg_backup(
     dump has one too). ``df`` reports the volume's total minus the sizes the
     fake dump dirs declare (``.size_kb``), so a deletion really frees space
     (``df_frozen`` pins it instead: a deletion frees nothing); ``du`` reads the
-    same file (prints nothing for ``du_blank`` names); ``pg_dump`` makes a dir.
-    ``zstd_fail`` fails the NAS archive step; ``psql_exit`` is the stub psql's
-    exit status (it logs ``psql <args>`` on one line). Returns the result, the
-    backup dir and the stub-call log.
+    same file (prints nothing for ``du_blank`` names; for a NAS archive it reads
+    a ``<archive>.kb`` sidecar, else 1); ``pg_dump`` makes a dir. ``date``
+    pins tonight to 2026-11-22 03:30:00Z. ``tar -c`` emits ``tar-of <dir>``
+    (``tar_fail``: emits it, then exits 1, a mid-stream failure); ``zstd``
+    passes data through, ``zstd_fail`` fails the compress step and
+    ``zstd_test_fail_at=N`` fails the Nth ``zstd -t``. ``nas_archives`` maps a
+    NAS file name to (content, size in KB); ``last_dump_kb`` is written to
+    ``.last_dump_kb``. ``psql_exit`` is the stub psql's exit status (it logs
+    ``psql <args>`` on one line). ``keep_verified_only`` renders the flag
+    (default False here: the guard tests need local dumps to accumulate).
+    Returns the result, the backup dir and the stub-call log; the NAS dir is
+    ``tmp_path / "nas" / "backups" / "postgres"``.
     """
     if sys.platform == "win32":
         pytest.skip("POSIX-only: runs the rendered bash backup script")
@@ -134,11 +166,23 @@ def _run_pg_backup(
         age_rank = i if reverse_mtimes else len(dumps) - i
         stamp = now - age_rank * 3600
         os.utime(d, (stamp, stamp))
+    for name, (body, kb) in (nas_archives or {}).items():
+        (nas / name).write_text(body, encoding="utf-8")
+        (nas / f"{name}.kb").write_text(f"{kb}\n", encoding="utf-8")
+    if last_dump_kb is not None:
+        (backup / ".last_dump_kb").write_text(last_dump_kb, encoding="utf-8")
 
     log = tmp_path / "calls.log"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    real_date = shutil.which("date")
+    assert real_date is not None
     commands = {
+        "date": f"""case "$*" in
+    "-u +%Y%m%d_%H%M%S") echo 20261122_033000 ;;
+    "-u +%Y-%m-%d") echo 2026-11-22 ;;
+    *) exec {shlex.quote(real_date)} "$@" ;;
+esac""",
         "df": """if [ -n "$TEST_DF_FROZEN_KB" ]; then
     avail="$TEST_DF_FROZEN_KB"
 else
@@ -153,6 +197,8 @@ if [ -f "$last/.no_du" ]; then
     exit 0
 elif [ -f "$last/.size_kb" ]; then
     printf "%s\\t%s\\n" "$(cat "$last/.size_kb")" "$last"
+elif [ -f "$last.kb" ]; then
+    printf "%s\\t%s\\n" "$(cat "$last.kb")" "$last"
 else
     printf "1\\t%s\\n" "$last"
 fi""",
@@ -162,8 +208,21 @@ printf "toc\\n" > "$out/toc.dat"
 printf "%s\\n" "$TEST_NEW_KB" > "$out/.size_kb"
 echo "pg_dump $out" >> "$TEST_LOG\"""",
         "logger": 'echo "logger $*" >> "$TEST_LOG"',
-        "tar": "exit 0",
-        "zstd": 'exit "${TEST_ZSTD_EXIT:-0}"',
+        "tar": """case "$1" in
+    -cf) printf "tar-of %s\\n" "${@: -1}"; exit "${TEST_TAR_EXIT:-0}" ;;
+    *) cat > /dev/null ;;
+esac""",
+        "zstd": """mode=c
+for a; do case "$a" in -t*) mode=t ;; -d*) mode=d ;; esac; done
+case "$mode" in
+    c) cat; exit "${TEST_ZSTD_EXIT:-0}" ;;
+    d) cat ;;
+    t) cat > /dev/null
+       n=$(( $(cat "$TEST_ZSTD_T_COUNT" 2>/dev/null || echo 0) + 1 ))
+       echo "$n" > "$TEST_ZSTD_T_COUNT"
+       echo "zstd -t $n" >> "$TEST_LOG"
+       [ "$n" != "${TEST_ZSTD_T_FAIL_AT:-0}" ] ;;
+esac""",
         "psql": """echo "psql $(printf '%s ' "$@" | tr '\\n' ' ')<<< $(tr '\\n' ' ')" >> "$TEST_LOG"
 exit "${TEST_PSQL_EXIT:-0}\"""",
     }
@@ -177,6 +236,7 @@ exit "${TEST_PSQL_EXIT:-0}\"""",
             "pg_backup.sh.j2",
             host_local_root=str(local_root),
             nas_root=str(tmp_path / "nas"),
+            pg_backup_local_keep_verified_only=keep_verified_only,
         ),
         encoding="utf-8",
     )
@@ -191,6 +251,9 @@ exit "${TEST_PSQL_EXIT:-0}\"""",
             "TEST_NEW_KB": str(new_dump_gb * _GB),
             "TEST_LOG": str(log),
             "TEST_ZSTD_EXIT": "1" if zstd_fail else "0",
+            "TEST_ZSTD_T_COUNT": str(tmp_path / "zstd_t.count"),
+            "TEST_ZSTD_T_FAIL_AT": str(zstd_test_fail_at),
+            "TEST_TAR_EXIT": "1" if tar_fail else "0",
             "TEST_PSQL_EXIT": str(psql_exit),
         },
         capture_output=True,
@@ -391,7 +454,7 @@ def test_pg_backup_guard_with_no_dumps_requires_only_the_floor(
     assert result.returncode == 0, result.stdout + result.stderr
     result, _, _ = _run_pg_backup(tmp_path / "short", total_gb=24, dumps=[])
     assert result.returncode == 1
-    assert "(< 25GB required: 25GB + largest existing dump 0GB)" in result.stdout
+    assert "(< 25GB required: 25GB + largest recent dump 0GB)" in result.stdout
 
 
 def _psql_calls(log: Path) -> list[str]:
@@ -453,6 +516,152 @@ def test_pg_backup_failing_stamp_warns_but_does_not_fail_the_backup(
     assert len(_psql_calls(log)) == 1
 
 
+# ── No local copy kept (pg_backup_local_keep_verified_only, gr750240) ──
+
+_TONIGHT = "precis_prod_20261122_033000"
+_TODAY_ARCHIVE = "precis_prod_2026-11-22.tar.zst"
+_OLD_BODY = "old verified archive\n"
+_NEW_BODY = f"tar-of {_TONIGHT}\n"
+
+
+def _nas(tmp_path: Path) -> Path:
+    return tmp_path / "nas" / "backups" / "postgres"
+
+
+def _nas_files(tmp_path: Path) -> list[str]:
+    return sorted(p.name for p in _nas(tmp_path).iterdir() if p.suffix != ".kb")
+
+
+def test_pg_backup_verified_only_success_leaves_no_local_dump(
+    tmp_path: Path,
+) -> None:
+    result, backup, log = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], new_dump_gb=3, keep_verified_only=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _tonights(backup) == []  # no dump dir left on the DB node
+    assert f"removed local dump {backup / _TONIGHT}" in result.stdout
+    archive = _nas(tmp_path) / _TODAY_ARCHIVE
+    assert archive.read_text(encoding="utf-8") == _NEW_BODY
+    assert _nas_files(tmp_path) == [_TODAY_ARCHIVE]  # no .partial left behind
+    # temp file tested, then the renamed archive tested again before the delete
+    assert "zstd -t 1" in _logged(log) and "zstd -t 2" in _logged(log)
+    # the size survives the dump for the next run's guard and the restore test
+    assert (backup / ".last_dump_kb").read_text(encoding="utf-8") == f"{3 * _GB}\n"
+    assert len(_psql_calls(log)) == 1
+
+
+def test_pg_backup_same_day_rerun_replaces_the_archive_only_once_verified(
+    tmp_path: Path,
+) -> None:
+    result, backup, _ = _run_pg_backup(
+        tmp_path,
+        total_gb=200,
+        dumps=[],
+        keep_verified_only=True,
+        nas_archives={_TODAY_ARCHIVE: (_OLD_BODY, 1)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (_nas(tmp_path) / _TODAY_ARCHIVE).read_text(encoding="utf-8") == _NEW_BODY
+    assert _nas_files(tmp_path) == [_TODAY_ARCHIVE]
+    assert _tonights(backup) == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"tar_fail": True},  # tar dies mid-stream
+        {"zstd_fail": True},  # the compressor dies
+        {"zstd_test_fail_at": 1},  # the temp file fails zstd -t
+    ],
+    ids=["tar", "compress", "zstd-t"],
+)
+def test_pg_backup_failed_same_day_rerun_keeps_old_archive_and_local_dump(
+    tmp_path: Path, failure: dict[str, Any]
+) -> None:
+    # gr750240 finding 2: with no local copy kept, a re-run that truncated the
+    # day's verified archive would leave no good copy at all.
+    result, backup, log = _run_pg_backup(
+        tmp_path,
+        total_gb=200,
+        dumps=[],
+        keep_verified_only=True,
+        nas_archives={_TODAY_ARCHIVE: (_OLD_BODY, 1)},
+        **failure,
+    )
+    assert result.returncode != 0
+    assert (_nas(tmp_path) / _TODAY_ARCHIVE).read_text(encoding="utf-8") == _OLD_BODY
+    assert _nas_files(tmp_path) == [_TODAY_ARCHIVE]  # the temp file is gone
+    assert _tonights(backup) == [_TONIGHT]  # and tonight's dump is kept
+    assert (backup / _TONIGHT / "toc.dat").exists()
+    assert _psql_calls(log) == []
+
+
+def test_pg_backup_failed_recheck_after_rename_keeps_the_local_dump(
+    tmp_path: Path,
+) -> None:
+    result, backup, log = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], keep_verified_only=True, zstd_test_fail_at=2
+    )
+    assert result.returncode != 0
+    assert "NAS archive failed zstd -t; keeping local dump" in result.stderr
+    assert _tonights(backup) == [_TONIGHT]
+    assert _psql_calls(log) == []
+
+
+def test_pg_backup_guard_sizes_from_the_recorded_dump_when_none_is_kept(
+    tmp_path: Path,
+) -> None:
+    # No local dir to measure: the last dump's recorded 40 GB still counts.
+    # 60 GB free < 25 + 40.
+    result, _, log = _run_pg_backup(
+        tmp_path / "short",
+        total_gb=60,
+        dumps=[],
+        keep_verified_only=True,
+        last_dump_kb=f"{40 * _GB}\n",
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "(< 65GB required: 25GB + largest recent dump 40GB)" in result.stdout
+    assert not _dump_ran(log)
+    result, _, log = _run_pg_backup(
+        tmp_path / "ok",
+        total_gb=70,
+        dumps=[],
+        keep_verified_only=True,
+        last_dump_kb=f"{40 * _GB}\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _dump_ran(log)
+
+
+def test_pg_backup_guard_falls_back_on_the_newest_nas_archive(tmp_path: Path) -> None:
+    # No local dir and no record (first run after the switch, or a lost file):
+    # the newest archive by name sizes it, not an older bigger one or a partial.
+    result, _, log = _run_pg_backup(
+        tmp_path,
+        total_gb=60,
+        dumps=[],
+        keep_verified_only=True,
+        nas_archives={
+            "precis_prod_2026-11-20.tar.zst": ("a\n", 10 * _GB),
+            "precis_prod_2026-11-21.tar.zst": ("a\n", 38 * _GB),
+            "precis_prod_2026-11-21.tar.zst.partial.123": ("p\n", 90 * _GB),
+        },
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "(< 63GB required: 25GB + largest recent dump 38GB)" in result.stdout
+    assert not _dump_ran(log)
+
+
+def test_pg_backup_guard_ignores_a_garbled_size_record(tmp_path: Path) -> None:
+    result, _, log = _run_pg_backup(
+        tmp_path, total_gb=26, dumps=[], keep_verified_only=True, last_dump_kb="junk\n"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _dump_ran(log)
+
+
 def test_b2_sync_default_and_override_source() -> None:
     d = _render("b2_sync.sh.j2")
     assert 'PG_SOURCE="$SHARED/backups/postgres/"' in d
@@ -473,8 +682,8 @@ def test_logrotate_unchanged_on_shared_mount() -> None:
         assert "host_local_root" not in p.read_text(encoding="utf-8")
 
 
-def test_restore_test_default_uses_local_dump() -> None:
-    out = _render("restore_test.sh.j2")
+def test_restore_test_flag_off_uses_local_dump() -> None:
+    out = _render("restore_test.sh.j2", pg_backup_local_keep_verified_only=False)
     assert "toc.dat" in out
     assert "tar.zst" not in out and "NAS_BACKUP_DIR" not in out
 
@@ -486,16 +695,96 @@ def test_restore_test_verified_only_extracts_nas_archive() -> None:
         host_local_root="/var/local",
     )
     assert 'NAS_BACKUP_DIR="/nas/backups/postgres"' in out
-    assert "precis_prod_*.tar.zst" in out
+    assert "precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.zst" in out
+    assert "ls -t" not in out  # newest by name, not mtime
     assert 'BACKUP_DIR="/var/local/backups/postgres"' in out
     assert "mktemp -d" in out and "trap on_exit EXIT" in out
 
 
 def test_drill_pull_renders_in_both_states() -> None:
-    # Deliberately flag-independent: the puller's protocol is local dump dirs.
+    # Deliberately flag-independent: both vocabularies are always there.
     for flag in (False, True):
         out = _render("drill_pull.sh.j2", pg_backup_local_keep_verified_only=flag)
         assert 'DUMP_ROOT="/mnt/cluster/backups/postgres"' in out
+        assert 'ARCHIVE_ROOT="/nas/backups/postgres"' in out
+
+
+def _drill_pull(tmp_path: Path, command: str) -> subprocess.CompletedProcess[bytes]:
+    if sys.platform == "win32":
+        pytest.skip("POSIX-only: runs the rendered bash wrapper")
+    script = tmp_path / "drill_pull.sh"
+    script.write_text(
+        _render(
+            "drill_pull.sh.j2",
+            host_local_root=str(tmp_path / "local"),
+            nas_root=str(tmp_path / "nas"),
+        ),
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, "SSH_ORIGINAL_COMMAND": command},
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+
+def _drill_fixture(tmp_path: Path) -> Path:
+    local = tmp_path / "local" / "backups" / "postgres"
+    (local / _D1).mkdir(parents=True)
+    nas = _nas(tmp_path)
+    nas.mkdir(parents=True)
+    (nas / "precis_prod_2026-11-21.tar.zst").write_bytes(b"older\n")
+    (nas / "precis_prod_2026-11-22.tar.zst").write_bytes(b"\x28\xb5\x2f\xfdnewest")
+    (nas / "precis_prod_2026-11-23.tar.zst.partial.42").write_bytes(b"partial")
+    (nas / "precis_prod_2026-11-24.tar.zst").write_bytes(b"")  # empty: not listed
+    (tmp_path / "secret").write_text("no\n", encoding="utf-8")
+    return nas
+
+
+def test_drill_pull_lists_only_final_nonempty_nas_archives_newest_last(
+    tmp_path: Path,
+) -> None:
+    # gr750240 finding 1: with no local dump kept, ls-dumps is empty; the drill
+    # reads the NAS archives.
+    _drill_fixture(tmp_path)
+    r = _drill_pull(tmp_path, "ls-archives")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.decode().splitlines() == [
+        "precis_prod_2026-11-21",
+        "precis_prod_2026-11-22",
+    ]
+    assert _drill_pull(tmp_path, "ls-dumps").stdout.decode().splitlines() == [_D1]
+
+
+def test_drill_pull_get_archive_streams_the_file_as_stored(tmp_path: Path) -> None:
+    nas = _drill_fixture(tmp_path)
+    r = _drill_pull(tmp_path, "get-archive precis_prod_2026-11-22")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == (nas / "precis_prod_2026-11-22.tar.zst").read_bytes()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "get-archive ../../secret",
+        "get-archive precis_prod_2026-11-22.tar.zst",
+        "get-archive precis_prod_2026-11-22/../../secret",
+        "get-archive precis_prod_2026-11-23.tar.zst.partial.42",
+        "get-archive precis_prod_2026-11-30",  # well-formed, absent
+        "get-archive",
+        "ls-archives /",
+        "get-dump ../etc",
+        "sh",
+    ],
+)
+def test_drill_pull_refuses_anything_else(tmp_path: Path, command: str) -> None:
+    _drill_fixture(tmp_path)
+    r = _drill_pull(tmp_path, command)
+    assert r.returncode == 1
+    assert r.stdout == b""
+    assert b"drill_pull: refused:" in r.stderr
 
 
 # ── Incremental leg (backup-incremental phase 1) ──

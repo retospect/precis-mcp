@@ -55,14 +55,16 @@ staging anything:
 
 | Copy | Location | Kept | Format |
 |---|---|---|---|
-| Local | the database host `/opt/shared/backups/postgres/precis_prod_<YYYYMMDD>_033000/` | ~3 days | `pg_dump -Fd`, 4 jobs, zlib 6 |
+| Local | the database host `/opt/shared/backups/postgres/precis_prod_<YYYYMMDD>_033000/` | none: staging only | `pg_dump -Fd`, 4 jobs, zlib 6 |
 | NAS | `/opt/nas/botshome/backups/postgres/precis_prod_<YYYY-MM-DD>.tar.zst` | 90 days | the directory dump, tar + zstd |
 | Offsite | B2 bucket `openclaw-backups`, prefix `backups/postgres/` | 7 days | synced by `b2_sync.sh` 04:30 UTC |
 
-Local retention is deliberately short — `pg_backup.sh.j2` prunes at
-`-mtime +2` (~3 dumps) because Postgres runs on that host and each dump is
-~21 GB. Three local dumps is correct, not a prune bug; depth comes from the
-NAS copy.
+No local dump is kept (gr750240, Reto 2026-11-22: "we just want them on the
+nas"): `pg_backup.sh.j2` deletes the local dump dir once its NAS archive
+verifies. An empty local dir is correct, not a missed backup; a local dump
+that is there means that night's archive step failed. The NAS copy is the
+restore source, and the drill pull key reads it with `ls-archives` /
+`get-archive` (`docs/runbooks/backup-restore-drill.md`).
 
 Schedule: the database host reboots 03:00 UTC, `pg_dump` 03:30–~04:20, NAS copy and B2
 sync after. Don't start a drill copy from the database host inside that window. Config:
@@ -94,8 +96,8 @@ Every few drills, restore the B2 copy instead.
    since, so counts on the restore should be ≤ prod and close.
 2. **Stage on the restore host**. Scratch dir
    `/scratch/restore-drill-<YYYYMMDD>` on the big volume. Unpack the NAS
-   tarball there (`zstd -dc … | tar -x`), or `rsync` the local dump dir from
-   the database host. Time it.
+   tarball there (`zstd -dc … | tar -x`), pulled with `get-archive` over the
+   drill key. Time it.
 3. **Start a throwaway server:** `docker run -d --name restore-drill
    --shm-size=8g -e POSTGRES_PASSWORD=<random> -v <scratch>/pgdata:/var/lib/postgresql/data
    -v <scratch>/dump:/dump:ro <pg17-image>` (must be PG 17 and ship a vector

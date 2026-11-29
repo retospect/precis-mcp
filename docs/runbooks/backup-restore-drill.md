@@ -52,20 +52,28 @@ Spec, as provisioned by the role:
   gitignored overlay, never in the tree — the repo is public and gated.
 - **Scope**: `restrict` + `from=` + a forced command
   (`scripts/drill_pull.sh`), so the key is not a shell. Its whole vocabulary is
-  `ls-dumps` and `get-dump <precis_prod_YYYYMMDD_HHMMSS>`; the name is
-  shape-checked, so no traversal and no reads outside the dump root.
+  `ls-archives`, `get-archive <precis_prod_YYYY-MM-DD>`, `ls-dumps` and
+  `get-dump <precis_prod_YYYYMMDD_HHMMSS>`; every name is shape-checked, so no
+  traversal and no reads outside the NAS archive dir and the local dump root.
+- **Use the archive verbs.** The nightly keeps no local dump once its NAS
+  archive verifies (gr750240), so `ls-dumps` is normally empty. `get-archive`
+  streams the NAS `.tar.zst` as stored. The DB node does no decompression, and
+  the wire size is about the same because the dump's files are already
+  zlib-compressed. The drill host needs `zstd`.
 
 Proof it works, from the drill host as `deploy` — `BatchMode` is the point, so
 it fails instead of falling back to a prompt:
 
 ```
-ssh -o BatchMode=yes <db-node> ls-dumps          # → dump directory names, newest last
-ssh -o BatchMode=yes <db-node> 'get-dump <name>' | tar -x -C <staging dir>
-ssh -o BatchMode=yes <db-node> 'get-dump ../etc' # → must be REFUSED
+ssh -o BatchMode=yes <db-node> ls-archives               # → precis_prod_YYYY-MM-DD, newest last
+ssh -o BatchMode=yes <db-node> 'get-archive <name>' > <staging dir>/<name>.tar.zst
+zstd -tq < <staging dir>/<name>.tar.zst && zstd -dcq < <staging dir>/<name>.tar.zst | tar -x -C <staging dir>
+ssh -o BatchMode=yes <db-node> 'get-archive ../etc'      # → must be REFUSED
+ssh -o BatchMode=yes <db-node> 'get-dump ../etc'         # → must be REFUSED
 ```
 
-The third line is the one worth running: a forced command that accepts it is
-not restricting anything.
+The REFUSED lines are the ones worth running: a forced command that accepts
+them is not restricting anything.
 
 ## Drill log
 
