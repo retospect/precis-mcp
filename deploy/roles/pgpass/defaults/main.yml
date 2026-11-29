@@ -11,7 +11,9 @@ pgpass_port: "{{ pgbouncer_port }}"
 # The direct Postgres port, past the pooler. Only the gateway's owner line
 # uses it (templates/pgpass.j2): the index phases of
 # `precis backfill-embedding-kinds --apply` refuse the pooler (gr814536).
-pgpass_direct_port: "{{ postgres_port }}"
+# Empty when the inventory names no `postgres_port`: the line is then left
+# out, and the password file still renders.
+pgpass_direct_port: "{{ postgres_port | default('') }}"
 pgpass_database: precis_prod
 pgpass_default_user: agent_rw
 

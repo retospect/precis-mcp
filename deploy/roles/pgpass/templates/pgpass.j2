@@ -36,7 +36,9 @@
 # the pooler: `precis backfill-embedding-kinds --apply` connects with startup
 # options the pooler rejects, for its index builds (gr814536). One database,
 # no wildcard.
+{% if pgpass_direct_port %}
 {{ pgpass_host }}:{{ pgpass_direct_port }}:{{ pgpass_database }}:precis_owner:{{ vault_pg_precis_owner_pass }}
+{% endif %}
 {% endif %}
 
 # Admin — rare, for schema changes / role grants / DDL. `psql -U admin`.
