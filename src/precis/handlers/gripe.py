@@ -1217,9 +1217,6 @@ class GripeHandler(NumericRefHandler):
                     f"appending a comment to {self._sense()} id={id!r} requires text=",
                     next=(f"put(kind={self.kind!r}, id={id}, text='your comment')"),
                 )
-            untags = self._drop_answered_ask(
-                id, text=text, tags=tags, untags=untags, readings=readings
-            )
             # gr686283: a land resolution (``resolved:`` + a verify STATUS,
             # land_notify's one-call shape) on a gripe whose fix build is
             # still in flight files as ``landed (partial)``, STATUS
@@ -1230,6 +1227,9 @@ class GripeHandler(NumericRefHandler):
             )
             if open_build_reading:
                 readings.append(open_build_reading)
+            untags = self._drop_answered_ask(
+                id, text=text, tags=tags, untags=untags, readings=readings
+            )
             # link=/unlink=/rel= and tags=/untags= ride along: comment +
             # edge/tag edit in one transaction (comment-then-close is one
             # put, not reject + re-put + tag(); gr484232). The tag edit is

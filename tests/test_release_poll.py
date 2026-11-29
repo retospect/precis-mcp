@@ -3353,6 +3353,37 @@ def test_a_hand_engine_land_with_a_land_reviewer_passes(
     assert _gate(store)[0] == ""
 
 
+def test_a_hand_land_with_a_partial_gripe_tail_still_links_its_todos(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr686283 review td739596: the gate's subject-tail read takes
+    ``land_slice._HANDLES_RE``'s whole item grammar — the ``(tdN, part
+    grM)`` tail the factory lander now accepts used to reject the entire
+    list, dropping the todo association and the LAND verdict covering
+    it."""
+    _fake_github(monkeypatch)
+    use_lanes(monkeypatch)
+    _hand_land(
+        "186513b6e12f" + "0" * 28,
+        "fix(gripe): demote the land resolve (td42, part gr686283)",
+        ["scripts/ship"],
+    )
+    _reviewer(store, 42, status="done", review={"verdict": "LAND"})
+    assert _gate(store)[0] == ""
+
+
+def test_land_tds_takes_the_partial_gripe_forms() -> None:
+    """The parser half: ``refs grN``/``part grN`` items no longer void
+    the ``td`` handles they ride with (a mid-subject ``td`` is still
+    prose, not a handle)."""
+    assert rp._land_tds("fix(x): y (td42, part gr686283)") == [42]
+    assert rp._land_tds("fix(x): y (refs gr1, td7)") == [7]
+    assert rp._land_tds("fix(x): y (part gr3)") == []
+    assert rp._land_tds("fix(x): y (gr1, td2)") == [2]
+    assert rp._land_tds("fix(x): y") == []
+    assert rp._land_tds("fix(x): mention td9 mid subject") == []
+
+
 def test_a_factory_review_hand_land_is_cleared_not_re_reviewed(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -96,3 +96,38 @@ def test_plain_comment_keeps_ask(runtime_with_store: Any) -> None:
     h.put(id=gid, text="Reto asked about it")
     assert "reto:ask" in _tags(store, gid)
     assert "STATUS:needs_spec" in _tags(store, gid)
+
+
+def test_a_demoted_land_resolution_keeps_ask_on_needs_spec(
+    runtime_with_store: Any,
+) -> None:
+    """gr686283 review td739596: the ask cleanup runs on the EFFECTIVE
+    tags. A land resolution demoted to ``landed (partial)`` — the
+    gripe's fix build still in flight — writes no verify STATUS, so the
+    gripe stays in ``needs_spec`` and keeps its ``reto:ask``. Run
+    pre-demotion, the cleanup saw the ``STATUS:auto_verify`` the caller
+    asked for and shed the ask while the spec-wait stayed."""
+    from precis.plans.templates import mint_gripe_fix_direct
+
+    store = runtime_with_store.hub.live_store
+    h = runtime_with_store.hub.handlers["gripe"]
+    gid = _gripe(store, "needs_spec")
+    mint_gripe_fix_direct(store, gripe_id=gid)
+    h.put(
+        id=gid,
+        text="resolved: abc123def (main, release pending) — landed: fix(x): y",
+        tags=["STATUS:auto_verify"],
+    )
+    got = _tags(store, gid)
+    assert "reto:ask" in got
+    assert "STATUS:needs_spec" in got
+    assert "STATUS:auto_verify" not in got
+    newest = max(
+        (
+            c
+            for c in store.chunks.list_chunks_for_ref(gid)
+            if c.chunk_kind == "gripe_comment"
+        ),
+        key=lambda c: c.ord,
+    )
+    assert str(newest.text).startswith("landed (partial):")

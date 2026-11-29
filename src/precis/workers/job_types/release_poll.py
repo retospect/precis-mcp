@@ -291,8 +291,12 @@ _REVIEW_FROM_SHA_RE = re.compile(r"\s*sha:([0-9a-f]{7,40})\s*", re.IGNORECASE)
 #: The trailing handle list a ship squash subject carries (restated from
 #: ``land_slice._HANDLES_RE``): the ``td<id>`` handles a hand-landed
 #: commit links its todos by — a mid-subject ``td`` mention is prose, not
-#: a handle.
-_LAND_HANDLES_RE = re.compile(r"\(((?:gr|td)\d+(?:[,\s]+(?:gr|td)\d+)*)\)\s*$")
+#: a handle. The item grammar is the lander's whole one — plain
+#: ``grN``/``tdN`` plus the ``refs grN``/``part grN`` partial forms — so a
+#: ``(td42, part gr123)`` tail still links td42 (gr686283 review
+#: td739596: the narrower read dropped the entire list).
+_LAND_ITEM = r"(?:(?:gr|td)\d+|(?:refs|part)\s+gr\d+)"
+_LAND_HANDLES_RE = re.compile(rf"\(({_LAND_ITEM}(?:[,\s]+{_LAND_ITEM})*)\)\s*$")
 _LAND_TD_RE = re.compile(r"td(\d+)")
 
 #: The dedupe tag on the review-wait ask — one OPEN ask per LANDED todo:
