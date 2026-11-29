@@ -364,3 +364,142 @@ def test_toolsearch_line_has_fallback() -> None:
         "(put the intended write in the final report); a subagent has no "
         "ToolSearch and the write is lost:\n  " + "\n  ".join(gaps)
     )
+
+
+# ── no agent-facing text prescribes `git -C` (gr676922) ─────────────────────
+#
+# The session harness refuses ``git -C <other tree>`` (gr456287); the route
+# that works is ``scripts/inflight --json`` for another tree's state, or a
+# Read with an absolute path / the python kind's ``wt-<tree>::`` alias for
+# its files (AGENTS.md §Hook/gate-enforced traps,
+# docs/conventions/container-ops.md §Refused shapes). An agent definition or
+# hook message that names ``git -C`` as the way to reach another tree sends
+# the agent into a refusal-and-retry loop — 24 refusals across eight sessions
+# on 2026-11-10..14. Every ``git -C`` clause in these agent-facing surfaces
+# must be a negation ("never", "refuses", "not reachable") or match a line
+# on the explicit allowlist below.
+
+_GIT_C_GLOBS = (
+    ".claude/agents/*.md",
+    ".claude/commands/*.md",
+    "scripts/hooks/*.py",
+)
+_GIT_C_RE = re.compile(r"\bgit +-C\b")
+#: Clause boundaries for scoping the negation: "Never `cd`; … via `git -C`"
+#: is advice — the "Never" binds the ``cd``, not the ``git -C``.
+_GIT_C_CLAUSE = re.compile(r"[.,;:()—|!?]")
+_NEGATED_GIT_C = re.compile(
+    r"never|\bnot\b|\bno\b|refus|forbid|deni|cannot|can't|won't|don't|"
+    r"doesn't|didn't|mustn't|no longer|unreachable|avoid",
+    re.IGNORECASE,
+)
+
+#: Exact lines documenting guard syntax or behavior.
+#: Each entry can exempt one occurrence in its file.
+_GIT_C_ALLOW = {
+    (
+        "scripts/hooks/guard-autostash-staged.py",
+        "- Only when ``git -C <dir> diff --cached --quiet`` exits 1 — staged changes",
+    ),
+    (
+        "scripts/hooks/guard-autostash-staged.py",
+        "- Follows a leading ``cd <path>`` and ``git -C <path>`` so the index is read",
+    ),
+    (
+        "scripts/hooks/guard-autostash-staged.py",
+        "# ``git -C <path>`` inside a single segment.",
+    ),
+    (
+        "scripts/hooks/guard-checkout-in-primary.py",
+        "``git -C <path>``, exactly like the sibling guard) is the PRIMARY checkout",
+    ),
+    (
+        "scripts/hooks/guard-checkout-in-primary.py",
+        "# ``git -C <path>`` inside a single segment.",
+    ),
+    (
+        "scripts/hooks/guard-commit-on-main.py",
+        "- Follows a leading ``cd <path>`` and ``git -C <path>`` so the branch is read",
+    ),
+    (
+        "scripts/hooks/guard-commit-on-main.py",
+        "# ``git -C <path>`` inside a single segment.",
+    ),
+    (
+        "scripts/hooks/guard-rebase-dirty.py",
+        "- Follows a leading ``cd <path>`` and ``git -C <path>`` so the tree is",
+    ),
+    (
+        "scripts/hooks/subagent-task-state.py",
+        "still answer for a worktree the reaper already deleted: `git -C`",
+    ),
+}
+
+
+def _git_c_advice(line: str) -> bool:
+    """True when a ``git -C``-carrying clause lacks a negation — the line
+    names ``git -C`` without saying it is refused or unreachable."""
+    return any(
+        _GIT_C_RE.search(clause) and not _NEGATED_GIT_C.search(clause)
+        for clause in _GIT_C_CLAUSE.split(line)
+    )
+
+
+def _git_c_drift() -> tuple[list[str], int]:
+    """(hits, files scanned): each unlisted advice line, plus every stale
+    allowlist entry (its exact line is gone or no longer needs exemption)."""
+    hits: list[str] = []
+    remaining = _GIT_C_ALLOW.copy()
+    scanned = 0
+    for glob in _GIT_C_GLOBS:
+        for path in sorted(_ROOT.glob(glob)):
+            scanned += 1
+            rel = path.relative_to(_ROOT).as_posix()
+            for lineno, line in enumerate(read_text(path).splitlines(), start=1):
+                if not _git_c_advice(line):
+                    continue
+                entry = (rel, line.strip())
+                if entry in remaining:
+                    remaining.remove(entry)
+                else:
+                    hits.append(f"{rel}:{lineno}: {entry[1]}")
+    for rel, line in sorted(remaining):
+        hits.append(f"{rel}: stale allowlist entry: {line}")
+    return hits, scanned
+
+
+def test_no_text_recommends_git_dash_c() -> None:
+    hits, scanned = _git_c_drift()
+    assert scanned > 20, f"git -C globs matched only {scanned} files — vacuous"
+    assert not hits, (
+        "agent-facing text names `git -C` as the way to another tree, which "
+        "the harness refuses (gr676922) — other trees: `scripts/inflight "
+        "--json` for state; Read with an absolute path (or the python kind, "
+        "`wt-<tree>::`) for files. A genuine negation ('the harness refuses "
+        "`git -C`') needs no entry:\n  " + "\n  ".join(hits)
+    )
+
+
+def test_git_c_gate_flags_advice_and_passes_negations() -> None:
+    """Advice clauses are flagged — even on a line whose other clause is a
+    negation — while negations and `git -C`-free lines pass."""
+    flagged = [
+        "already in the worktree, and other trees are reached via `git -C`.",
+        "Never `cd`; the shell is already in the worktree. Other trees via `git -C`.",
+        "another tree use `git -C <path> …`.",
+        "``git -C <path>`` (the recommended way to reach another checkout)",
+        "or use `git -C <path>` to reach another checkout.",
+        "``git -C <path>`` inside a single segment.",
+    ]
+    for line in flagged:
+        assert _git_c_advice(line), f"not flagged: {line}"
+    passed = [
+        "trees are NOT reachable by `git -C` (the harness refuses it)",
+        "never `git -C` from a session lane",
+        "not use ``git -C`` (the harness refuses it): ``scripts/inflight --json``",
+        "`git -C` refuses a missing directory outright",
+        "the shell is already in the worktree — never `cd`",
+        "run `scripts/inflight --json` for another tree",
+    ]
+    for line in passed:
+        assert not _git_c_advice(line), f"false positive: {line}"
