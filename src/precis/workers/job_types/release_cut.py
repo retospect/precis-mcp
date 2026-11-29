@@ -114,8 +114,25 @@ itself, so the next pass's first cut rides its retry cap into a
 showstopper ask. The job runs a detached ``abandon`` phase —
 ``scripts/round cut --abandon`` with ``PRECIS_GRIPE_NOTE=0`` — which
 marks the record abandoned and deletes the origin branch while its
-head is on main; the verb's own refusals (a deployment journal,
-unforwarded commits) fail the job with the log tail, no cut launched.
+head is on main; the submit captures the branch's origin tip first.
+A head carrying commits main lacks (the automatic carry's picks —
+under merge-back, any unmerged release-branch work; gr813027) the
+verb refuses, and the job then deletes the branch on origin itself —
+the shared row already proved the pass dropped — re-runs the verb
+once; its absent-branch path marks the record. The delete is bound
+twice over: only a refusal naming the checked record's own branch
+qualifies, and the push leases against the exact tip preflight
+captured — never a fresh read, so a replacement tip pushed after the
+refusal loses the lease and nothing is deleted. The same step
+repairs a dangling ``origin/gated``: a deploy refused before any
+rollout (gr730609) can have moved the pointer onto the carried tip,
+and left there it refuses every fresh cut on the verb's real guard
+(``origin/gated cannot fast-forward to the cut SHA``) — so when gated
+sits at the deleted tip it is moved back, lease-bound, to
+``origin/prod``'s tip (the last state actually rolled out). A
+deployment journal, a failed delete or restore, a refusal for
+another branch, or a second refusal still fails the job with the log
+tail, no cut launched.
 On exit 0 the handle swaps onto the ``--cut-only`` launch exactly as
 the supersede's does.
 
@@ -555,16 +572,18 @@ def _local_open_round(root: Path) -> dict[str, Any] | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _dead_open_round_n(ctx: Any) -> int | None:
-    """``n`` of the checkout's open record the shared ``release.round``
-    row proves dead (gr612091), else ``None``: ``release_poll``'s
-    ``abandoned`` stamp — or any terminal state, a higher ``n``, or a
-    different branch — disputes the local record exactly as
-    ``scripts/release``'s shared-row filter does, but on a host that
-    cannot read the row the record and its origin branch still read in
-    flight. ``round cut --abandon`` retires both; its own refusals
-    (deploy journal, unforwarded commits) fail closed. A read failure
-    is a warning and "no": the cut launches as today."""
+def _dead_open_round(ctx: Any) -> dict[str, Any] | None:
+    """The checkout's open record the shared ``release.round`` row proves
+    dead (gr612091), else ``None``: ``release_poll``'s ``abandoned``
+    stamp — or any terminal state, a higher ``n``, or a different branch
+    — disputes the local record exactly as ``scripts/release``'s
+    shared-row filter does, but on a host that cannot read the row the
+    record and its origin branch still read in flight. ``round cut
+    --abandon`` retires both; its own refusals fail closed — a carried
+    head excepted: the job deletes the branch and re-runs the verb once
+    (gr813027), leased against the origin tip :func:`submit` captured on
+    the handle. A read failure is a warning and "no": the cut launches
+    as today."""
     try:
         root = _rs.slice_root()
     except RuntimeError:
@@ -583,23 +602,188 @@ def _dead_open_round_n(ctx: Any) -> int | None:
     if type(n) is not int or type(db_n) is not int:
         return None
     if db_n > n or (db_n == n and _release.is_terminal(shared)):
-        return int(n)
+        return rel
     db_branch = str(shared.get("branch") or "")
     if db_n == n and db_branch and db_branch != rel.get("branch"):
-        return int(n)
+        return rel
     return None
+
+
+#: ``scripts/round``'s refusal of an abandon or supersede on a release
+#: head whose commits origin/main lacks — the automatic carry's picks,
+#: or any unmerged release-branch work under merge-back (gr813027).
+_CARRIED_HEAD_RE = re.compile(
+    r"(?P<branch>release/r\d+) carries commits not on origin/main"
+)
+
+
+def _origin_ref_sha(root: Path, ref: str) -> str | None:
+    """The sha origin holds at ``ref`` (``""`` when the ref is absent),
+    else ``None`` when the listing itself failed — a failed or
+    timed-out read is never absence."""
+    try:
+        proc = _tooling_git(root, ["ls-remote", "--heads", "origin", ref])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    fields = proc.stdout.split()
+    return fields[0] if fields else ""
+
+
+def _drop_release_branch(root: Path, branch: str, tip: str) -> tuple[str | None, str]:
+    """Drop the carried release branch on origin — the exit ``cut
+    --abandon`` refuses (gr813027) — and answer ``(why, note)``: ``why``
+    why the drop could not complete (else ``None``) and a short ``note``
+    for the job event (the gated restore, when one ran).
+
+    The delete leases against ``tip`` — the exact head preflight
+    captured when the abandon phase launched, the head the verb refused
+    — never a fresh read: a replacement tip pushed after the refusal
+    loses the lease and nothing is deleted.
+
+    A deploy refused before any rollout (gr730609) can have left
+    ``origin/gated`` ON ``tip``: the deploy moved the pointer, then
+    ``scripts/deploy`` refused and the leg was unjournaled. Left there
+    the pointer dangles once the branch is gone and every fresh cut
+    dies on ``scripts/round``'s real guard (``origin/gated cannot
+    fast-forward to the cut SHA``), so the env pointers are read BEFORE
+    the delete: when gated sits at ``tip`` it is moved, in the same
+    lease-bound step, back to ``origin/prod``'s tip — the last state
+    actually rolled out, an ancestor of main under merge-back. A prod
+    that is unreadable or absent leaves nothing safe to restore the
+    pointer to: the branch stays up and the refusal stands, a human
+    decides."""
+    gated = _origin_ref_sha(root, "refs/heads/gated")
+    prod = _origin_ref_sha(root, "refs/heads/prod")
+    if gated is None:
+        return "could not read origin/gated ahead of the drop", ""
+    if gated == tip and not prod:
+        return (
+            "origin/gated sits on the carried tip and origin/prod is "
+            "unreadable or absent — nothing safe to restore the pointer "
+            "to; not deleting",
+            "",
+        )
+    try:
+        deleted = _tooling_git(
+            root,
+            [
+                "push",
+                "-q",
+                f"--force-with-lease=refs/heads/{branch}:{tip}",
+                "origin",
+                f":refs/heads/{branch}",
+            ],
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"deleting {branch} on origin failed ({type(exc).__name__})", ""
+    if deleted.returncode != 0:
+        why = (deleted.stderr.strip().splitlines() or ["git push failed"])[-1]
+        return f"deleting {branch} on origin failed: {why[:120]}", ""
+    if gated != tip:
+        return None, ""
+    try:
+        moved = _tooling_git(
+            root,
+            [
+                "push",
+                "-q",
+                f"--force-with-lease=refs/heads/gated:{tip}",
+                "origin",
+                f"{prod}:refs/heads/gated",
+            ],
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (
+            f"{branch} is deleted on origin but origin/gated dangles at its "
+            f"tip and restoring it to origin/prod failed: {type(exc).__name__}",
+            "",
+        )
+    if moved.returncode != 0:
+        why = (moved.stderr.strip().splitlines() or ["git push failed"])[-1]
+        return (
+            f"{branch} is deleted on origin but origin/gated dangles at its "
+            f"tip and restoring it to origin/prod failed: {why[:120]}",
+            "",
+        )
+    return (
+        None,
+        f"; origin/gated (left dangling at {tip[:9]} by a refused deploy) "
+        "moved back to origin/prod's tip",
+    )
+
+
+def _carried_head_retry(ctx: Any, handle: dict[str, Any], log_text: str) -> bool | None:
+    """A ``cut --abandon`` refused on a carried head (gr813027): the
+    phase's record is shared-row dead, so its branch is dropped work —
+    delete it on origin and re-run the verb once; the absent-branch
+    path marks the record and the handle swaps onto the cut as usual.
+
+    Only a refusal naming THIS phase's checked branch qualifies — the
+    branch and the exact origin tip :func:`submit` captured on the
+    handle — and the delete leases against that tip, so a head pushed
+    after the refusal loses the lease and nothing is deleted.
+
+    ``False`` while the fresh abandon runs, ``True`` when its launch
+    failed (the launch failure is recorded), ``None`` otherwise — not
+    the carried-head refusal, a failed delete or restore, or a second
+    refusal: the caller fails the job as before."""
+    if handle.get("phase") != "abandon" or handle.get("carried_retry"):
+        return None
+    match = _CARRIED_HEAD_RE.search(log_text)
+    if match is None:
+        return None
+    branch = str(handle.get("phase_branch") or "")
+    tip = str(handle.get("phase_branch_tip") or "")
+    if not branch or not tip or match.group("branch") != branch:
+        ctx.append_chunk(
+            "job_event",
+            f"{NAME}: the carried-head refusal names {match.group('branch')}, "
+            f"not this phase's checked branch {branch or '(unrecorded)'} — "
+            "not deleting; the abandon stands refused",
+        )
+        return None
+    why, note = _drop_release_branch(Path(str(handle.get("root") or ".")), branch, tip)
+    if why is not None:
+        ctx.append_chunk("job_event", f"{NAME}: {why}; the abandon stands refused")
+        return None
+    ctx.append_chunk(
+        "job_event",
+        f"{NAME}: {branch} (at {tip[:9]}) carried commits origin/main lacks "
+        f"and its pass is dropped — deleted it on origin{note}; "
+        "re-running cut --abandon",
+    )
+    fresh = launch_script(
+        ctx,
+        f"{NAME}_abandon",
+        ["cut", "--abandon"],
+        script="round",
+        env={"PRECIS_GRIPE_NOTE": "0"},
+    )
+    if not isinstance(fresh, dict):
+        return True
+    keep: dict[str, Any] = {
+        k: handle[k]
+        for k in ("phase", "n", "cut_argv", "tooling", "tooling_added")
+        if k in handle
+    }
+    handle.clear()
+    handle.update(fresh)
+    handle.update(keep)
+    handle["carried_retry"] = True
+    ctx.set_meta(
+        compute_handle=handle,
+        compute_handle_released=False,
+        deadline=time.time() + wall_seconds(),
+    )
+    return False
 
 
 def _origin_branch_gone(root: Path, branch: str) -> bool:
     """Whether the remote listing read origin and ``refs/heads/<branch>``
     is absent. A failed or timed-out read is not absence."""
-    try:
-        proc = _tooling_git(
-            root, ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"]
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0 and not proc.stdout.strip()
+    return _origin_ref_sha(root, f"refs/heads/{branch}") == ""
 
 
 def _gone_open_round_n(ctx: Any) -> int | None:
@@ -1153,7 +1337,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             if isinstance(handle, dict):
                 handle.update(phase="supersede", n=n, cut_argv=argv)
             return _handle_tooling(handle, tooling=tooling, added=added)
-        dead = _dead_open_round_n(ctx)
+        dead = _dead_open_round(ctx)
         if dead is not None:
             # gr612091: the shared row already retired this release —
             # `cut --abandon` marks the record and deletes the origin
@@ -1169,7 +1353,27 @@ def submit(ctx: Any, spec: Any) -> Any:
                 env={"PRECIS_GRIPE_NOTE": "0"},
             )
             if isinstance(handle, dict):
-                handle.update(phase="abandon", n=dead, cut_argv=argv)
+                handle.update(phase="abandon", n=int(dead["n"]), cut_argv=argv)
+                branch = str(dead.get("branch") or "")
+                tip = (
+                    _origin_ref_sha(Path(str(handle["root"])), f"refs/heads/{branch}")
+                    if branch
+                    else None
+                )
+                if tip:
+                    # The carried-head exit (gr813027) deletes the branch
+                    # itself, leased against THIS tip — the exact head the
+                    # verb is about to check — so a replacement pushed
+                    # later loses the lease.
+                    handle["phase_branch"] = branch
+                    handle["phase_branch_tip"] = tip
+                elif tip is None and branch:
+                    log.warning(
+                        "%s: could not record %s's origin tip for the "
+                        "carried-head exit",
+                        NAME,
+                        branch,
+                    )
             return _handle_tooling(handle, tooling=tooling, added=added)
         gone = _gone_open_round_n(ctx)
         if gone is not None:
@@ -1268,10 +1472,15 @@ _PHASES: dict[str, tuple[str, str, str]] = {
 
 def _phase_done(ctx: Any, handle: dict[str, Any]) -> bool:
     """A retire phase's verdict: a refusal fails the job with the log
-    tail and cuts nothing; exit 0 swaps the handle in place onto the
-    ``--cut-only`` launch (``release_confirm._confirmed``'s pattern: a
-    fresh handle persisted as ``compute_handle`` with a fresh deadline,
-    the note carried into the cut's summary)."""
+    tail and cuts nothing — the abandon phase's carried-head refusal
+    (gr813027) excepted, where :func:`_carried_head_retry` deletes the
+    branch itself (lease-bound to the preflight tip, a dangling
+    ``origin/gated`` restored) and re-runs the verb once; a failed
+    re-launch owes the tooling restore before the failure stands. Exit
+    0 swaps the handle in place onto the ``--cut-only`` launch
+    (``release_confirm._confirmed``'s pattern: a fresh handle persisted
+    as ``compute_handle`` with a fresh deadline, the note carried into
+    the cut's summary)."""
     verb_t, note_t, meta_key = _PHASES[str(handle.get("phase"))]
     done = finish_run(ctx, handle, NAME)
     if done is None:
@@ -1279,14 +1488,21 @@ def _phase_done(ctx: Any, handle: dict[str, Any]) -> bool:
     exit_code, log_text = done
     n = handle.get("n")
     if exit_code != 0:
-        _undo_handle_tooling(handle)
-        fail_with_tail(
-            ctx,
-            f"{NAME}: scripts/round {verb_t.format(n=n)} exit "
-            f"{exit_code}; no cut launched",
-            log_text,
-        )
-        return True
+        retried = _carried_head_retry(ctx, handle, log_text)
+        if retried is None:
+            _undo_handle_tooling(handle)
+            fail_with_tail(
+                ctx,
+                f"{NAME}: scripts/round {verb_t.format(n=n)} exit "
+                f"{exit_code}; no cut launched",
+                log_text,
+            )
+            return True
+        if retried:
+            # The re-run's launch failed (recorded): the phase's tooling
+            # debt is owed back before the job ends.
+            _undo_handle_tooling(handle)
+        return retried
     note = note_t.format(n=n)
     tail = log_text.strip()[-300:]
     fresh = launch_script(

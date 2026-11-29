@@ -3134,18 +3134,178 @@ def test_release_cut_leaves_an_open_round_without_evidence(
     ]
 
 
-def test_release_cut_abandon_failure_fails_the_job_and_cuts_nothing(
+def _carried_refusal(branch: str = "release/r7") -> str:
+    """``scripts/round cut --abandon``'s carried-head refusal log."""
+    return (
+        f"scripts/round: abandon refused — {branch} carries commits not on "
+        "origin/main — forward them to main before abandoning:\n"
+        "abc1234 fix: carried pick\n"
+    )
+
+
+def _fake_tooling_git(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    heads: dict[str, str] | None = None,
+    push_rc: int = 0,
+) -> list[list[str]]:
+    """``rc._tooling_git`` recording calls: an ``ls-remote`` answers with
+    the sha ``heads`` holds for the asked ref (a ref it does not name is
+    absent), a ``push`` exits ``push_rc``. The dict is read at call time
+    — a test mutates it to move a remote ref mid-walk."""
+    remote = {"refs/heads/release/r7": SHA}
+    remote.update(heads or {})
+    calls: list[list[str]] = []
+
+    def fake(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "ls-remote":
+            calls.append(args)
+            sha = remote.get(args[-1], "")
+            out = f"{sha}\t{args[-1]}\n" if sha else ""
+            return subprocess.CompletedProcess(args, 0, out, "")
+        if args[0] == "push":
+            calls.append(args)
+            return subprocess.CompletedProcess(
+                args, push_rc, "", "lease lost" if push_rc else ""
+            )
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(rc, "_tooling_git", fake)
+    return calls
+
+
+def test_release_cut_abandon_of_a_carried_head_deletes_the_branch(
     store: Store,
     checkout: dict[str, Any],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``cut --abandon`` refusing — a branch carrying commits main lacks
-    is a human call, the gripe's "retire" never outruns it — fails the
-    job with the log tail; no cut launches."""
+    """gr813027: ``cut --abandon`` refuses a release head carrying commits
+    main lacks (the automatic carry's picks). The record is already
+    shared-row dead — the pass is dropped — so the job deletes the branch
+    on origin itself and re-runs the verb once; the absent-branch path
+    marks the record, then the cut. The delete leases against the tip
+    preflight captured (the retry re-reads nothing), and a gated/prod
+    that do not dangle at the deleted tip are left alone."""
+    script = _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    calls = _fake_tooling_git(
+        checkout,
+        monkeypatch,
+        heads={"refs/heads/gated": "e" * 40, "refs/heads/prod": "d" * 40},
+    )
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase"] == "abandon"
+    assert handle["phase_branch"] == "release/r7"
+    assert handle["phase_branch_tip"] == SHA
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is False  # branch deleted, abandon re-running
+    assert calls == [
+        ["ls-remote", "--heads", "origin", "refs/heads/release/r7"],
+        ["ls-remote", "--heads", "origin", "refs/heads/gated"],
+        ["ls-remote", "--heads", "origin", "refs/heads/prod"],
+        [
+            "push",
+            "-q",
+            f"--force-with-lease=refs/heads/release/r7:{SHA}",
+            "origin",
+            ":refs/heads/release/r7",
+        ],
+    ]  # one ls-remote of the branch — the submit-time capture; no restore
+    assert checkout["argv"][-1] == [str(script), "cut", "--abandon"]
+    assert checkout["env"][-1] == {"PRECIS_GRIPE_NOTE": "0"}
+    assert any("deleted it on origin" in text for _k, text in ctx.chunks)
+
+    _exit(checkout, 0, "release/r7 is not on origin — marking the record abandoned\n")
+    assert rc.poll(ctx, handle) is False  # swapped onto the cut
+    assert checkout["argv"][-1] == [
+        str(checkout["root"] / "scripts" / "release"),
+        "--cut-only",
+    ]
+    assert "abandoned dead local r7" in ctx.chunks[-1][1]
+
+    _exit(checkout, 0, _cut_log("r8"))
+    assert rc.poll(ctx, handle) is True
+    assert ctx.status == "succeeded", ctx.failures
+    assert ctx.stamped["dead_round_abandoned"] == {"n": 7}
+
+
+def test_release_cut_carried_head_delete_leases_the_preflight_tip(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The delete's lease is the tip preflight captured, never a fresh
+    read: a replacement tip pushed after the refusal is NOT the tip
+    being deleted — the lease names the refused tip, the push refuses
+    it, a human decides the raced branch."""
+    replaced = "b" * 40
     _round_script(checkout)
     _local_round(tmp_path, monkeypatch, [_open_record()])
     _seed_round(store, 7, "abandoned")
+    heads = {"refs/heads/release/r7": SHA}
+    calls = _fake_tooling_git(checkout, monkeypatch, heads=heads)
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase_branch_tip"] == SHA
+    heads["refs/heads/release/r7"] = replaced  # a racing push, post-refusal
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is False
+    assert [c for c in calls if c[0] == "push"] == [
+        [
+            "push",
+            "-q",
+            f"--force-with-lease=refs/heads/release/r7:{SHA}",
+            "origin",
+            ":refs/heads/release/r7",
+        ]
+    ]
+
+
+def test_release_cut_carried_head_refusal_for_another_branch_deletes_nothing(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal's branch must BE the checked record's branch: a log
+    naming another release deletes nothing — the job fails with the
+    refusal as before."""
+    _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    calls = _fake_tooling_git(checkout, monkeypatch)
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase_branch"] == "release/r7"
+    _exit(checkout, 1, _carried_refusal("release/r8"))
+    assert rc.poll(ctx, handle) is True
+    assert len(ctx.failures) == 1
+    assert "no cut launched" in ctx.failures[0]
+    assert not [c for c in calls if c[0] == "push"]
+    assert any("not this phase's checked branch" in t for _k, t in ctx.chunks)
+
+
+def test_release_cut_abandon_failure_still_fails_the_job_and_cuts_nothing(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal that is not the carried head — a deployment journal —
+    still fails the job with the log tail; nothing is deleted, no cut
+    launches."""
+    _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    calls = _fake_tooling_git(checkout, monkeypatch)
     mint = T.mint_release_pass(store)
     ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
     handle = rc.submit(ctx, None)
@@ -3153,14 +3313,208 @@ def test_release_cut_abandon_failure_fails_the_job_and_cuts_nothing(
     _exit(
         checkout,
         1,
-        "scripts/round: abandon refused — release/r7 carries commits "
-        "not on origin/main\n",
+        "scripts/round: abandon refused — deployment journal exists — "
+        "resume `scripts/round deploy`, do not abandon partial rollout\n",
     )
     assert rc.poll(ctx, handle) is True
     assert len(ctx.failures) == 1
     assert "no cut launched" in ctx.failures[0]
-    assert "not on origin/main" in ctx.failures[0]  # the log tail
+    assert "deployment journal" in ctx.failures[0]  # the log tail
+    assert not [c for c in calls if c[0] == "push"]  # nothing deleted
     assert len(checkout["argv"]) == 1  # only the abandon launch
+
+
+def test_release_cut_carried_head_delete_failure_fails_the_job(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The carried-head exit is best-effort: a lease-lost or failed
+    delete leaves the refusal in place — the job fails with the log
+    tail as before (a human still decides a raced branch)."""
+    _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    calls = _fake_tooling_git(checkout, monkeypatch, push_rc=1)
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase"] == "abandon"
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is True
+    assert len(ctx.failures) == 1
+    assert "no cut launched" in ctx.failures[0]
+    assert "not on origin/main" in ctx.failures[0]
+    # the tip capture, the gated/prod reads, the failed delete
+    assert len(calls) == 4
+    assert len(checkout["argv"]) == 1  # no re-run, no cut
+
+
+def test_release_cut_carried_head_retry_is_once(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The branch back with a carried head again (a racing push) fails
+    the job — the exit deletes at most once per abandon phase."""
+    _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    calls = _fake_tooling_git(checkout, monkeypatch)
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase"] == "abandon"
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is False
+    assert len(calls) == 4
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is True
+    assert len(ctx.failures) == 1
+    assert "no cut launched" in ctx.failures[0]
+    assert len(calls) == 4  # no second delete
+    assert len(checkout["argv"]) == 2  # the abandon and its one re-run
+
+
+def test_release_cut_carried_head_retry_restores_tooling_when_the_relaunch_fails(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exit's re-launch is a fresh detached run: when ITS launch
+    fails, the phase's tooling debt is owed back before the job ends
+    (gr620480) — the restore must not be skipped on this path."""
+    _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    _fake_tooling_git(checkout, monkeypatch)
+    restored: list[tuple[Path, list[str]]] = []
+    monkeypatch.setattr(
+        rc, "restore_tooling", lambda root, added: restored.append((root, added))
+    )
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase"] == "abandon"
+
+    def failed_relaunch(ctx_: Ctx, name: str, args: list[str], **kw: Any) -> None:
+        ctx_.record_failure(f"{name}: launch failed: rigged")
+
+    monkeypatch.setattr(rc, "launch_script", failed_relaunch)
+    handle["tooling_added"] = ["scripts/lib/carried.py"]  # the staged debt
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is True
+    assert any("launch failed" in f for f in ctx.failures)
+    assert restored == [(Path(handle["root"]), ["scripts/lib/carried.py"])]
+
+
+def test_release_cut_carried_head_drop_restores_a_dangling_gated(
+    store: Store,
+    checkout: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deploy refused before any rollout (gr730609) leaves
+    ``origin/gated`` ON the carried tip — the deploy moved the pointer,
+    then ``scripts/deploy`` refused and the leg was unjournaled. A
+    gated dangling at the deleted branch's tip refuses every fresh cut
+    on ``scripts/round``'s real guard (``origin/gated cannot
+    fast-forward to the cut SHA``), so the drop moves it back,
+    lease-bound, to ``origin/prod``'s tip — and the walk then completes
+    through the re-run abandon and the fresh cut."""
+    prod = "d" * 40
+    _round_script(checkout)
+    _local_round(tmp_path, monkeypatch, [_open_record()])
+    _seed_round(store, 7, "abandoned")
+    calls = _fake_tooling_git(
+        checkout,
+        monkeypatch,
+        heads={"refs/heads/gated": SHA, "refs/heads/prod": prod},
+    )
+    mint = T.mint_release_pass(store)
+    ctx = Ctx(store, {"todo_id": mint.ids["cut"]})
+    handle = rc.submit(ctx, None)
+    assert handle is not None and handle["phase"] == "abandon"
+    _exit(checkout, 1, _carried_refusal())
+    assert rc.poll(ctx, handle) is False
+    assert calls == [
+        ["ls-remote", "--heads", "origin", "refs/heads/release/r7"],
+        ["ls-remote", "--heads", "origin", "refs/heads/gated"],
+        ["ls-remote", "--heads", "origin", "refs/heads/prod"],
+        [
+            "push",
+            "-q",
+            f"--force-with-lease=refs/heads/release/r7:{SHA}",
+            "origin",
+            ":refs/heads/release/r7",
+        ],
+        [
+            "push",
+            "-q",
+            f"--force-with-lease=refs/heads/gated:{SHA}",
+            "origin",
+            f"{prod}:refs/heads/gated",
+        ],
+    ]
+    assert any("moved back to origin/prod" in t for _k, t in ctx.chunks)
+
+    _exit(checkout, 0, "release/r7 is not on origin — marking the record abandoned\n")
+    assert rc.poll(ctx, handle) is False  # swapped onto the cut
+    assert checkout["argv"][-1] == [
+        str(checkout["root"] / "scripts" / "release"),
+        "--cut-only",
+    ]
+    _exit(checkout, 0, _cut_log("r8"))
+    assert rc.poll(ctx, handle) is True
+    assert ctx.status == "succeeded", ctx.failures
+    assert ctx.stamped["dead_round_abandoned"] == {"n": 7}
+
+
+def test_drop_release_branch_refuses_a_dangling_gated_without_prod(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gated at the carried tip with ``origin/prod`` unreadable: nothing
+    safe to restore the pointer to — the branch stays up and the
+    refusal stands for a human."""
+    calls = _fake_tooling_git(checkout, monkeypatch, heads={"refs/heads/gated": SHA})
+    why, note = rc._drop_release_branch(checkout["root"], "release/r7", SHA)
+    assert why and "origin/prod" in why
+    assert note == ""
+    assert not [c for c in calls if c[0] == "push"]  # nothing deleted
+
+
+def test_drop_release_branch_reports_a_failed_gated_restore(
+    checkout: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The branch delete lands before the gated restore: a restore that
+    loses its lease is reported — gated dangles at the deleted tip and
+    the message says a human must repair it."""
+    prod = "d" * 40
+    pushes: list[list[str]] = []
+
+    def fake(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "ls-remote":
+            sha = {"refs/heads/gated": SHA, "refs/heads/prod": prod}.get(args[-1], "")
+            return subprocess.CompletedProcess(
+                args, 0, f"{sha}\t{args[-1]}\n" if sha else "", ""
+            )
+        if args[0] == "push":
+            pushes.append(args)
+            rc_ = 1 if args[-1].endswith(":refs/heads/gated") else 0
+            return subprocess.CompletedProcess(
+                args, rc_, "", "lease lost" if rc_ else ""
+            )
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(rc, "_tooling_git", fake)
+    why, note = rc._drop_release_branch(checkout["root"], "release/r7", SHA)
+    assert why and "origin/gated" in why and "origin/prod" in why
+    assert len(pushes) == 2  # the delete landed; the restore refused
 
 
 # ── release_cut abandons a never-deployed record whose branch is gone ──
