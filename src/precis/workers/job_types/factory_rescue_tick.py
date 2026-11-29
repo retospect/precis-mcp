@@ -7,7 +7,11 @@ land / review overrunning its stage deadline
 (:data:`precis.workers.factory_rescue.STAGE_DEADLINES`; a queued job
 only once its queue stops draining — same-type claims inside the
 window are a wait, not a stall, gr625325), a ``sha-in-prod``
-gate that never opens, a root closed under an open node, a land's
+gate that never opens — at its deadline the pass evaluates the gate
+itself (``plan_dispatch._step_gates``'s own evaluator): an open verdict
+is the tick's missed close, healed ``STATUS:done`` like the
+post-land-write fill, and a still-closed verdict's reason rides the
+rescue signature (gr807328) — a root closed under an open node, a land's
 post-land write that never landed — and sends each to RESCUE through
 :func:`precis.workers.factory_rescue.enter_rescue` (one ``rescue:<class>``
 tag, one gripe per failure signature). The ``tick-silent`` heartbeat
@@ -19,7 +23,9 @@ STATUS or under a ``claimed-by:`` lease, a hand-worked node dispatch
 could never mint for (gr659982); release plans belong to
 ``release_poll::watch_stuck`` and are skipped. DB-only but for one
 host read — the mtime of a live job's session log, the liveness a
-``run_slice`` writes progress to (gr626270). The job's target host
+``run_slice`` writes progress to (gr626270) — and the stalled-gate
+evaluation, whose prod-head miss may fall back to a breaker-bounded
+GitHub ancestry check (gr807328). The job's target host
 persists it as ``meta.log_fresh_at`` each ssh_node poll, so this
 unpinned job judges it cluster-wide; a local stat adds it only when
 the job's pin says this host may hold the file (td639132). No
@@ -80,9 +86,11 @@ PARAMS_SCHEMA: dict[str, Any] = {
 }
 
 DESCRIPTION: str = (
-    "Dark-factory stall watchdog: one DB-only pass that sends plan nodes "
-    "silent past their stage deadline to rescue (one tag, one gripe per "
-    "failure signature), including the tick-silent heartbeat on "
+    "Dark-factory stall watchdog: one pass that sends plan nodes silent "
+    "past their stage deadline to rescue (one tag, one gripe per "
+    "failure signature) — a stalled sha-in-prod gate is evaluated first "
+    "and an already-open verdict is closed done, not rescued — "
+    "including the tick-silent heartbeat on "
     "plan_dispatch itself — then the diagnose pass: a node in rescue gets "
     "one claude-sub diagnose task, a REARM verdict re-arms it once, else "
     "one ask-user todo — except an orphan under a closed ancestor or "

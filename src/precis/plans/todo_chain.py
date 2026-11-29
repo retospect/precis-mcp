@@ -1131,13 +1131,15 @@ def sweep_landed_sources(store: Store, *, limit: int = SWEEP_LIMIT) -> list[int]
     this chain's ``done:`` comment (a chain closes its source once: a
     source a person reopened is not closed again by the old chain). At most ``limit``
     sources per call, lowest root id first; a close that fails is logged
-    and the sweep goes on."""
+    and the sweep goes on. Each candidate's gate is locked and rechecked
+    through the source write so a concurrent REVERT can invalidate the
+    sweep's snapshot."""
     from precis.plans.templates import PENDING_SHA
 
     with store.pool.connection() as conn:
         rows = conn.execute(
             """
-            SELECT root.ref_id, g.meta->'gate'->'args'->>'sha'
+            SELECT root.ref_id, g.ref_id, g.meta->'gate'->'args'->>'sha'
               FROM refs root
               JOIN refs g ON g.kind = 'todo' AND g.retired_at IS NULL
                AND g.meta->'gate'->>'kind' = 'sha-in-prod'
@@ -1184,12 +1186,29 @@ def sweep_landed_sources(store: Store, *, limit: int = SWEEP_LIMIT) -> list[int]
             ),
         ).fetchall()
     closed: list[int] = []
-    for root_id, sha in rows:
+    for root_id, gate_id, sha in rows:
         try:
-            if close_source(store, int(root_id), str(sha)):
-                source = source_of_root(store, int(root_id))
-                if source is not None:
-                    closed.append(source)
+            with store.tx() as conn:
+                gate = conn.execute(
+                    "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
+                    "AND retired_at IS NULL AND meta->'gate'->>'kind' = 'sha-in-prod' "
+                    "AND meta->'gate'->'args'->>'sha' = %s FOR UPDATE",
+                    (gate_id, sha),
+                ).fetchone()
+                # Read tags after locking so they reflect a writer that
+                # had the lock when the sweep selected this candidate.
+                if gate is None or not any(
+                    tag.prefix == "STATUS" and tag.value == "done"
+                    for tag in store.tags_for(gate_id, conn=conn)
+                ):
+                    continue
+                source = (
+                    source_of_root(store, int(root_id), conn=conn)
+                    if close_source(store, int(root_id), str(sha), conn=conn)
+                    else None
+                )
+            if source is not None:
+                closed.append(source)
         except Exception:
             log.warning(
                 "todo_chain: sweep close of chain td%s failed", root_id, exc_info=True

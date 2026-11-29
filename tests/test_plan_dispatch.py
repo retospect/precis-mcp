@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from psycopg import Connection, connect
+from psycopg.errors import LockNotAvailable
 
 from precis import settings as psettings
 from precis.plans import lanes as L
@@ -11232,6 +11234,32 @@ def test_review_revert_resets_the_sha_gate_on_the_reverted_sha(store: Store) -> 
     assert len([c for c in _todo_comments(store, gate) if "sha reset" in c]) == 1
 
 
+def test_review_revert_invalidates_paused_gate_before_resume(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd._gates, "_github_ancestor", lambda *_: None)
+    mint = _revert_gated(store)
+    gate = mint.ids["gate"]
+    store.add_tag(
+        gate, Tag.closed("STATUS", "paused"), set_by="system", replace_prefix=True
+    )
+    store.stamp_ref_meta(gate, {"gate_result": {"open": True}})
+    _deploy(store, "abc1234def56" + "0" * 28)
+
+    assert pd.run_pass(store).reviews == 1
+    assert _status(store, gate) == "paused"
+    assert _gate_sha(store, gate) == T.PENDING_SHA
+    assert _meta(store, gate)["gate_result"] is None
+
+    store.add_tag(
+        gate, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
+    )
+    _mark_done(store, mint.ids["build"])
+    pd.run_pass(store)
+    assert _status(store, gate) == "open"
+    assert _meta(store, gate)["gate_result"]["open"] is False
+
+
 def test_review_revert_gate_reset_is_read_only_in_a_dry_run(store: Store) -> None:
     mint = _revert_gated(store)
     gate = mint.ids["gate"]
@@ -16404,3 +16432,500 @@ def test_close_source_failure_does_not_fail_the_gate(
     assert _status(store, source) == "open"
     assert sweep_landed_sources(store) == [source]
     assert _status(store, source) == "done"
+
+
+def test_dispatch_holds_gate_lock_through_source_close(
+    store: Store, hub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, mint = _landed_chain(store, hub)
+    gate = mint.ids["gate"]
+    _deploy(store, _LANDED_SHA)
+    close_source = pd.close_source
+
+    def check_lock(
+        store: Store, root_id: int, sha: str, *, conn: Connection | None = None
+    ) -> bool:
+        assert conn is not None
+        dsn = store.dsn
+        assert dsn is not None
+        with pytest.raises(LockNotAvailable), connect(dsn) as competing:
+            competing.execute(
+                "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE NOWAIT", (gate,)
+            )
+        return close_source(store, root_id, sha, conn=conn)
+
+    monkeypatch.setattr(pd, "close_source", check_lock)
+    pd.run_pass(store)
+    assert _status(store, source) == "done"
+
+
+def test_gate_close_lost_to_the_stall_pass_writes_no_second_done(
+    store: Store, hub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review: the tick's gate step judged the node from an
+    unlocked snapshot, so a stall-pass close landing between the
+    evaluation and the tick's write still set ``STATUS:done`` and emitted
+    a second ``status:done`` event — the double-counted completion. The
+    tick's close now rechecks the live spec and STATUS under the same
+    ``FOR UPDATE`` lock ``factory_rescue._close_open_gate`` runs: the
+    loser of the race writes nothing — no second event, no count, no
+    chain-source close — and mirrors the live terminal status."""
+    from precis.workers import factory_rescue as fr
+
+    source, mint = _landed_chain(store, hub)
+    gate = mint.ids["gate"]
+    _deploy(store, _LANDED_SHA)
+
+    real_evaluate = pd._gates.evaluate
+
+    def watchdog_wins(*a: Any, **k: Any) -> Any:
+        verdict = real_evaluate(*a, **k)
+        if k.get("todo_id") == gate and verdict.open:
+            # The stall pass's guarded close lands before the tick's write.
+            loaded = pd._load(store)
+            notes = fr._close_open_gate(
+                store, loaded, loaded.nodes[gate], verdict.why, datetime.now(UTC)
+            )
+            assert notes, "the watchdog close must land for this race"
+        return verdict
+
+    monkeypatch.setattr(pd._gates, "evaluate", watchdog_wins)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "done"
+    assert res.gates_opened == 0
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["factory_rescue"]
+    assert any("no second close" in n for n in res.notes)
+    assert not any(f"gate td{gate} open" in n for n in res.notes)
+    # The watchdog's own chain-source close stands; the tick adds nothing.
+    assert _status(store, source) == "done"
+    assert _done_notes(store, source) == [
+        f"done: {_LANDED_SHA[:9]} is in prod (chain td{mint.root_id})"
+    ]
+
+
+def test_gate_close_on_a_rewritten_spec_writes_nothing(
+    store: Store, hub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review, the other interleaving: a spec rewritten between
+    the tick's evaluation read and its close — the post-land fill, an
+    ``edit`` — owns its own verdict, so the old spec's open verdict
+    closes neither the replacement nor its chain source. The guarded
+    write sees the mismatch under the lock and skips; the next pass
+    judges the new spec."""
+    source, mint = _landed_chain(store, hub)
+    gate = mint.ids["gate"]
+    _deploy(store, _LANDED_SHA)
+
+    real_evaluate = pd._gates.evaluate
+
+    def spec_rewrite(*a: Any, **k: Any) -> Any:
+        verdict = real_evaluate(*a, **k)
+        if k.get("todo_id") == gate and verdict.open:
+            store.stamp_ref_meta(
+                gate,
+                {"gate": {"kind": "sha-in-prod", "args": {"sha": "f" * 40}}},
+            )
+        return verdict
+
+    monkeypatch.setattr(pd._gates, "evaluate", spec_rewrite)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "open"
+    assert res.gates_opened == 0
+    assert store.events_for(gate, event="status:done") == []
+    assert _status(store, source) == "open"
+    assert any("spec changed" in n for n in res.notes)
+
+    # The next pass judges the replacement spec — ``f`` * 40 is not in
+    # prod — and the verdict stamp is the new spec's own.
+    pd.run_pass(store)
+    assert _status(store, gate) == "open"
+    assert _meta(store, gate)["gate_result"]["open"] is False
+
+
+def test_gate_stamp_after_the_stall_pass_close_writes_nothing(
+    store: Store, hub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review, the stamp path: the tick judged the gate CLOSED
+    (its sha was not in prod at the evaluation read), and the stall
+    pass's close landed before the tick's ``gate_result`` stamp — the
+    unguarded stamp overwrote the done gate's ``{open: true}`` with the
+    stale ``{open: false}``. The stamp now runs under the same
+    :func:`pd._locked_gate` recheck as the close: the loser writes
+    nothing — ``gate_result`` stays the watchdog's and exactly one
+    ``status:done`` event stands."""
+    from precis.workers import factory_rescue as fr
+
+    source, mint = _landed_chain(store, hub)
+    gate = mint.ids["gate"]
+    _deploy(store, "f" * 40)  # not the gate's sha: the tick reads CLOSED
+
+    real_evaluate = pd._gates.evaluate
+
+    def watchdog_wins(*a: Any, **k: Any) -> Any:
+        verdict = real_evaluate(*a, **k)
+        if k.get("todo_id") == gate and not verdict.open:
+            # The deploy lands and the stall pass's guarded close beats
+            # the tick's stamp.
+            _deploy(store, _LANDED_SHA)
+            loaded = pd._load(store)
+            notes = fr._close_open_gate(
+                store,
+                loaded,
+                loaded.nodes[gate],
+                f"{_LANDED_SHA[:9]} is the prod head",
+                datetime.now(UTC),
+            )
+            assert notes, "the watchdog close must land for this race"
+        return verdict
+
+    monkeypatch.setattr(pd._gates, "evaluate", watchdog_wins)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "done"
+    assert res.gates_opened == 0 and res.gates_closed == 0
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["factory_rescue"]
+    assert _meta(store, gate)["gate_result"]["open"] is True
+    assert any("no stamp" in n for n in res.notes)
+    # The watchdog's chain-source close stands alone.
+    assert _status(store, source) == "done"
+    assert _done_notes(store, source) == [
+        f"done: {_LANDED_SHA[:9]} is in prod (chain td{mint.root_id})"
+    ]
+
+
+def test_gate_stamp_on_a_rewritten_spec_writes_nothing(
+    store: Store, hub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review, the stamp path's other interleaving: the spec was
+    rewritten between the tick's evaluation read and its closed-verdict
+    stamp — the replacement owns its own verdict, so the old spec's stamp
+    must not land on it. The guarded stamp sees the mismatch under the
+    lock and skips; the next pass judges the replacement (its sha IS in
+    prod) and closes it: exactly one ``status:done`` event, and
+    ``gate_result`` only ever the new spec's."""
+    source, mint = _landed_chain(store, hub)
+    gate = mint.ids["gate"]
+    _deploy(store, "f" * 40)  # not the gate's sha: the tick reads CLOSED
+    new_sha = "e" * 40
+
+    real_evaluate = pd._gates.evaluate
+
+    def spec_rewrite(*a: Any, **k: Any) -> Any:
+        verdict = real_evaluate(*a, **k)
+        if k.get("todo_id") == gate and not verdict.open:
+            store.stamp_ref_meta(
+                gate,
+                {"gate": {"kind": "sha-in-prod", "args": {"sha": new_sha}}},
+            )
+            _deploy(store, new_sha)  # the replacement's sha is in prod
+        return verdict
+
+    monkeypatch.setattr(pd._gates, "evaluate", spec_rewrite)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "open"
+    assert res.gates_opened == 0 and res.gates_closed == 0
+    assert store.events_for(gate, event="status:done") == []
+    assert "gate_result" not in _meta(store, gate)
+    assert any("no stamp" in n for n in res.notes)
+
+    # The next pass judges the replacement spec and closes on ITS verdict.
+    pd.run_pass(store)
+    assert _status(store, gate) == "done"
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["plan_dispatch"]
+    assert _meta(store, gate)["gate_result"]["open"] is True
+    # The source stays open: its chain landed ``_LANDED_SHA``, and
+    # ``close_source`` never closes on a sha with no ``landed:`` comment.
+    assert _status(store, source) == "open"
+
+
+def test_dead_root_close_lost_to_the_stall_pass_keeps_the_watchdogs_done(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review (td807367): the dead-root sweep picked its victims
+    from the tick's unlocked snapshot, so a watchdog close landing
+    between the read and the sweep's write was overwritten — the gate's
+    ``done`` became ``won't-do``. The sweep's gate close now runs under
+    the one guarded row lock (:func:`pd._close_node_status`): the loser
+    writes neither the won't-do nor the comment, and the live terminal
+    status is mirrored onto the loaded node."""
+    from precis.workers import factory_rescue as fr
+
+    gid = int(insert_gripe(store, "the dead plan", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    gate = mint.ids["gate"]
+    store.add_tag(
+        mint.root_id,
+        Tag.closed("STATUS", "won't-do"),
+        set_by="system",
+        replace_prefix=True,
+    )
+
+    real_live = pd._live_job_parents
+
+    def watchdog_wins(store_arg: Any, ids: list[int]) -> set[int]:
+        if _status(store, gate) == "open":
+            loaded = pd._load(store)
+            notes = fr._close_open_gate(
+                store,
+                loaded,
+                loaded.nodes[gate],
+                "the fix is the prod head",
+                datetime.now(UTC),
+            )
+            assert notes, "the watchdog close must land for this race"
+        return real_live(store_arg, ids)
+
+    monkeypatch.setattr(pd, "_live_job_parents", watchdog_wins)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "done"
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["factory_rescue"]
+    assert not any("goes won't-do with it" in c for c in _todo_comments(store, gate))
+    assert any(
+        f"td{gate}: already done under the lock — no won't-do close" in n
+        for n in res.notes
+    )
+    # The rest of the dead subtree closes as before; the count skips the gate.
+    for key in ("build", "review", "validate"):
+        assert _status(store, mint.ids[key]) == "won't-do", key
+    assert res.phases_closed == 3
+
+
+def test_moot_close_lost_to_the_stall_pass_keeps_the_watchdogs_done(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review (td807367): the task-moot close picked its
+    descendants from the tick's unlocked snapshot — a watchdog close
+    landing between the read and the won't-do write was overwritten.
+    The close now runs under the one guarded row lock: the gate keeps
+    the watchdog's ``done``, its chain siblings and the root close as
+    before."""
+    from precis.workers import factory_rescue as fr
+
+    gid = int(insert_gripe(store, "the moot plan", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, gate = mint.ids["build"], mint.ids["gate"]
+    _moot_tag(store, build)
+    # The landed comment keeps ``_step_reviews``' dead-chain close out of
+    # the scenario, so the race is ``_step_moot``'s own descendants loop.
+    _todo_comment(store, build, "landed: f628e681f — the fix")
+
+    real_desc = pd._moot_descendants
+
+    def watchdog_wins(plan_arg: Any, n_arg: Any) -> list[Any]:
+        if n_arg.id == build and _status(store, gate) == "open":
+            loaded = pd._load(store)
+            notes = fr._close_open_gate(
+                store,
+                loaded,
+                loaded.nodes[gate],
+                "the fix is the prod head",
+                datetime.now(UTC),
+            )
+            assert notes, "the watchdog close must land for this race"
+        return real_desc(plan_arg, n_arg)
+
+    monkeypatch.setattr(pd, "_moot_descendants", watchdog_wins)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "done"
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["factory_rescue"]
+    assert not any("plan closed —" in c for c in _todo_comments(store, gate))
+    assert _status(store, mint.ids["review"]) == "won't-do"
+    assert _status(store, mint.ids["validate"]) == "won't-do"
+    assert _status(store, mint.root_id) == "won't-do"
+    assert any(
+        f"td{gate}: already done under the lock — no won't-do close" in n
+        for n in res.notes
+    )
+
+
+def test_dead_chain_close_lost_to_the_stall_pass_keeps_the_watchdogs_done(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review (td807367): the dead-chain sweep
+    (``_close_dead_chain``) runs the same ``_moot_descendants`` won't-do
+    close as the moot drop, from the same unlocked snapshot — a watchdog
+    close landing between the read and the write was overwritten. The
+    sweep's gate close now runs under the one guarded row lock: the gate
+    keeps the watchdog's ``done``, the starved siblings close as
+    before."""
+    from precis.workers import factory_rescue as fr
+
+    gid = int(insert_gripe(store, "the dead chain", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, gate = mint.ids["build"], mint.ids["gate"]
+    # Done with no ``landed:`` comment: the review's target is a dead
+    # land chain, so ``_step_reviews`` closes the review and its
+    # starved descendants — the gate among them.
+    _mark_done(store, build)
+
+    real_desc = pd._moot_descendants
+
+    def watchdog_wins(plan_arg: Any, n_arg: Any) -> list[Any]:
+        if n_arg.id == build and _status(store, gate) == "open":
+            loaded = pd._load(store)
+            notes = fr._close_open_gate(
+                store,
+                loaded,
+                loaded.nodes[gate],
+                "the fix is the prod head",
+                datetime.now(UTC),
+            )
+            assert notes, "the watchdog close must land for this race"
+        return real_desc(plan_arg, n_arg)
+
+    monkeypatch.setattr(pd, "_moot_descendants", watchdog_wins)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "done"
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["factory_rescue"]
+    assert not any("its land chain is dead" in c for c in _todo_comments(store, gate))
+    assert _status(store, mint.ids["review"]) == "won't-do"
+    assert _status(store, mint.ids["validate"]) == "won't-do"
+    assert any(
+        f"td{gate}: already done under the lock — no won't-do close" in n
+        for n in res.notes
+    )
+
+
+def test_verdict_close_lost_to_the_stall_pass_writes_no_second_done(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review (td807367): a gate carrying a verdict comment was
+    closed done from the tick's unlocked snapshot — a watchdog close
+    landing first meant a second ``status:done`` event. The verdict
+    close now runs under the one guarded row lock: the loser writes
+    nothing — no second event, no verdict comment."""
+    from precis.workers import factory_rescue as fr
+
+    gid = int(insert_gripe(store, "the verdict gate", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    gate = mint.ids["gate"]
+    _todo_comment(store, gate, "validated: the deploy already carries the fix")
+
+    real_vc = pd._verdict_comment
+
+    def watchdog_wins(store_arg: Any, todo_id: int, *, since: Any = None) -> Any:
+        if todo_id == gate and _status(store, gate) == "open":
+            loaded = pd._load(store)
+            notes = fr._close_open_gate(
+                store,
+                loaded,
+                loaded.nodes[gate],
+                "the fix is the prod head",
+                datetime.now(UTC),
+            )
+            assert notes, "the watchdog close must land for this race"
+        return real_vc(store_arg, todo_id, since=since)
+
+    monkeypatch.setattr(pd, "_verdict_comment", watchdog_wins)
+    res = pd.run_pass(store)
+
+    assert _status(store, gate) == "done"
+    events = store.events_for(gate, event="status:done")
+    assert [e.source for e in events] == ["factory_rescue"]
+    assert not any(
+        c.startswith("plan_dispatch: closed on verdict")
+        for c in _todo_comments(store, gate)
+    )
+    assert any(
+        f"td{gate}: already done under the lock — no done close" in n for n in res.notes
+    )
+
+
+def test_dead_root_victim_outside_the_plan_still_closes_under_the_lock(
+    store: Store,
+) -> None:
+    """gr807328 review (td807367): a dead-root victim missing from the
+    loaded plan was built with ``meta={}``, so its gate close skipped the
+    row lock. The stand-in now carries the live gate spec: a watchdog
+    ``done`` already on the row is kept, not overwritten."""
+    from precis.workers import factory_rescue as fr
+
+    gid = int(insert_gripe(store, "the dead plan", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    gate = mint.ids["gate"]
+    store.add_tag(
+        mint.root_id,
+        Tag.closed("STATUS", "won't-do"),
+        set_by="system",
+        replace_prefix=True,
+    )
+    plan = pd._load(store)
+    loaded = plan.nodes.pop(gate)
+    notes = fr._close_open_gate(
+        store, pd._load(store), loaded, "the fix is the prod head", datetime.now(UTC)
+    )
+    assert notes
+    res = pd.PassResult(dry_run=False)
+    pd._step_dead_roots(store, plan, pd._Writer(store, False), res)
+
+    assert _status(store, gate) == "done"
+    assert [e.source for e in store.events_for(gate, event="status:done")] == [
+        "factory_rescue"
+    ]
+
+
+def test_task_moot_keeps_the_tag_when_the_root_close_skips(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review (td807367): a guarded root close that skips (spec
+    rewritten under the lock) left the root open while the moot dropped
+    ``MOOT_TAG`` and announced the closure. The tag now stays for the
+    next tick's retry."""
+    from precis.plans.nodes import MOOT_TAG
+
+    gid = int(insert_gripe(store, "the moot plan", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build = mint.ids["build"]
+    _moot_tag(store, build)
+    _todo_comment(store, build, "landed: f628e681f — the fix")
+
+    real = pd._close_node_status
+
+    def refuse_root(
+        store_arg: Any, w: Any, n: Any, value: str, text: str, res_arg: Any
+    ) -> bool:
+        if n.id == mint.root_id:
+            return False
+        return real(store_arg, w, n, value, text, res_arg)
+
+    monkeypatch.setattr(pd, "_close_node_status", refuse_root)
+    res = pd.run_pass(store)
+
+    assert MOOT_TAG in _open_tags(store, build)
+    assert _status(store, mint.root_id) not in pd.TERMINAL_TODO_STATUSES
+    assert not any("closed as won't-do" in n for n in res.notes)
+
+
+def test_stall_close_skips_a_gate_paused_during_evaluation(store: Store) -> None:
+    """gr807328 review: the shared recheck treats a gate paused since the
+    read as a skip — the watchdog's close never overwrites the pause with
+    ``STATUS:done``."""
+    from precis.workers import factory_rescue as fr
+
+    gid = int(insert_gripe(store, "the paused gate", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    gate = mint.ids["gate"]
+    loaded = pd._load(store)
+    store.add_tag(
+        gate,
+        Tag.closed("STATUS", "paused"),
+        set_by="system",
+        replace_prefix=True,
+    )
+    notes = fr._close_open_gate(
+        store, loaded, loaded.nodes[gate], "the fix is the prod head", datetime.now(UTC)
+    )
+    assert notes == []
+    assert _status(store, gate) == "paused"

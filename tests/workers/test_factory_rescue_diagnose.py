@@ -1752,3 +1752,109 @@ def test_settle_dry_run_writes_nothing(store: Store) -> None:
     assert res.would == [(task, "settle")] and res.settled == []
     assert _status(store, ask) == "open"
     assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+# ── gate writes under the shared row lock (gr807328 review, td807367) ──
+
+
+def _gate_node(store: Store, root: int, *, status: str = "open") -> int:
+    return _node(
+        store,
+        root,
+        title="wait for prod",
+        meta={"gate": {"kind": "sha-in-prod", "args": {"sha": "a1b2c3d4e5f"}}},
+        status=status,
+    )
+
+
+def test_gate_orphan_closes_wont_do_through_the_row_lock(store: Store) -> None:
+    """The row-lock recheck passes a gate whose spec and STATUS still
+    match the pass's read: the orphan close lands exactly as a plain
+    node's — the won't-do, the audit comment, the stamped meta."""
+    root = _root(store, status="done")
+    gate = _gate_node(store, root)
+    fr.enter_rescue(store, gate, "terminal-root", _ev())
+
+    res = fr.run_rescue_pass(store, NOW)
+
+    assert res.closed == [gate]
+    assert _status(store, gate) == "won't-do"
+    assert any("closed by the watchdog" in c for c in _comments(store, gate))
+    assert _meta(store, gate)["rescue"]["closed"] == "won't-do"
+
+
+def test_close_wont_do_on_a_rewritten_gate_spec_closes_nothing(
+    store: Store,
+) -> None:
+    """gr807328 review (td807367): the orphan/stale close rechecks a
+    gate's spec under the ``FOR UPDATE`` row lock the gate closers take
+    — the rescue pass's advisory lock is its own and the gate closer
+    does not hold it. A spec rewritten since the pass read the node
+    (the post-land fill, an ``edit``) owns its own verdict: the
+    won't-do close is skipped and the rescue tag stays for the next
+    pass to re-judge the new spec."""
+    root = _root(store, status="done")
+    gate = _gate_node(store, root)
+    fr.enter_rescue(store, gate, "terminal-root", _ev())
+    plan = fr._subtree_plan(store, gate)
+    n = plan.nodes[gate]
+    # The post-land fill lands between the pass's read and its write.
+    store.stamp_ref_meta(
+        gate, {"gate": {"kind": "sha-in-prod", "args": {"sha": "f0f0f0f0f0f"}}}
+    )
+
+    res = fr.RescuePassResult(dry_run=False)
+    fr._close_wont_do(
+        store,
+        NOW,
+        res,
+        n,
+        "terminal-root",
+        f"root td{root} is done; closed by the watchdog",
+    )
+
+    assert res.closed == []
+    assert _status(store, gate) == "open"
+    assert _rescue_tags(store, gate) == ["rescue:terminal-root"]
+    assert not any("closed by the watchdog" in c for c in _comments(store, gate))
+    assert any("spec changed" in note for note in res.notes)
+
+
+def test_rearm_on_a_rewritten_gate_spec_is_not_rearmed(store: Store) -> None:
+    """gr807328 review (td807367): the re-arm rechecks a gate's spec
+    under the same row lock — a spec rewritten since the pass read the
+    node owns its own verdict, and the corrected brief was written for
+    the old one: no re-arm, no brief, the rescue tag and the diagnose
+    task stay for the next pass."""
+    root = _root(store)
+    gate = _gate_node(store, root)
+    fr.enter_rescue(store, gate, "builder", _ev())
+    diag = _minted_diagnose(store, gate, root)
+    _job(store, diag, status="succeeded")
+    _comment(store, diag, "rescue: REARM — rebuild on the corrected brief")
+    plan = fr._subtree_plan(store, gate)
+    n = plan.nodes[gate]
+    store.stamp_ref_meta(
+        gate, {"gate": {"kind": "sha-in-prod", "args": {"sha": "f0f0f0f0f0f"}}}
+    )
+
+    res = fr.RescuePassResult(dry_run=False)
+    fr._rearm_node(
+        store,
+        NOW,
+        res,
+        plan,
+        n,
+        "builder",
+        None,
+        diag,
+        "rebuild on the corrected brief",
+        pd,
+    )
+
+    assert res.rearmed == []
+    assert _rescue_tags(store, gate) == ["rescue:builder"]
+    assert _status(store, gate) == "open"
+    assert _status(store, diag) != "done"
+    assert not any(c.startswith("brief:") for c in _comments(store, gate))
+    assert any("spec changed" in note for note in res.notes)

@@ -558,7 +558,10 @@ Disarm: close or pause that todo. Dry run by hand: a `factory_rescue_tick`
 job with `params={'dry_run': true}` — the job summary lists what it would
 rescue and writes nothing.
 
-The pass is DB-only and follows the same kill switch as `plan_dispatch`
+The pass is DB-only but for two outside reads — a live job's
+session-log mtime and a stalled gate's evaluation, whose prod-head miss
+may fall back to a breaker-bounded GitHub ancestry check — and follows
+the same kill switch as `plan_dispatch`
 (`PRECIS_FACTORY=off`, or a `plan_dispatch` `service_config` row with
 `prio = 0`): read-only, lists would-rescue, writes nothing.
 
@@ -571,7 +574,20 @@ non-terminal *job* left under that closed root is cleared
 `STATUS:cancelled` outright, linked onto the same signature gripe,
 rather than rescued (gr730548); no enabled lane fits the
 node's class), queued 30 min, build 5 h, land 6 h, review 45 min, gate
-72 h. A hold is not a stall: `waiting-for:`, `halt`, paused, an open ask,
+72 h — a `sha-in-prod` gate at its deadline is evaluated itself first:
+an open verdict is the tick's missed close and the pass closes it done
+(no rescue); a still-closed verdict's reason rides the rescue signature
+(gr807328). Every gate STATUS write serializes on the one `FOR UPDATE`
+row lock — the tick's gate close, the stall pass's heal, and the
+rescue pass's won't-do close and re-arm each recheck the live spec and
+STATUS under it, so a spec rewritten mid-pass (the post-land fill, an
+edit) or a close that already landed skips the write rather than act on
+the stale read (gr807328 review). The dispatcher and watchdog hold the
+gate lock through the source close. The sweep locks the candidate gate
+and checks its live SHA and done status before writing the source. A
+review REVERT clears the verdict and resets the matching SHA to pending,
+reopening a done gate and preserving a paused gate's pause.
+A hold is not a stall: `waiting-for:`, `halt`, paused, an open ask,
 `rescue:` or a live `blocked-by` target exempt a node; a lane-parked node
 (fit lanes full or backed off) waits — the live jobs on those lanes are
 judged by their own deadlines. A job-less node at a non-`open` STATUS or

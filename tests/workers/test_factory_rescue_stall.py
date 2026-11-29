@@ -1164,7 +1164,14 @@ def test_land_parked_on_a_refusal_is_not_rescued(store: Store) -> None:
     assert _rescue_tags(store, task) == []
 
 
-def test_gate_not_open_is_judged_at_72_hours(store: Store) -> None:
+def test_gate_not_open_is_judged_at_72_hours(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.plans import pr_class
+
+    # The deadline now runs the gate's own evaluate (gr807328); the
+    # GitHub ancestry fallback must never reach the network here.
+    monkeypatch.setattr(pr_class, "resolve_repo", lambda *a, **k: None)
     root = _root(store)
     build = _node(store, root, title="build", status="done")
     gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
@@ -1174,6 +1181,278 @@ def test_gate_not_open_is_judged_at_72_hours(store: Store) -> None:
     res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
     assert res.rescued == [(gate, "stalled", "gate")]
     assert _rescue_tags(store, gate) == ["rescue:stalled"]
+
+
+def test_stalled_gate_open_verdict_is_closed_done_not_rescued(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328: a sha-in-prod gate whose verdict is already open was
+    failed by the dispatch tick's gate step, not by its own wait — the
+    pass heals the close (``plan_dispatch._step_gates``'s shape:
+    ``gate_result``, ``STATUS:done``, the audit comment) instead of
+    rescuing a gate that could only ever wait."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+    why = "a1b2c3d4e5f landed in prod by head f0f0f0f0f (just now)"
+    monkeypatch.setattr(
+        _gates, "sha_deployed", lambda _store, _sha: _gates.GateVerdict(True, why)
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [] and res.would_rescue == []
+    assert _rescue_tags(store, gate) == []
+    assert _sig_gripes(store) == []
+    assert _status(store, gate) == "done"
+    ref = store.get_ref(kind="todo", id=gate)
+    assert ref is not None
+    gate_result = ref.meta["gate_result"]
+    assert gate_result["open"] is True and gate_result["why"] == why
+    assert _comments(store, gate) == [f"gate open: {why} (stall-pass close)"]
+    assert any(f"td{gate}: gate open" in note for note in res.notes)
+
+
+def test_stalled_gate_close_write_failure_rescues_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review: a ``_close_open_gate`` write that rolls back was
+    caught by the evaluator's own ``except`` and fell through to
+    ``enter_rescue`` — tagging the open gate ``rescue:stalled`` and
+    filing a stalled gripe on the open verdict's evidence. A close
+    failure stays on the open-verdict path instead: the gate keeps its
+    ``open`` status and the next pass retries the close."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+    monkeypatch.setattr(
+        _gates,
+        "sha_deployed",
+        lambda _s, _sha: _gates.GateVerdict(True, "a1b2c3d4e5f is in prod"),
+    )
+
+    real_stamp = store.stamp_ref_meta
+
+    def _fail_stamp(ref_id: int, *a: Any, **k: Any) -> Any:
+        if ref_id == gate:
+            raise RuntimeError("close write blew up")
+        return real_stamp(ref_id, *a, **k)
+
+    monkeypatch.setattr(store, "stamp_ref_meta", _fail_stamp)
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [] and res.would_rescue == []
+    assert _rescue_tags(store, gate) == []
+    assert _sig_gripes(store) == []
+    assert _status(store, gate) == "open"
+    ref = store.get_ref(kind="todo", id=gate)
+    assert ref is not None
+    assert "gate_result" not in ref.meta
+    assert _comments(store, gate) == []
+    assert any("close write failed" in note for note in res.notes)
+
+
+def test_stalled_gate_open_verdict_dry_run_writes_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run lists the would-close and writes nothing — same
+    read-only contract as a would-rescue."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+    monkeypatch.setattr(
+        _gates,
+        "sha_deployed",
+        lambda _s, _sha: _gates.GateVerdict(True, "deployed"),
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73), dry_run=True)
+
+    assert res.rescued == [] and res.would_rescue == []
+    assert _status(store, gate) == "open"
+    assert _comments(store, gate) == []
+    assert any("would close the open gate" in note for note in res.notes)
+
+
+def test_stalled_gate_spec_change_under_eval_skips_the_close(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review: a gate spec rewritten while ``evaluate`` ran —
+    the lander's post-land fill, an ``edit`` — owns its own verdict; a
+    close on the stale spec's word would mark the replacement done and
+    close its source on the old sha. The pass skips the close under the
+    lock and rescues nothing: the next pass judges the new spec."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+
+    def _fill_mid_eval(_store: Any, _sha: str) -> Any:
+        store.stamp_ref_meta(
+            gate,
+            {"gate": {"kind": "sha-in-prod", "args": {"sha": "f0f0f0f0f0f"}}},
+        )
+        return _gates.GateVerdict(True, "a1b2c3d4e5f is in prod")
+
+    monkeypatch.setattr(_gates, "sha_deployed", _fill_mid_eval)
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [] and res.would_rescue == []
+    assert _status(store, gate) == "open"
+    assert _comments(store, gate) == []
+    ref = store.get_ref(kind="todo", id=gate)
+    assert ref is not None
+    assert "gate_result" not in ref.meta
+    assert _rescue_tags(store, gate) == []
+    assert any("spec changed" in note for note in res.notes)
+
+
+def test_stalled_gate_spec_change_with_closed_verdict_rescues_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review: the spec-change guard covers the rescue write,
+    not only the heal — a spec rewritten while ``evaluate`` ran (the
+    post-land fill, an ``edit``) owns its own verdict, so the old
+    spec's still-closed verdict must not tag the replacement
+    ``rescue:stalled`` nor file a gripe for the old sha.
+    ``enter_rescue`` rechecks ``meta->'gate'`` under the write lock and
+    skips."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+
+    def _fill_mid_eval(_store: Any, _sha: str) -> Any:
+        store.stamp_ref_meta(
+            gate,
+            {"gate": {"kind": "sha-in-prod", "args": {"sha": "f0f0f0f0f0f"}}},
+        )
+        return _gates.GateVerdict(False, "not in prod yet")
+
+    monkeypatch.setattr(_gates, "sha_deployed", _fill_mid_eval)
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [] and res.would_rescue == []
+    assert _rescue_tags(store, gate) == []
+    assert _sig_gripes(store) == []
+    assert _status(store, gate) == "open"
+    assert any("spec changed" in note for note in res.notes)
+
+
+def test_stalled_gate_gone_terminal_under_the_lock_rescues_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review: the gate the pass judged can be ended while
+    ``evaluate`` runs — the tick's own ``_step_gates`` close, a hand
+    ``done``. The still-closed verdict then rides a stale read, and
+    rescuing the terminal row is wrong. ``enter_rescue`` rechecks
+    STATUS under the write lock and skips."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+
+    def _close_mid_eval(_store: Any, _sha: str) -> Any:
+        store.add_tag(
+            gate,
+            Tag.closed("STATUS", "done"),
+            set_by="system",
+            replace_prefix=True,
+        )
+        return _gates.GateVerdict(False, "not in prod yet")
+
+    monkeypatch.setattr(_gates, "sha_deployed", _close_mid_eval)
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [] and res.would_rescue == []
+    assert _rescue_tags(store, gate) == []
+    assert _sig_gripes(store) == []
+    assert _status(store, gate) == "done"
+    assert any("STATUS:done" in note for note in res.notes)
+
+
+def test_stalled_gate_closed_verdict_names_the_reason(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328: a gate still closed at its deadline rescues as before —
+    but the verdict's reason rides the signature, so the gripe says WHY
+    the gate never opened (a missing prod-head record, a deploy drought,
+    a malformed spec) instead of a bare silence."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+    monkeypatch.setattr(
+        _gates,
+        "sha_deployed",
+        lambda _s, _sha: _gates.GateVerdict(
+            False, "no prod head recorded (release.prod_head); sha not seen"
+        ),
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [(gate, "stalled", "gate")]
+    assert _rescue_tags(store, gate) == ["rescue:stalled"]
+    assert _status(store, gate) == "open"
+    (gripe,) = _sig_gripes(store)
+    body = "\n".join(str(c.text) for c in store.chunks.list_chunks_for_ref(gripe))
+    assert "no prod head recorded" in body
+
+
+def test_stalled_gate_malformed_args_does_not_abort_the_pass(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr807328 review: a truthy non-dict ``meta.gate.args`` made
+    ``_stage_for``'s raw ``.get("sha")`` raise ``AttributeError`` before
+    the guarded evaluator ran — the stall pass died and every later node
+    went unjudged. The malformed spec is the evaluator's own closed
+    verdict ("args must be a dict") riding the signature, and the next
+    node is still rescued."""
+    from precis.plans import gates as _gates
+
+    root = _root(store)
+    build = _node(store, root, title="build", status="done")
+    bad = _node(
+        store,
+        root,
+        title="wait for prod",
+        meta={"gate": {"kind": "sha-in-prod", "args": "invalid"}},
+    )
+    store.add_link(
+        src_ref_id=bad, dst_ref_id=build, relation="blocked-by", set_by="system"
+    )
+    gate = _gate(store, root, "a1b2c3d4e5f", blocked_by=build)
+    monkeypatch.setattr(
+        _gates,
+        "sha_deployed",
+        lambda _s, _sha: _gates.GateVerdict(False, "not in prod yet"),
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(hours=73))
+
+    assert res.rescued == [(bad, "stalled", "gate"), (gate, "stalled", "gate")]
+    assert _rescue_tags(store, bad) == ["rescue:stalled"]
+    assert _rescue_tags(store, gate) == ["rescue:stalled"]
+    bodies = [
+        "\n".join(str(c.text) for c in store.chunks.list_chunks_for_ref(g))
+        for g in _sig_gripes(store)
+    ]
+    assert any("args must be a dict" in b for b in bodies)
 
 
 def test_post_land_write_fill_heals_the_gate(store: Store) -> None:
@@ -1961,10 +2240,10 @@ def test_one_failing_enter_rescue_does_not_stop_the_pass(
     good = _node(store, root, title="fine")
     real = fr.enter_rescue
 
-    def fake(store: Store, node: int, cls: str, ev: Any) -> Any:
+    def fake(store: Store, node: int, cls: str, ev: Any, **kw: Any) -> Any:
         if node == bad:
             raise RuntimeError("boom")
-        return real(store, node, cls, ev)
+        return real(store, node, cls, ev, **kw)
 
     monkeypatch.setattr(fr, "enter_rescue", fake)
 

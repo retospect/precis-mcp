@@ -4,9 +4,12 @@ refusal that files one ask on the source todo and the split into part todos."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from psycopg import Connection
 
 from precis.dispatch import Hub
 from precis.errors import BadInput
@@ -717,6 +720,41 @@ def test_sweep_closes_the_source_the_gate_hook_missed(
     assert _status(store, source) == "done"
     assert len(_done_notes(store, source)) == 1
     assert sweep_landed_sources(store) == []
+
+
+@pytest.mark.parametrize("change", ["sha", "status"])
+def test_sweep_rechecks_gate_after_discovery(
+    handler: TodoHandler, store: Store, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    source, mint = _chain(handler, store)
+    gate = mint.ids["gate"]
+    _landed(store, source, mint, gate_done=True)
+    tx = store.tx
+
+    @contextmanager
+    def after_discovery() -> Iterator[Connection]:
+        with tx() as conn:
+            if change == "sha":
+                store.stamp_ref_meta(
+                    gate,
+                    {"gate": {"kind": "sha-in-prod", "args": {"sha": T.PENDING_SHA}}},
+                    conn=conn,
+                )
+            else:
+                store.add_tag(
+                    gate,
+                    Tag.closed("STATUS", "open"),
+                    set_by="system",
+                    replace_prefix=True,
+                    conn=conn,
+                )
+        with tx() as conn:
+            yield conn
+
+    monkeypatch.setattr(store, "tx", after_discovery)
+    assert sweep_landed_sources(store) == []
+    assert _status(store, source) == "open"
+    assert _done_notes(store, source) == []
 
 
 def test_sweep_skips_what_is_not_landed_and_in_prod(

@@ -24,7 +24,10 @@ Modules (each lands as its own slice under td540836):
 
 - :mod:`precis.plans.nodes` — the meta shapes and ``node_kind(meta)``;
   the todo handler validates against them;
-- :mod:`precis.plans.gates` — gate evaluators;
+- :mod:`precis.plans.gates` — gate evaluators. The dispatcher, watchdog and
+  source sweep hold the gate row lock through the source todo close so a
+  REVERT reset and a source close for that SHA cannot interleave. REVERT
+  invalidates the old SHA and verdict even while the gate is paused;
 - :mod:`precis.plans.lanes` — lane records (adapter + credential pool +
   concurrency cap) derived from ``llm_account`` rows, which the
   ``run_slice`` job type picks from;

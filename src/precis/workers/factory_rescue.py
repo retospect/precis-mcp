@@ -321,7 +321,12 @@ def _live_sig_gripe(conn: Connection, sig: str) -> int | None:
 
 
 def enter_rescue(
-    store: Store, node: int, cls: str, evidence: RescueEvidence
+    store: Store,
+    node: int,
+    cls: str,
+    evidence: RescueEvidence,
+    *,
+    expect_gate: dict[str, Any] | None = None,
 ) -> RescueResult:
     """Put ``node`` (a todo or gripe ref id) in RESCUE under class ``cls``.
 
@@ -337,10 +342,19 @@ def enter_rescue(
     A ``no-op:``/``moot:``/``validated:`` verdict line in the evidence's
     ``log_tail`` skips the whole rescue — a dropped-plan ruling is not
     a failure signature, no gripe is filed, no tag is set (gr602896).
+    ``expect_gate`` is the gate spec a stall-pass caller judged — a
+    stale read. Under the lock the row's live ``meta->'gate'`` and
+    STATUS are rechecked through the one guarded helper's core
+    (:func:`precis.workers.job_types.plan_dispatch._gate_write_recheck`):
+    a spec rewritten since the read (the
+    post-land fill, an ``edit``) owns its own verdict, so the old
+    spec's closed verdict never tags the replacement nor files a gripe
+    for its sha; a node that went terminal is never rescued either
+    (gr807328 review).
     """
-    from precis.workers.job_types.plan_dispatch import read_only_reason
+    from precis.workers.job_types import plan_dispatch as _pd
 
-    reason = read_only_reason(store)
+    reason = _pd.read_only_reason(store)
     if reason is not None:
         log.info("factory_rescue: read-only (%s) — no writes", reason)
         return RescueResult(skipped=reason)
@@ -401,6 +415,24 @@ def enter_rescue(
         )
         if held is not None:
             return RescueResult(skipped=f"already in rescue ({held})")
+        if expect_gate is not None:
+            # gr807328 review: the caller judged a spec it read
+            # unlocked — a rewrite since (the post-land fill, an
+            # ``edit``) owns its own verdict, so the old spec's closed
+            # verdict must not tag the replacement nor file a gripe
+            # for its sha; and a gate a concurrent close ended — the
+            # tick's own ``_step_gates``, a hand ``done`` — is never
+            # rescued. The recheck is the one guarded helper's core,
+            # run on this transaction's connection.
+            skip, status = _pd._gate_write_recheck(store, conn, node, expect_gate)
+            if skip == "retired":
+                return RescueResult(skipped="gate ref retired since the read")
+            if skip == "spec-changed":
+                return RescueResult(
+                    skipped="gate spec changed since the read — no rescue"
+                )
+            if skip in ("terminal", "paused"):
+                return RescueResult(skipped=f"STATUS:{status} under the lock")
         if is_gripe:
             gripe_id, gripe_created = node, False
         else:
@@ -451,12 +483,20 @@ def enter_rescue(
 # read, a live job's session-log mtime (:func:`_job_log_at`, gr626270)
 # — which the job's target host persists as ``meta.log_fresh_at`` and a
 # local stat adds only when the pin says this host may hold the file
-# (td639132). It finds the plan nodes
+# (td639132) — and a stalled gate's evaluation, whose prod-head miss
+# may fall back to a breaker-bounded GitHub ancestry check
+# (:func:`precis.plans.gates.sha_deployed`, gr807328). It finds the
+# plan nodes
 # that went silent past their stage deadline and sends each to RESCUE —
 # never dispatched, a cancelled newest job, queued/build/land/review
 # overrunning (a queued job only once its ``(job_type, executor)``
 # queue stops draining — a still-moving queue is a wait, gr625325), a
-# sha-in-prod gate that never opens, a root closed under
+# sha-in-prod gate that never opens — at its deadline the pass evaluates
+# the gate itself (``plan_dispatch._step_gates``'s own evaluator): an
+# open verdict is the tick's missed close, healed done like the
+# post-land-write fill; a still-closed verdict's reason rides the rescue
+# signature so a deploy drought, a missing prod-head record and a
+# malformed spec file different gripes (gr807328) — a root closed under
 # an open node — a stale non-terminal job left under it is cleared
 # ``STATUS:cancelled`` outright instead of rescued, linked onto the
 # same signature gripe (gr730548) — a land's post-land write that
@@ -1364,7 +1404,13 @@ def _stage_for(
         # those or a node a silent tick cannot reach.
         return "cancelled", "idle", j, "newest job cancelled"
     if is_gate:
-        sha = ((n.meta.get("gate") or {}).get("args") or {}).get("sha")
+        # Read ``sha`` only from a dict ``args``: a truthy non-dict
+        # value is the evaluator's own closed verdict ("args must be a
+        # dict") once ``_judge_node``'s guarded ``evaluate`` runs —
+        # never an ``AttributeError`` aborting the whole pass here
+        # (gr807328 review).
+        args = n.meta["gate"].get("args")
+        sha = args.get("sha") if isinstance(args, dict) else None
         if str(sha) == PENDING_SHA and not plan.blocked(n):
             return (
                 "post-land-write",
@@ -1625,6 +1671,89 @@ def _fill_gate(store: Store, gate_id: int, sha: str, build_id: int) -> bool:
     return True
 
 
+def _close_open_gate(
+    store: Store, plan: Any, n: Any, why: str, now: datetime
+) -> list[str]:
+    """The ``plan_dispatch._step_gates`` close an OPEN gate was owed, run
+    by the stall pass (gr807328): ``meta.gate_result``, ``STATUS:done``
+    with the ``status:done`` event the tick's writer posts, and the audit
+    comment — one transaction under the one guarded helper's
+    :func:`precis.workers.job_types.plan_dispatch._locked_gate` recheck of
+    the live gate spec and terminal status: a ``won't-do`` ruled, or a spec
+    rewritten (the post-land fill, an ``edit``), since the pass read the
+    node is never closed over — the old spec's verdict does not close
+    the replacement nor its source — then the chain source's close,
+    ``_close_chain_source``'s best-effort (a miss is
+    ``todo_chain.sweep_landed_sources``'s). Returns the pass notes;
+    ``[]`` when the node went terminal or was retired under the lock
+    (nothing closed — and nothing left to rescue)."""
+    from precis.plans import gates as _gates
+    from precis.plans.todo_chain import SOURCE_TODO_KEY, close_source
+    from precis.workers.job_types import plan_dispatch as pd
+
+    sha = (_gates._args(n.meta["gate"]) or {}).get("sha")
+    root = next((a for a in plan.ancestors(n) if SOURCE_TODO_KEY in a.meta), None)
+    with pd._locked_gate(store, n.id, n.meta["gate"]) as (conn, skip, _status):
+        if skip == "retired":
+            return []  # the gate row was retired since the pass read it
+        if skip == "spec-changed":
+            # A spec rewritten while ``evaluate`` ran — the lander's
+            # post-land fill, an ``edit`` — owns its own verdict: a
+            # close here would mark the replacement done on the old
+            # spec's word and close its source on the old sha (gr807328
+            # review). Skip; the next pass judges the new spec.
+            return [
+                f"td{n.id}: gate spec changed since evaluation — no close, no rescue"
+            ]
+        if skip in ("terminal", "paused"):
+            return []
+        store.stamp_ref_meta(
+            n.id,
+            {"gate_result": {"open": True, "why": why, "at": _iso(now)}},
+            conn=conn,
+        )
+        store.add_tag(
+            n.id,
+            Tag.closed("STATUS", "done"),
+            set_by="system",
+            replace_prefix=True,
+            conn=conn,
+        )
+        store.append_event(
+            n.id, source="factory_rescue", event="status:done", conn=conn
+        )
+        _comment(
+            store,
+            conn,
+            n.id,
+            _COMMENT_KIND["todo"],
+            f"gate open: {why} (stall-pass close)",
+        )
+        notes = [f"td{n.id}: gate open ({why}) — closed done, no rescue"]
+        if root is None or not isinstance(sha, str):
+            return notes
+        # The source close rides the gate row lock: released first, a
+        # concurrent REVERT could reset the gate and still leave the
+        # source done for the old sha (gr807328 review). A savepoint
+        # keeps a failed source close off the gate close.
+        try:
+            with conn.transaction():
+                closed = close_source(store, root.id, sha, conn=conn)
+            if closed:
+                notes.append(
+                    f"td{root.id}: source todo td{root.meta[SOURCE_TODO_KEY]} "
+                    f"closed ({sha[:9]} is in prod)"
+                )
+        except Exception as exc:  # the gate close stands; log the miss
+            log.warning(
+                "factory_rescue: closing the source of td%d failed",
+                root.id,
+                exc_info=True,
+            )
+            notes.append(f"td{root.id}: source todo close FAILED ({exc})")
+        return notes
+
+
 def _rescue(
     store: Store,
     res: StallResult,
@@ -1633,6 +1762,7 @@ def _rescue(
     stage: str,
     ev: RescueEvidence,
     plan: Any = None,
+    expect_gate: dict[str, Any] | None = None,
 ) -> None:
     if res.dry_run:
         res.would_rescue.append((ref_id, cls, stage))
@@ -1648,7 +1778,7 @@ def _rescue(
 
         before = pd._started_slices(store)
     try:
-        r = enter_rescue(store, ref_id, cls, ev)
+        r = enter_rescue(store, ref_id, cls, ev, expect_gate=expect_gate)
     except Exception as exc:  # one failing node must not stop the pass
         log.warning("factory_rescue: rescue of td%d raised", ref_id, exc_info=True)
         res.notes.append(f"td{ref_id}: rescue failed ({type(exc).__name__}: {exc})")
@@ -1873,6 +2003,64 @@ def _judge_node(
     deadline = STAGE_DEADLINES[stage]
     if now - newest <= deadline:
         return
+    if is_gate and cls == "stalled":
+        # gr807328: evaluate the gate itself before rescuing it — an OPEN
+        # verdict means the dispatch tick's gate step missed the close
+        # and the silence was the tick's, not the gate's: heal the close
+        # (``_fill_gate``'s shape) instead of filing. A still-CLOSED
+        # verdict's reason is the real failure — it rides the signature,
+        # so "no prod head recorded", "not in prod yet" and a malformed
+        # spec file different gripes. An ``evaluate`` fault falls through
+        # to the rescue: the verdict is unknown and the node IS silent
+        # past its deadline (one bad gate must not stop the pass —
+        # ``_rescue``'s guard). A ``_close_open_gate`` write fault does
+        # NOT fall through: the verdict was open, so the gate is owed the
+        # close, not a rescue tag and a stalled gripe filed on the open
+        # verdict's evidence — it stays on this path and the next pass
+        # retries the close (gr807328 review). Both writes recheck the
+        # spec under their lock — ``_close_open_gate`` for the heal,
+        # ``enter_rescue``'s ``expect_gate`` for the rescue — a spec
+        # rewritten while ``evaluate`` ran owns its own verdict.
+        from precis.plans import gates as _gates
+
+        try:
+            gverdict = _gates.evaluate(store, n.meta["gate"], todo_id=n.id, now=now)
+        except Exception as exc:
+            log.warning(
+                "factory_rescue: gate check of td%d raised", n.id, exc_info=True
+            )
+            res.notes.append(
+                f"td{n.id}: gate check failed ({type(exc).__name__}: {exc})"
+            )
+        else:
+            if not gverdict.open:
+                error_line = f"{error_line}; gate verdict: {gverdict.why}"
+            elif res.dry_run:
+                res.notes.append(
+                    f"td{n.id}: would close the open gate ({gverdict.why}); no rescue"
+                )
+                return
+            else:
+                try:
+                    notes = _close_open_gate(store, plan, n, gverdict.why, now)
+                except Exception as exc:
+                    log.warning(
+                        "factory_rescue: stall-pass close of open gate "
+                        "td%d rolled back",
+                        n.id,
+                        exc_info=True,
+                    )
+                    res.notes.append(
+                        f"td{n.id}: gate open ({gverdict.why}) but the close "
+                        f"write failed ({type(exc).__name__}: {exc}) — "
+                        "no rescue; the next pass retries"
+                    )
+                else:
+                    res.notes += notes or [
+                        f"td{n.id}: gate open ({gverdict.why}) but already "
+                        "terminal — no close, no rescue"
+                    ]
+                return
     if not is_gate and stage in ("idle", "queued"):
         from precis.workers.executors._common import source_holds
         from precis.workers.job_types import plan_dispatch as pd
@@ -1971,7 +2159,16 @@ def _judge_node(
         branch=branch,
         head_sha=head_sha,
     )
-    _rescue(store, res, n.id, cls, stage, ev, plan)
+    _rescue(
+        store,
+        res,
+        n.id,
+        cls,
+        stage,
+        ev,
+        plan,
+        expect_gate=n.meta["gate"] if is_gate else None,
+    )
 
 
 def _release_skip_roots(plan: Any) -> set[int]:
@@ -2360,13 +2557,15 @@ def run_stall_pass(store: Store, now: datetime, dry_run: bool = False) -> StallR
     """One watchdog pass over every plan subtree (see the section header).
 
     ``now`` is passed in (timezone-aware UTC). The pass is DB-only but
-    for one host read — the mtime of a live job's session log, the
-    liveness signal a run_slice writes progress to (gr626270). The
-    job's target host persists it as ``meta.log_fresh_at``; a local stat
-    adds it only when the job's pin says this host may hold the file
-    (td639132). The pass writes nothing while the factory is switched
-    off: ``read_only_reason`` forces a dry run that still lists every
-    ``would_rescue`` node.
+    for two outside reads — the mtime of a live job's session log, the
+    liveness signal a run_slice writes progress to (gr626270), which the
+    job's target host persists as ``meta.log_fresh_at`` and a local stat
+    adds only when the job's pin says this host may hold the file
+    (td639132); and one gate evaluation per stalled gate — the tick's
+    own ``gates.evaluate``, whose prod-head miss may fall back to a
+    breaker-bounded GitHub ancestry check (gr807328). The pass writes
+    nothing while the factory is switched off: ``read_only_reason``
+    forces a dry run that still lists every ``would_rescue`` node.
     """
     from precis.workers.job_types import plan_dispatch as pd
 
@@ -3268,7 +3467,12 @@ def _rearm_node(
     ``plan_dispatch._reland_params`` from re-minting a land of the old
     branch), the audit comment, then the corrected ``brief:`` comment
     LAST — the newest ``brief:``/``handoff:`` is what the rebuilt run
-    reads — and the diagnose task closed done."""
+    reads — and the diagnose task closed done. A node carrying a gate
+    spec rechecks it under the ``FOR UPDATE`` row lock the gate closers
+    take (gr807328 review): the advisory lock below is the rescue
+    pass's own and the gate closer does not hold it, so a watchdog
+    ``done`` landing since this pass read the node is never reopened
+    over, and a spec rewritten since owns its own verdict."""
     del tag_at
     if res.dry_run:
         res.would.append((n.id, "rearm"))
@@ -3329,6 +3533,24 @@ def _rearm_node(
         if status not in ("open", "doing"):
             res.notes.append(f"td{n.id}: STATUS {status} under the lock; not re-armed")
             return
+        spec = n.meta.get("gate")
+        if isinstance(spec, dict):
+            # gr807328 review: serialize with the gate closers on the
+            # one guarded row lock — the advisory lock above is the
+            # rescue pass's own and the gate closer does not hold it,
+            # so without this recheck a watchdog ``done`` landing since
+            # this pass read the node could be reopened over; and a
+            # spec rewritten since owns its own verdict (the corrected
+            # brief was written for the old one).
+            skip, live = pd._gate_write_recheck(store, conn, n.id, spec)
+            if skip is not None:
+                why = (
+                    f"already {live} under the lock"
+                    if skip == "terminal"
+                    else pd._GATE_SKIP_WHY[skip]
+                )
+                res.notes.append(f"td{n.id}: gate {why} — no re-arm")
+                return
         store.remove_tag(n.id, Tag.open(f"rescue:{cls}"), conn=conn)
         if status == "doing":
             store.add_tag(
@@ -3698,7 +3920,13 @@ def _close_wont_do(
     one audit comment + ``meta.rescue`` stamped (an existing ``n`` kept
     — the count is about re-arms, not closes), and every live ask on
     the node closed with it so none is left orphaned. The
-    ``rescue:<cls>`` tag stays — the record of why the node died."""
+    ``rescue:<cls>`` tag stays — the record of why the node died. A
+    node carrying a gate spec rechecks it under the ``FOR UPDATE`` row
+    lock the gate closers take (gr807328 review): the advisory lock
+    below is the rescue pass's own and the gate closer does not hold
+    it, so without the row-lock recheck a watchdog ``done`` landing
+    since this pass read the node could be overwritten with the
+    won't-do — and a spec rewritten since owns its own verdict."""
     if res.dry_run:
         res.would.append((n.id, "close"))
         res.notes.append(f"td{n.id}: would close won't-do ({note})")
@@ -3713,6 +3941,24 @@ def _close_wont_do(
         if status not in ("open", "doing"):
             res.notes.append(f"td{n.id}: STATUS {status} under the lock; not closed")
             return
+        spec = n.meta.get("gate")
+        if isinstance(spec, dict):
+            # gr807328 review: serialize with the gate closers on the
+            # one guarded row lock — a gate the watchdog's
+            # ``_close_open_gate`` (or the tick's ``_step_gates``) ended
+            # since this pass read the node keeps its terminal status,
+            # and a spec rewritten since owns its own verdict.
+            from precis.workers.job_types import plan_dispatch as _pd
+
+            skip, live = _pd._gate_write_recheck(store, conn, n.id, spec)
+            if skip is not None:
+                why = (
+                    f"already {live} under the lock"
+                    if skip == "terminal"
+                    else _pd._GATE_SKIP_WHY[skip]
+                )
+                res.notes.append(f"td{n.id}: gate {why} — no won't-do close")
+                return
         store.add_tag(
             n.id,
             Tag.closed("STATUS", "won't-do"),

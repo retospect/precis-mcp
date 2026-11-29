@@ -17,13 +17,26 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    (:func:`precis.plans.gates.evaluate`); the verdict lands on
    ``meta.gate_result = {open, why, at}`` (written when it changes) and an
    open gate goes ``STATUS:done``, which frees its ``blocked-by`` dependants.
+   Every write of the step — the open close, the closed verdict's stamp and
+   a REVERT's :func:`_reset_gates` — is one transaction under
+   :func:`_locked_gate`'s recheck of the live spec and STATUS, the one
+   guarded helper the stall pass's ``factory_rescue._close_open_gate`` and
+   ``enter_rescue`` run too, so a watchdog close landing between this
+   step's unlocked read and its write emits no second ``status:done``
+   event nor a stale ``gate_result``, and a spec rewritten since the read
+   keeps its own verdict (gr807328 review). The later steps' gate writes
+   run under the same lock: a dead-root, moot or verdict close of a gate
+   goes through :func:`_close_node_status`, and the rescue pass's
+   ``factory_rescue._close_wont_do`` / ``_rearm_node`` recheck on the
+   row lock — the advisory lock those passes hold is their own, and the
+   gate closer does not take it (td807367).
    A release-pass approval ask (``meta.ask.kind == 'approval'``) is first
    offered to :func:`precis.plans.release.auto_answer_approval` — the
    ``release.auto_deploy`` standing approval answers ``deploy r<N>``
    itself once CI is recorded green on the cut's exact sha and
    ``release.round`` names an open round on it (td573809, me573231). A
    ``sha-in-prod`` gate that opens under a root with ``meta.source_todo``
-   also closes the chain's source todo
+   also closes the chain's source todo under the gate row lock
    (:func:`precis.plans.todo_chain.close_source`, :func:`_close_chain_source`):
    a failure is noted and logged, never fails the gate.
 2. **loops** — once every current child of a loop is closed: ``until`` open
@@ -629,7 +642,7 @@ import math
 import os
 import re
 from collections.abc import Iterator, Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -1574,7 +1587,10 @@ def _step_dead_roots(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> No
     ``plan.nodes`` — is closed through that ``_Node``, not a stand-in:
     the loaded copy must carry the close or the tick's later steps
     re-judge it (a gate's ``done`` overwriting the won't-do, a loop
-    re-minting, a leaf dispatching; td612465)."""
+    re-minting, a leaf dispatching; td612465). A victim carrying a gate
+    spec closes through :func:`_close_node_status`'s row lock
+    (gr807328 review): a watchdog ``done`` landing since the read is
+    never overwritten with the won't-do."""
     victims = _dead_root_orphans(store, set(plan.nodes))
     if not victims:
         return
@@ -1587,24 +1603,31 @@ def _step_dead_roots(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> No
             continue
         n = plan.nodes.get(rid)
         if n is None:
+            # A victim outside the loaded plan still carries its live
+            # gate spec, so the close takes the row lock below.
+            ref = store.get_ref(kind="todo", id=rid)
             n = _Node(
                 id=rid,
                 kind="todo",
                 parent_id=None,
                 title="",
-                meta={},
+                meta=dict(ref.meta or {}) if ref is not None else {},
                 status=status,
                 created_at=datetime.now(UTC),
                 prio=None,
                 depth=0,
                 root=root,
             )
-        w.comment(
+        if not _close_node_status(
+            store,
+            w,
             n,
+            "won't-do",
             f"plan_dispatch: plan closed — root td{root} is closed; "
             "this node goes won't-do with it",
-        )
-        w.set_status(n, "won't-do")
+            res,
+        ):
+            continue
         closed += 1
         closed_ids.add(rid)
         res.notes.append(f"td{rid}: closed won't-do — plan root td{root} is closed")
@@ -1970,40 +1993,272 @@ def _step_gates(
             if note:
                 res.notes.append(note)
         verdict = _gates.evaluate(store, n.meta["gate"], todo_id=n.id, now=now)
+        gate_result = {"open": verdict.open, "why": verdict.why, "at": _iso(now)}
         prev = n.meta.get("gate_result") or {}
-        if not isinstance(prev, dict) or (prev.get("open"), prev.get("why")) != (
+        changed = not isinstance(prev, dict) or (prev.get("open"), prev.get("why")) != (
             verdict.open,
             verdict.why,
-        ):
-            w.stamp_meta(
-                n,
-                {
-                    "gate_result": {
-                        "open": verdict.open,
-                        "why": verdict.why,
-                        "at": _iso(now),
-                    }
-                },
-            )
+        )
         if verdict.open:
-            w.set_status(n, "done")
+            if w.dry_run:
+                if changed:
+                    w.stamp_meta(n, {"gate_result": gate_result})
+                w.set_status(n, "done")
+            elif not _close_gate(store, plan, n, gate_result, changed, res):
+                continue
             res.gates_opened += 1
             res.notes.append(f"gate td{n.id} open: {verdict.why}")
-            _close_chain_source(store, plan, w, res, n)
         else:
+            if w.dry_run:
+                if changed:
+                    w.stamp_meta(n, {"gate_result": gate_result})
+            elif not _stamp_gate_result(store, n, gate_result, changed, res):
+                continue
             res.gates_closed += 1
 
 
+#: Skip codes of :func:`_gate_write_recheck`, mapped to the note fragment
+#: each caller appends.
+_GATE_SKIP_WHY = {
+    "retired": "ref retired since the read",
+    "spec-changed": "spec changed since evaluation",
+    "paused": "paused since the read",
+}
+
+
+def _gate_write_recheck(
+    store: Any,
+    conn: Any,
+    gate_id: int,
+    expect_spec: Any,
+    terminal_ok: frozenset[str] = frozenset(),
+) -> tuple[str | None, str | None]:
+    """The one recheck every write to a gate node's STATUS, ``gate_result``,
+    rescue tag or ``status:done`` event runs first (gr807328 review): on
+    ``conn`` — inside the caller's transaction — lock the row ``FOR UPDATE``
+    and re-read the live gate spec and STATUS, so the caller acts only when
+    both still match what it evaluated before the lock. A write decided from
+    the unlocked snapshot must not land on a row that moved since: the
+    watchdog's close and the tick's stamp race on the same gate, and a spec
+    rewritten in between (the post-land fill, an ``edit``, a REVERT reset)
+    owns its own verdict. Returns ``(skip, live_status)`` — ``skip`` one of
+    ``None`` (act), ``"retired"``, ``"spec-changed"``, ``"paused"`` (a gate
+    paused during the evaluation is never closed or rescued over the
+    pause) or ``"terminal"`` (``live_status`` then carries the STATUS for
+    the caller to mirror); a STATUS in ``terminal_ok`` does not skip (the
+    REVERT reset reopens a ``done`` gate)."""
+    row = conn.execute(
+        "SELECT meta->'gate' FROM refs "
+        "WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
+        (gate_id,),
+    ).fetchone()
+    if row is None:
+        return "retired", None
+    if row[0] != expect_spec:
+        return "spec-changed", None
+    status = next(
+        (
+            str(t.value)
+            for t in store.tags_for(gate_id, conn=conn)
+            if t.prefix == "STATUS"
+        ),
+        None,
+    )
+    if status in TERMINAL_TODO_STATUSES and status not in terminal_ok:
+        return "terminal", status
+    if status == "paused":
+        return "paused", status
+    return None, status
+
+
+@contextmanager
+def _locked_gate(
+    store: Any,
+    gate_id: int,
+    expect_spec: Any,
+    *,
+    terminal_ok: frozenset[str] = frozenset(),
+) -> Iterator[tuple[Any, str | None, str | None]]:
+    """:func:`_gate_write_recheck` in its own transaction, for a caller
+    whose gate write is the whole unit: yields ``(conn, skip,
+    live_status)`` and the caller writes on ``conn`` only when ``skip`` is
+    ``None``. :func:`factory_rescue.enter_rescue` rechecks on its own
+    connection through the core instead."""
+    with store.atomic() as conn:
+        skip, status = _gate_write_recheck(
+            store, conn, gate_id, expect_spec, terminal_ok
+        )
+        yield conn, skip, status
+
+
+def _stamp_gate_result(
+    store: Any,
+    n: _Node,
+    gate_result: dict[str, Any],
+    changed: bool,
+    res: PassResult,
+) -> bool:
+    """The closed verdict's ``gate_result`` stamp, under the same
+    :func:`_locked_gate` recheck as the open close (gr807328 review,
+    td807367): stamped from the unlocked evaluation snapshot it landed on
+    a gate the watchdog had just closed done — overwriting the close's
+    ``{open: true}`` with the stale ``{open: false}`` — and on a spec
+    rewritten since the read, which owns its own verdict. Skipped when the
+    row retired, the spec changed, or STATUS went terminal under the lock;
+    the live terminal status is mirrored onto ``n`` so no later step this
+    tick re-judges the node. Returns ``False`` on a skip — the caller then
+    counts nothing."""
+    with _locked_gate(store, n.id, n.meta["gate"]) as (conn, skip, status):
+        if skip is not None:
+            if status is not None:
+                n.status = status
+            why = (
+                f"already {status} under the lock"
+                if skip == "terminal"
+                else _GATE_SKIP_WHY[skip]
+            )
+            res.notes.append(f"gate td{n.id}: {why} — no stamp")
+            return False
+        if changed:
+            store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
+    if changed:
+        n.meta["gate_result"] = gate_result
+    return True
+
+
+def _close_gate(
+    store: Any,
+    plan: _Plan,
+    n: _Node,
+    gate_result: dict[str, Any],
+    changed: bool,
+    res: PassResult,
+) -> bool:
+    """The open-verdict close of step 1, written in one transaction under
+    the :func:`_locked_gate` recheck of the live gate spec and STATUS —
+    the same guard the stall pass's ``factory_rescue._close_open_gate``
+    runs on the same node (gr807328 review). Without it a watchdog close
+    landing between this step's unlocked read and the writes below still
+    set ``STATUS:done`` and emitted a second ``status:done`` event,
+    double-counting the completion; and a spec rewritten since the
+    evaluation read — the post-land fill, an ``edit`` — owns its own
+    verdict, so the old spec's open verdict must close neither the
+    replacement nor its chain source. Returns ``False`` — the caller
+    skips the count, the note and ``_close_chain_source`` — when the row
+    retired, the spec changed, or a concurrent close already ended the
+    node under the lock; the live terminal status is mirrored onto ``n``
+    then, so no later step this tick re-judges it."""
+    with _locked_gate(store, n.id, n.meta["gate"]) as (conn, skip, status):
+        if skip is not None:
+            if status is not None:
+                n.status = status
+            why = (
+                f"already {status} under the lock — no second close"
+                if skip == "terminal"
+                else f"{_GATE_SKIP_WHY[skip]} — no close"
+            )
+            res.notes.append(f"gate td{n.id}: {why}")
+            return False
+        if changed:
+            store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
+        store.add_tag(
+            n.id,
+            Tag.closed("STATUS", "done"),
+            set_by="system",
+            replace_prefix=True,
+            conn=conn,
+        )
+        # Picks-7d accounting, as ``_Writer.set_status`` writes it.
+        store.append_event(n.id, source=NAME, event="status:done", conn=conn)
+        _close_chain_source(store, plan, res, n, conn)
+    n.status = "done"
+    n.meta["gate_result"] = gate_result
+    return True
+
+
+def _comment_on(store: Any, conn: Any, ref_id: int, text: str) -> None:
+    """``_Writer.comment_id`` on the caller's transaction: the audit
+    comment rides the same commit as the guarded write it records."""
+    row = conn.execute(
+        "SELECT coalesce(max(ord), -1) + 1 FROM chunks WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+    store.chunks.insert_chunks(
+        ref_id,
+        [
+            ChunkInsert(
+                ord=int(row[0]) if row else 0,
+                text=text,
+                meta={"chunk_kind": _COMMENT_KIND, **worker_comment_meta()},
+            )
+        ],
+        conn=conn,
+    )
+
+
+def _close_node_status(
+    store: Any,
+    w: _Writer,
+    n: _Node,
+    value: str,
+    text: str,
+    res: PassResult,
+) -> bool:
+    """The comment + STATUS close ``_step_dead_roots``, ``_step_moot``
+    and ``_step_verdicts`` write from the tick's unlocked snapshot,
+    routed through the one guarded row lock when the node is a gate
+    (gr807328 review, td807367): the watchdog's
+    ``factory_rescue._close_open_gate`` — or this tick's own
+    ``_step_gates`` — can end the gate between the snapshot and the
+    write, and an unguarded close would overwrite the watchdog's
+    ``done`` with ``won't-do`` or emit a second ``status:done`` event.
+    Under :func:`_locked_gate`'s recheck of the live spec and STATUS
+    the loser writes neither the comment nor the status, mirrors the
+    live terminal status onto ``n`` (no later step this tick re-judges
+    it) and returns ``False``; a gate spec rewritten since the read
+    owns its own verdict and is skipped the same way. A non-gate node —
+    and every dry run — keeps the plain :class:`_Writer` path. Returns
+    ``True`` when the close landed (or, dry run, would)."""
+    spec = n.meta.get("gate")
+    if w.dry_run or not isinstance(spec, dict):
+        w.comment(n, text)
+        w.set_status(n, value)
+        return True
+    with _locked_gate(store, n.id, spec) as (conn, skip, status):
+        if skip is not None:
+            if status is not None:
+                n.status = status
+            why = (
+                f"already {status} under the lock"
+                if skip == "terminal"
+                else _GATE_SKIP_WHY[skip]
+            )
+            res.notes.append(f"td{n.id}: {why} — no {value} close")
+            return False
+        _comment_on(store, conn, n.id, text)
+        store.add_tag(
+            n.id,
+            Tag.closed("STATUS", value),
+            set_by="system",
+            replace_prefix=True,
+            conn=conn,
+        )
+        if value == "done":
+            # Picks-7d accounting, as ``_Writer.set_status`` writes it.
+            store.append_event(n.id, source=NAME, event="status:done", conn=conn)
+    n.status = value
+    return True
+
+
 def _close_chain_source(
-    store: Any, plan: _Plan, w: _Writer, res: PassResult, gate: _Node
+    store: Any, plan: _Plan, res: PassResult, gate: _Node, conn: Any
 ) -> None:
-    """A ``sha-in-prod`` gate just turned done under a root carrying
-    ``meta.source_todo``: the chain's source todo goes done too
-    (:func:`precis.plans.todo_chain.close_source`). Never fails the pass
-    or the gate; the gate is already done, so a failed close is left to
-    :func:`precis.plans.todo_chain.sweep_landed_sources`."""
+    """Close the source under the same lock as the gate's done write.
+
+    A savepoint isolates a failed source close for the sweep to retry.
+    """
     spec = gate.meta.get("gate") or {}
-    if w.dry_run or spec.get("kind") != "sha-in-prod":
+    if spec.get("kind") != "sha-in-prod":
         return
     root = next(
         (a for a in plan.ancestors(gate) if SOURCE_TODO_KEY in a.meta),
@@ -2013,7 +2268,9 @@ def _close_chain_source(
     if root is None or not isinstance(sha, str):
         return
     try:
-        if close_source(store, root.id, sha):
+        with conn.transaction():
+            closed = close_source(store, root.id, sha, conn=conn)
+        if closed:
             res.notes.append(
                 f"td{root.id}: source todo td{root.meta[SOURCE_TODO_KEY]} "
                 f"closed ({sha[:9]} is in prod)"
@@ -3130,7 +3387,8 @@ def _reset_gates(
     """Put every ``sha-in-prod`` gate of ``n``'s plan whose sha is one of the
     reverted ``shas`` back to :data:`~precis.plans.templates.PENDING_SHA`, so
     it does not open (or stay open) on a sha that is no longer the fix; a
-    gate already ``done`` is reopened. The rebuild's land fills it again."""
+    done gate is reopened and a paused gate keeps its pause. The rebuild's
+    land fills the SHA again."""
     for g in plan.todos():
         spec = g.meta.get("gate")
         if (
@@ -3149,12 +3407,51 @@ def _reset_gates(
             continue
         if _closed(g) and g.status != "done":
             continue
-        w.stamp_meta(
-            g, {"gate": {**spec, "args": {**args, "sha": _templates.PENDING_SHA}}}
-        )
+        reset = {
+            "gate": {**spec, "args": {**args, "sha": _templates.PENDING_SHA}},
+            "gate_result": None,
+        }
+        if w.dry_run:
+            w.stamp_meta(g, reset)
+            w.comment(g, "sha reset after review REVERT")
+            if g.status == "done":
+                w.set_status(g, "open")
+            res.notes.append(f"gate td{g.id}: sha {sha[:9]} reset after review REVERT")
+            continue
+        # The reset and the reopen are decided from the loaded spec, so
+        # they run under the same ``_locked_gate`` recheck as the step-1
+        # writes (gr807328 review): a spec rewritten since the read — the
+        # rebuild's post-land fill, an ``edit`` — owns its gate, and a
+        # terminal ruling stands. Resetting the SHA also clears the old
+        # verdict while keeping a live pause in place.
+        with _locked_gate(w.store, g.id, spec, terminal_ok=frozenset({"done"})) as (
+            conn,
+            skip,
+            status,
+        ):
+            if status is not None:
+                g.status = status
+            if skip not in (None, "paused"):
+                why = (
+                    f"already {status} under the lock"
+                    if skip == "terminal"
+                    else _GATE_SKIP_WHY[skip]
+                )
+                res.notes.append(f"gate td{g.id}: {why} — no reset")
+                continue
+            w.store.stamp_ref_meta(g.id, reset, conn=conn)
+            if status == "done":
+                w.store.add_tag(
+                    g.id,
+                    Tag.closed("STATUS", "open"),
+                    set_by="system",
+                    replace_prefix=True,
+                    conn=conn,
+                )
+        g.meta.update(reset)
         w.comment(g, "sha reset after review REVERT")
-        if g.status == "done":
-            w.set_status(g, "open")
+        if status == "done":
+            g.status = "open"
         res.notes.append(f"gate td{g.id}: sha {sha[:9]} reset after review REVERT")
 
 
@@ -3309,7 +3606,9 @@ def _close_dead_chain(
     settle. A node carrying a live job defers: the sweep re-runs every
     pass while the targets stay dead (``_step_reviews`` runs it for a
     closed reviewer too), so the straggler closes once its job ends
-    instead of holding the root open forever.
+    instead of holding the root open forever. A gate descendant closes
+    through :func:`_close_node_status`'s row lock (gr807328 review): a
+    watchdog ``done`` landing since the read is never overwritten.
 
     The carve-out (gr663738): a dead target stamped
     ``meta.preland_defer_failed`` is a lost push, not a dead land — its
@@ -3412,8 +3711,15 @@ def _close_dead_chain(
             if plan.live_job(m):
                 res.notes.append(f"td{m.id} has a live job; dead-chain close deferred")
                 continue
-            w.comment(m, f"plan_dispatch: {why}; its land chain is dead")
-            w.set_status(m, "won't-do")
+            if not _close_node_status(
+                w.store,
+                w,
+                m,
+                "won't-do",
+                f"plan_dispatch: {why}; its land chain is dead",
+                res,
+            ):
+                continue
             res.phases_closed += 1
             starved += 1
     if starved:
@@ -5017,9 +5323,17 @@ def _todo_brief_node(
             continue
         if plan.live_job(m) or _is_ask_node(m):
             continue
-        w.comment(m, f"plan_dispatch: plan closed — {ended}; no build")
-        w.set_status(m, "won't-do")
-        closed += 1
+        # A sibling ``sha-in-prod`` gate closes under the row lock: a
+        # watchdog ``done`` landing since the read is never overwritten.
+        if _close_node_status(
+            store,
+            w,
+            m,
+            "won't-do",
+            f"plan_dispatch: plan closed — {ended}; no build",
+            res,
+        ):
+            closed += 1
     # Last: the brief node is never done while the build is still open.
     _close_brief_node(store, w, n, record, claims, post=None)
     res.phases_closed += closed
@@ -5713,13 +6027,17 @@ def _step_verdicts(
                 "left open (gr681208)"
             )
             continue
-        w.set_status(n, "done")
+        if not _close_node_status(
+            store,
+            w,
+            n,
+            "done",
+            f"plan_dispatch: closed on verdict `{kind_}: {why[:300]}`",
+            res,
+        ):
+            continue
         if kind_ == "moot":
             w.add_tags(n, [MOOT_TAG])
-        w.comment(
-            n,
-            f"plan_dispatch: closed on verdict `{kind_}: {why[:300]}`",
-        )
         res.notes.append(
             f"td{n.id}: verdict `{kind_}: {why[:200]}` — closed done"
             + (", tagged for the moot close" if kind_ == "moot" else "")
@@ -5882,13 +6200,38 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
             # Whole-plan close (gr548813, unchanged): every open node of
             # the plan and its root go won't-do.
             closed = 0
-            for m in plan.todos():
+            # The root goes last, and only once nothing else stays open:
+            # a closed root drops out of the next tick, so a guarded
+            # close that skipped (spec rewritten under the lock) would
+            # lose its retry, the gripe update and the moot alert.
+            ordered = sorted(plan.todos(), key=lambda m: m.id == n.root)
+            for m in ordered:
                 if m.root != n.root or m.id == n.id or _closed(m):
                     continue
-                w.comment(m, f"plan_dispatch: plan closed — {why}")
-                w.set_status(m, "won't-do")
+                if m.id == n.root and any(
+                    o.root == n.root and o.id not in (n.id, m.id) and not _closed(o)
+                    for o in ordered
+                ):
+                    continue
+                if not _close_node_status(
+                    store,
+                    w,
+                    m,
+                    "won't-do",
+                    f"plan_dispatch: plan closed — {why}",
+                    res,
+                ):
+                    continue
                 closed += 1
             res.phases_closed += closed
+            if any(
+                m.root == n.root and m.id != n.id and not _closed(m)
+                for m in plan.todos()
+            ):
+                # A guarded close skipped (spec rewritten under the
+                # lock): keep ``MOOT_TAG`` so the next tick retries.
+                res.notes.append(f"td{n.id}: moot close incomplete; retry next tick")
+                continue
             res.notes.append(
                 f"plan td{n.root} closed as won't-do: {why}; {closed} node(s)"
             )
@@ -5902,8 +6245,15 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
                 if plan.live_job(m):
                     res.notes.append(f"td{m.id} has a live job; moot close deferred")
                     continue
-                w.comment(m, f"plan_dispatch: plan closed — {why}")
-                w.set_status(m, "won't-do")
+                if not _close_node_status(
+                    store,
+                    w,
+                    m,
+                    "won't-do",
+                    f"plan_dispatch: plan closed — {why}",
+                    res,
+                ):
+                    continue
                 closed += 1
             res.phases_closed += closed
             open_work = [
@@ -5990,10 +6340,21 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
             elif gid is not None:
                 _unverified_moot_gripe(store, n, gid, mv_line, res)
             if root is not None and not _closed(root):
-                w.comment(root, f"plan_dispatch: plan closed — {why}")
-                w.set_status(root, "won't-do")
-                closed += 1
-                res.phases_closed += 1
+                if _close_node_status(
+                    store,
+                    w,
+                    root,
+                    "won't-do",
+                    f"plan_dispatch: plan closed — {why}",
+                    res,
+                ):
+                    closed += 1
+                    res.phases_closed += 1
+            if root is not None and not _closed(root) and not w.dry_run:
+                # The guarded root close skipped (spec rewritten under
+                # the lock): the root stays open, so keep ``MOOT_TAG``.
+                res.notes.append(f"td{root.id}: moot close skipped; retry next tick")
+                continue
             res.notes.append(
                 f"plan td{n.root} closed as won't-do: {why}; {closed} node(s)"
             )
