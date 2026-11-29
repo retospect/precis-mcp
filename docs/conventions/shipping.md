@@ -35,8 +35,13 @@ and gets nothing. A commit that *touches* a gripe without finishing it
 uses the partial form `refs grN` inside the same trailing list
 (`fix(x): y (gr1, refs gr2)`, gr547015): land-notify posts a
 `landed (partial): <sha>` comment with no `resolved:` and no STATUS
-write, so nothing auto-closes. A gripe that must *never* auto-close
-carries the `hold:no-autoclose` tag (a plain tag, applied with
+write, so nothing auto-closes. `part grN` spells the same partial. A
+plain `grN` whose gripe-fix build is still in flight (an open factory
+build) is never resolved at a land (gr686283): the factory lander posts
+the partial comment, and `scripts/lib/land_notify.py` skips it, reading
+`precis gripes --fix-open --ids` first and resolving as before if that
+read fails. A gripe that must *never* auto-close carries the
+`hold:no-autoclose` tag (a plain tag, applied with
 `tag(kind='gripe', id=N, add=['hold:no-autoclose'])`) — even if a commit
 names it plainly, gripe-validate skips it and posts a `shipped in r<N>`
 note instead of `STATUS:done`.

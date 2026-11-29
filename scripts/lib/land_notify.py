@@ -7,7 +7,7 @@
 scripts/ship calls this once its CAS push to main succeeded (gr541800,
 td541978). It reads the parenthesised handle list ending the squash
 subject — ``(gr123)``, ``(gr1, td2)``, ``(td9 gr8)``, ``(gr1, refs
-gr2)`` — and, per handle:
+gr2)``, ``(gr1, part gr2)`` — and, per handle:
 
 - gripe ``grN``: comment ``resolved: <sha9> (main, release pending) —
   landed: <subject>`` with ``STATUS:auto_verify`` in the same put
@@ -18,10 +18,15 @@ gr2)`` — and, per handle:
   the lander picks which of the two verify states the check needs
   (gr543584): code can check ``auto_verify``, a human checks
   ``user_verify``.
-- gripe ``refs grN`` (gr547015): the partial form — the commit touches
+- gripe ``refs grN`` / ``part grN`` (gr547015): the partial form — the commit touches
   the gripe without finishing it. Comment ``landed (partial): <sha9>
   — <subject>``, no STATUS write: no ``resolved:`` comment, so
   gripe-validate never sees a sha to auto-close on.
+- an open-build gripe (gr686283): a plain ``grN`` whose factory gripe-fix
+  build is still in flight is skipped — the build's own land resolves
+  it. Before any write, ``precis gripes --fix-open --ids N,M`` (via
+  prod-precis, read-only) names those gripes. Fault-tolerant: a failed
+  or timed-out read logs one line to stderr and resolves as before.
 - todo ``tdN``: comment ``landed: <sha9> — <subject>``, then
   ``STATUS:done`` (the todo handler releases every ``claimed-by:`` lease
   on a terminal STATUS).
@@ -60,7 +65,7 @@ import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -78,13 +83,14 @@ PENDING_DIR = SCRIPTS.parent / "scratch" / "land-notify-pending"
 REPLAY_HINT = "replay: scripts/ship --replay-notes"
 
 _HANDLE = r"(?:gr|td)\d+"
-#: ``refs grN`` — the partial form (gr547015): the commit touches the
-#: gripe without finishing it; land-notify comments, no verify tag.
-_PARTIAL = r"refs\s+gr\d+"
+#: ``refs grN`` / ``part grN`` — the partial form (gr547015, gr686283):
+#: the commit touches the gripe without finishing it; land-notify
+#: comments, no verify tag.
+_PARTIAL = r"(?:refs|part)\s+gr\d+"
 _SUBJECT_RE = re.compile(
     rf"\(((?:{_HANDLE}|{_PARTIAL})(?:[,\s]+(?:{_HANDLE}|{_PARTIAL}))*)\)\s*$"
 )
-_ITEM_RE = re.compile(r"(refs\s+)?(gr|td)(\d+)")
+_ITEM_RE = re.compile(r"((?:refs|part)\s+)?(gr|td)(\d+)")
 
 Runner = Callable[[list[str], float], subprocess.CompletedProcess[str]]
 
@@ -103,7 +109,7 @@ def parse_handles(subject: str) -> list[tuple[str, int]]:
 
 
 def partial_gripes(subject: str) -> set[int]:
-    """The ``refs grN`` ids in the subject's trailing list — partial
+    """The ``refs grN`` / ``part grN`` ids in the subject's trailing list — partial
     work: a landed comment, no ``resolved:`` and no STATUS write."""
     m = _SUBJECT_RE.search(subject.strip())
     if m is None:
@@ -116,12 +122,17 @@ def partial_gripes(subject: str) -> set[int]:
 
 
 def payloads(
-    sha: str, subject: str, *, verify_kind: str = "auto"
+    sha: str,
+    subject: str,
+    *,
+    verify_kind: str = "auto",
+    open_builds: Collection[int] = (),
 ) -> list[tuple[str, list[list[str]]]]:
     """Per handle: its label and the ``prod-precis`` argv tails to run, in
     order. ``verify_kind`` is ``auto`` (``STATUS:auto_verify``) or
-    ``user`` (``STATUS:user_verify``) — the lander's pick. Pure — the
-    unit under test."""
+    ``user`` (``STATUS:user_verify``) — the lander's pick. A plain gripe
+    in ``open_builds`` (its fix build is in flight, gr686283) gets no
+    payload. Pure — the unit under test."""
     short = sha[:9]
     title = subject.strip()
     status = "auto_verify" if verify_kind == "auto" else "user_verify"
@@ -129,6 +140,8 @@ def payloads(
     out: list[tuple[str, list[list[str]]]] = []
     for kind, n in parse_handles(subject)[:MAX_HANDLES]:
         if kind == "gripe":
+            if n in open_builds and n not in partials:
+                continue
             if n in partials:
                 text = f"landed (partial): {short} — {title}"
                 calls = [
@@ -229,6 +242,42 @@ def _journal(
     return path
 
 
+def open_build_gripes(
+    subject: str, *, base: list[str], run: Runner, timeout: float
+) -> set[int]:
+    """The plain gripes the subject names whose factory fix build is still
+    in flight (gr686283): ``precis gripes --fix-open --ids`` through
+    prod-precis, one JSON line ``{"id": N, ...}`` per such gripe. Fails
+    open: a failed, timed-out or unparseable read logs one line to stderr
+    and returns ``set()`` — the gripes resolve as before."""
+    partials = partial_gripes(subject)
+    ids = sorted(
+        n
+        for kind, n in parse_handles(subject)[:MAX_HANDLES]
+        if kind == "gripe" and n not in partials
+    )
+    if not ids:
+        return set()
+    cmd = [*base, "gripes", "--fix-open", "--ids", ",".join(map(str, ids))]
+    try:
+        cp = run(cmd, timeout)
+        if cp.returncode != 0:
+            raise RuntimeError(f"exit {cp.returncode}: {_tail(cp.stderr)}")
+        found = {
+            int(json.loads(line)["id"])
+            for line in cp.stdout.splitlines()
+            if line.strip().startswith("{")
+        }
+    except Exception as e:  # fail open — the guard must never block a note
+        print(
+            f"land-notify: open-build read failed ({type(e).__name__}) — "
+            "resolving as before",
+            file=sys.stderr,
+        )
+        return set()
+    return found & set(ids)
+
+
 def notify(
     sha: str,
     subject: str,
@@ -242,8 +291,9 @@ def notify(
     """Run every payload; return the one summary line. ``pending_dir``
     turns on the journal — every handle's file is written up front, deleted
     when it posts and left behind (named in the summary) when it fails."""
-    plan = payloads(sha, subject, verify_kind=verify_kind)
-    over = len(parse_handles(subject)) - len(plan)
+    held = open_build_gripes(subject, base=base, run=run, timeout=timeout)
+    plan = payloads(sha, subject, verify_kind=verify_kind, open_builds=held)
+    over = len(parse_handles(subject)) - len(plan) - len(held)
     # Journal EVERY handle before the first call runs — a kill mid-notify
     # then leaves each unposted handle's calls replayable (gr543833).
     pending = (
@@ -291,6 +341,10 @@ def notify(
         parts.append(" · ".join(ok))
     if failed:
         parts.append("failed: " + "; ".join(failed))
+    if held:
+        parts.append(
+            "skipped (open fix build): " + " ".join(f"gr{n}" for n in sorted(held))
+        )
     if over > 0:
         parts.append(f"+{over} more not posted")
     if saved:

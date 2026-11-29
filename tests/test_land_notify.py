@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -50,6 +51,9 @@ def mod() -> ModuleType:
         # handle; its partiality is what partial_gripes reports.
         ("feat(x): y (gr1, refs gr2)", [("gripe", 1), ("gripe", 2)]),
         ("feat(x): y (refs gr3)", [("gripe", 3)]),
+        # ``part grN`` — the same partial form (gr686283).
+        ("feat(x): y (gr1, part gr2)", [("gripe", 1), ("gripe", 2)]),
+        ("feat(x): y (part gr3, td4)", [("gripe", 3), ("todo", 4)]),
         # Mentions that are not the trailing handle list never match.
         ("feat(x): gr12 half done", []),
         ("feat(x): y (gr12) and more", []),
@@ -68,6 +72,9 @@ def test_partial_gripes_marks_only_refs_items(mod: ModuleType) -> None:
     assert mod.partial_gripes("feat(x): y (gr1, refs gr2, td3)") == {2}
     assert mod.partial_gripes("feat(x): y (refs gr3 refs gr4)") == {3, 4}
     assert mod.partial_gripes("feat(x): y (gr1, td2)") == set()
+    # ``part grN`` (gr686283) marks the same partial.
+    assert mod.partial_gripes("feat(x): y (gr1, part gr2, td3)") == {2}
+    assert mod.partial_gripes("feat(x): y (refs gr3, part gr4)") == {3, 4}
     assert mod.partial_gripes("feat(x): refs gr9 in prose") == set()
 
 
@@ -111,6 +118,100 @@ def test_payloads_partial_gripe(mod: ModuleType) -> None:
     assert "--tags" not in partial_calls[0]
 
 
+def test_payloads_part_gripe(mod: ModuleType) -> None:
+    """gr686283: ``part grN`` posts the partial comment, no STATUS write."""
+    subject = "feat(x): y (gr7, part gr8)"
+    plan = mod.payloads(SHA, subject)
+    assert [label for label, _ in plan] == ["gr7 auto_verify", "gr8 partial"]
+    (partial_calls,) = [calls for label, calls in plan if label == "gr8 partial"]
+    assert partial_calls == [
+        [
+            "tools", "put", "--kind", "gripe", "--id", "8",
+            "--text", f"landed (partial): {SHA[:9]} — {subject}",
+        ]
+    ]  # fmt: skip
+    assert "--tags" not in partial_calls[0]
+
+
+def test_payloads_skip_open_build_gripes(mod: ModuleType) -> None:
+    """gr686283: a plain gripe with an open build gets no payload; a
+    listed ``part``/``refs`` gripe still posts its partial note."""
+    plan = mod.payloads(SHA, "feat(x): y (gr7, gr8, part gr9, td5)", open_builds={7, 9})
+    assert [label for label, _ in plan] == [
+        "gr8 auto_verify",
+        "gr9 partial",
+        "td5 done",
+    ]
+
+
+def _run_guarded(
+    out: str, *, seen: list[list[str]]
+) -> Callable[[list[str], float], subprocess.CompletedProcess[str]]:
+    """A runner: the ``gripes --fix-open`` read answers ``out``; every
+    other call succeeds. Each argv lands in ``seen``."""
+
+    def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        seen.append(cmd)
+        if "--fix-open" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    return run
+
+
+def test_notify_skips_gripe_with_open_build(mod: ModuleType) -> None:
+    """gr686283: ``--fix-open`` lists gr7 — no write for it; gr8 resolves."""
+    seen: list[list[str]] = []
+    run = _run_guarded('{"id": 7, "builds": [685659]}\n', seen=seen)
+    line = mod.notify(SHA, "x: y (gr7, gr8)", base=["cli"], run=run, timeout=1.0)
+    assert seen[0] == ["cli", "gripes", "--fix-open", "--ids", "7,8"]
+    writes = [c for c in seen if c[1] == "tools"]
+    assert [c[c.index("--id") + 1] for c in writes] == ["8"]
+    assert line == (
+        f"land-notify {SHA[:9]}: gr8 auto_verify · skipped (open fix build): gr7"
+    )
+
+
+def test_notify_skips_every_gripe_when_all_have_open_builds(mod: ModuleType) -> None:
+    seen: list[list[str]] = []
+    run = _run_guarded('{"id": 7, "builds": [1]}\n', seen=seen)
+    line = mod.notify(SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0)
+    assert [c[1] for c in seen] == ["gripes"]  # the read only, no write
+    assert line == f"land-notify {SHA[:9]}: skipped (open fix build): gr7"
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "garbage"])
+def test_notify_resolves_when_the_guard_read_fails(
+    mod: ModuleType, failure: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """gr686283: a failed, timed-out or unreadable ``--fix-open`` read
+    resolves as before and logs ONE line to stderr."""
+    seen: list[list[str]] = []
+
+    def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        seen.append(cmd)
+        if "--fix-open" in cmd:
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            if failure == "garbage":
+                return subprocess.CompletedProcess(cmd, 0, "{not json\n", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "no dsn")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    line = mod.notify(SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0)
+    assert line == f"land-notify {SHA[:9]}: gr7 auto_verify"
+    assert [c[1] for c in seen] == ["gripes", "tools"]
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "resolving as before" in err
+
+
+def test_notify_skips_the_guard_read_without_a_plain_gripe(mod: ModuleType) -> None:
+    seen: list[list[str]] = []
+    run = _run_guarded("", seen=seen)
+    mod.notify(SHA, "x: y (part gr7, td8)", base=["cli"], run=run, timeout=1.0)
+    assert all("--fix-open" not in c for c in seen)
+
+
 def test_payloads_user_verify_kind(mod: ModuleType) -> None:
     plan = mod.payloads(SHA, "feat(x): y (gr7)", verify_kind="user")
     (gripe_calls,) = [calls for _label, calls in plan]
@@ -118,6 +219,20 @@ def test_payloads_user_verify_kind(mod: ModuleType) -> None:
         "STATUS:user_verify"
     ]
     assert plan[0][0] == "gr7 user_verify"
+
+
+def _no_open_builds(
+    run: Callable[[list[str], float], subprocess.CompletedProcess[str]],
+) -> Callable[[list[str], float], subprocess.CompletedProcess[str]]:
+    """``run`` with the gr686283 ``gripes --fix-open`` read answered
+    "nothing in flight" (and not recorded) — for tests of the write path."""
+
+    def wrapped(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        if "--fix-open" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return run(cmd, timeout)
+
+    return wrapped
 
 
 def test_notify_reports_ok_and_failed_in_one_line(mod: ModuleType) -> None:
@@ -129,7 +244,9 @@ def test_notify_reports_ok_and_failed_in_one_line(mod: ModuleType) -> None:
             return subprocess.CompletedProcess(cmd, 3, "", "[error:BadInput] nope")
         return subprocess.CompletedProcess(cmd, 0, "ok", "")
 
-    line = mod.notify(SHA, "x: y (gr7, td8)", base=["cli"], run=run, timeout=1.0)
+    line = mod.notify(
+        SHA, "x: y (gr7, td8)", base=["cli"], run=_no_open_builds(run), timeout=1.0
+    )
     assert line == (
         f"land-notify {SHA[:9]}: gr7 auto_verify · failed: td8 (exit 3: "
         "[error:BadInput] nope)"
@@ -159,7 +276,12 @@ def test_notify_retries_once_then_succeeds(mod: ModuleType, tmp_path: Path) -> N
         return subprocess.CompletedProcess(cmd, 0, "ok", "")
 
     line = mod.notify(
-        SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0, pending_dir=tmp_path
+        SHA,
+        "x: y (gr7)",
+        base=["cli"],
+        run=_no_open_builds(run),
+        timeout=1.0,
+        pending_dir=tmp_path,
     )
     assert line == f"land-notify {SHA[:9]}: gr7 auto_verify"
     assert timeouts == [1.0, 2.0]  # first cap, then the doubled retry
@@ -178,7 +300,12 @@ def test_notify_files_pending_note_after_two_faults(
         raise subprocess.TimeoutExpired(cmd, timeout)
 
     line = mod.notify(
-        SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0, pending_dir=tmp_path
+        SHA,
+        "x: y (gr7)",
+        base=["cli"],
+        run=_no_open_builds(run),
+        timeout=1.0,
+        pending_dir=tmp_path,
     )
     assert len(attempts) == 2
     assert "failed: gr7 (TimeoutExpired)" in line
@@ -343,7 +470,9 @@ def test_main_posts_through_the_cli(tmp_path: Path) -> None:
     assert out.stdout.strip() == f"land-notify {SHA[:9]}: gr7 auto_verify · td8 done"
     lines = log.read_text(encoding="utf-8").splitlines()
     calls = [json.loads(line) for line in lines]
-    assert [c[:2] + c[3:4] + c[5:6] for c in calls] == [
+    # gr686283: the guard's read comes first, then the three writes.
+    assert calls[0] == ["gripes", "--fix-open", "--ids", "7"]
+    assert [c[:2] + c[3:4] + c[5:6] for c in calls[1:]] == [
         ["tools", "put", "gripe", "7"],
         ["tools", "put", "todo", "8"],
         ["tools", "tag", "todo", "8"],
