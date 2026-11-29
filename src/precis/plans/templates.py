@@ -537,6 +537,13 @@ _PRELAND_REVIEWER_BRIEF_TAIL = (
     "finding text; prose cites never count. An identical finding digest "
     "also stops it, ignoring anchors lines and head shas. Different "
     "findings at the same function keep rebuilding (gr702711).\n\n"
+    "Keep reviewing when an added migration only shares its number with a "
+    "differently named file on `origin/main`. That collision needs no FIX. "
+    "At land, `scripts/ship` moves added migrations to main's next free "
+    "numbers and rewrites their file stems in files the branch added or "
+    "modified. Flag edits or renames of migrations already on main, and "
+    "flag bare migration numbers in prose because the rewrite requires the "
+    "file stem.\n\n"
     "Reject (FIX) a diff that changes behavior or tests without the "
     "matching documentation (docstrings, comments, skills, docs) updated "
     "in the same diff, and check one hop out: read the callers and "
@@ -1365,7 +1372,11 @@ MIGRATION_DDL_BRIEF = (
     "`uvx -q --from 'squawk-cli>=2' squawk <new file>` and `scripts/test "
     "tests/test_schema_design.py tests/test_docs_docstring_lint.py` (a "
     "new jsonb column joins `JSONB_COLUMNS` with its rationale; a package "
-    "`__init__.py` docstring stays under the 1500-word ceiling)."
+    "`__init__.py` docstring stays under the 1500-word ceiling).\n\n"
+    "Keep the number you minted if `origin/main` takes it. Do not renumber "
+    "by hand. `scripts/ship` assigns the next free numbers at land. Refer "
+    "to the migration by its file stem or filename so the lander can "
+    "rewrite the reference."
 )
 
 

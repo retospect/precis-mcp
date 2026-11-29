@@ -54,6 +54,11 @@ fence. The sources differ on purpose: routing is advisory and fails open,
 the gates fail closed. The two lists can disagree when the worker's
 checkout and the land ref are at different revisions (gr764084).
 
+Build and pre-land review briefs leave added migration number collisions
+to ``scripts/ship`` because main can advance between review and land.
+Review still flags changes to sealed migrations and bare migration numbers
+in prose, which the file-stem rewrite cannot update.
+
 The dispatcher tick lives with the other job types
 (``precis.workers.job_types``), not here: this package holds the plan
 model and its pure evaluators, the worker side holds the pass.

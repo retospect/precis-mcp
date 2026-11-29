@@ -381,11 +381,13 @@ def test_brief_and_slicer_prompts_carry_the_migration_ddl_rules(
     assert "never `smallint`" in brief
     assert "0276_learning_events.sql" in brief
     assert "tests/test_schema_design.py" in brief
+    assert "Do not renumber by hand" in brief
 
     mint = TEMPLATES["slice-tree"].mint(store, None, section="main/docs/x.md~Y")
     slicer = _body(store, mint.ids["slicer"])
     assert "CREATE TABLE IF NOT EXISTS" in slicer
     assert "ON CONFLICT DO NOTHING" in slicer
+    assert "Do not renumber by hand" in slicer
 
 
 def test_slice_tree_shape(store: Store) -> None:
@@ -1023,6 +1025,15 @@ def test_preland_reviewer_brief_requires_docs_and_one_hop_review() -> None:
     assert "callers and callees" in brief
     assert "verified head <sha>" in brief
     assert "`anchors:` line" in brief
+
+
+def test_preland_reviewer_brief_leaves_added_migration_renumbering_to_ship() -> None:
+    """gr813169: a collision alone must not stop review of the branch."""
+    brief = _PRELAND_REVIEWER_BRIEF_TAIL
+    assert "That collision needs no FIX" in brief
+    assert "rewrites their file stems in files the branch added or modified" in brief
+    assert "Flag edits or renames of migrations already on main" in brief
+    assert "flag bare migration numbers in prose" in brief
 
 
 def test_deny_brief_block_lists_every_path() -> None:
