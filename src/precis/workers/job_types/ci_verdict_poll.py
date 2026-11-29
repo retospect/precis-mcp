@@ -14,7 +14,7 @@ https://api.github.com/repos/<owner>/<repo>/actions/runs?head_sha=<sha>``
 through :func:`precis.utils.safe_fetch.safe_get` (unauthenticated is fine
 for the public repo at 60/h; ``GH_TOKEN`` from the env, else the factory's
 vault token, is sent — :func:`precis.workers.factory_git.github_api_headers`).
-Completed runs are checked against the live release branch head before
+Decisive verdicts are checked against the live release branch head before
 recording a verdict. A moved head supersedes either verdict: adopt it via
 ``record_head`` and park for its run. An unreadable head also stays pending,
 so a fix push cancelling the old run cannot spend another fix iteration.
@@ -29,6 +29,9 @@ The newest check.yml run (on the release branch when one is known):
   and Reto 2026-11-19 ruled the deploy does not wait for it). A red
   soak is debt for the next ``round cut`` and a ``ci:soak`` gripe, not a
   red release.
+- a blocking ``lint``, ``test-linux`` or ``gate-fast`` job concludes
+  ``failure`` → ``red`` on the next poll, even while siblings are running
+  (gr611301).
 - completed ``success``/``skipped``/``neutral`` → ``green``;
   ``failure`` → ``red``. The verdict row
   ``{sha, range, verdict, run_id, at}`` goes into ``release.ci_verdicts``
@@ -700,18 +703,30 @@ _STOPPED_CONCLUSIONS = frozenset({"cancelled", "timed_out"})
 
 
 def verdict_of(
-    runs: list[dict[str, Any]], sha: str, branch: str = ""
+    runs: list[dict[str, Any]],
+    sha: str,
+    branch: str = "",
+    *,
+    jobs: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str, str]:
     """``(green|red|cancelled|pending, run_id, why)`` from the newest
     check.yml run on ``sha`` (on ``branch`` when given). ``cancelled``
     covers every completed conclusion that is no verdict — only
-    ``failure`` is red (gr752626)."""
+    ``failure`` is red (gr752626). For an in-progress run, ``jobs``
+    belongs to the picked run and can prove a blocking failure early."""
     run = _picked_run(runs, sha, branch)
     if run is None:
         where = f" on {branch}" if branch else ""
         return "pending", "", f"no {WORKFLOW_FILE} run{where} for {sha[:9]} yet"
     run_id = str(run.get("id") or "")
     status = str(run.get("status") or "")
+    if status == "in_progress":
+        for job in jobs or ():
+            name = str(job.get("name") or "")
+            if job.get("conclusion") == "failure" and name.startswith(
+                ("lint", "test-linux", "gate-fast")
+            ):
+                return "red", run_id, f"job {name} failed; run still in progress"
     if status != "completed":
         return "pending", run_id, f"run {run_id} is {status or 'unknown'}"
     conclusion = str(run.get("conclusion") or "")
@@ -812,7 +827,8 @@ def gate_legs_green(jobs: list[dict[str, Any]]) -> bool:
 def gate_verdict(
     repo: str, runs: list[dict[str, Any]], sha: str, branch: str = ""
 ) -> tuple[str, str, str]:
-    """:func:`verdict_of`, with the gate legs deciding once they are in.
+    """:func:`verdict_of`, with blocking failures decisive while the run
+    is in progress and a green gate decisive once all its legs are in.
 
     A gate-shaped check.yml run is lint + gate-fast, then the soak — the
     whole non-nightly suite again, ~45 minutes, non-blocking by ruling
@@ -866,6 +882,8 @@ def gate_verdict(
                 run_id,
                 f"run {run_id} over budget (no verdict): {names}",
             )
+    if state == "pending":
+        return verdict_of(runs, sha, branch, jobs=jobs)
     return state, run_id, why
 
 
@@ -1430,7 +1448,7 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
             "cancelled",
         )
     ):
-        # A completed verdict at or below the pre-rerun attempt is the
+        # A verdict at or below the pre-rerun attempt is the
         # OLD run's verdict — GitHub has not flipped the rerun yet:
         # pending, not the rerun's verdict (gr588028 review, F4; the
         # run id stays the same across a rerun).
@@ -1444,7 +1462,7 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
                 "not landed"
             )
     if state in ("green", "red", "cancelled") and target["branch"]:
-        # A fix push cancels the previous release run. Its completed
+        # A fix push cancels the previous release run. Its
         # verdict belongs to the old head, never to the current release.
         head = fetch_head(target["repo"], target["branch"])
         if head is None:

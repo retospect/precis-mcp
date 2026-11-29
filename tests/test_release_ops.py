@@ -525,7 +525,8 @@ def _gate_jobs(
     gate-fast legs, then the soak legs and ``verdict-soak`` in the
     ``soak`` state (``None``: the matrix has not expanded — no soak job
     at all). ``over`` replaces the ``(status, conclusion)`` of ``lint``,
-    ``plan`` or ``leg2`` (the second gate-fast leg); ``None`` drops it."""
+    ``plan``, ``leg1`` or ``leg2`` (the first or second gate-fast leg);
+    ``None`` drops it."""
     jobs: dict[str, tuple[str, str | None]] = {
         "plan": ("completed", "success"),
         "lint": ("completed", "success"),
@@ -541,7 +542,12 @@ def _gate_jobs(
         jobs["verdict-soak"] = (
             ("queued", None) if soak[0] != "completed" else ("completed", soak[1])
         )
-    keys = {"lint": "lint", "plan": "plan", "leg2": "gate-fast (3.13, 2)"}
+    keys = {
+        "lint": "lint",
+        "plan": "plan",
+        "leg1": "gate-fast (3.13, 1)",
+        "leg2": "gate-fast (3.13, 2)",
+    }
     for key, value in over.items():
         if value is None:
             del jobs[keys[key]]
@@ -712,14 +718,47 @@ def test_poll_stays_pending_on_a_red_run_whose_jobs_are_unreadable(
     assert gates.read_ci_verdicts(store) == []
 
 
-def test_poll_records_red_when_a_gate_leg_failed(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "name", ["lint", "test-linux (3.13, 2)", "gate-fast (3.13, 2)"]
+)
+def test_verdict_of_red_on_failed_blocking_job_while_run_in_progress(name: str) -> None:
+    runs = [_run(43, "in_progress", None)]
+    assert cvp.verdict_of(runs, SHA, jobs=[_job(name, "completed", "failure")]) == (
+        "red",
+        "43",
+        f"job {name} failed; run still in progress",
+    )
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        None,
+        [_job("soak-extra", "completed", "failure")],
+        [_job("lint", "completed", "timed_out")],
+    ],
+)
+def test_verdict_of_stays_pending_without_a_blocking_failure(
+    jobs: list[dict[str, Any]] | None,
 ) -> None:
-    """A red gate leg is a red release: the soak never started, so the
-    jobs listing changes nothing."""
+    assert cvp.verdict_of([_run(43, "in_progress", None)], SHA, jobs=jobs) == (
+        "pending",
+        "43",
+        "run 43 is in_progress",
+    )
+
+
+@pytest.mark.parametrize("status", ["completed", "in_progress"])
+def test_poll_records_red_when_a_gate_leg_failed(
+    store: Store, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
     mint = _cut(store)
-    jobs = _gate_jobs(soak=None, leg2=("completed", "failure"))
-    _fake_github_jobs(monkeypatch, [_run(43, "completed", "failure")], jobs)
+    sibling = (
+        ("in_progress", None) if status == "in_progress" else ("completed", "success")
+    )
+    jobs = _gate_jobs(soak=None, leg1=sibling, leg2=("completed", "failure"))
+    conclusion = "failure" if status == "completed" else None
+    _fake_github_jobs(monkeypatch, [_run(43, status, conclusion)], jobs)
     ctx = Ctx(store, {"todo_id": mint.ids["poll"]})
     cvp._dispatch(ctx, cvp.SPEC)
     assert gates.read_ci_verdicts(store)[-1]["verdict"] == "red"
