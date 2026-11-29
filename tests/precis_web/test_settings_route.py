@@ -138,3 +138,38 @@ def test_settings_clear_reverts(
     assert r.status_code == 303
     assert r.headers["location"] == "/settings"
     assert calls == ["budget.hourly_usd"]
+
+
+_GATE_KEY = "trust.gate.min_independent_seeds"
+
+
+def test_settings_set_ruling_gated_key_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr593140: a trust-gate write is a method ruling — it must carry
+    reason + motivating_ref, which only the audited CLI door takes."""
+    calls: list[Any] = []
+    monkeypatch.setattr(
+        psettings, "set_setting", lambda key, value, *, store: calls.append(key)
+    )
+    r = client.post(
+        "/settings/set",
+        data={"key": _GATE_KEY, "value": "3"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert "ruling-gated" in r.headers["location"]
+    assert calls == []
+
+
+def test_settings_clear_ruling_gated_key_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        psettings, "clear_setting", lambda key, *, store: calls.append(key)
+    )
+    r = client.post("/settings/clear", data={"key": _GATE_KEY}, follow_redirects=False)
+    assert r.status_code == 303
+    assert "ruling-gated" in r.headers["location"]
+    assert calls == []

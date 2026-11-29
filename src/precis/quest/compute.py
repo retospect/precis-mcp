@@ -48,7 +48,7 @@ from precis.quest.failure_class import MECHANICAL as _FAILURE_MECHANICAL
 from precis.quest.failure_class import SCIENCE as _FAILURE_SCIENCE
 from precis.quest.failure_class import classify_untrusted as _classify_untrusted
 from precis.quest.failure_class import untrusted_reasons as _untrusted_reasons
-from precis.quest.frontier import _BARRIER_ABSURD_EV, _UNTRUSTED_VALUE_SUFFIX
+from precis.quest.frontier import _UNTRUSTED_VALUE_SUFFIX
 from precis.quest.logbook import (
     LOG_KIND,
     MEASURED_BY,
@@ -3018,9 +3018,19 @@ def _pathway_quality(meta: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _flag_absurd_barrier(measures: dict[str, Any]) -> bool:
+def _flag_absurd_barrier(
+    measures: dict[str, Any], thresholds: trust_gate.Thresholds | None = None
+) -> bool:
     """Auto-untrust ``measures['barrier']`` when its magnitude sits beyond
-    :data:`_BARRIER_ABSURD_EV` — a nonphysical reading, not a merely large one.
+    the enforced absurd bound — a nonphysical reading, not a merely large
+    one.
+
+    The bound is the trust view's ``Thresholds.absurd_ev``: the compiled
+    :data:`_BARRIER_ABSURD_EV`, or a ``trust.gate.absurd_barrier_ev``
+    ruling override when the DB carries one (gr593140 — the ruling moves
+    the ENFORCED ceiling, not just the number the view prints). Callers
+    pass their resolved ``thresholds``; the default resolves the same
+    ruling itself.
 
     Mutates ``measures`` in place (stamps ``barrier_trusted=False`` and
     ``barrier_absurd=True``) and returns whether it fired. This OVERRIDES a
@@ -3029,8 +3039,13 @@ def _flag_absurd_barrier(measures: dict[str, Any]) -> bool:
     an existing ``False`` back to ``True``: this guard only ever adds
     distrust, on top of whatever the warning-based verdict already found.
     """
+    bound = (
+        thresholds.absurd_ev
+        if thresholds is not None
+        else trust_gate.thresholds_from([], None).absurd_ev
+    )
     barrier = _num_measure(measures.get("barrier"))
-    if barrier is None or abs(barrier) <= _BARRIER_ABSURD_EV:
+    if barrier is None or abs(barrier) <= bound:
         return False
     measures["barrier_trusted"] = False
     measures["barrier_absurd"] = True
@@ -3069,11 +3084,16 @@ def _flag_barrier_twin_disagreement(
     s: Any,
     candidate_meta: dict[str, Any],
     handle: str,
+    *,
+    thresholds: trust_gate.Thresholds | None = None,
 ) -> None:
     """Untrust a freshly-landed barrier (and its symmetry twin's) when two
     candidates that are the SAME crystal (matching ``geom_hash_c``) disagree
-    on the barrier at the same ladder tier by more than
-    :data:`_TWIN_BARRIER_TOL_EV` — the qu164903 corner-saga defect: 0.479 eV
+    on the barrier at the same ladder tier by more than the enforced twin
+    tolerance — the compiled :data:`_TWIN_BARRIER_TOL_EV`, or a
+    ``trust.gate.twin_tol_ev`` ruling override read through
+    :func:`trust_gate.thresholds_from` (gr593140 — the ruling moves the
+    enforced tolerance, not just the displayed one) — the qu164903 corner-saga defect: 0.479 eV
     and 4.99 eV reported for one structure, narrated as chemistry instead of
     measurement noise.
 
@@ -3130,7 +3150,12 @@ def _flag_barrier_twin_disagreement(
         other_barrier = _num_measure(other_meta.get("barrier"))
         if other_barrier is None or other_meta.get("barrier_fidelity") != tier:
             continue
-        if abs(barrier - other_barrier) <= _TWIN_BARRIER_TOL_EV:
+        tol = (
+            thresholds.twin_tol_ev
+            if thresholds is not None
+            else trust_gate.thresholds_from([], None).twin_tol_ev
+        )
+        if abs(barrier - other_barrier) <= tol:
             continue
         other_handle = (
             handle_registry.try_format("structure", other_ref.id)
@@ -3279,6 +3304,7 @@ def _flag_few_independent_seeds(
         declared=results.get("seeds"),
         pooled=pooled,
         tier=tier,
+        settings=trust_gate.gate_settings(),
     )
     if blk is None and pooled and run is not None:
         # R1: the union reached ≥2 with sibling help — its seeds must
@@ -3320,14 +3346,14 @@ def _stamp_barrier_assurance(
     """Attach assurance to this barrier only, without granting strict credit."""
     if "barrier" not in measures:
         return
-    # Rows that predate the harvest-time absurd guard reach here unflagged
-    # (frontier's read-time stamp); a nonphysical magnitude is never WARN.
-    _flag_absurd_barrier(measures)
     results = pw_meta.get("results") or {}
     records = [r for r in results.get("trust") or [] if isinstance(r, dict)]
     engine = pw_meta.get("autocatpath_version")
     scope = trust_gate.route_scope(results)
     thresholds = trust_gate.thresholds_from(records, pw_meta.get("config"))
+    # Rows that predate the harvest-time absurd guard reach here unflagged
+    # (frontier's read-time stamp); a nonphysical magnitude is never WARN.
+    _flag_absurd_barrier(measures, thresholds)
     rows = trust_gate.gate_rows(records, scope, thresholds, results, engine=engine)
     rows += trust_gate.precis_guard_rows(
         measures,
@@ -3407,6 +3433,7 @@ def _barrier_anchor(
             declared=results.get("seeds"),
             pooled=pooled,
             tier=tier,
+            settings=trust_gate.gate_settings(),
         )
     )
     merged = {**candidate_meta, **measures}
@@ -3550,9 +3577,8 @@ def _neb_seed_barriers(ms: Any) -> dict[int, float] | None:
 
     ``None`` means the seeds are unknowable — never pools, never trusts
     (the ``seeds:unknown`` ruling). A present dict with no parseable
-    ``starts`` is KNOWN-but-empty: the run did record a multistart, so a
-    stored-trusted verdict stands and an untrusted one reads as the
-    ``seeds:<n>-independent`` shortfall it is, never ``seeds:unknown``.
+    ``starts`` is known but empty. Its zero count is subject to the live
+    seed floor at harvest and is recorded as ``barrier_independent_seeds=0``.
     ``init_seed`` is the dedupe key the union ruling pools on — seed 0 is
     the same deterministic IDPP init in every run, so repeated seeds
     count once."""
@@ -3612,7 +3638,8 @@ def _struct_neb_measures_from_run(
     engine bump) never harvests as trusted (gr517804's strict-engine
     ruling: re-run on current).
 
-    Trust needs ≥ 2 independent same-version seeds agreeing within
+    Trust needs ≥ ``trust.gate.min_independent_seeds`` (default 2)
+    independent same-version seeds agreeing within
     0.05 eV — pooled across the UNION of this edge's succeeded
     same-engine runs (the round-2 ruling): a one-seed run rescued by an
     agreeing sibling trusts; disagreeing or old-engine pools don't.
@@ -3674,13 +3701,17 @@ def _struct_neb_measures_from_run(
         )
     current_engine = isinstance(engine, str) and engine == current
     own_seeds = _neb_seed_barriers(run.get("multistart"))
+    seed_min = trust_gate.gate_settings().min_seeds
+    if own_seeds is not None and len(own_seeds) < seed_min:
+        # A stored pass under a lower floor cannot vouch for pooled seeds.
+        trusted = False
     # The union pools {init_seed: [barriers]} — distinct keys are the
     # independent-seed count; EVERY pooled value feeds the agreement
     # spread, so the same deterministic path priced differently across
     # runs counts against agreement rather than being silently deduped
     # away.
     union: dict[int, list[float]] | None = None
-    if current_engine and own_seeds is not None:
+    if not trusted and current_engine and own_seeds is not None:
         union = {s: [b] for s, b in own_seeds.items()}
         try:
             for sib in store.struct_neb_edge_pool(
@@ -3704,8 +3735,7 @@ def _struct_neb_measures_from_run(
     if trusted and own_seeds is None:
         # Missing multistart on the harvested run = unknown = untrusted
         # (round-2 ruling) — siblings can't vouch for seeds it never
-        # recorded. A present dict (even with no parseable ``starts``)
-        # IS a recorded seed set: the stored-trusted verdict stands.
+        # recorded.
         trusted = False
         seed_blocker = "seeds:unknown"
         warnings.append(
@@ -3721,12 +3751,12 @@ def _struct_neb_measures_from_run(
                 "the union cannot verify it"
             )
         elif union is None:
-            pass  # pool read failed — the stored verdict stands
-        elif len(union) < 2:
+            pass  # pool read failed — no rescue
+        elif len(union) < seed_min:
             seed_blocker = f"seeds:{len(union)}-independent"
             warnings.append(
                 f"multistart: {len(union)} independent same-engine seed(s) "
-                "across the edge — fewer than 2 (gr517804)"
+                f"across the edge — fewer than {seed_min} (gr517804)"
             )
         elif (
             spread := max(b for bs in union.values() for b in bs)
@@ -3739,6 +3769,19 @@ def _struct_neb_measures_from_run(
             )
         else:
             trusted = True
+    seed_count = (
+        len(union)
+        if union is not None
+        else (len(own_seeds) if own_seeds is not None else None)
+    )
+    below_floor = seed_count is not None and seed_count < seed_min
+    if trusted and below_floor:
+        trusted = False
+        seed_blocker = f"seeds:{seed_count}-independent"
+        warnings.append(
+            f"multistart: {seed_count} independent same-engine seed(s) "
+            f"across the edge — fewer than {seed_min} (gr517804)"
+        )
     # Credit anchor (gr543165): the same named-anchor rule the pathway
     # lane uses binds struct_neb runs — no anchor, no credit. A
     # multistart fail the union rescued stays creditable (the pooled
@@ -3772,11 +3815,7 @@ def _struct_neb_measures_from_run(
         "barrier_wrong_site": 0,
         # The union-seed ruling's bookkeeping — same keys the pathway
         # lane's seed gate stamps, so view='trust' reads one vocabulary.
-        "barrier_independent_seeds": (
-            len(union)
-            if union is not None
-            else (len(own_seeds) if own_seeds is not None else None)
-        ),
+        "barrier_independent_seeds": seed_count,
         "barrier_seed_blocker": seed_blocker
         or ("engine:stale" if stale_demoted else None),
         "barrier_anchor": anchor,
@@ -3785,14 +3824,13 @@ def _struct_neb_measures_from_run(
     if barrier is not None:
         out["barrier"] = barrier
         assurance_records = [r for r in records if isinstance(r, dict)]
-        # One valid start weakens independence, not saddle verification.
+        # A thin union weakens independence, not saddle verification —
+        # the same ruling floor as the union rescue above.
         without_multistart = [
             r for r in assurance_records if r.get("check") != "multistart"
         ]
-        if len(
-            union if union is not None else (own_seeds or {})
-        ) == 1 and not _neb_union_blocked(without_multistart):
-            out["barrier_seed_blocker"] = "seeds:1-independent"
+        if below_floor and not _neb_union_blocked(without_multistart):
+            out["barrier_seed_blocker"] = f"seeds:{seed_count}-independent"
             out["barrier_trusted"] = False
             assurance_records = without_multistart
         _stamp_barrier_assurance(
@@ -3840,6 +3878,28 @@ def _neb_edge_entry(run: Mapping[str, Any], measures: dict[str, Any]) -> dict[st
     return entry
 
 
+def _neb_edge_seed_floor_ok(edge: Mapping[str, Any], min_seeds: int) -> bool:
+    """Whether a stored trusted ``neb_edges`` entry still carries the trust
+    the CURRENT ruling floor grants (gr593140): its recorded
+    ``barrier_independent_seeds`` — the union size minted at write time —
+    must meet ``min_seeds``. A raised ``trust.gate.min_independent_seeds``
+    ruling demotes entries minted under the lower floor with no new run
+    needed, the same re-judgement a moved engine token gets; an entry
+    carrying no count at all (minted before the key existed) is
+    unprovable and fails closed, the ``seeds:unknown`` rule the live gate
+    applies to a fresh run. A recorded ``0`` (a present ``multistart``
+    dict with no parseable ``starts``) is a KNOWN shortfall, not an
+    exemption: it sits below any live floor and demotes like any other
+    short count (gr593140 review — the floor binds zero too)."""
+    n = edge.get("barrier_independent_seeds")
+    return isinstance(n, int) and not isinstance(n, bool) and n >= min_seeds
+
+
+def _neb_edge_magnitude_ok(edge: Mapping[str, Any], bound: float) -> bool:
+    barrier = _num_measure(edge.get("barrier"))
+    return barrier is not None and abs(barrier) <= bound
+
+
 def _neb_candidate_stamp(
     neb_edges: Mapping[str, Any], candidate_meta: Mapping[str, Any]
 ) -> dict[str, Any] | None:
@@ -3855,7 +3915,15 @@ def _neb_candidate_stamp(
     * neither → the NEWEST untrusted edge shows flagged untrusted (it
       never feeds the frontier as trusted). A stale ``struct_neb`` stamp
       is demoted here too: stored trusted + a moved engine token reads
-      untrusted on re-selection.
+      untrusted on re-selection. So does a stored trusted edge minted
+      under a LOWER seed floor than the current
+      ``trust.gate.min_independent_seeds`` ruling (gr593140): its
+      recorded ``barrier_independent_seeds`` is re-judged against the
+      live floor on every selection, and an entry with no recorded
+      count fails closed as unprovable. A demoted pick never keeps the
+      PASS it minted under the old ruling next to
+      ``barrier_trusted=False`` — the stamp fails closed and
+      ``barrier_assurance_reasons`` names the demotion.
 
     Two verdicts the re-selection must never silently undo (neb-s6):
     a ``barrier_twin_disagreement`` stamp keeps ``barrier_trusted``
@@ -3883,7 +3951,7 @@ def _neb_candidate_stamp(
     # gr518351 ruling: stale means minted on an OLDER engine (ordering
     # when both sides parse); a newer edge keeps its trust, a re-key
     # token still compares by equality.
-    trusted_edges = [
+    live = [
         e
         for e in entries
         if e.get("trusted")
@@ -3897,6 +3965,25 @@ def _neb_candidate_stamp(
         and (en := _engine(e)) is not None
         and trust_gate.engine_version_stale(en, current)
     }
+    # gr593140: a stored trusted edge minted under a LOWER seed floor — or
+    # before the union count rode the entry — does not carry the trust the
+    # current ruling floor refuses. Re-judged on every selection, same as
+    # the engine token, so a raised ``min_independent_seeds`` ruling takes
+    # hold with no fresh run.
+    seed_min = trust_gate.gate_settings().min_seeds
+    bound = trust_gate.thresholds_from([], None).absurd_ev
+    trusted_edges = [
+        e
+        for e in live
+        if _neb_edge_seed_floor_ok(e, seed_min) and _neb_edge_magnitude_ok(e, bound)
+    ]
+    floor_failing = [e for e in live if not _neb_edge_seed_floor_ok(e, seed_min)]
+    floor_short = {
+        int(e["barrier_independent_seeds"])
+        for e in floor_failing
+        if isinstance(e.get("barrier_independent_seeds"), int)
+        and not isinstance(e["barrier_independent_seeds"], bool)
+    }
     if trusted_edges:
         pick = max(trusted_edges, key=lambda e: float(e["barrier"]))
     else:
@@ -3905,7 +3992,11 @@ def _neb_candidate_stamp(
             and candidate_meta.get("barrier_source") != "struct_neb"
         ):
             return None  # the trusted autocatpath barrier stands
-        warning_edges = [e for e in entries if e.get("barrier_assurance") == "WARN"]
+        warning_edges = [
+            e
+            for e in entries
+            if e.get("barrier_assurance") == "WARN" and _neb_edge_magnitude_ok(e, bound)
+        ]
         pick = (
             max(warning_edges, key=lambda e: float(e["barrier"]))
             if warning_edges
@@ -3929,23 +4020,54 @@ def _neb_candidate_stamp(
                 f"(minted pre-stamp), current is {current}; "
                 "re-run on current to trust"
             )
+        if floor_failing:
+            # gr593140: name the ruling-floor demotion like the engine one.
+            if floor_short:
+                n = min(floor_short)
+                warnings.append(
+                    f"seeds:{n}-independent — trusted edge(s) minted under "
+                    f"a {n}-seed floor, but the current ruling floor is "
+                    f"{seed_min}; re-run to trust"
+                )
+            else:
+                warnings.append(
+                    "seeds:unknown — trusted edge(s) carry no recorded "
+                    "independent-seed count; unprovable under the current "
+                    f"ruling floor of {seed_min}, re-run to trust"
+                )
     blocked_by: list[str] = []
+    magnitude_ok = _neb_edge_magnitude_ok(pick, bound)
+    if not magnitude_ok:
+        blocked_by.append("barrier:absurd")
+        warnings.append(f"barrier magnitude exceeds the current {bound:g} eV bound")
     if not trusted_edges and stale:
         blocked_by.append("engine:stale")
     elif not trusted_edges and unknown_engine:
         blocked_by.append("engine:unknown")
+    if not trusted_edges and floor_failing:
+        blocked_by.append(
+            f"seeds:{min(floor_short)}-independent" if floor_short else "seeds:unknown"
+        )
     if pick.get("barrier_seed_blocker"):
-        blocked_by.append(str(pick["barrier_seed_blocker"]))
+        blk = str(pick["barrier_seed_blocker"])
+        if blk not in blocked_by:
+            blocked_by.append(blk)
+    pick_assurance = (
+        "PASS" if trusted_edges else (pick.get("barrier_assurance") or "FAIL")
+    )
+    if not magnitude_ok or (pick_assurance == "PASS" and not trusted_edges):
+        # An engine or seed-floor demotion invalidates a stored PASS.
+        # Nonphysical magnitudes also invalidate a stored WARN.
+        pick_assurance = "FAIL"
     stamp: dict[str, Any] = {
         "barrier": float(pick["barrier"]),
         "barrier_trusted": bool(trusted_edges),
-        "barrier_assurance": "PASS"
-        if trusted_edges
-        else (pick.get("barrier_assurance") or "FAIL"),
+        "barrier_assurance": pick_assurance,
         "barrier_assurance_reasons": []
         if trusted_edges
         else (
-            pick.get("barrier_assurance_reasons")
+            (["barrier:absurd"] if not magnitude_ok else [])
+            or pick.get("barrier_assurance_reasons")
             or blocked_by
             or ["strict gate refused"]
         ),
@@ -3965,6 +4087,8 @@ def _neb_candidate_stamp(
     }
     for flag in ("barrier_absurd", "barrier_unrelaxed_geometry"):
         stamp[flag] = True if pick.get(flag) else None
+    if not magnitude_ok:
+        stamp["barrier_absurd"] = True
     by_key = candidate_meta.get("network_basis_by_key")
     if isinstance(by_key, dict) and "barrier" in by_key:
         # The kept barrier now comes from a direct-NEB run, not a pathway —
@@ -5370,13 +5494,18 @@ def harvest_measures(
 
     Every freshly-landed barrier runs three sanity guards (qu164903: a
     barrier pipeline once emitted 0.479 eV and 4.99 eV for the SAME
-    structure): magnitude beyond :data:`_BARRIER_ABSURD_EV` auto-untrusts
+    structure): magnitude beyond the enforced absurd bound — the trust
+    view's ``Thresholds.absurd_ev``, the compiled
+    ``frontier._BARRIER_ABSURD_EV`` or a ``trust.gate.absurd_barrier_ev``
+    ruling (gr593140) — auto-untrusts
     (:func:`_flag_absurd_barrier`, overrides a clean :func:`_pathway_quality`
     verdict, never un-flags an already-untrusted one); a barrier off a
     candidate whose latest relax "converged" in 0 steps gets
     ``barrier_unrelaxed_geometry`` (WARNING only, still ranks); two
     candidates sharing ``geom_hash_c`` whose barriers disagree by more than
-    :data:`_TWIN_BARRIER_TOL_EV` at the same ladder tier both get untrusted
+    the enforced twin tolerance (``Thresholds.twin_tol_ev`` — the compiled
+    :data:`_TWIN_BARRIER_TOL_EV` or a ``trust.gate.twin_tol_ev`` ruling)
+    at the same ladder tier both get untrusted
     (:func:`_flag_barrier_twin_disagreement` — irreproducibility, not two
     materials).
     """
@@ -5530,8 +5659,20 @@ def harvest_measures(
                 except Exception:
                     pass
             # Guard 2 (absurd magnitude): overrides `_pathway_quality`'s
-            # verdict, never the reverse — see `_flag_absurd_barrier`.
-            absurd = _flag_absurd_barrier(measures)
+            # verdict, never the reverse — see `_flag_absurd_barrier`. The
+            # bound is the trust view's Thresholds (gr593140): a
+            # trust.gate.absurd_barrier_ev ruling moves the ENFORCED
+            # ceiling, not just the number the view prints.
+            pw_results = pw_meta.get("results") if isinstance(pw_meta, dict) else None
+            gate_thresholds = trust_gate.thresholds_from(
+                [
+                    r
+                    for r in (pw_results or {}).get("trust") or []
+                    if isinstance(r, dict)
+                ],
+                pw_meta.get("config") if isinstance(pw_meta, dict) else None,
+            )
+            absurd = _flag_absurd_barrier(measures, gate_thresholds)
             # Guard 4 (seed independence, gr517804 R6/R7): a neb-tier
             # barrier needs ≥2 distinct same-engine seeds pooled across
             # its ready same-geometry/same-route siblings. Defensive like
@@ -5797,7 +5938,7 @@ def harvest_measures(
                     quest_id,
                     text=(
                         f"nonphysical barrier for [{handle}] ({name}): {b_s} "
-                        f"exceeds {_BARRIER_ABSURD_EV:g} eV — auto-untrusted"
+                        f"exceeds {gate_thresholds.absurd_ev:g} eV — auto-untrusted"
                     ),
                     entry_type="result",
                     by=MEASURED_BY,
@@ -5866,7 +6007,13 @@ def harvest_measures(
             # lookup failure here must never crash the harvest.
             try:
                 _flag_barrier_twin_disagreement(
-                    store, quest_id, structures, s, candidate_meta, handle
+                    store,
+                    quest_id,
+                    structures,
+                    s,
+                    candidate_meta,
+                    handle,
+                    thresholds=gate_thresholds,
                 )
             except Exception:
                 log.debug(
@@ -5891,6 +6038,7 @@ def harvest_measures(
         from precis.structure.neb import neb_engine_token
 
         neb_engine_now = neb_engine_token()
+        neb_seed_min = trust_gate.gate_settings().min_seeds
         neb_edges = {
             str(k): dict(v)
             for k, v in (candidate_meta.get("neb_edges") or {}).items()
@@ -5921,15 +6069,20 @@ def harvest_measures(
             measures = _struct_neb_measures_from_run(store, run)
             if "barrier" not in measures:
                 continue  # succeeded but unpriced — nothing to lift
-            absurd = _flag_absurd_barrier(measures)
+            neb_thresholds = trust_gate.thresholds_from(
+                [r for r in run.get("trust") or [] if isinstance(r, dict)],
+                None,
+            )
+            absurd = _flag_absurd_barrier(measures, neb_thresholds)
             latest_relax = _latest_converged_relax_run(runs)
             unrelaxed = latest_relax is not None and latest_relax.get("n_steps") == 0
             if unrelaxed:
                 measures["barrier_unrelaxed_geometry"] = True
             # Per-edge update (the ruling): an untrusted value never
             # replaces a trusted CURRENT-engine one on the same edge; a
-            # stale-engine trusted entry is no shield, so a fresh run
-            # (trusted or not) always replaces it.
+            # stale-engine trusted entry is no shield, and neither is a
+            # trusted entry outside the current seed floor or magnitude
+            # bound. A fresh run can replace either.
             entry = _neb_edge_entry(run, measures)
             edge_key = str(entry["fs_ref_id"])
             prev = neb_edges.get(edge_key)
@@ -5940,6 +6093,8 @@ def harvest_measures(
                 and isinstance(prev_engine, str)
                 and prev_engine
                 and not trust_gate.engine_version_stale(prev_engine, neb_engine_now)
+                and _neb_edge_seed_floor_ok(prev, neb_seed_min)
+                and _neb_edge_magnitude_ok(prev, neb_thresholds.absurd_ev)
             )
             if not (prev_live_trusted and not entry["trusted"]):
                 neb_edges[edge_key] = entry
@@ -5982,7 +6137,7 @@ def harvest_measures(
                     quest_id,
                     text=(
                         f"nonphysical barrier for [{handle}] ({name}): "
-                        f"barrier={b:g} eV exceeds {_BARRIER_ABSURD_EV:g} eV "
+                        f"barrier={b:g} eV exceeds {neb_thresholds.absurd_ev:g} eV "
                         "— auto-untrusted"
                     ),
                     entry_type="result",
@@ -6027,7 +6182,13 @@ def harvest_measures(
                 _fold_viewport_updates(viewport_updates, sel)
             try:
                 _flag_barrier_twin_disagreement(
-                    store, quest_id, structures, s, candidate_meta, handle
+                    store,
+                    quest_id,
+                    structures,
+                    s,
+                    candidate_meta,
+                    handle,
+                    thresholds=trust_gate.thresholds_from([], None),
                 )
             except Exception:
                 log.debug(
@@ -7009,7 +7170,17 @@ def _restamped_barrier_stamp(
         measures.update(_pathway_quality(pw_meta))
     except Exception:
         return None
-    _flag_absurd_barrier(measures)
+    _flag_absurd_barrier(
+        measures,
+        trust_gate.thresholds_from(
+            [
+                r
+                for r in (pw_meta.get("results") or {}).get("trust") or []
+                if isinstance(r, dict)
+            ],
+            pw_meta.get("config"),
+        ),
+    )
     if pw_is_pathway:
         # Mirror the harvest: the seed gate, the anchor rule and the
         # assurance tier run on the pathway lane only — a job-kind

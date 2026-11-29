@@ -61,10 +61,10 @@ Package-level invariants (detail lives on the named module):
   retains independent PASS-only and PASS+WARN Pareto sets. Physical failures
   and missing verification remain FAIL and cannot rank, even when the
   diagnostic provisional band retains their raw values.
-  The magnitude ceiling (``compute._BARRIER_ABSURD_EV``), symmetry-twin
-  disagreement (``compute._TWIN_BARRIER_TOL_EV``), and kinetics validity
-  (``kinetics_trusted``) remain independent guards. Diagnostic values stay
-  visible through ``frontier.ProvisionalCandidate`` in tick/text/web views.
+  Ruling-gated magnitude and twin tolerances (``trust_gate.Thresholds``)
+  and ``kinetics_trusted`` remain independent. NEB applies the seed floor
+  before writing trust and rechecks eligibility for selection and overwrite.
+  ``frontier.ProvisionalCandidate`` retains diagnostic values.
   Seeded pathway runs record ``requested_seeds`` at dispatch and accumulate
   ``executed_seeds`` only after child launch.
   Trust verdicts show both lists and flag dispatch mismatches, while the

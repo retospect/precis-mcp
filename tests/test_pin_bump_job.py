@@ -28,6 +28,7 @@ import pytest
 
 from precis.plans import lanes
 from precis.store.types import Tag
+from precis.utils import trust_gate_fixtures
 from precis.workers import _mint, factory_git_mirror
 from precis.workers.job_types import _slice_ws as ws
 from precis.workers.job_types import land_slice, repo_release, run_slice
@@ -270,7 +271,26 @@ def pin(
     monkeypatch.setattr(
         run_slice, "_signal_group", lambda pgid, sig: p.signals.append((pgid, int(sig)))
     )
+    # gr593140: the lander's check replays the hidden trust-gate fixtures
+    # under the bump's pin — the rig's green state is fixtures re-blessed
+    # at the rig's target version; the red path re-pins them by hand.
+    monkeypatch.setattr(trust_gate_fixtures, "_FIXTURES", _blessed_fixtures("0.50.0"))
     return p
+
+
+def _blessed_fixtures(version: str) -> tuple[Any, ...]:
+    """The hidden trust-gate fixtures as a re-bless under ``version``
+    leaves them (gr593140): every case re-pinned, its record engines
+    minted on it. The rig's green state for a bump to ``version``; a bump
+    to any other pin meets the pin-mismatch refusal."""
+    return tuple(
+        replace(
+            case,
+            pin=version,
+            records=tuple({**r, "engine": version} for r in case.records),
+        )
+        for case in trust_gate_fixtures.fixtures()
+    )
 
 
 def _ctx(pin: Pin, **params: Any) -> _Ctx:
@@ -969,6 +989,9 @@ def test_a_green_derive_commits_the_four_files_and_launches_the_verify(
         "tests/test_coverage_job.py::test_anchor_key_pins_jo482106s_normalised_key",
     ):
         assert test in script
+    # gr593140: the verify also replays the hidden trust-gate fixtures
+    # against the bumped pin — red when they were not re-blessed under it.
+    assert "scripts/trust-gate-fixtures" in script
     assert pin.record()["state"] == "building"  # committed only once verified
     _clean(pin, ctx)
 
@@ -2849,3 +2872,44 @@ def test_what_git_cannot_answer_is_unreadable_not_a_verdict(
     monkeypatch.setattr(pb, "_is_pin_op", lambda meta: 1 / 0)
     with pytest.raises(pb.LandUnreadable, match="the check itself failed"):
         _land_refusal(pin, tree, moved)
+
+
+def test_the_landers_check_refuses_a_bump_whose_fixtures_are_not_reblessed(
+    pin: Pin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If this fails a land moving ``autocatpath_min_version`` passes with
+    the hidden trust-gate fixtures still blessed under the OLD pin —
+    the agent would change its own gate's pin silently (gr593140)."""
+    tree, base, _ = _landable(pin)
+    monkeypatch.setattr(trust_gate_fixtures, "_FIXTURES", _blessed_fixtures("0.49.0"))
+    refusal = str(_land_refusal(pin, tree, base))
+    assert "trust-gate fixtures" in refusal and "0.50.0" in refusal
+
+
+def test_the_landers_check_passes_with_fixtures_reblessed_under_the_pin(
+    pin: Pin,
+) -> None:
+    """The other outcome: every known-verdict fixture replaying green
+    under the bump's own pin admits the land (the ``pin`` fixture's
+    re-blessed state is the ruling-path edit a human makes)."""
+    tree, base, _ = _landable(pin)
+    assert _land_refusal(pin, tree, base) is None
+
+
+def test_the_landers_check_counts_a_red_fixture_not_just_a_pin_mismatch(
+    pin: Pin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fixture that fails to reproduce its known verdict under the pin —
+    not merely a pin mismatch — refuses the bump too: the gate's own
+    behaviour is what the cases pin down."""
+    tree, base, _ = _landable(pin)
+    monkeypatch.setattr(
+        trust_gate_fixtures,
+        "_FIXTURES",
+        tuple(
+            replace(case, expected_blocked=("never",))
+            for case in _blessed_fixtures("0.50.0")
+        ),
+    )
+    refusal = str(_land_refusal(pin, tree, base))
+    assert "trust-gate fixtures" in refusal

@@ -10,9 +10,12 @@ Subcommands:
 * ``set KEY VALUE``  — write a DB override. Refuses a key that isn't in
   :data:`precis.settings.REGISTRY` (killing the key-typo-silently-defaults
   failure mode the registry exists to prevent) and validates ``VALUE``
-  against the registered type *before* writing.
+  against the registered type *before* writing. ``--reason`` and
+  ``--motivating-ref`` attach the audit evidence; a ruling-gated key
+  (``trust.gate.*`` — gr593140) refuses the write without both.
 * ``clear KEY``      — delete the DB row, reverting to the env / compiled
-  default.
+  default. Same ``--reason``/``--motivating-ref`` audit flags and the same
+  ruling-gated requirement — rescinding a ruling is itself a ruling.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import sys
 
 from precis.cli._common import resolve_dsn
 from precis.settings import SettingSpec
+from precis.utils.trust_gate import valid_gate_limit
 
 
 def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
@@ -41,13 +45,32 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     p_set = s.add_parser("set", help="Write a DB override for a registered key.")
     p_set.add_argument("key")
     p_set.add_argument("value")
+    _audit_flags(p_set)
 
     p_clear = s.add_parser(
         "clear", help="Delete a DB override (revert to env/compiled default)."
     )
     p_clear.add_argument("key")
+    _audit_flags(p_clear)
 
     return parser
+
+
+def _audit_flags(parser: argparse.ArgumentParser) -> None:
+    """The audit-evidence flags ``set``/``clear`` share — required on a
+    ruling-gated key, optional (but audited) elsewhere."""
+    parser.add_argument(
+        "--reason",
+        default=None,
+        help="why the change is made — audited (required for ruling-gated "
+        "keys such as trust.gate.*)",
+    )
+    parser.add_argument(
+        "--motivating-ref",
+        default=None,
+        help="the todo/gripe handle motivating the change — audited "
+        "(required for ruling-gated keys such as trust.gate.*)",
+    )
 
 
 def run(args: argparse.Namespace) -> None:
@@ -64,7 +87,14 @@ def run(args: argparse.Namespace) -> None:
         elif cmd == "set":
             _set(args, store, psettings)
         elif cmd == "clear":
-            psettings.clear_setting(args.key, store=store)
+            entry = psettings.REGISTRY.get(args.key)
+            _require_ruling_evidence(args, entry)
+            psettings.clear_setting(
+                args.key,
+                store=store,
+                reason=getattr(args, "reason", None),
+                motivating_ref=getattr(args, "motivating_ref", None),
+            )
             print(f"settings: cleared {args.key} — reverts to env/compiled default")
     finally:
         store.close()
@@ -93,6 +123,29 @@ def _get(args: argparse.Namespace, store: object, psettings: object) -> None:
     print(f"{args.key} = {value} (layer={layer})")
 
 
+def _require_ruling_evidence(args: argparse.Namespace, entry: object) -> None:
+    """A write to a ruling-gated key IS a method ruling (gr593140) —
+    refuse it without ``--reason``/``--motivating-ref`` naming the ruling,
+    so the audit row always carries the evidence the door exists for."""
+    if entry is None or not getattr(entry, "ruling_gated", False):
+        return
+    missing = [
+        flag
+        for flag, val in (
+            ("--reason", getattr(args, "reason", None)),
+            ("--motivating-ref", getattr(args, "motivating_ref", None)),
+        )
+        if not isinstance(val, str) or not val.strip()
+    ]
+    if missing:
+        print(
+            f"settings: {args.key} is ruling-gated — a write must name the "
+            f"ruling: pass {' and '.join(missing)}",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+
 def _set(args: argparse.Namespace, store: object, psettings: object) -> None:
     entry = psettings.REGISTRY.get(args.key)  # type: ignore[attr-defined]
     if entry is None:
@@ -102,12 +155,19 @@ def _set(args: argparse.Namespace, store: object, psettings: object) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
+    _require_ruling_evidence(args, entry)
     try:
         coerced = coerce_for_write(entry, args.value)
     except ValueError as exc:
         print(f"settings: {exc}", file=sys.stderr)
         sys.exit(2)
-    psettings.set_setting(args.key, coerced, store=store)  # type: ignore[attr-defined]
+    psettings.set_setting(  # type: ignore[attr-defined]
+        args.key,
+        coerced,
+        store=store,
+        reason=getattr(args, "reason", None),
+        motivating_ref=getattr(args, "motivating_ref", None),
+    )
     print(f"settings: set {args.key} = {coerced} (db)")
 
 
@@ -138,9 +198,16 @@ def coerce_for_write(entry: SettingSpec, raw: str) -> object:
         )
     if entry.type == "float":
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
             raise ValueError(f"{raw!r} is not a valid float for {entry.key}") from None
+        if entry.ruling_gated and not valid_gate_limit(value):
+            raise ValueError(
+                f"{raw!r} is not a valid ruling for {entry.key} — a gate "
+                "limit must be finite and non-negative (NaN would pass "
+                "every record: delta > NaN is always false)"
+            )
+        return value
     if entry.type == "int":
         try:
             return int(raw)

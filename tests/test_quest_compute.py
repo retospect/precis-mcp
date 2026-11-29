@@ -8118,6 +8118,7 @@ class TestStructNebHarvest:
                         "engine": neb_engine_token(),
                         "barrier": 0.3,
                         "trusted": True,
+                        "barrier_independent_seeds": 2,
                     }
                 },
             },
@@ -8247,26 +8248,77 @@ class TestStructNebHarvest:
         assert meta["barrier_seed_blocker"] == "seeds:unknown"
         assert any("seeds:unknown" in w for w in meta["warnings"])
 
-    def test_trusted_run_with_multistart_dict_but_no_starts_stays_trusted(
+    def test_trusted_run_with_no_recorded_starts_demotes_at_harvest(
         self, store: Any
     ) -> None:
-        """A present ``multistart`` dict with no parseable ``starts``
-        is a RECORDED seed set, not an unknown one — a stored-trusted
-        run keeps its verdict (the seeds:unknown demotion is reserved
-        for runs that never wrote a multistart at all)."""
+        """An empty start set is a known zero-seed shortfall."""
         qid = _mk_quest(store, "A striving")
         sid = self._candidate(store, qid)
-        self._neb_run(
+        run_id, _ = self._neb_run(
             store,
             sid,
             barrier_fwd_ev=0.7,
             multistart={"n_valid": 2, "n_at_min": 2},
         )
         compute_mod.harvest_measures(store, qid)
+        assert store.struct_neb_get(run_id)["trusted"] is True
         meta = store.fetch_refs_by_ids({sid})[sid].meta or {}
+        (edge,) = meta["neb_edges"].values()
+        assert edge["trusted"] is False
+        assert edge["barrier_independent_seeds"] == 0
+        assert edge["barrier_seed_blocker"] == "seeds:0-independent"
+        assert edge["barrier_assurance"] == "FAIL"
+        assert meta["barrier_trusted"] is False
+        assert meta["barrier_seed_blocker"] == "seeds:0-independent"
+        assert "seeds:0-independent" in (meta["barrier_blocked_by"] or [])
+        assert meta["barrier_assurance"] == "FAIL"
+        neb_log = next(
+            b
+            for b in store.chunks.list_chunks_for_ref(qid)
+            if b.chunk_kind == "quest_log" and "struct_neb result" in b.text
+        )
+        assert "0.7 eV (untrusted)" in neb_log.text
+
+    def test_tightened_magnitude_bound_disqualifies_stored_edges(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        qid = _mk_quest(store, "A striving")
+        sid = self._candidate(store, qid)
+        fs_hi = int(store.insert_ref(kind="structure", slug="neb-fs-hi", title="fs").id)
+        low_id, _ = self._neb_run(store, sid, barrier_fwd_ev=0.5)
+        high_id, _ = self._neb_run(store, sid, barrier_fwd_ev=0.9, fs_ref_id=fs_hi)
+        compute_mod.harvest_measures(store, qid)
+        meta = store.fetch_refs_by_ids({sid})[sid].meta or {}
+        assert meta["neb_run_id"] == high_id
+
+        from precis import settings
+
+        original_resolve = settings.resolve
+
+        def resolve(key: str, **kwargs: Any) -> tuple[Any, str]:
+            if key == "trust.gate.absurd_barrier_ev":
+                return 0.7, "db"
+            return original_resolve(key, **kwargs)
+
+        monkeypatch.setattr(settings, "resolve", resolve)
+        compute_mod.harvest_measures(store, qid)
+        meta = store.fetch_refs_by_ids({sid})[sid].meta or {}
+        assert meta["neb_run_id"] == low_id
         assert meta["barrier_trusted"] is True
-        assert meta["barrier_seed_blocker"] is None
-        assert not any("seeds:unknown" in w for w in meta["warnings"])
+
+        replacement_id, _ = self._neb_run(
+            store,
+            sid,
+            barrier_fwd_ev=0.6,
+            fs_ref_id=fs_hi,
+            trusted=False,
+            trust=[{"check": "neb_convergence", "verdict": "fail"}],
+        )
+        compute_mod.harvest_measures(store, qid)
+        meta = store.fetch_refs_by_ids({sid})[sid].meta or {}
+        assert meta["neb_run_id"] == low_id
+        assert meta["neb_edges"][str(fs_hi)]["neb_run_id"] == replacement_id
+        assert meta["neb_edges"][str(fs_hi)]["trusted"] is False
 
     def test_dead_job_zombie_does_not_wedge_the_watermark(self, store: Any) -> None:
         """A run whose job died without the write-back reads ``running``
@@ -9679,6 +9731,7 @@ class TestTierLadderHarvest:
                     "engine": "neb-eng-1",
                     "barrier": 0.4,
                     "trusted": True,
+                    "barrier_independent_seeds": 2,
                 }
             },
             {
@@ -10100,6 +10153,7 @@ class TestBarrierTrustRestamp:
                         "engine": "neb-eng-1",
                         "barrier": 0.4,
                         "trusted": True,
+                        "barrier_independent_seeds": 2,
                         "barrier_anchor": anchor,
                     }
                 },
@@ -10195,6 +10249,7 @@ class TestBarrierTrustRestamp:
                         "engine": "neb-eng-1",
                         "barrier": 0.9,
                         "trusted": True,
+                        "barrier_independent_seeds": 2,
                         "barrier_anchor": {
                             "pathway": "struct_neb:5",
                             "seeds": [0, 1],
@@ -10241,6 +10296,7 @@ class TestBarrierTrustRestamp:
                         "engine": "neb-eng-1",
                         "barrier": 0.9,
                         "trusted": True,
+                        "barrier_independent_seeds": 2,
                     }
                 },
             },

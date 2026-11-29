@@ -26,6 +26,25 @@ gr508948): the module imports and tests run on a venv without the
 ``catalyst`` extra. ``struct_neb_runs.trust`` rows
 (``neb-structure-builder.md``) share the record shape, so that item's
 ``view='neb'`` can render through :func:`gate_rows` too.
+
+Gate parameters are ruling-gated (gr593140, Reto 2026-11-12): the
+agent must never change its own gate. The numbers the gate judges
+against — the endpoint tolerance, the minimum independent-seed count,
+the absurd-magnitude bound, the twin tolerance — resolve from
+``trust.gate.*`` :mod:`precis.settings` keys, which carry no env var
+and are not agent-settable, so the only write door is the audited CLI
+settings path (``precis settings set`` with ``--reason`` and
+``--motivating-ref`` naming the human method ruling — the CLI refuses a
+ruling-gated write without them, and the web editor refuses the keys
+outright). A ruling value must also be a valid limit — finite and
+non-negative (:func:`valid_gate_limit`): the write door refuses
+NaN/±∞/negative values and a stored one reads as no override, so a
+corrupt row can never turn the comparisons into silent passes. A DB row
+is a ruling: the trust view renders it labelled ``(ruling)`` against
+the stamped/assumed alternatives. An agent that wants the gate changed
+files a request through :func:`gate_change_request` — it lands as a
+gripe on the human method-ruling route; nothing in the quest tool set
+can move a threshold directly.
 """
 
 from __future__ import annotations
@@ -33,9 +52,13 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
+import math
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -123,6 +146,165 @@ def barrier_assurance(
 #: value, rendered labelled ``assumed`` so a reader knows it isn't
 #: measured provenance.
 _DEFAULT_ENDPOINT_TOL_EV = 0.05
+
+#: The ruling-gated settings keys (gr593140) — the gate parameters an
+#: agent must never change itself. Registered in
+#: :data:`precis.settings.REGISTRY` without an env var and without
+#: ``agent_settable``, so the MCP ``/settings`` door refuses them and
+#: the only write path is the audited CLI settings write with a reason
+#: naming the human method ruling. A present DB row is a ruling.
+_GATE_SETTING_ENDPOINT_TOL = "trust.gate.endpoint_tol_ev"
+_GATE_SETTING_MIN_SEEDS = "trust.gate.min_independent_seeds"
+_GATE_SETTING_ABSURD_EV = "trust.gate.absurd_barrier_ev"
+_GATE_SETTING_TWIN_TOL = "trust.gate.twin_tol_ev"
+
+#: Keys already warned about in :func:`_ruling_float` — one log line per
+#: bad ruling, not one per gate read (mirrors ``precis.settings._warned``).
+_ruling_warned: set[str] = set()
+
+
+def valid_gate_limit(value: float) -> bool:
+    """Whether ``value`` is a coherent gate limit: finite and non-negative.
+
+    A ``NaN`` tolerance silently passes every record (``delta > NaN`` is
+    always false), and ±∞ / a negative limit are never a meaningful ruling
+    either — so the write door refuses them and the read side treats a
+    stored one as no override. Shared by the CLI write door, the ruling
+    read, and the runner's explicit-ruling path (gr593140 review)."""
+    return math.isfinite(value) and value >= 0.0
+
+
+def _ruling_float(key: str) -> float | None:
+    """The ruling override stored for ``key``, or ``None`` when no DB row
+    exists. Only the ``db`` layer counts — env/compiled defaults are not
+    rulings. Best-effort: an unbound store or an unreadable table reads
+    as no override, so the compiled gate constants stay authoritative
+    offline; an unparsable DB value likewise reads as no override (the
+    bad write stands in the audit history for a human to fix). A stored
+    value that is not a :func:`valid_gate_limit` (NaN, ±∞, negative —
+    the settings resolver coerces ``"nan"``/``"inf"`` strings to floats)
+    reads as no override too, with one warning per key: a NaN tolerance
+    would turn every comparison into a pass."""
+    try:
+        from precis import settings as _settings
+
+        value, layer = _settings.resolve(key)
+    except Exception:
+        return None
+    if layer != "db" or not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    result = float(value)
+    if not valid_gate_limit(result):
+        if key not in _ruling_warned:
+            _ruling_warned.add(key)
+            log.warning(
+                "trust gate: ignoring %s ruling %r — a gate limit must be "
+                "finite and non-negative; the compiled/stamped value stays "
+                "authoritative until a valid ruling replaces it",
+                key,
+                result,
+            )
+        return None
+    return result
+
+
+@dataclasses.dataclass(frozen=True)
+class GateSettings:
+    """The ruling-gated gate parameters and whether each carries an
+    active ruling (gr593140) — what the seed gate is judged against and
+    what the trust view prints as the threshold's source."""
+
+    min_seeds: int = 2
+    min_seeds_ruling: bool = False
+
+
+def gate_settings(*, store: Any = None) -> GateSettings:
+    """Resolve the ruling-gated gate parameters. A
+    ``trust.gate.min_independent_seeds`` DB row is honored only at ≥ 2:
+    a sub-2 value would vacate the seed gate and is a typo, not a
+    ruling — a genuine relaxation comes as a ruling plus a code change.
+    ``store`` names the store to read rulings from (the default resolves
+    the bound store)."""
+    min_seeds = 2
+    ruling = False
+    try:
+        from precis import settings as _settings
+
+        value, layer = _settings.resolve(_GATE_SETTING_MIN_SEEDS, store=store)
+    except Exception:
+        value, layer = None, "default"
+    if (
+        layer == "db"
+        and isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 2
+    ):
+        min_seeds, ruling = value, True
+    return GateSettings(min_seeds=min_seeds, min_seeds_ruling=ruling)
+
+
+#: The gate parameters a change request may name (gr593140) — the
+#: ``trust.gate.*`` settings keys plus the engine pin, which the
+#: pin-bump path moves.
+_GATE_CHANGE_PARAMETERS: dict[str, str] = {
+    "endpoint_tol_ev": _GATE_SETTING_ENDPOINT_TOL,
+    "min_independent_seeds": _GATE_SETTING_MIN_SEEDS,
+    "absurd_barrier_ev": _GATE_SETTING_ABSURD_EV,
+    "twin_tol_ev": _GATE_SETTING_TWIN_TOL,
+    "engine_pin": "deploy/group_vars/all.yml autocatpath_min_version",
+}
+
+
+def gate_change_request(
+    parameter: str,
+    proposed_value: str,
+    *,
+    why: str,
+    requester: str,
+) -> dict[str, Any]:
+    """Build the gripe payload that routes a trust-gate change request to
+    the human method-ruling path (gr593140 ruling, Reto 2026-11-12: the
+    agent must never change its own gate — it MAY file a request, and
+    only a human ruling changes the gate).
+
+    The caller files the returned payload with
+    ``put(kind='gripe', text=payload['text'], tags=payload['tags'])`` —
+    nothing here writes; the request lands on a human's queue with the
+    parameter, the proposed value and the evidence. ``parameter`` must
+    name one of :data:`_GATE_CHANGE_PARAMETERS`; anything else is a
+    ``ValueError`` — a request about a knob that isn't the gate belongs
+    in an ordinary gripe.
+    """
+    param = str(parameter).strip()
+    if param not in _GATE_CHANGE_PARAMETERS:
+        raise ValueError(
+            f"unknown gate parameter {parameter!r} — known: "
+            + ", ".join(sorted(_GATE_CHANGE_PARAMETERS))
+        )
+    reason = str(why).strip()
+    if not reason:
+        raise ValueError("a gate-change request needs why= — the evidence")
+    who = str(requester).strip() or "unknown"
+    knob = _GATE_CHANGE_PARAMETERS[param]
+    text = (
+        f"trust-gate change request: {param} → {proposed_value}\n\n"
+        f"Requested by: {who}\n"
+        f"Knob it moves: {knob}\n"
+        f"Evidence: {reason}\n\n"
+        "Per the gr593140 ruling only a human method ruling changes the "
+        "gate — the agent cannot move this threshold itself. If approved, "
+        "the change lands through the audited settings path "
+        "(CLI `precis settings set` with --reason/--motivating-ref naming "
+        "this ruling — the CLI refuses a ruling-gated write without them) "
+        "or the pin-bump path for engine_pin, and the trust "
+        "view will render the new value labelled `(ruling)`."
+    )
+    return {
+        "title": f"trust-gate change request: {param} → {proposed_value}",
+        "text": text,
+        "tags": ["trust-gate", "gate-change-request"],
+    }
+
 
 #: Strict-engine ruling (Reto 2026-10-25): only records minted under the
 #: pathway's own ``autocatpath_version`` count toward the gate — the
@@ -308,22 +490,25 @@ def seed_blocker(
     declared: Any = None,
     pooled: Iterable[int] = (),
     tier: str = "neb",
+    settings: GateSettings | None = None,
 ) -> str | None:
     """The synthetic blocker id for the seed-independence gate
-    (gr517804 R6/R7): ``None`` when ≥2 distinct same-version seeds ran
-    across the run plus its ready siblings (``pooled`` — union semantics,
-    a reused seed counts once) or when the rule doesn't apply (it is
-    neb-tier only); ``"seeds:unknown"`` when the run's own seed set is
-    unknowable (no record ``seed`` fields and no declared list —
-    unprovable is untrusted); otherwise ``"seeds:<n>-independent"`` with
-    ``n`` the union size."""
+    (gr517804 R6/R7): ``None`` when ≥ ``settings.min_seeds`` (default 2)
+    distinct same-version seeds ran across the run plus its ready
+    siblings (``pooled`` — union semantics, a reused seed counts once)
+    or when the rule doesn't apply (it is neb-tier only);
+    ``"seeds:unknown"`` when the run's own seed set is unknowable (no
+    record ``seed`` fields and no declared list — unprovable is
+    untrusted); otherwise ``"seeds:<n>-independent"`` with ``n`` the
+    union size."""
     if tier != "neb":
         return None
+    min_seeds = 2 if settings is None else settings.min_seeds
     run = run_seeds(records, engine=engine, declared=declared)
     if run is None:
         return "seeds:unknown"
     n = len(run | {int(s) for s in pooled})
-    if n >= 2:
+    if n >= min_seeds:
         return None
     return f"seeds:{n}-independent"
 
@@ -336,6 +521,7 @@ def seed_row(
     pooled: Iterable[int] = (),
     tier: str = "neb",
     lookup_failed: bool = False,
+    settings: GateSettings | None = None,
 ) -> dict[str, Any]:
     """The gate-table row for the seed-independence rule — a precis-side
     gate like the absurd/twin rows: it renders for every pathway, counts
@@ -350,6 +536,8 @@ def seed_row(
         if extra
         else ""
     )
+    gate_settings = settings or GateSettings()
+    min_seeds = gate_settings.min_seeds
     n = len((run or set()) | pooled_set)
     if tier != "neb":
         verdict, input_ = "not-run", f"rule is neb-tier only (tier={tier})"
@@ -366,19 +554,22 @@ def seed_row(
             "seed set unknowable (no record seed fields, no declared seeds)",
             1,
         )
-    elif n >= 2:
+    elif n >= min_seeds:
         verdict, input_, blocking = "pass", f"{n} independent seeds{note}", 0
     else:
         verdict, input_, blocking = (
             "fail",
-            f"{n} independent (needs ≥ 2){note}",
+            f"{n} independent (needs ≥ {min_seeds}){note}",
             1,
         )
+    ruling = " (ruling)" if gate_settings.min_seeds_ruling else ""
     return {
         "gate": "seed independence (precis)",
         "verdict": verdict,
         "input": input_,
-        "threshold": "≥ 2 distinct seeds, same engine (sibling union)",
+        "threshold": (
+            f"≥ {min_seeds} distinct seeds, same engine (sibling union){ruling}"
+        ),
         "blocking": blocking,
     }
 
@@ -854,11 +1045,31 @@ class Thresholds:
     absurd_ev: float
     twin_tol_ev: float
     energy_thresh_ev: float | None
+    #: Which tolerance the endpoint number came from — ``stamped`` (a
+    #: record's ``tol_eV``), ``ruling`` (a ``trust.gate.*`` DB row) or
+    #: ``assumed`` (the engine constant / baked 0.05 default, no stamp).
+    #: Empty only for a hand-built Thresholds; readers fall back to
+    #: ``endpoint_tol_stamped``.
+    endpoint_tol_source: str = ""
+    #: Names of the parameters carrying an active ruling override
+    #: (``endpoint_tol_ev``, ``min_seeds``, ``absurd_ev``,
+    #: ``twin_tol_ev``) — the trust view prints ``(ruling)`` on those
+    #: rows (gr593140).
+    ruling_params: tuple[str, ...] = ()
+
+
+def ruled_endpoint_tol_ev() -> float | None:
+    """Return the approved endpoint tolerance, if a valid ruling exists."""
+    return _ruling_float(_GATE_SETTING_ENDPOINT_TOL)
 
 
 def endpoint_tol_ev() -> float:
-    """The engine's endpoint-agreement tolerance, lazily; the baked-in
-    default when autocatpath is absent."""
+    """The endpoint-agreement tolerance, lazily; a ruling override wins
+    over the engine constant, which wins over the baked-in default when
+    autocatpath is absent."""
+    ruling = ruled_endpoint_tol_ev()
+    if ruling is not None:
+        return ruling
     try:
         from autocatpath.trust import ENDPOINT_TOL_EV
     except Exception:  # no catalyst extra, or an engine too old to carry it
@@ -881,13 +1092,29 @@ def _endpoint_tol_ev(records: Iterable[dict[str, Any]]) -> float:
     return endpoint_tol_ev()
 
 
+def _endpoint_tol_source(records: Iterable[dict[str, Any]], stamped: bool) -> str:
+    """The provenance label for the endpoint tolerance the rows render:
+    ``stamped`` > ``ruling`` > ``assumed`` — the trust view never prints
+    a bare number without saying which tier supplied it (gr593140).
+    ``assumed`` covers both the engine constant and the baked default,
+    the pre-gr593140 meaning of an unstamped tolerance."""
+    if stamped:
+        return "stamped"
+    if _ruling_float(_GATE_SETTING_ENDPOINT_TOL) is not None:
+        return "ruling"
+    return "assumed"
+
+
 def thresholds_from(
     records: list[dict[str, Any]],
     config: dict[str, Any] | None,
 ) -> Thresholds:
     """Resolve display thresholds: the ``tol_eV`` stamped on an
     ``endpoint_agreement`` record wins (it is what the run was actually
-    judged against); otherwise the engine constant, flagged assumed."""
+    judged against); otherwise a ruling override, otherwise the engine
+    constant, flagged assumed. Ruling overrides for the absurd-magnitude
+    and twin tolerances fold in the same way; every ruled parameter is
+    named in ``ruling_params`` so the view can print its source."""
     stamped = any(
         isinstance(ev := r.get("evidence"), dict)
         and isinstance(ev.get("tol_eV"), int | float)
@@ -898,18 +1125,38 @@ def thresholds_from(
     from precis.quest.compute import _TWIN_BARRIER_TOL_EV
     from precis.quest.frontier import _BARRIER_ABSURD_EV
 
+    ruling_params: list[str] = []
+    ruling_tol = _ruling_float(_GATE_SETTING_ENDPOINT_TOL)
+    if ruling_tol is not None and not stamped:
+        ruling_params.append("endpoint_tol_ev")
+    ruling_absurd = _ruling_float(_GATE_SETTING_ABSURD_EV)
+    if ruling_absurd is not None:
+        ruling_params.append("absurd_ev")
+    ruling_twin = _ruling_float(_GATE_SETTING_TWIN_TOL)
+    if ruling_twin is not None:
+        ruling_params.append("twin_tol_ev")
+    gs = gate_settings()
+    if gs.min_seeds_ruling:
+        ruling_params.append("min_seeds")
+
     search = (config or {}).get("search") or {}
     thresh = search.get("energy_thresh")
     return Thresholds(
         endpoint_tol_ev=_endpoint_tol_ev(records),
         endpoint_tol_stamped=stamped,
-        absurd_ev=float(_BARRIER_ABSURD_EV),
-        twin_tol_ev=float(_TWIN_BARRIER_TOL_EV),
+        absurd_ev=(
+            ruling_absurd if ruling_absurd is not None else float(_BARRIER_ABSURD_EV)
+        ),
+        twin_tol_ev=(
+            ruling_twin if ruling_twin is not None else float(_TWIN_BARRIER_TOL_EV)
+        ),
         energy_thresh_ev=(
             float(thresh)
             if isinstance(thresh, int | float) and not isinstance(thresh, bool)
             else None
         ),
+        endpoint_tol_source=_endpoint_tol_source(records, stamped),
+        ruling_params=tuple(ruling_params),
     )
 
 
@@ -1334,7 +1581,9 @@ def gate_rows(
             tail = f"{len(stale)} stale, engine {engines}"
             input_ = f"{input_}; {tail}" if input_ else tail
         if check == "endpoint_agreement":
-            src = "stamped" if thresholds.endpoint_tol_stamped else "assumed"
+            src = thresholds.endpoint_tol_source or (
+                "stamped" if thresholds.endpoint_tol_stamped else "assumed"
+            )
             threshold = f"tol {thresholds.endpoint_tol_ev:g} eV ({src})"
         elif check == "neb_convergence":
             threshold = "converged"
@@ -1376,13 +1625,15 @@ def precis_guard_rows(
     gates."""
     cand = candidate_meta or {}
     rows: list[dict[str, Any]] = []
+    absurd_ruling = " (ruling)" if "absurd_ev" in thresholds.ruling_params else ""
+    twin_ruling = " (ruling)" if "twin_tol_ev" in thresholds.ruling_params else ""
     if barrier_ea is None:
         rows.append(
             {
                 "gate": "absurd magnitude (precis)",
                 "verdict": "not-run",
                 "input": "no barrier value",
-                "threshold": f"≤ {thresholds.absurd_ev} eV",
+                "threshold": f"≤ {thresholds.absurd_ev} eV{absurd_ruling}",
                 "blocking": 0,
             }
         )
@@ -1393,7 +1644,7 @@ def precis_guard_rows(
                 "gate": "absurd magnitude (precis)",
                 "verdict": "fail" if absurd else "pass",
                 "input": f"|{barrier_ea:g}| eV",
-                "threshold": f"≤ {thresholds.absurd_ev} eV",
+                "threshold": f"≤ {thresholds.absurd_ev} eV{absurd_ruling}",
                 "blocking": 1 if absurd else 0,
             }
         )
@@ -1404,7 +1655,7 @@ def precis_guard_rows(
                 "gate": "twin disagreement (precis)",
                 "verdict": "fail",
                 "input": f"twin {twin} disagrees",
-                "threshold": f"≤ {thresholds.twin_tol_ev} eV",
+                "threshold": f"≤ {thresholds.twin_tol_ev} eV{twin_ruling}",
                 "blocking": 1,
             }
         )
@@ -1421,7 +1672,7 @@ def precis_guard_rows(
                 "gate": "twin disagreement (precis)",
                 "verdict": "not-run",
                 "input": detail,
-                "threshold": f"≤ {thresholds.twin_tol_ev} eV",
+                "threshold": f"≤ {thresholds.twin_tol_ev} eV{twin_ruling}",
                 "blocking": 0,
             }
         )

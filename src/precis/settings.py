@@ -101,6 +101,11 @@ class SettingSpec:
     #: Agents may flip this key via ``put(kind='job', id='/settings')``
     #: after the user's in-session confirmation (bool keys only).
     agent_settable: bool = False
+    #: Writes to this key are method rulings (gr593140): the write path
+    #: must record ``reason`` + ``motivating_ref`` naming the ruling —
+    #: the CLI refuses a ruling-gated write without them and the web
+    #: editor refuses the key outright.
+    ruling_gated: bool = False
 
 
 #: Known settings. Seeded from the four keys ``precis.budget.settings``
@@ -784,6 +789,64 @@ REGISTRY: dict[str, SettingSpec] = {
             "done (a conflict, a failed proof). Off: the carry ask files "
             "at once, as before. An unrecognised value or a failed read "
             "reads as off.",
+        ),
+        SettingSpec(
+            key="trust.gate.endpoint_tol_ev",
+            type="float",
+            env_var=None,
+            default=None,
+            ruling_gated=True,
+            doc="DB-only. Ruling-gated override of the barrier trust gate's "
+            "endpoint-agreement tolerance (eV), applied when grading fresh "
+            "results and used for unstamped records ahead of the engine "
+            "constant and the 0.05 eV baked default (gr593140 ruling "
+            "2026-11-12: the agent must never "
+            "change its own gate; only a human method ruling may). Written "
+            "only from the CLI (`precis settings set` with --reason and "
+            "--motivating-ref naming the ruling — the CLI refuses a "
+            "ruling-gated write without them) — the MCP /settings door "
+            "refuses non-agent-settable keys, so the quest agent's tool set "
+            "cannot reach it. The value must be finite and non-negative — "
+            "NaN/±∞/negative writes are refused (a NaN tolerance would pass "
+            "every record), and a stored one reads as no override. Read "
+            "live by precis.utils.trust_gate; the "
+            "trust view labels recorded tolerances `(stamped)` and a ruling "
+            "used as a fallback `(ruling)`.",
+        ),
+        SettingSpec(
+            key="trust.gate.min_independent_seeds",
+            type="int",
+            env_var=None,
+            default=2,
+            ruling_gated=True,
+            doc="DB-only. Ruling-gated minimum of distinct same-engine seeds "
+            "the barrier trust gate requires (gr517804 R6 shipped the "
+            "default 2; gr593140 makes the number ruling-only). Values < 2 "
+            "read as no override — a sub-2 value is a typo that would vacate "
+            "the gate, not a ruling. Same write boundary as "
+            "trust.gate.endpoint_tol_ev.",
+        ),
+        SettingSpec(
+            key="trust.gate.absurd_barrier_ev",
+            type="float",
+            env_var=None,
+            default=None,
+            ruling_gated=True,
+            doc="DB-only. Ruling-gated override of the absurd-magnitude "
+            "barrier bound (eV; the compiled default is "
+            "precis.quest.frontier._BARRIER_ABSURD_EV). Same write boundary "
+            "as trust.gate.endpoint_tol_ev.",
+        ),
+        SettingSpec(
+            key="trust.gate.twin_tol_ev",
+            type="float",
+            env_var=None,
+            default=None,
+            ruling_gated=True,
+            doc="DB-only. Ruling-gated override of the twin-disagreement "
+            "tolerance (eV; the compiled default is "
+            "precis.quest.compute._TWIN_BARRIER_TOL_EV). Same write "
+            "boundary as trust.gate.endpoint_tol_ev.",
         ),
         SettingSpec(
             key="cluster.gateway_host",

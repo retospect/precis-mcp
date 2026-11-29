@@ -464,6 +464,7 @@ def trust_toon(
             declared=results.get("seeds"),
             pooled=pooled,
             tier=tier,
+            settings=trust_gate.gate_settings(),
         )
     )
     # Round-2 R1: pooled seeds must also AGREE at the endpoints — the
@@ -500,6 +501,7 @@ def trust_toon(
             pooled=pooled,
             tier=tier,
             lookup_failed=seed_lookup_failed,
+            settings=trust_gate.gate_settings(),
         )
     )
     seed_execution = trust_gate.seed_execution_note(meta)
@@ -802,6 +804,7 @@ def gate_verdict(
             declared=results.get("seeds"),
             pooled=pooled,
             tier=tier,
+            settings=trust_gate.gate_settings(),
         )
     )
     if seed_blk:
@@ -929,6 +932,7 @@ def row_anchor(
             pooled=pooled,
             tier=tier,
             lookup_failed=seed_lookup_failed,
+            settings=trust_gate.gate_settings(),
         )
     )
     rl = analysis.rate_limiting(meta.get("graph") or {}, *_roots(meta))

@@ -434,6 +434,141 @@ def test_stamp_endpoint_tol_respects_engine_recorded(
     assert "tol_eV" not in results2.trust[0]["evidence"]
 
 
+@pytest.mark.parametrize(
+    ("tol", "original", "expected"), [(0.08, "fail", "pass"), (0.02, "pass", "fail")]
+)
+def test_endpoint_ruling_regrades_fresh_records(
+    monkeypatch: pytest.MonkeyPatch, tol: float, original: str, expected: str
+) -> None:
+    from precis.utils import trust_gate
+
+    monkeypatch.setattr(trust_gate, "ruled_endpoint_tol_ev", lambda: tol)
+    # The 65 meV disagreement failed at 50 meV. The 35 meV one passed.
+    evidence = {"tol_eV": 0.05, "delta_meV": 65 if original == "fail" else 35}
+    record = {
+        "check": "endpoint_agreement",
+        "verdict": original,
+        "severity": "fatal",
+        "evidence": evidence,
+    }
+    historical = copy.deepcopy(record)
+    runner._stamp_endpoint_tol(SimpleNamespace(trust=[record]))
+    assert record["verdict"] == expected
+    assert evidence["tol_eV"] == tol
+    assert trust_gate.thresholds_from([historical], {}).endpoint_tol_ev == 0.05
+
+
+def test_stamp_endpoint_tol_explicit_ruling_regrades_and_validates() -> None:
+    """The explicit-ruling path (what the aggregate child runs): a valid
+    ruling regrades and stamps; a NaN/±∞/negative one raises rather than
+    grading against a limit that turns every comparison into a pass
+    (gr593140 review)."""
+    evidence = {"tol_eV": 0.05, "delta_meV": 65}
+    record = {
+        "check": "endpoint_agreement",
+        "verdict": "fail",
+        "severity": "fatal",
+        "evidence": evidence,
+    }
+    runner._stamp_endpoint_tol(SimpleNamespace(trust=[record]), ruling=0.08)
+    assert record["verdict"] == "pass"
+    assert evidence["tol_eV"] == 0.08
+
+    for bad in (float("nan"), float("inf"), -0.1):
+        with pytest.raises(ValueError, match="not finite and non-negative"):
+            runner._stamp_endpoint_tol(SimpleNamespace(trust=[]), ruling=bad)
+
+
+def test_aggregate_subprocess_ships_the_resolved_ruling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The production fan-out path: the child interpreter starts with no
+    bound settings store, so the parent resolves the endpoint-tolerance
+    ruling and ships it in the request (gr593140 review)."""
+    from precis.utils import trust_gate
+
+    captured: dict[str, Any] = {}
+
+    def fake_run(request: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        captured.clear()
+        captured.update(request)
+        return {"stub": True}
+
+    monkeypatch.setattr(runner, "_run_request_subprocess", fake_run)
+    monkeypatch.setattr(trust_gate, "ruled_endpoint_tol_ev", lambda: 0.08)
+    runner.aggregate_seed_partials_subprocess({"name": "x"}, [])
+    assert captured["endpoint_tol_ruling"] == 0.08
+
+    monkeypatch.setattr(trust_gate, "ruled_endpoint_tol_ev", lambda: None)
+    runner.aggregate_seed_partials_subprocess({"name": "x"}, [])
+    assert captured["endpoint_tol_ruling"] is None
+
+
+def test_subprocess_main_passes_endpoint_tol_ruling_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The aggregate child hands the shipped ruling to
+    :func:`aggregate_seed_partials`; a request file from an older build
+    (no key) passes ``None`` — resolve-in-child, the behavior before the
+    key existed."""
+    import json as _json
+
+    seen: dict[str, Any] = {}
+
+    def fake_aggregate(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.clear()
+        seen.update(kwargs)
+        return {"stub": True}
+
+    monkeypatch.setattr(runner, "aggregate_seed_partials", fake_aggregate)
+    req = tmp_path / "req.json"
+    out = tmp_path / "out.json"
+    req.write_text(
+        _json.dumps(
+            {
+                "mode": "aggregate",
+                "config": {},
+                "seed_results": [],
+                "endpoint_tol_ruling": 0.08,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc = runner._subprocess_main(["prog", str(req), str(out)])
+    assert rc == 0
+    assert seen["endpoint_tol_ruling"] == 0.08
+
+    req.write_text(
+        _json.dumps({"mode": "aggregate", "config": {}, "seed_results": []}),
+        encoding="utf-8",
+    )
+    rc = runner._subprocess_main(["prog", str(req), str(out)])
+    assert rc == 0
+    assert seen["endpoint_tol_ruling"] is None
+
+
+def test_aggregate_subprocess_grades_under_the_shipped_ruling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End to end through the real child: under an active ruling every
+    persisted ``endpoint_agreement`` record carries the ruled tolerance —
+    not the engine default a storeless child would otherwise stamp."""
+    from precis.utils import trust_gate
+
+    monkeypatch.setattr(trust_gate, "ruled_endpoint_tol_ev", lambda: 0.08)
+    cfg = _yaml_dict(FANOUT)
+    seed_results = [runner.run_seed_partial(cfg, seed, 0) for seed in (0, 1)]
+    artifact = runner.aggregate_seed_partials_subprocess(cfg, seed_results)
+
+    recs = [
+        r
+        for r in artifact["results_json"].get("trust") or []
+        if r.get("check") == "endpoint_agreement"
+    ]
+    assert recs, "expected endpoint_agreement records in a 2-seed fan-out"
+    assert all(r["evidence"]["tol_eV"] == 0.08 for r in recs)
+
+
 def test_run_kinetics_missing_module_sets_kinetics_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

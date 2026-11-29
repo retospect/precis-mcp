@@ -2137,14 +2137,14 @@ def _candidate_from_structure(
     ):
         if key in meta:
             flags[key] = meta[key]
-    if any(
-        abs(measures[k]) > _BARRIER_ABSURD_EV
-        for k in ("barrier", "span")
-        if k in measures
-    ):
+    from precis.utils import trust_gate as _trust_gate
+
+    _absurd_ev = _trust_gate.thresholds_from([], None).absurd_ev
+    if any(abs(measures[k]) > _absurd_ev for k in ("barrier", "span") if k in measures):
         # gr356741: a row that predates `compute._flag_absurd_barrier` ever
         # running carries no `barrier_trusted` key at all — apply the SAME
-        # magnitude ceiling here, at read time, so a preguard-era physically
+        # magnitude ceiling here, at read time (the compiled bound or the
+        # ruling override, gr593140), so a preguard-era physically
         # impossible barrier/span (qu164903: ~73.7 eV) can't silently rank
         # as trusted merely because the harvest guard never ran on it. A
         # plausible-magnitude no-key row is untouched — "missing key =

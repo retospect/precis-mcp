@@ -1,0 +1,64 @@
+#!/usr/bin/env -S uv run python
+"""trust-gate-fixtures — replay the hidden trust-gate fixtures against the
+live engine pin (gr593140).
+
+Runs on every engine pin change: the pin-bump step calls this after moving
+``deploy/group_vars/all.yml``'s ``autocatpath_min_version`` and before the
+land, and the exit code gates it. A fixture blessed under a different pin
+fails closed — re-blessing the fixtures under the new pin is a ruling-path
+edit of ``src/precis/utils/trust_gate_fixtures.py``, never part of the
+pin bump itself. Read-only: stamps nothing.
+
+Usage: scripts/trust-gate-fixtures [--quiet]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from precis.structure.engine_token import (
+    _AUTOCATPATH_VERSION_ENV,
+    _autocatpath_pinned_version,
+)
+from precis.utils import trust_gate, trust_gate_fixtures
+
+
+def _live_pin() -> str | None:
+    """The pin the gate reads staleness against — the env override, else
+    the dist pin (precis.quest.compute._autocatpath_current_version's
+    resolution, without importing the quest package)."""
+    import os
+
+    return os.environ.get(_AUTOCATPATH_VERSION_ENV) or _autocatpath_pinned_version()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="print only failures (and the summary line)",
+    )
+    args = parser.parse_args(argv)
+
+    pin = _live_pin()
+    results = trust_gate_fixtures.verify_fixtures(
+        pin,
+        tol_eV=trust_gate.endpoint_tol_ev(),
+        settings=trust_gate.gate_settings(),
+    )
+    for result in results:
+        mark = "ok" if result["ok"] else "FAIL"
+        if not args.quiet or not result["ok"]:
+            print(f"{mark}  {result['case']}: {result['detail']}")
+    red = sum(1 for result in results if not result["ok"])
+    if red:
+        print(f"trust-gate fixtures: {red}/{len(results)} red at pin {pin!r}")
+        return 1
+    print(f"trust-gate fixtures: all {len(results)} green at pin {pin!r}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

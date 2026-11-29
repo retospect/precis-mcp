@@ -273,6 +273,7 @@ class TestStructNebSelectionStamp:
                     "engine": "neb-2",
                     "barrier": 0.4,
                     "trusted": True,
+                    "barrier_independent_seeds": 2,
                 }
             },
             {},

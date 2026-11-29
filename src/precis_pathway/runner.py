@@ -316,9 +316,16 @@ def _analysis_payloads(
     return summary, nx.node_link_data(an.graph, edges="links")
 
 
-def _stamp_endpoint_tol(results: Results) -> None:
-    """Fold the endpoint-agreement tolerance the engine applied into each
-    ``endpoint_agreement`` trust record's evidence (``tol_eV``, eV).
+def _stamp_endpoint_tol(results: Results, *, ruling: float | None = None) -> None:
+    """Apply the ruling to freshly graded endpoint records before analysis
+    and stamp the tolerance used. Stored results retain their original stamps.
+
+    ``ruling`` lets a caller that resolved the tolerance itself hand it in
+    (the aggregate subprocess child has no bound settings store, so its
+    parent resolves and ships it with the request); ``None`` resolves it
+    here, the in-process path. An explicit ruling that is not a valid gate
+    limit raises — grading against NaN would turn every comparison into a
+    pass.
 
     ``autocatpath.trust.endpoint_agreement`` fails a run whose endpoint
     energy sits more than ``ENDPOINT_TOL_EV`` above the (model, state)
@@ -326,23 +333,54 @@ def _stamp_endpoint_tol(results: Results) -> None:
     recorded, so a ``fail``'s ``delta_meV`` arrived uninterpretable
     (gr508948: a near-universal endpoint-mismatch pattern is only
     diagnosable as chemistry-vs-tolerance-artifact when the reader can see
-    the line the deltas were judged against). ``setdefault`` keeps an
-    engine that starts minting its own per-call tolerance authoritative; a
-    silent no-op where the constant does not exist — the records still
-    carry verdict + delta.
+    the line the deltas were judged against). Without a ruling, preserve
+    the engine's own verdict and stamp, filling an absent stamp from the
+    engine constant when available.
     """
     from autocatpath import trust as _trust_mod
 
+    from precis.utils.trust_gate import ruled_endpoint_tol_ev, valid_gate_limit
+
+    if ruling is None:
+        ruling = ruled_endpoint_tol_ev()
+    elif not valid_gate_limit(ruling):
+        raise ValueError(
+            f"endpoint tolerance ruling {ruling!r} is not finite and "
+            "non-negative — refusing to grade against it"
+        )
     tol = getattr(_trust_mod, "ENDPOINT_TOL_EV", None)
-    if isinstance(tol, bool) or not isinstance(tol, (int, float)):
-        return
     for rec in getattr(results, "trust", None) or ():
         if (
             isinstance(rec, dict)
             and rec.get("check") == "endpoint_agreement"
             and isinstance(rec.get("evidence"), dict)
         ):
-            rec["evidence"].setdefault("tol_eV", float(tol))
+            evidence = rec["evidence"]
+            if ruling is None:
+                if isinstance(tol, int | float) and not isinstance(tol, bool):
+                    evidence.setdefault("tol_eV", float(tol))
+                continue
+            if rec.get("verdict") not in ("pass", "fail"):
+                continue
+            energy, minimum = evidence.get("e_eV"), evidence.get("e_min_eV")
+            if all(
+                isinstance(value, int | float)
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                for value in (energy, minimum)
+            ):
+                delta = energy - minimum
+            else:
+                delta_mev = evidence.get("delta_meV")
+                if (
+                    not isinstance(delta_mev, int | float)
+                    or isinstance(delta_mev, bool)
+                    or not math.isfinite(delta_mev)
+                ):
+                    continue
+                delta = delta_mev / 1000.0
+            rec["verdict"] = "fail" if delta > ruling else "pass"
+            evidence["tol_eV"] = ruling
 
 
 def _demote_endpoint_minima(results: Results) -> None:
@@ -2516,6 +2554,7 @@ def aggregate_seed_partials(
     *,
     force_backend: str | None = None,
     slab_extxyz: str | None = None,
+    endpoint_tol_ruling: float | None = None,
 ) -> PathwayArtifact:
     """Combine N :func:`run_seed_partial` outputs into the same
     self-contained artifact shape :func:`run_pathway` returns, including the
@@ -2538,6 +2577,11 @@ def aggregate_seed_partials(
 
     Pure numpy (``autocatpath.pipeline.aggregate_partials`` — no ML deps),
     so this runs in-process on any node, not just wherever the seeds ran.
+
+    ``endpoint_tol_ruling`` is the caller-resolved endpoint-tolerance
+    ruling for :func:`_stamp_endpoint_tol` (the subprocess child has no
+    bound settings store, so its parent resolves and ships it); ``None``
+    resolves it here, in-process.
     """
     __version__ = _engine("__version__")
     provenance = _engine("provenance")
@@ -2549,7 +2593,7 @@ def aggregate_seed_partials(
 
     partials = [r["partial"] for r in seed_results]
     results = aggregate_partials(prepared.cfg, partials)
-    _stamp_endpoint_tol(results)
+    _stamp_endpoint_tol(results, ruling=endpoint_tol_ruling)
     _demote_endpoint_minima(results)
     lattice: dict[str, float] = {}
     for r in seed_results:
@@ -2600,12 +2644,23 @@ def aggregate_seed_partials_subprocess(
     memory cap (:func:`_apply_memory_cap`) and a wall-clock bound cover the
     combine too (job 449981 grew a worker to ~117 GB and nobody proved it was
     kinetics). Same inputs and returned artifact as the in-process function;
-    a cap hit raises ``RuntimeError("... memory limit exceeded ...")``."""
+    a cap hit raises ``RuntimeError("... memory limit exceeded ...")``.
+
+    The child interpreter has no bound settings store, so the endpoint
+    tolerance ruling is resolved HERE and shipped with the request —
+    otherwise fresh aggregates would grade and stamp the engine default
+    even under an active ruling (gr593140 review)."""
+    from precis.utils.trust_gate import ruled_endpoint_tol_ev
+
     request = {
         "mode": "aggregate",
         "config": config,
         "seed_results": list(seed_results),
         "force_backend": force_backend,
+        # None = no ruling: the child re-resolves, gets None from its
+        # unbound store, and stamps the engine default — the pre-ruling
+        # behavior, bit for bit.
+        "endpoint_tol_ruling": ruled_endpoint_tol_ev(),
     }
     result = _run_request_subprocess(
         request,
@@ -3562,6 +3617,10 @@ def _subprocess_main(argv: list[str]) -> int:
                     req["config"],
                     req["seed_results"],
                     force_backend=req.get("force_backend"),
+                    # Absent on a request file an older build wrote -> None
+                    # -> the child resolves it (no store -> engine default),
+                    # the behavior before the key existed.
+                    endpoint_tol_ruling=req.get("endpoint_tol_ruling"),
                 )
             )
         elif req.get("mode") == "kinetics_job":

@@ -56,7 +56,10 @@ this job). Phases, in the handle's ``phase``:
   of the engine and the key. ``uv sync --frozen`` into a fresh venv, the
   worker-written derive script again (engine version assert, key) into a
   second result file, then the pin coherence tests and the anchor test in the
-  committed tree. Green requires that second result to carry the target
+  committed tree, then the hidden trust-gate fixtures
+  (``scripts/trust-gate-fixtures``, gr593140) — a bump whose fixtures
+  were not re-blessed under its pin is red, never silently landed.
+  Green requires that second result to carry the target
   engine and the very key committed (else charged, branch and tree
   dropped), then stamps ``meta.pin_bump`` ``state: "committed"``. When a
   phase's exit file appears its whole process group is TERMed then KILLed
@@ -105,8 +108,10 @@ gripes; the lander then leaves the node open for the ``image`` wait.
 :func:`land_refusal` is the lander's content check for the one
 human-only line the commit carries (the ``autocatpath_min_version`` floor):
 ``land_slice`` admits ``deploy/group_vars/all.yml`` past its deny gate only
-when it answers ``None``. :func:`validate_submit` serialises pin bumps (one
-in flight at a time).
+when it answers ``None`` — and it answers ``None`` only when the hidden
+trust-gate fixtures still reproduce their known verdicts under the pin the
+bump installs (:func:`_fixture_refusal`, gr593140). :func:`validate_submit`
+serialises pin bumps (one in flight at a time).
 
 The derive and verify runs execute repo code as the worker's user, so the
 pin tree, run dir, venvs and uv cache are attacker-writable. Only a 64-hex
@@ -2164,6 +2169,15 @@ def _poll_derive_green(run: _Run) -> bool:
             "uv run --frozen --extra catalyst pytest -q -p no:cacheprovider "
             + " ".join(shlex.quote(t) for t in VERIFY_TESTS),
         ),
+        # gr593140: the hidden trust-gate fixtures must reproduce their
+        # known verdicts under the pin this bump installs (the live pin in
+        # the verify venv IS the bumped floor); a bump whose fixtures were
+        # not re-blessed under its pin is red here, never silently landed.
+        (
+            "fixtures",
+            "uv run --frozen --extra catalyst python -I "
+            "scripts/trust-gate-fixtures --quiet",
+        ),
     ]
     if _start_phase(
         run,
@@ -2531,7 +2545,34 @@ def _land_refusal(
             f"{GROUP_VARS_PATH} changes more than its {GROUP_VARS_KEY} line "
             f"to {version}"
         )
-    return None
+    return _fixture_refusal(store, version)
+
+
+def _fixture_refusal(store: Any, version: str) -> str | None:
+    """The hidden trust-gate fixtures under the pin this bump installs
+    (gr593140): the agent must never change its own gate, so every
+    known-verdict fixture case must reproduce under the pin the land
+    would set — replayed here against the rulings the store carries. A
+    bump whose fixtures were not re-blessed under ``version`` (the
+    cases still carry the old ``case.pin``) is refused, not landed
+    silent; re-blessing them is a ruling-path edit of
+    ``precis.utils.trust_gate_fixtures``, never part of the bump."""
+    from precis.utils import trust_gate, trust_gate_fixtures
+
+    results = trust_gate_fixtures.replay_approved_fixtures(
+        version,
+        tol_eV=trust_gate.endpoint_tol_ev(),
+        settings=trust_gate.gate_settings(store=store),
+    )
+    red = [r for r in results if not r.get("ok")]
+    if not red:
+        return None
+    detail = "; ".join(f"{r['case']}: {r['detail']}" for r in red[:2])
+    return (
+        f"trust-gate fixtures red under pin v{version} "
+        f"({len(red)}/{len(results)}): {detail} — re-bless them under a "
+        "ruling before this pin lands"
+    )
 
 
 def _succeed(run: _Run, summary: str, **meta: Any) -> bool:

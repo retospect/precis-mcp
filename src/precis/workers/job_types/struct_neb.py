@@ -19,7 +19,10 @@ deadline-guarded calculator) returned as ``n_imag``/``imag_cm1``. This
 module mints the rest of the spec's run-trust list itself —
 ``neb_convergence``, ``collapsed_band``, ``multistart`` (Reto 2026-10-25,
 gr517804: a neb-tier barrier needs ≥ 2 independent same-version seeds
-agreeing within 0.05 eV), the ``absurd_magnitude`` bound, and the
+agreeing within 0.05 eV), the ``absurd_magnitude`` bound (the enforced
+``trust_gate.Thresholds.absurd_ev`` — the compiled default or a
+``trust.gate.absurd_barrier_ev`` ruling, gr593140 — so the stamp never
+vetoes ahead of the harvest's own re-judgement), and the
 ``frequency`` record (``n_imag == 1`` past 50i cm⁻¹, else ``marginal``;
 ``not-run`` when no Hessian ran — pre-slice-5 rows keep NULL columns and
 read "frequency: not checked") — all in the ``autocatpath.trust``
@@ -456,9 +459,14 @@ def _precis_records(outcome: dict[str, Any]) -> list[dict[str, Any]]:
     """The run-trust checks that are precis policy (spec §Validation's
     run list minus the engine-graded saddle/band rows): convergence, the
     collapsed band, the ≥2-same-version-seeds rule (gr517804) and the
-    absurd-magnitude bound."""
-    from precis.quest.frontier import _BARRIER_ABSURD_EV
+    absurd-magnitude bound — the enforced ``Thresholds.absurd_ev`` (the
+    compiled ``frontier._BARRIER_ABSURD_EV`` or a
+    ``trust.gate.absurd_barrier_ev`` ruling, gr593140), so a barrier a
+    looser ruling allows never arrives at harvest already vetoed by a
+    stale compiled stamp."""
+    from precis.utils import trust_gate
 
+    absurd_bound = trust_gate.thresholds_from([], None).absurd_ev
     engine = outcome.get("engine")
     records: list[dict[str, Any]] = []
     converged = bool(outcome.get("converged"))
@@ -509,13 +517,13 @@ def _precis_records(outcome: dict[str, Any]) -> list[dict[str, Any]]:
     )
     e_ts, e_r = outcome.get("e_ts"), outcome.get("e_reactant")
     ea = (float(e_ts) - float(e_r)) if e_ts is not None and e_r is not None else None
-    absurd = ea is not None and abs(ea) > float(_BARRIER_ABSURD_EV)
+    absurd = ea is not None and abs(ea) > absurd_bound
     records.append(
         _rec(
             "absurd_magnitude",
             "fail" if absurd else ("pass" if ea is not None else "not-run"),
             "warn",
-            {"barrier_eV": ea, "bound_eV": float(_BARRIER_ABSURD_EV)},
+            {"barrier_eV": ea, "bound_eV": absurd_bound},
             engine=engine,
         )
     )

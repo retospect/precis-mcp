@@ -39,6 +39,9 @@ relax the same state into different geometries. The runner separates their
 state and barrier estimates before engine analysis, so scores, traps, CHE
 and kinetics consume the same per-minimum network. Energy chooses the
 reference basin; geometry decides membership.
+Fresh endpoint verdicts use the human-ruled tolerance before basin
+demotion and engine analysis. The saved tolerance keeps historical
+evidence interpretable when later rulings change the threshold.
 
 ``results_json``/``graph_json`` are ``autocatpath.pipeline.analyze``'s
 output (>= 0.5.2) verbatim — traps/poisons/selectivity/CHE/``score``

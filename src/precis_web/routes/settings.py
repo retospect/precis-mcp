@@ -57,6 +57,12 @@ async def set_setting(
     if entry is None:
         msg = quote_plus(f"unregistered key {key!r} — refusing to set")
         return RedirectResponse(f"/settings?error={msg}", status_code=303)
+    if entry.ruling_gated:
+        msg = quote_plus(
+            f"{key} is ruling-gated (gr593140) — write it from the CLI: "
+            "precis settings set with --reason/--motivating-ref naming the ruling"
+        )
+        return RedirectResponse(f"/settings?error={msg}", status_code=303)
     try:
         coerced = coerce_for_write(entry, value)
     except ValueError as exc:
@@ -71,6 +77,13 @@ async def set_setting(
 async def clear_setting(request: Request, key: str = Form(...)) -> Response:
     """Delete one DB override — reverts to the env / compiled default."""
     key = key.strip()
+    entry = psettings.REGISTRY.get(key)
+    if entry is not None and entry.ruling_gated:
+        msg = quote_plus(
+            f"{key} is ruling-gated (gr593140) — clear it from the CLI: "
+            "precis settings clear with --reason/--motivating-ref naming the ruling"
+        )
+        return RedirectResponse(f"/settings?error={msg}", status_code=303)
     if key:
         psettings.clear_setting(key, store=get_store(request))
     return RedirectResponse("/settings", status_code=303)
