@@ -12339,6 +12339,29 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     # that mechanically failed is no deliverable, so the close arms are
     # gated the same as the mint and the run is a failed attempt on the
     # ladder either way.
+    # gr813019: a build hand-landed whole leaves the parked start commit on
+    # the branch (its rebase onto main conflicts with its own landed copy), so
+    # ``commits`` is never empty. A session that added nothing beyond that
+    # commit and says ``moot:`` owes no tests receipt and gets the same sha
+    # verification an empty branch gets (``parked_moot`` below); an
+    # unverified claim falls through to the build arms.
+    parked_only = False
+    if (
+        land
+        and commits
+        and no_commit is None
+        and not other_repo
+        and not vanished
+        and start is not None
+        and not start.wip
+        and _moot_line(result) is not None
+    ):
+        head_rev = _git(["rev-parse", "HEAD"], tree)
+        parked_only = (
+            head_rev.returncode == 0
+            and head_rev.stdout.strip() == start.sha
+            and not _fix_node(ctx.store, todo_id)
+        )
     gate_ok = True
     gate_failed: list[str] = []
     gate_reasons: dict[str, str] = {}
@@ -12383,7 +12406,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             # pass supplies no evidence for THIS run's record. A run
             # that left no commits owes none — the empty/no-commit
             # arms own that shape.
-            tests_expected = bool(commits) and no_commit is None
+            tests_expected = bool(commits) and no_commit is None and not parked_only
             if not tests_observed and tests_not_run(result):
                 # gr674798: a code run that declared ``tests: NOT RUN —
                 # <why>`` honestly reported its sandbox could not run
@@ -12419,6 +12442,11 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     except Exception:  # pragma: no cover — a gate fault does not convict
         log.warning("run_slice: hard-gate eval on td%d failed", todo_id)
         gate_ok = True
+    parked_moot: dict[str, str] | None = None
+    if parked_only and gate_ok:
+        parked_moot = _verified_moot(ctx.store, tree, result, todo_id, base)
+        if parked_moot is not None and parked_moot.get("release_pass"):
+            parked_moot = None
     if (terminal := _terminal_status(ctx.store, todo_id)) is not None:
         # gr663909: a terminal STATUS set while the run was in flight is a
         # ruling on the work itself and outranks the run's own close —
@@ -12440,7 +12468,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             _discarded_writeback(ctx.store, todo_id, terminal)
         except Exception:  # pragma: no cover — the job outcome still lands
             log.warning("run_slice: discarded-run comment on td%d failed", todo_id)
-    elif land and not commits and gate_ok:
+    elif land and (not commits or parked_moot is not None) and gate_ok:
         _refresh_base(repo, _job_base(ctx.meta, todo_id, ctx.store))
         # A ``moot:`` claim on a CODE task must verify before it may
         # close the plan (td584381 S1d): first line or anywhere in the
@@ -12459,7 +12487,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         # Another repo's `moot:` cannot be checked against precis main (nor
         # its tests run on the worker): never verified, so it fails closed
         # below like an unverified devin claim.
-        verified = (
+        verified = parked_moot or (
             _verified_moot(ctx.store, tree, result, todo_id, base)
             if no_commit is None and not fix_node and not other_repo
             else None

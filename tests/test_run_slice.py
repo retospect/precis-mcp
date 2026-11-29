@@ -9064,6 +9064,36 @@ def test_poll_moot_verifies_on_ancestor_and_own_message(
         assert "attempt:1" in store.tag_strings(42)
 
 
+@pytest.mark.parametrize("head_moved", [False, True], ids=["parked", "new-commit"])
+def test_poll_moot_verifies_with_parked_start_commit_still_ahead(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    head_moved: bool,
+) -> None:
+    """gr813019: a hand-landed build leaves its parked start commit ahead of
+    origin/main (the rebase conflicts with its own landed copy). A session
+    that added nothing beyond it and says ``moot:`` gets the empty-branch
+    verification; one that committed on top stays a build."""
+    _pin_plan_gripe(monkeypatch)
+    monkeypatch.setattr(run_slice, "_carried_on_base", lambda *a, **k: None)
+    store = _mooted_store()
+    seams["show_msg"] = "fix(x): y (gr7)\n"
+    ctx, handle = _submit(store, seams)
+    _finish(handle, 0, _moot_result())
+    # The attempt started from a parked commit the clone still holds.
+    ctx.meta_set["start"] = {"sha": "f" * 40, "ref": PUSHED_REF, "wip": False}
+    seams["ahead"] = "fff parked\n"
+    seams["head_sha"] = ("e" if head_moved else "f") * 40
+    pctx = _poll_ctx(store, ctx)
+    run_slice.poll(pctx, handle)
+    if head_moved:
+        assert run_slice.MOOT_VERIFIED_KEY not in pctx.meta_set
+    else:
+        assert pctx.meta_set[run_slice.MOOT_VERIFIED_KEY]["sha"] == "f628e681f"
+        assert {"STATUS:done", "verdict:moot"} <= store.tag_strings(42)
+        assert seams["lands"] == []
+
+
 @pytest.mark.parametrize("how", ["rc", "raise"], ids=["fetch-rc1", "fetch-timeout"])
 def test_poll_verified_moot_survives_a_failed_fetch(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, how: str
