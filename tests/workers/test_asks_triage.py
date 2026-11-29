@@ -875,7 +875,8 @@ def test_kept_refused_rewrite_still_stamps_kept(
     _light(store)
     original = "Approve the original proposal?"
     rewritten = "Approve the revised proposal?"
-    rid = _ask_todo(store, original, tag=f"ask-user:{original}")
+    original_tag = f"ask-user:{original.lower()}"
+    rid = _ask_todo(store, original, tag=original_tag)
     original_ask = _meta(store, rid)["ask"]
 
     def refuse_ask(
@@ -918,9 +919,7 @@ def test_kept_refused_rewrite_still_stamps_kept(
         ),
     )
     tags = _tags(store, rid)
-    # Open-tag values store lowercased (Tag.open) — assert the stored form.
-    assert f"ask-user:{original.lower()}" in tags
-    assert f"ask-user:{rewritten.lower()}" not in tags
+    assert {tag for tag in tags if tag.startswith("ask-user:")} == {original_tag}
     meta = _meta(store, rid)
     assert meta["ask"] == original_ask
     with store.pool.connection() as conn:
