@@ -713,6 +713,21 @@ def test_compact_related_bounded_to_firing_rows(
     assert set(quiet).isdisjoint(calls["dependants"])
 
 
+def test_compact_resumes_inside_window_when_candidate_cap_fills(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meta = {"expires": "2020-01-01T00:00:00+00:00"}
+    first = _memory(store, SHELL_BODY, meta=meta)
+    second = _memory(store, SHELL_BODY, meta=meta)
+    monkeypatch.setattr(cand, "COMPACT_CANDIDATE_CAP", 1)
+    cursors: dict[str, int] = {}
+    found = cand.compact_candidates(store, next_cursors=cursors)
+    assert [candidate.target_id for candidate in found] == [first]
+    assert cursors == {"compact:memory": first}
+    found = cand.compact_candidates(store, cursors=cursors)
+    assert [candidate.target_id for candidate in found] == [second]
+
+
 @pytest.mark.parametrize("origin", ["generated", "human"])
 def test_compact_consumer_approves_but_never_applies(
     store: Store, monkeypatch: pytest.MonkeyPatch, origin: str

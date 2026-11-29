@@ -805,3 +805,28 @@ def test_title_leg_candidate_carries_homes_and_needs_the_embedder(
     unchecked: dict[str, str] = {}
     assert cand.grab_bag_candidates(store, not_checked=unchecked) == []
     assert unchecked == {"grab_bag": "embedder_unavailable"}
+
+
+def test_grab_bag_resumes_after_last_evaluated_body(
+    store: Store, embedder: _StubEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _topic_vectors(embedder)
+    first = _grab_bag(store, hub=None)
+    second = _grab_bag(store, hub=None)
+    key = "grab_bag:memory"
+    # The first eligible body fits. Starting a second would leave less than
+    # the embed allowance plus the time reserved for its home lookup.
+    monkeypatch.setattr(cand, "deadline_at", lambda: 100.0)
+    clock = iter((80.0, 90.0))
+    monkeypatch.setattr(
+        cand, "time", type("Clock", (), {"monotonic": lambda: next(clock)})
+    )
+    cursors: dict[str, int] = {}
+    found = cand.grab_bag_candidates(store, next_cursors=cursors)
+    assert [candidate.target_id for candidate in found] == [first]
+    assert cursors == {key: first}
+    assert len(embedder.batches) == 1
+
+    monkeypatch.setattr(cand, "deadline_at", lambda: None)
+    found = cand.grab_bag_candidates(store, cursors=cursors)
+    assert [candidate.target_id for candidate in found] == [second]

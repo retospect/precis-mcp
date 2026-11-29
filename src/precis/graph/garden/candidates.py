@@ -2414,6 +2414,8 @@ COMPACT_COLD_DAYS = 90
 COMPACT_HISTORY_MIN = 0.5
 COMPACT_SENTENCE_CAP = 128
 COMPACT_RELATED_CAP = 24
+COMPACT_SCAN_CAP = 256
+COMPACT_CANDIDATE_CAP = 8
 _SHA_TOKEN = re.compile(r"\b[0-9a-f]{7,40}\b")
 _HISTORY_WORD = re.compile(r"\b(?:landed|shipped|done)\b", re.IGNORECASE)
 
@@ -2618,28 +2620,39 @@ def _compact_related(store: Store, ids: list[int]) -> dict[int, dict[str, list[i
             related[int(target_id)]["restated"].append(keeper)
         if keeper in related and int(target_id) in live_partners:
             related[keeper]["restated"].append(int(target_id))
-    # ``+recall`` neighbours — the card-index rung the writer's fisheye
-    # already lists: top-k card neighbours inside the recall floor.
+    # Only live memories can receive claims. Rank their cards directly:
+    # a probe against the global index can scan unrelated kinds and still
+    # return no usable destinations after the memory filter.
     vecs = _card_vectors(store, ids)
-    tops = _top_k_card_neighbours(store, set(ids), vecs, k=PRUNE_TOP_K)
-    recall_ids = sorted({n for ns in tops.values() for n in ns})
-    if recall_ids:
+    if vecs:
         with store.pool.connection() as conn:
-            live_cards = {
-                int(r[0])
-                for r in conn.execute(
-                    "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) "
-                    "AND kind = 'memory' AND retired_at IS NULL",
-                    (recall_ids,),
-                ).fetchall()
-            }
-        neigh_vecs = _card_vectors(store, sorted(live_cards))
-        for rid, ns in tops.items():
-            for n in ns:
-                if n in neigh_vecs and _cosine(vecs[rid], neigh_vecs[n]) <= (
-                    PRUNE_MAX_DISTANCE
-                ):
-                    related[rid]["recall"].append(n)
+            recall_rows = conn.execute(
+                "WITH cards AS MATERIALIZED ("
+                "SELECT r.ref_id, ce.vector FROM refs r "
+                "JOIN chunks c USING (ref_id) "
+                "JOIN chunk_embeddings ce USING (chunk_id) "
+                "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
+                "WHERE r.kind = 'memory' AND r.retired_at IS NULL "
+                "AND c.chunk_kind = 'card_combined' AND c.retired_at IS NULL "
+                "AND ce.status = 'ok' AND ce.vector IS NOT NULL) "
+                "SELECT q.rid, n.ref_id FROM "
+                "unnest(%(ids)s::bigint[], %(vs)s::text[]) AS q(rid, v) "
+                "CROSS JOIN LATERAL ("
+                "SELECT c.ref_id FROM cards c WHERE c.ref_id <> q.rid "
+                "GROUP BY c.ref_id "
+                "HAVING min(c.vector <=> q.v::vector) <= %(floor)s "
+                "ORDER BY min(c.vector <=> q.v::vector), c.ref_id LIMIT %(k)s) n",
+                {
+                    "ids": list(vecs),
+                    "vs": [
+                        "[" + ",".join(map(str, vec)) + "]" for vec in vecs.values()
+                    ],
+                    "floor": PRUNE_MAX_DISTANCE,
+                    "k": PRUNE_TOP_K,
+                },
+            ).fetchall()
+        for rid, neighbour in recall_rows:
+            related[int(rid)]["recall"].append(int(neighbour))
     for rel in related.values():
         for bucket, values in rel.items():
             rel[bucket] = sorted(set(values))[:COMPACT_RELATED_CAP]
@@ -2762,19 +2775,19 @@ def compact_candidates(
     notes what shielded it. ``review_due`` has no such shield — an expired
     shielded node still owes its review.
 
-    Bounds (gr732283): the triggers are evaluated before any per-ref
-    neighbourhood work. ``_compact_related`` costs an ANN card probe per
-    ref plus a pending-proposal scan — run over the whole ``scan_cap``
-    window it outruns ``DETECTOR_DEADLINE_S`` and the detector is
-    skipped, so it is built only for the rows a trigger fires on (at
-    most ``limit``). ``_open_work_dependants`` bounds the same way: only
-    expired rows consult the shield list.
+    Read a bounded window, then build neighbourhoods and pin their content
+    only for the first firing rows. Resume after the last firing row if
+    the candidate cap filled before the end of the window.
     """
     if limit <= 0 or scan_cap <= 0:
         return []
+    limit = min(limit, COMPACT_CANDIDATE_CAP)
     key = "compact:memory"
     window, nxt = _scan_window(
-        store, "memory", after=(cursors or {}).get(key, 0), size=scan_cap
+        store,
+        "memory",
+        after=(cursors or {}).get(key, 0),
+        size=min(scan_cap, COMPACT_SCAN_CAP),
     )
     rows = _compact_rows(store, window)
     pending_retire = _pending_retire_proposals(store, [row.ref_id for row in rows])
@@ -2897,6 +2910,8 @@ GRAB_BAG_SENTENCE_CAP = 32
 GRAB_BAG_MIN_WORDS = 4
 GRAB_BAG_MAX_DISTANCE = 0.5
 GRAB_BAG_EMBED_SECONDS = 10.0
+#: Leave time for the last body's exact home search and supporting pins.
+GRAB_BAG_HOME_RESERVE_SECONDS = 5.0
 #: Bounded bodies scanned per tick — each eligible body costs one embed call.
 GRAB_BAG_SCAN_CAP = 64
 #: A span's home (gr674663) is the nearest other live memory at least this
@@ -3019,6 +3034,25 @@ def _grab_bag_homes(
     ]
 
 
+def _grab_bag_rows(store: Store, ids: list[int]) -> list[tuple[int, str, str, str]]:
+    """Pin title and body together without inspecting the review ledger."""
+    if not ids:
+        return []
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT r.ref_id, r.title, coalesce((SELECT string_agg(c.text, E'\\n' "
+            "ORDER BY c.ord, c.chunk_id) FROM chunks c WHERE c.ref_id = r.ref_id "
+            "AND c.chunk_kind = 'memory_body' AND c.ord >= 0 "
+            "AND c.retired_at IS NULL), ''), precis_target_sha('ref', r.ref_id) "
+            "FROM refs r WHERE r.ref_id = ANY(%s) AND r.kind = 'memory' "
+            "AND r.retired_at IS NULL AND NOT EXISTS ("
+            "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
+            "WHERE rt.ref_id = r.ref_id AND t.namespace = 'DREAM') ORDER BY r.ref_id",
+            (ids,),
+        ).fetchall()
+    return [(int(rid), title, str(body), str(sha)) for rid, title, body, sha in rows]
+
+
 def grab_bag_candidates(
     store: Store,
     *,
@@ -3044,24 +3078,22 @@ def grab_bag_candidates(
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "grab_bag:memory"
+    after = (cursors or {}).get(key, 0)
     window, nxt = _scan_window(
         store,
         "memory",
-        after=(cursors or {}).get(key, 0),
+        after=after,
         size=min(scan_cap, GRAB_BAG_SCAN_CAP),
     )
     parents = _memory_parents(store, window)
-    handles = [f"me{p}" for ids in parents.values() for p in ids]
-    supporting = _memory_supporting_shas(store, handles)
     out: list[GardenCandidate] = []
-    evaluated_last = 0
-    aborted = False
-    for row in _memory_review_rows(store, window):
-        reasons = _grab_bag_title_reasons(row.title)
-        items = sum(1 for line in row.body.splitlines() if _GRAB_BAG_ITEM.match(line))
+    evaluated_last = after
+    for rid, title, body, sha in _grab_bag_rows(store, window):
+        reasons = _grab_bag_title_reasons(title)
+        items = sum(1 for line in body.splitlines() if _GRAB_BAG_ITEM.match(line))
         spans = list(
             islice(
-                _claim_sentences(row.body, row.title, min_words=GRAB_BAG_MIN_WORDS),
+                _claim_sentences(body, title, min_words=GRAB_BAG_MIN_WORDS),
                 GRAB_BAG_SENTENCE_CAP + 1,
             )
         )
@@ -3071,9 +3103,26 @@ def grab_bag_candidates(
         vectors: list[list[float]] | None = None
         body_leg = items >= GRAB_BAG_MIN_ITEMS and len(spans) >= 2
         if spans and (body_leg or reasons):
+            deadline = deadline_at()
+            if (
+                deadline is not None
+                and evaluated_last != after
+                and (
+                    deadline - time.monotonic()
+                    <= GRAB_BAG_EMBED_SECONDS + GRAB_BAG_HOME_RESERVE_SECONDS
+                )
+            ):
+                nxt = evaluated_last
+                break
             budget = GRAB_BAG_EMBED_SECONDS
-            if (deadline := deadline_at()) is not None:
-                budget = min(budget, max(0.001, deadline - time.monotonic() - 0.1))
+            if deadline is not None:
+                budget = min(
+                    budget,
+                    max(
+                        0.001,
+                        deadline - time.monotonic() - GRAB_BAG_HOME_RESERVE_SECONDS,
+                    ),
+                )
             try:
                 vectors = call_with_deadline(
                     partial(
@@ -3090,40 +3139,38 @@ def grab_bag_candidates(
                 if not_checked is not None:
                     not_checked["grab_bag"] = "embedder_unavailable"
                 log.info("garden: grab_bag not_checked (%s)", type(exc).__name__)
-                aborted = True
+                nxt = evaluated_last
                 break
             if body_leg:
                 clusters = _grab_bag_clusters(vectors)
-        evaluated_last = row.ref_id
+        evaluated_last = rid
         if not reasons and len(clusters or ()) < GRAB_BAG_MIN_CLUSTERS:
             continue
-        homes = _grab_bag_homes(store, row.ref_id, spans, vectors) if vectors else []
+        homes = _grab_bag_homes(store, rid, spans, vectors) if vectors else []
+        parent_ids = parents.get(rid, [])
+        supporting = _memory_supporting_shas(store, [f"me{p}" for p in parent_ids])
         out.append(
             GardenCandidate(
                 detector="grab_bag",
                 action="split",
                 target_kind="ref",
-                target_id=row.ref_id,
-                title=f"me{row.ref_id} carries many claims under one title",
+                target_id=rid,
+                title=f"me{rid} carries many claims under one title",
                 evidence={
-                    "title": row.title,
+                    "title": title,
                     "title_reasons": reasons,
                     "items": items,
                     "clusters": clusters,
                     "sentences": [{"text": text, "span": span} for text, span in spans],
                     "sentences_capped": capped,
                     "homes": homes,
-                    "parents": parents.get(row.ref_id, []),
-                    "supporting_shas": {
-                        f"me{p}": supporting[f"me{p}"]
-                        for p in parents.get(row.ref_id, [])
-                        if f"me{p}" in supporting
-                    },
-                    "content_sha": row.sha,
+                    "parents": parent_ids,
+                    "supporting_shas": supporting,
+                    "content_sha": sha,
                 },
                 payload={
-                    "base_sha": row.sha,
-                    "hub": next(iter(parents.get(row.ref_id, [])), None),
+                    "base_sha": sha,
+                    "hub": next(iter(parent_ids), None),
                     "children": None,
                     "parent_fate": None,
                     "match_cap": MEMORY_REVIEW_MATCH_CAP,
@@ -3132,12 +3179,10 @@ def grab_bag_candidates(
             )
         )
         if len(out) >= limit:
-            nxt = row.ref_id
+            nxt = rid
             break
     if next_cursors is not None:
-        # An aborted embed resumes at the failed body; a completed window
-        # saves the scan cursor (limit-break keeps its own resume point).
-        next_cursors[key] = evaluated_last if aborted else nxt
+        next_cursors[key] = nxt
     return out
 
 

@@ -156,24 +156,18 @@ judgments consistent without detector interpretation or broader apply
 doors. Sampled reviews read bounded body excerpts; merge repointing
 never synthesizes loser's unique claims into the winner.
 
-**Scheduling.** ``graph_garden`` job_type (``job_inproc`` executor) runs one
-bounded tick. ``params.pass`` accepts a pass name or a list of names
-(:data:`precis.graph.garden.candidates.PASS_CHOICES`).
-``limit`` bounds scans, ``max_proposals`` bounds writes. Per-detector
-wall-clock deadlines skip that detector, preserving the tick (gr503580).
-Wide scans resume per-kind cursors in job ``meta.garden.cursors``
-(:func:`precis.graph.garden.service.saved_cursors`), covering the corpus
-across runs. An operator seeds a Watches
-**recurring todo** (``meta.schedule`` + ``meta.executor='job_inproc'``
-+ ``meta.job_type='graph_garden'``, ``precis-recurring-help``); each
-due tick spawns a subtask dispatch mints its job from.
-Spawner ``spawned_for_tick`` idempotency and collision-skipping an open
-previous child bound runs. Per-run dispatcher gates
-(:mod:`precis.workers.job_types.graph_garden`): dark ``graph_garden``
-service_config (:func:`precis.graph.garden.service.graph_garden_enabled`)
-or active cooling writes ``meta.garden.skipped`` and exits.
-``DRY_RUNS_ESCALATE`` consecutive empty runs trigger ``COOL_RUNS``
-cooling runs without scans.
+**Scheduling.** The ``graph_garden`` in-process job accepts one or more passes
+(:data:`precis.graph.garden.candidates.PASS_CHOICES`). ``limit`` bounds scans
+and ``max_proposals`` bounds writes. Per-detector deadlines skip slow detectors
+(gr503580). Cursors in job ``meta.garden.cursors`` rotate through the corpus.
+Compact ranks only live memory cards because only memories can receive claims.
+Grab-bag saves its cursor before starting a body that could exhaust the budget.
+An operator seeds a recurring todo in Watches with ``meta.schedule``,
+``meta.executor='job_inproc'`` and ``meta.job_type='graph_garden'``.
+Each due tick spawns one job-producing subtask via ``spawned_for_tick``
+idempotency and skips while an earlier child is open. The dispatcher records
+dark ``service_config`` or cooling skips in ``meta.garden.skipped``.
+``DRY_RUNS_ESCALATE`` empty runs trigger ``COOL_RUNS`` cooling runs.
 
 **Polysemy contract (provisional).** The split pass fires when a live
 ``finding`` linked to a node carries ``meta.annotation='polysemy'``
