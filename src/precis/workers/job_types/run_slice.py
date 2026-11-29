@@ -8702,6 +8702,15 @@ def submit(ctx: Any, spec: Any) -> Any:
                 env.pop("PRECIS_MCP_TOKEN", None)
             if profile.uv_python:
                 env["UV_PYTHON"] = profile.uv_python
+        else:
+            # gr815009: the session's first ``uv run`` makes the tree's
+            # venv, and with no pin uv takes the newest interpreter it knows
+            # on the host — a managed 3.14 on one build host, while the land
+            # that checks the work pins the worker's line (gr551938). The
+            # build tests on the line the land runs.
+            from precis.workers.job_types import land_slice as _ls
+
+            env["UV_PYTHON"] = _ls.ship_python()
         # No bearer (a builder host has no slice-token registry and no
         # shared token): the checkout's precis server could only answer
         # 401, so the session launches without it. Like a failed scoped

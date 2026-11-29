@@ -2703,6 +2703,8 @@ def test_submit_env_is_an_allowlist(
         "PRECIS_SLICE_EFFORT",
         "PRECIS_NO_AUTOREAP",
         "UV_CACHE_DIR",
+        # The land's Python line, a version and no secret (gr815009).
+        "UV_PYTHON",
     }
 
 
@@ -14803,8 +14805,10 @@ def test_submit_in_another_repo_cuts_and_launches_under_its_root(
 def test_submit_default_repo_is_unchanged(
     seams: dict[str, Any], tmp_path: Path
 ) -> None:
-    """No ``repo`` param: the default checkout's hub, the old brief, no
-    UV_PYTHON, and no ``repo`` on the handle or the land params."""
+    """No ``repo`` param: the default checkout's hub, the old brief, the
+    land's Python pin (gr815009: the build tests on the line the land's
+    checks run on, not on the newest interpreter uv knows on the host), and
+    no ``repo`` on the handle or the land params."""
     store = _Store()
     store.add_todo(42, "Build the widget", body="Do X.")
     ctx, handle = _submit(store, seams)
@@ -14812,7 +14816,10 @@ def test_submit_default_repo_is_unchanged(
     assert "repo" not in handle and ctx.failure is None
     assert [n for n, _ in seams["ws"]][:2] == ["ensure_hub", "sync_hub"]
     [(_argv, kw)] = seams["launch"]
-    assert "UV_PYTHON" not in kw["env"]
+    assert kw["env"]["UV_PYTHON"] == land_slice.ship_python()
+    assert (
+        kw["env"]["UV_PYTHON"] == f"{sys.version_info.major}.{sys.version_info.minor}"
+    )
     brief = (tree / "scratch" / "brief.md").read_text(encoding="utf-8")
     assert "scripts/test" in brief
     plain = run_slice._land_params(
