@@ -20,6 +20,9 @@
 #                              (`launchctl print` rc == 0) and do NOT
 #                              kickstart (that would run a full off-cycle
 #                              sweep on every deploy).
+# Optional reload_require_replacement: retry unless the old registration
+# disappears and launchd accepts the plist. A live PID alone cannot prove
+# that launchd loaded the rendered definition.
 - name: "reload {{ reload_unit }} (macos, {{ 'persistent' if reload_persistent | bool else 'periodic' }})"
   become: true
   changed_when: true
@@ -28,6 +31,8 @@
     unit={{ reload_unit }}
     plist="/Library/LaunchDaemons/${unit}.plist"
     persistent={{ 'yes' if reload_persistent | bool else 'no' }}
+
+    require_replacement={{ 'yes' if reload_require_replacement | default(false) | bool else 'no' }}
 
     # `launchctl bootout` is ASYNCHRONOUS: it returns before launchd has
     # finished tearing the label down. A late-completing teardown reaps
@@ -49,11 +54,16 @@
       # Wait up to ~60s for the async teardown to fully complete, so the
       # bootstrap below can't race a still-in-flight removal.
       i=0; while ! gone && [ "$i" -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
-      gone || echo "${unit}: still tearing down after 60s, bootstrapping anyway (attempt ${attempt})" >&2
+      if ! gone; then
+        echo "${unit}: still tearing down after 60s (attempt ${attempt})" >&2
+        [ "${require_replacement}" = "no" ] || continue
+      fi
       # bootstrap is the modern replacement for `load` and gives richer
       # errors; fall back to `load -wF` on older launchds.
-      launchctl bootstrap system "${plist}" 2>/dev/null \
-        || launchctl load -wF "${plist}" 2>/dev/null || true
+      if ! launchctl bootstrap system "${plist}" 2>/dev/null &&
+         ! launchctl load -wF "${plist}" 2>/dev/null; then
+        [ "${require_replacement}" = "no" ] || continue
+      fi
       sleep 1
       if [ "${persistent}" = "yes" ]; then
         launchctl kickstart "system/${unit}" 2>/dev/null || true

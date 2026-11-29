@@ -1,5 +1,5 @@
 ---
-# 32-asa-code-refresh.yml — code-only refresh of the shared /opt/asa venv
+# 32-asa-code-refresh.yml — refresh of the shared /opt/asa venv
 # (asa_bot + asa_slack) plus a bounce of the com.asa.* daemons, so a plain
 # `scripts/deploy` / `/go` lands a precis code fix in the Discord/Slack
 # bridges too.
@@ -14,12 +14,20 @@
 #   every precis venv but asa stayed on stale code for hours). This play closes
 #   that gap for the CODE path.
 #
-#   It deliberately does NOT re-template SOUL.md / TOOL_HINTS / config — those
-#   are sourced from the operator's grimoire dir, which is not present on every
-#   deploy controller (a plain /go controller has no grimoire checkout, so the
-#   full role playbooks fail on the SOUL.md copy). Prompt/config changes still
-#   go through the full 31-/48- role playbooks, run where the grimoire lives.
-#   This play only moves the wheel + bounces the daemons.
+#   And since gr636361 it covers the CONFIG path too — that gap is what the
+#   gripe reported: a merged change under deploy/roles/asa_bot, asa_common or
+#   asa_slack (config.yaml, mcp.json, plists, TOOL_HINTS, hooks) used to ship
+#   only when someone ran the full role playbooks by hand (2026-11-11: the
+#   com.asa.bot plist fix sat deployed-green-but-unrendered until a manual
+#   31-asa-bot.yml -e asa_git_ref=<sha>). This play compares each gateway's
+#   verified config checkpoint with the target and renders the matching
+#   roles. A gateway without a usable checkpoint renders both.
+#
+#   The grimoire caveat stands but no longer blocks: SOUL.md and the
+#   specialist agents are copied from the controller's grimoire checkout
+#   (a plain /go controller has none), and the role now warns and SKIPS just
+#   those two tasks — leaving the old files in place — instead of failing,
+#   so the render is safe on any deploy controller.
 #
 #   Installs the SAME pinned sha (precis_target_sha, frozen by redeploy-precis
 #   step 0) as the rest of the cluster, so asa can't drift onto a different
@@ -46,6 +54,7 @@
     # Installing the exact frozen sha keeps asa in lockstep with the precis
     # venvs a /go just deployed.
     _asa_ref: "{{ precis_target_sha | default(asa_git_ref | default('')) }}"
+    _asa_config_checkpoint: /opt/asa/.config-render-sha
   tasks:
     - name: Check whether the shared asa venv exists
       ansible.builtin.stat:
@@ -69,7 +78,6 @@
     - name: Snapshot the asa venv's installed sha (gate the bounce)
       # Reads pip's direct_url.json (the sha actually built into the venv) and
       # diffs it against the target — same technique as the precis pre-flight.
-      # SAME → no bounce; DIFF/MISSING → the daemons get restarted below.
       when: asa_venv.stat.exists
       ansible.builtin.shell: |
         set -uo pipefail
@@ -85,7 +93,7 @@
     - name: Decide whether the asa venv will move (gate the daemon bounce)
       when: asa_venv.stat.exists
       ansible.builtin.set_fact:
-        asa_deploy_changed: "{{ (asa_preflight.stdout | default('DIFF') | trim) == 'DIFF' }}"
+        asa_deploy_changed: "{{ (asa_preflight.stdout | default('') | trim) != 'SAME' }}"
 
     - name: Install precis-mcp[asa,asa-slack] into the shared asa venv (pinned sha)
       # Both bridges ship in the one precis-mcp wheel (the `asa` and `asa-slack`
@@ -162,10 +170,113 @@
              else 'unchanged (no bounce)' }}
           {{ asa_plists.files | map(attribute='path') | map('basename') | list }}
 
+    # Only this host's completed config render can establish a diff base.
+    # The wheel can move before role tasks finish, and the fleet marker can
+    # move while this gateway is out of scope or unreachable.
+    - name: Read the gateway's verified asa config checkpoint
+      when: asa_venv.stat.exists
+      ansible.builtin.command:
+        argv: [cat, "{{ _asa_config_checkpoint }}"]
+      register: asa_config_base
+      changed_when: false
+      failed_when: false
+
+    - name: Classify which asa roles' rendered inputs moved (config/plist render)
+      when: asa_venv.stat.exists
+      delegate_to: localhost
+      become: false
+      environment:
+        ASA_CONFIG_BASE: >-
+          {{ asa_config_base.stdout | default('') | trim
+             if asa_config_base.rc | default(1) == 0 else '' }}
+        ASA_CONFIG_TARGET: "{{ _asa_ref }}"
+      ansible.builtin.shell: |
+        set -uo pipefail
+        repo=$(git rev-parse --show-toplevel) || exit 1
+        cd "$repo" || exit 1
+        base="$ASA_CONFIG_BASE"
+        target="$ASA_CONFIG_TARGET"
+        role_dirs=(deploy/roles/asa_bot deploy/roles/asa_common deploy/roles/asa_slack)
+        # Standalone runs can render from a different checkout than their wheel pin.
+        checkpoint=no
+        if [[ "$target" =~ ^[0-9a-f]{40}$ ]] &&
+           git diff --quiet "$target" -- "${role_dirs[@]}" 2>/dev/null; then
+          checkpoint=yes
+        fi
+        bot=0; slack=0
+        if [ "$checkpoint" = yes ] && [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
+           paths=$(git diff --no-renames --name-only "$base" "$target" -- "${role_dirs[@]}" 2>/dev/null); then
+          while IFS= read -r p; do
+            case "$p" in
+              deploy/roles/asa_common/*) bot=1; slack=1 ;;
+              deploy/roles/asa_bot/*)    bot=1 ;;
+              deploy/roles/asa_slack/*)  slack=1 ;;
+            esac
+          done <<<"$paths"
+        else
+          bot=1; slack=1
+        fi
+        if [ "$bot" = 1 ] && [ "$slack" = 1 ]; then echo both
+        elif [ "$bot" = 1 ]; then echo bot
+        elif [ "$slack" = 1 ]; then echo slack
+        else echo none; fi
+        echo "base=${base:-none}"
+        echo "checkpoint=$checkpoint"
+      args:
+        executable: /bin/bash
+        chdir: "{{ playbook_dir }}"
+      register: asa_render_scope
+      changed_when: false
+      # Same fail-safe posture as the preflight: a classifier that dies
+      # before printing renders both roles rather than skipping a real
+      # config change.
+      failed_when: false
+
+    - name: Set the asa config-render scope (fail-safe 'both' on classifier failure)
+      when: asa_venv.stat.exists
+      ansible.builtin.set_fact:
+        asa_render: >-
+          {{ _asa_scope if asa_render_scope.rc | default(1) == 0
+             and _asa_scope in ['none', 'bot', 'slack', 'both'] else 'both' }}
+      vars:
+        _asa_scope: "{{ asa_render_scope.stdout_lines | default([]) | first | default('both') }}"
+
+    - name: Report the asa config-render decision
+      when: asa_venv.stat.exists
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: asa config render={{ asa_render }}
+          (diff {{ asa_render_scope.stdout | default('') | regex_search('base=\S+')
+                  | default('base=?', true) }} -> {{ _asa_ref }})
+
+    - name: Render asa_bot config/plist/hooks/agents (its inputs moved)
+      when:
+        - asa_venv.stat.exists
+        - asa_render | default('none') in ["bot", "both"]
+      ansible.builtin.include_role:
+        name: asa_bot
+      vars:
+        # Same pin the wheel install above used (gr489462 — the role refuses
+        # an unset ref). Inside redeploy-precis.yml _asa_ref IS
+        # precis_target_sha; standalone it is the -e asa_git_ref the refuse
+        # task already required.
+        asa_git_ref: "{{ _asa_ref }}"
+
+    - name: Render asa_slack config/plist (its inputs moved)
+      # After asa_bot, matching 48's own header: the shared precis MCP config
+      # and SOUL.md are asa_bot's to lay down first.
+      when:
+        - asa_venv.stat.exists
+        - asa_render | default('none') in ["slack", "both"]
+      ansible.builtin.include_role:
+        name: asa_slack
+      vars:
+        asa_git_ref: "{{ _asa_ref }}"
+
     - name: Read the asa venv's installed sha for the convergence assert
       when:
         - asa_venv.stat.exists
-        - precis_target_sha is defined
+        - _asa_ref is match('^[0-9a-f]{40}$')
       ansible.builtin.shell: |
         set -uo pipefail
         f=$(ls /opt/asa/venv/lib/python*/site-packages/precis_mcp-*.dist-info/direct_url.json 2>/dev/null | head -1)
@@ -176,19 +287,31 @@
       changed_when: false
 
     - name: Assert the asa venv converged on the pinned sha
-      # Only when running inside redeploy-precis.yml (precis_target_sha set) —
-      # proves the asa refresh actually landed the deployed commit, the same
-      # guarantee step 4 gives the precis venvs. Standalone runs skip it.
+      # An immutable pin lets the checkpoint describe the wheel we verified.
       when:
         - asa_venv.stat.exists
-        - precis_target_sha is defined
+        - _asa_ref is match('^[0-9a-f]{40}$')
       ansible.builtin.assert:
         that:
-          - asa_convergence.stdout | trim == precis_target_sha
+          - asa_convergence.stdout | trim == _asa_ref
         fail_msg: >-
           /opt/asa/venv is on {{ asa_convergence.stdout | trim }} but the pinned
-          deploy target is {{ precis_target_sha }} — asa code refresh did not
+          deploy target is {{ _asa_ref }} — asa code refresh did not
           converge (re-run).
         success_msg: >-
-          /opt/asa/venv @ {{ asa_convergence.stdout | trim }} ✓ (pinned {{ precis_target_sha }})
+          /opt/asa/venv @ {{ asa_convergence.stdout | trim }} ✓ (pinned {{ _asa_ref }})
         quiet: true
+
+    - name: Record the verified asa config checkpoint on this gateway
+      # A successful diff with no role changes can also advance the checkpoint.
+      # Record only when the controller rendered the pinned role inputs.
+      when:
+        - asa_venv.stat.exists
+        - asa_render_scope.rc | default(1) == 0
+        - "'checkpoint=yes' in (asa_render_scope.stdout_lines | default([]))"
+        - os_family == "darwin"
+      ansible.builtin.copy:
+        dest: "{{ _asa_config_checkpoint }}"
+        content: "{{ _asa_ref }}\n"
+        owner: root
+        mode: "0644"

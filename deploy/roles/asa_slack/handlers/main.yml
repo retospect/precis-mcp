@@ -7,4 +7,5 @@
   vars:
     reload_unit: com.asa.slack
     reload_persistent: true
+    reload_require_replacement: true
   when: os_family == "darwin"

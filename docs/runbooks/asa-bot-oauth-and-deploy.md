@@ -50,16 +50,35 @@ the env var is only a fallback when config names none. If it still shows
 
 ## Deploy
 
-asa-bot deploys with **ansible, not precis's `scripts/ship`**. The repo is a
-laptop-local checkout with no git remote; agent-host-only.
+`scripts/deploy` covers asa now: `redeploy-precis.yml` imports
+`deploy/playbooks/32-asa-code-refresh.yml` (component tag `asa`), which
+installs the same pinned `precis-mcp[asa,asa-slack]` wheel into the shared
+`/opt/asa` venv and bounces `com.asa.*`. Since gr636361 it also renders the
+`asa_bot`/`asa_slack` roles — `config.yaml`, `slack.yaml`, `mcp.json`,
+`settings.json`, plists, `TOOL_HINTS`/`SLACK_HINTS`, hooks — whenever the
+target differs from the gateway's verified config checkpoint in the role
+inputs. A gateway without a checkpoint renders both roles when the ASA play
+runs. The play records the checkpoint after the selected roles reload and
+verify their daemons. A manual role run invalidates the checkpoint.
+The grimoire-sourced files (`SOUL.md` + the specialist `~/.claude/agents`)
+still only refresh on a controller that has a grimoire checkout
+(`asa_bot_grimoire_dir`); on any other controller the role warns, skips
+them, and leaves the old files in place.
 
-    cd <precis-mcp>/deploy && SSH_AUTH_SOCK= ansible-playbook playbooks/31-asa-bot.yml
+A manual render is still the tool when a config change must land BETWEEN
+deploys, or when a grimoire-less controller left `SOUL.md` stale — run the
+role playbook where the grimoire lives, with the pin it requires
+(gr489462):
 
-Ansible runs from the repo `deploy/` tree (overlay = gitignored real files in
-`deploy/inventory`). The play rsyncs the asa-bot working tree to `/opt/asa/src`
-(editable install) and restarts the daemon; runtime source lives at
-`/opt/asa/src/src/asa_bot/`. **Unset `SSH_AUTH_SOCK`** (or add
-`-o IdentityAgent=none`): the flaky ssh-agent makes rsync fail
+    cd <precis-mcp>/deploy && SSH_AUTH_SOCK= ansible-playbook playbooks/31-asa-bot.yml -e asa_git_ref=<sha>
+    # the Slack bridge sibling:
+    SSH_AUTH_SOCK= ansible-playbook playbooks/48-asa-slack.yml -e asa_git_ref=<sha>
+
+Ansible runs from the repo `deploy/` tree (overlay = gitignored real files
+in `deploy/inventory`). Both plays `uv pip install` the pinned wheel into
+the shared `/opt/asa` venv (the pre-merge `/opt/asa/src` editable tree is
+removed by the role) and restart their daemon. **Unset `SSH_AUTH_SOCK`**
+(or add `-o IdentityAgent=none`): the flaky ssh-agent fails
 `communication with agent failed` —
 [`cluster-ssh-remote-access`](./cluster-ssh-remote-access.md).
 

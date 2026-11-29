@@ -390,7 +390,9 @@ def test_credential_allowlist_has_no_stale_entries() -> None:
 
 def test_credential_gate_flags_a_planted_secret_without_echoing_it(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(f"{__name__}._REPO_ROOT", tmp_path)
     secret = "gh" + "p_" + ("aB3dE5fG7hJ9kL1mN3pQ" + "5rS7tU9vW1xY3zA5")
     (tmp_path / "notes.md").write_text(f"token {secret}\n", encoding="utf-8")
     (tmp_path / "ok.md").write_text("nothing here\n", encoding="utf-8")
@@ -404,11 +406,14 @@ def test_credential_gate_flags_a_planted_secret_without_echoing_it(
     assert _credential_findings(tmp_path) == {}
 
 
-def test_fallback_walk_skips_gitignored_dump(tmp_path: Path) -> None:
+def test_fallback_walk_skips_gitignored_dump(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """gr523994: with no ``.git`` the scan walks the filesystem — a hang
     dump under ``.test-hang-stacks/`` (gitignored) carried the test DSN
     and failed ``scripts/ship --checked`` as ``url with inline password``.
     The fallback honours ``.gitignore``: what it excludes is never scanned."""
+    monkeypatch.setattr(f"{__name__}._REPO_ROOT", tmp_path)
     secret = "postgres" + "ql://u:" + "hunter2pw9x" + "@db/app"
     (tmp_path / ".gitignore").write_text(".test-hang-stacks/\n", encoding="utf-8")
     dump = tmp_path / ".test-hang-stacks"
@@ -612,10 +617,13 @@ def test_unreadable_gitdir_falls_back_to_walk(
 _ENFILE = OSError(errno.ENFILE, "Too many open files in system")
 
 
-def test_walk_fallback_skips_hang_stack_dumps(tmp_path: Path) -> None:
+def test_walk_fallback_skips_hang_stack_dumps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """gr523994: the no-.git filesystem walk must not read the gitignored
     hang-stack dumps (they can carry the test DB URL) — ``.gitignore``
     does the skipping, not a hardcoded name."""
+    monkeypatch.setattr(f"{__name__}._REPO_ROOT", tmp_path)
     (tmp_path / ".gitignore").write_text(".test-hang-stacks/\n", encoding="utf-8")
     (tmp_path / ".test-hang-stacks").mkdir()
     (tmp_path / ".test-hang-stacks" / "hang-gw0-1.log").write_text(

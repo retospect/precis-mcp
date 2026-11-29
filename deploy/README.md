@@ -244,8 +244,12 @@ playbook`, never dropped; a role rendered only through another role's meta
 `dependencies` — e.g. `asa_common` via `asa_bot` — maps to the parent's
 playbook). Advisory only: it never fails a deploy. Running the other
 playbooks automatically is deliberately not done — see
-`docs/backlog/deploy-renders-only-precis-roles.md` — with one exception:
-the db-role/userlist slice. `scripts/deploy` itself runs
+`docs/backlog/deploy-renders-only-precis-roles.md` — with two exceptions:
+the asa bridges and the db-role/userlist slice. `32-asa-code-refresh.yml`
+(an import of `redeploy-precis.yml`, so already inside the rollout) renders
+the `asa_bot`/`asa_slack` roles when their inputs differ from the gateway's
+last verified config checkpoint (gr636361). A gateway without a checkpoint
+renders both roles when the ASA play runs. `scripts/deploy` itself runs
 `playbooks/02-postgres.yml --tags roles` (logins, passwords, grants and the
 pgbouncer userlist through a SIGHUP reload — the tag can never reach
 postgresql.conf, pg_hba or a restart handler) before the migrate-first
@@ -271,7 +275,8 @@ Claude Code spawns a stdio MCP server with just the `env` block of its mcp
 config, not the parent `claude -p` environment. A var set on the claude
 process reaches the MCP server only through an explicit passthrough entry,
 `"VAR": "${VAR:-}"`, in `deploy/roles/asa_bot/templates/claude_mcp.json.j2`
-(rendered by `31-asa-bot.yml`, not by `scripts/deploy`). The template passes
+(rendered by the `asa_bot` role via `32-asa-code-refresh.yml` when the
+gateway needs a config render, or by running `31-asa-bot.yml` by hand). The template passes
 `PRECIS_CURRENT_AGENTLOG`, `PRECIS_CURRENT_SOURCE`, `PRECIS_CURRENT_MODEL` and
 `PRECIS_ACTING_USER`. `PRECIS_CURRENT_TODO`, `PRECIS_WORKSPACE` and
 `PRECIS_KINDS_DISABLED` are not passed through, so subprocess-spawned agents (dream, `claude -p` plan ticks)

@@ -5,8 +5,10 @@
 # one-time Slack app + vault-token prep this role does NOT automate.
 
 # gr489462: never let a bare `ansible-playbook` install GitHub main — the
-# install below rides asa_git_ref, which must arrive pinned (scripts/deploy
-# does not cover asa; pass -e asa_git_ref=<sha> or run scripts/host-ops/play).
+# install below rides asa_git_ref, which must arrive pinned (a deploy-driven
+# render — 32-asa-code-refresh include_roles this file when the deploy range
+# touched deploy/roles/asa_* — passes the pinned sha; a manual run needs
+# -e asa_git_ref=<sha> or scripts/host-ops/play).
 - name: Refuse an unpinned precis-mcp install (asa_git_ref unset)
   ansible.builtin.fail:
     msg: >-
@@ -14,6 +16,12 @@
       GitHub main, which crash-looped the workers twice on 2026-10-15
       (gr489462). Pin it: pass -e asa_git_ref=<sha> (e.g. origin/prod).
   when: (asa_git_ref | default('')) | length == 0
+
+- name: Invalidate the asa config checkpoint before changing this gateway
+  ansible.builtin.file:
+    path: /opt/asa/.config-render-sha
+    state: absent
+  become: true
 
 - name: Ensure asa_slack directories
   ansible.builtin.file:
@@ -115,12 +123,14 @@
     access_time: preserve
   become: true
 
-- name: Load asa-slack LaunchDaemon
+# A prior render can have written the plist before failing to reload it.
+# Every selected role must replace the loaded job, even on an unchanged render.
+- name: Queue a reload of the rendered asa-slack LaunchDaemon
   when: os_family == "darwin"
-  ansible.builtin.command: launchctl load -w /Library/LaunchDaemons/com.asa.slack.plist
-  become: true
-  changed_when: false
-  failed_when: false
+  ansible.builtin.debug:
+    msg: "Reloading asa-slack from its rendered LaunchDaemon plist"
+  changed_when: true
+  notify: restart asa-slack
 
 # ── Verification (fail red + self-heal a de-domain) — mirrors asa_bot's,
 # same 2026-07-13 jetsam-cull lesson. ──

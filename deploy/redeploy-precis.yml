@@ -1118,9 +1118,13 @@
 # asa_bot/asa_slack live outside the three precis venvs this playbook manages,
 # so a precis fix affecting them used to ship+deploy green yet never reach the
 # Discord/Slack bridge until a manual 31-/48- role run (2026-07-26 incident).
-# This code-only refresh installs the same PINNED sha into /opt/asa and bounces
-# com.asa.* — no grimoire-sourced config, so it runs on any deploy controller.
-# No-op on a cluster without asa installed. See the playbook header for detail.
+# The refresh installs the same PINNED sha into /opt/asa and bounces com.asa.*,
+# and since gr636361 it also renders the full asa_bot/asa_slack roles when the
+# target differs from the gateway's verified checkpoint in those role inputs.
+# Without a checkpoint it renders both roles. Grimoire-sourced
+# files (SOUL.md, specialist agents) still refresh only where the controller
+# has a grimoire checkout — the role warns and skips them elsewhere. No-op on
+# a cluster without asa installed. See the playbook header for detail.
 - name: "Refresh asa bridges (code + daemon bounce)"
   # Tag `asa` lets deploy role scoping skip it on web-only / no-code diffs
   # (the asa daemons import none of precis_web).
