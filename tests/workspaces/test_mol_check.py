@@ -79,7 +79,7 @@ def test_under_valent_carbon_finding_names_script_line(tmp_path: Path) -> None:
     open_valence = [t for t in _texts(out_dir) if "open_valence" in t]
     assert len(open_valence) == 1, _texts(out_dir)
     assert open_valence[0].endswith(f"at main.py:{_BLOCK_LINE}")
-    assert "aC1 (C, 1 open)" in open_valence[0]
+    assert "radical: C1 (C, 1 open)" in open_valence[0]
     doc = json.loads((out_dir / "check.json").read_text(encoding="utf-8"))
     assert doc["summary"]["errors"] >= 1
 

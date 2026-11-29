@@ -441,7 +441,7 @@ def test_get_batch_miss_is_one_line_block_not_call_error(
     out = skill.get(id=["zz-no-such-skill", "precis-structure-help~1"])
     assert "zz-no-such-skill  not found" in out.body
     # the live id still renders
-    assert "Handles & atom labels" in out.body
+    assert "Handles & atom names" in out.body
 
 
 def test_get_batch_dedupes(skill: SkillHandler) -> None:

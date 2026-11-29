@@ -87,6 +87,11 @@ _EXEMPT: set[str] = {
     # `git show` cannot (no .git, shallow clone); the pure helper tests
     # around it must keep running in the gate container.
     "tests/test_pin_bump.py",
+    # `_prior_baseline` reads origin/main's pinned baseline as the floor
+    # oracle and returns None when `git show` cannot (no .git, the ref or
+    # the file absent); the in-tree inventory comparison still runs in
+    # the gate container — the fallback is the point.
+    "tests/test_blind_except_ratchet.py",
 }
 
 _SPAWN = {"run", "Popen", "check_output", "check_call", "call"}

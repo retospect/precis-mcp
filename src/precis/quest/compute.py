@@ -3775,13 +3775,21 @@ def _struct_neb_measures_from_run(
         else (len(own_seeds) if own_seeds is not None else None)
     )
     below_floor = seed_count is not None and seed_count < seed_min
-    if trusted and below_floor:
+    if below_floor and seed_blocker is None:
+        # A KNOWN shortfall names itself even when another gate already
+        # demoted the run — a counted zero (a ``multistart`` dict with no
+        # parseable ``starts``) is ``seeds:0-independent``, not
+        # ``seeds:unknown`` and not silence.
         trusted = False
         seed_blocker = f"seeds:{seed_count}-independent"
         warnings.append(
             f"multistart: {seed_count} independent same-engine seed(s) "
             f"across the edge — fewer than {seed_min} (gr517804)"
         )
+    if stale_demoted and (seed_blocker is None or seed_blocker.startswith("seeds:")):
+        # Same dominance the pathway lane rules (gr518351): a stale
+        # engine outranks a seed count — the re-run replaces it all.
+        seed_blocker = "engine:stale"
     # Credit anchor (gr543165): the same named-anchor rule the pathway
     # lane uses binds struct_neb runs — no anchor, no credit. A
     # multistart fail the union rescued stays creditable (the pooled

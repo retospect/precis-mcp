@@ -8292,8 +8292,26 @@ def _escalate(
     if conflict_attempt is not None:
         pick = conflict_attempt.meta
         previous_rung = _lanes.rung_index(rungs, pick.get("lane"), pick.get("model"))
+        # A fetch/rebase failure on a lane that already writes ``.git`` is
+        # the model's git work, not the lane's sandbox: the retry climbs
+        # that lane's own rungs first (sonnet → opus), falling back to the
+        # cross-lane ladder when the lane offers nothing higher.
+        same_lane = next(
+            (
+                i
+                for i in range(
+                    previous_rung + 1 if previous_rung is not None else 0,
+                    len(rungs),
+                )
+                if rungs[i].lane == pick.get("lane")
+            ),
+            None,
+        )
         retry_start = min(
-            previous_rung + 1 if previous_rung is not None else attempts, len(rungs) - 1
+            same_lane
+            if same_lane is not None
+            else (previous_rung + 1 if previous_rung is not None else attempts),
+            len(rungs) - 1,
         )
     else:
         retry_start = _climb_start(
