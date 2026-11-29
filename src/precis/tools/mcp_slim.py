@@ -25,6 +25,7 @@ appends a one-line deprecation note to the response.
 from __future__ import annotations
 
 import inspect
+import sys
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -360,8 +361,27 @@ def make_slim_verb(verb: str, full: Callable[..., Any]) -> Callable[..., Any]:
     slim.__qualname__ = full.__qualname__
     slim.__module__ = full.__module__
     slim.__doc__ = _slim_doc(verb, full)
-    slim.__annotations__ = {p.name: p.annotation for p in slim_params}
-    slim.__annotations__["return"] = full_sig.return_annotation
+    annotations: dict[str, Any] = {p.name: p.annotation for p in slim_params}
+    annotations["return"] = full_sig.return_annotation
+    slim.__annotations__ = annotations
+    if sys.version_info >= (3, 14):
+        # Python 3.14 (PEP 649): ``functools.wraps`` copies ``__annotate__``
+        # and no longer ``__annotations__``, and assigning
+        # ``__annotations__`` leaves ``__annotate__`` at None. The server
+        # registers a ``functools.wraps`` wrapper of this function, and
+        # FastMCP reads that wrapper's type hints to find the injected
+        # ``ctx``. With no hints there, ``ctx`` was advertised as a tool
+        # argument (about 1 kB of schema per verb) and was never injected.
+        import annotationlib
+
+        def annotate(format: int, /) -> dict[str, Any]:
+            if format == annotationlib.Format.STRING:
+                return annotationlib.annotations_to_string(annotations)
+            if format == annotationlib.Format.VALUE_WITH_FAKE_GLOBALS:
+                raise NotImplementedError(format)
+            return dict(annotations)
+
+        cast(Any, slim).__annotate__ = annotate
     cast(Any, slim).__signature__ = full_sig.replace(parameters=slim_params)
     return slim
 

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
+import typing
 from collections.abc import Iterator
 from typing import Any
 
@@ -26,7 +28,7 @@ from precis.dispatch import Hub
 from precis.handlers.gripe import GripeHandler
 from precis.store import Store
 from precis.tools import core as tools_core
-from precis.tools.mcp_slim import CORE_PARAMS
+from precis.tools.mcp_slim import CORE_PARAMS, make_slim_verb
 from tests._refs import insert_gripe
 
 #: Total advertised chars (inputSchema JSON + description) across all seven
@@ -73,6 +75,25 @@ def test_schema_size_ratchet() -> None:
     sizes = {n: _advertised_chars(n) for n in names}
     total = sum(sizes.values())
     assert total <= _SCHEMA_CHAR_CEILING, f"{total} > {_SCHEMA_CHAR_CEILING}: {sizes}"
+
+
+@pytest.mark.parametrize("verb", sorted(CORE_PARAMS))
+def test_slim_verb_keeps_its_type_hints_through_functools_wraps(verb: str) -> None:
+    """The server registers a ``functools.wraps`` wrapper of the slim verb and
+    FastMCP finds the injected ``ctx`` in that wrapper's type hints. Python
+    3.14 copies ``__annotate__`` there, not ``__annotations__``: a slim verb
+    with hand-set annotations only lost its hints, and ``ctx`` was advertised
+    as a tool argument."""
+    slim = make_slim_verb(verb, getattr(tools_core, verb))
+
+    @functools.wraps(slim)
+    def wrapper(**kwargs: Any) -> Any:
+        return slim(**kwargs)
+
+    hints = typing.get_type_hints(wrapper)
+    assert "ctx" in hints
+    assert set(hints) == set(typing.get_type_hints(slim))
+    assert set(hints) - {"return", "ctx"} == set(CORE_PARAMS[verb])
 
 
 @pytest.mark.parametrize("verb", sorted(CORE_PARAMS))
