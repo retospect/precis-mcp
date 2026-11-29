@@ -111,6 +111,12 @@ Compute-adjacent seams, each with its own module docstring:
   under in-plane lattice translation/rotation/mirror) + ``normalize_scene``;
   quest candidates opt in via ``StructureHandler.put(normalize=True)`` so
   translation twins ("corner" vs "central") collapse to one candidate.
+- `pair_check` — the ``view='pair'`` IS/FS NEB-readiness gate table every
+  ``mode='neb'`` mint runs first (``fail`` rows block, ``warn`` rows never
+  do). Its ``interpolation contacts`` gate (gr739800) is the cheap pre-NEB
+  screen — NEBscape's IDPP pre-filter simplified to a straight-path contact
+  scan — and stays advisory: the worker's ``align_endpoints`` fragment
+  re-imaging can shift the real band off the sampled path.
 
 By-site ops (`set_element`, `vacancy`, the auto-picked
 ``add_atom_site``/``add_adsorbate`` forms) resolve slab layers as

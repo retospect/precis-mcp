@@ -301,7 +301,11 @@ slab atom) · validator-clean · a converged `ml` run at one model on
 *both* current versions · distinct basins (max adsorbate move ≥ 0.3 Å)
 · ≤2 bond changes · no >5 Å drag — each `fail` row's `next` is the
 working fix; `warn` never blocks. `relaxed` fails until both endpoints
-have relaxed at `ml`.
+have relaxed at `ml`. A `warn` on `interpolation contacts` means the
+straight IS→FS interpolation passes a sub-0.6 radii-sum contact — a
+cheap screen against paying a serial NEB for a bad path; it is
+indicative, not a verdict (the worker re-images each fragment before
+interpolating, so its starting band can differ from the sampled path).
 
 Clean pair → `put(mode="neb", args={"final": <slug>})` queues a
 `struct_neb` job (`ml` rung, deduped); `view="neb"` reads it.

@@ -21,6 +21,14 @@ Two deliberate core-only approximations of the spec's autocatpath wording
   the label/bond-free geometry content address; identical geometry hashes
   identically whatever the design or labelling.
 
+``interpolation contacts`` (gr739800) is the one gate outside the spec
+table — a cheap stand-in for NEBscape's IDPP pre-filter, so an obviously
+bad interpolation is flagged before a serial ``struct_neb`` job queues.
+It is warn-only and *indicative*: it reads the stored endpoints, while
+the worker re-images each fragment (``neb.align_endpoints``) before
+interpolating, so the real starting band can dodge — or worsen — the
+sampled straight path.
+
 "One elementary step" diffs the design's *stored* bond graph (the authored
 intent an endpoint derive maintains — ``transfer``/``move_group`` mint and
 drop declared bonds); a pair carrying no stored bonds at all (a CIF import)
@@ -42,7 +50,7 @@ from typing import Any
 
 import numpy as np
 
-from . import cache, probe, validate
+from . import cache, elements, probe, validate
 from .ops import _combined_adjacency, _largest_metal_component
 from .scene import Scene
 from .validate import display_fix
@@ -61,6 +69,16 @@ _BASIN_MOVE_A = 0.3
 #: ``no cross-cell drag``: an adsorbate atom moving farther than this
 #: between endpoints is a placement smell, not a path.
 _DRAG_A = 5.0
+#: ``interpolation contacts``: images on the straight IS→FS path, the
+#: distance / covalent-radii-sum ratio below which a contact is a clash, and
+#: the per-atom move (Å) under which an atom is not scanned as a mover.
+_INTERP_IMAGES = 11
+_INTERP_CLASH_RATIO = 0.6
+_MOBILE_MIN_A = 0.1
+#: Cap on the (mover, atom, image, 3) float64 candidate block per scan
+#: chunk — 1,000 movers on three periodic axes would otherwise stage
+#: ~650 MB before the norm temporaries double it.
+_SCAN_BLOCK_BYTES = 64 * 1024 * 1024
 #: ``one elementary step``: a step makes/breaks at most this many bonds.
 _STEP_MAX_BONDS = 2
 #: ``relaxed``: the rung an endpoint must have converged at (spec: ``ml``
@@ -138,6 +156,73 @@ def _mic_displacements(
         la: fs_scene.cell.mic(is_scene.atoms[la].frac, fs_scene.atoms[la].frac)[0]
         for la in labels
     }
+
+
+def _interpolation_min_ratio(
+    is_scene: Scene, fs_scene: Scene, labels: list[str]
+) -> tuple[float, str, str, float]:
+    """Worst close contact along the straight IS→FS interpolation.
+
+    A cheap stand-in for NEBscape's IDPP pre-filter (gr739800): every atom
+    moves linearly over ``_INTERP_IMAGES`` images and each atom that moves
+    more than ``_MOBILE_MIN_A`` is checked against every other atom.
+    Endpoint motion uses the cell's own MIC image (a plain per-axis round
+    picks a longer path in a skew cell); pair distances reproduce
+    ``Cell.mic``'s per-axis round + 3×3×3 block scan, chunked over the
+    movers so the candidate block stays under ``_SCAN_BLOCK_BYTES``.
+    Returns ``(ratio, la, lb, t)`` — the smallest distance /
+    covalent-radii sum, the pair, and the path fraction where it occurs.
+    """
+    n = len(labels)
+    if n < 2:  # an empty (or one-atom) matching scene has no pair to scan
+        return float("inf"), "—", "—", 0.0
+    cell = is_scene.cell
+    f0 = np.array([is_scene.atoms[la].frac for la in labels], dtype=float)
+    d = np.empty((n, 3), dtype=float)
+    move = np.empty(n, dtype=float)
+    for k, la in enumerate(labels):
+        move[k], img = cell.mic(is_scene.atoms[la].frac, fs_scene.atoms[la].frac)
+        d[k] = fs_scene.atoms[la].frac + np.asarray(img, dtype=float) - f0[k]
+    mobile = move > _MOBILE_MIN_A
+    if not mobile.any():
+        return float("inf"), "—", "—", 0.0
+    pbc = np.array(cell.pbc, dtype=bool)
+    lat = np.asarray(cell.lattice, dtype=float)
+    rad = np.array(
+        [elements.covalent_radius(is_scene.atoms[la].element) for la in labels]
+    )
+    shifts = np.array(
+        [
+            (i, j, k)
+            for i in ((-1, 0, 1) if pbc[0] else (0,))
+            for j in ((-1, 0, 1) if pbc[1] else (0,))
+            for k in ((-1, 0, 1) if pbc[2] else (0,))
+        ],
+        dtype=float,
+    )
+    movers = np.flatnonzero(mobile)
+    rows_per = max(1, _SCAN_BLOCK_BYTES // (n * shifts.shape[0] * 3 * 8))
+    best = (float("inf"), "—", "—", 0.0)
+    for t in np.linspace(0.0, 1.0, _INTERP_IMAGES):
+        f = f0 + t * d
+        for lo in range(0, len(movers), rows_per):
+            rows = movers[lo : lo + rows_per]
+            df = f[None, :, :] - f[rows][:, None, :]  # (r, n, 3)
+            df -= np.where(pbc, np.round(df), 0.0)
+            # (r, n, S, 3) candidate images around the rounded delta
+            cart = (df[:, :, None, :] + shifts[None, None, :, :]) @ lat
+            dist = np.linalg.norm(cart, axis=-1).min(axis=2)  # (r, n)
+            dist[np.arange(len(rows)), rows] = np.inf  # self
+            ratio = dist / (rad[rows, None] + rad[None, :])
+            m, j = np.unravel_index(int(np.argmin(ratio)), ratio.shape)
+            if ratio[m, j] < best[0]:
+                best = (
+                    float(ratio[m, j]),
+                    labels[rows[m]],
+                    labels[j],
+                    float(t),
+                )
+    return best
 
 
 def _bond_changes(is_scene: Scene, fs_scene: Scene, is_ads: set[str]) -> int:
@@ -489,6 +574,47 @@ def evaluate_pair(
                     "check the FS placement — an endpoint atom crossing "
                     "half the cell usually means a wrong site or a torn "
                     "fragment, not a real elementary step"
+                ),
+            )
+        )
+
+    # ── interpolation contacts (flag-only, gr739800) ────────────────
+    thr = f"min contact ≥ {_INTERP_CLASH_RATIO:g} × covalent-radii sum along path"
+    if not comparable:
+        g(
+            PairGate(
+                gate="interpolation contacts",
+                verdict=NA,
+                detail=f"needs the {'same atoms' if not same_atoms else 'same cell'} gate first",
+                threshold=thr,
+            )
+        )
+    else:
+        ratio, la, lb, t = _interpolation_min_ratio(
+            is_scene, fs_scene, sorted(is_labels)
+        )
+        clash = ratio < _INTERP_CLASH_RATIO
+        g(
+            PairGate(
+                gate="interpolation contacts",
+                verdict=WARN if clash else PASS,
+                detail=(
+                    "no moving atoms"
+                    if ratio == float("inf")
+                    else (
+                        f"closest {is_scene.atom_name(la)}–{is_scene.atom_name(lb)} "
+                        f"at {ratio:.2f} × radii sum (path {t:.0%})"
+                    )
+                ),
+                threshold=thr,
+                next=(
+                    "the sampled IS→FS path squeezes atoms together — "
+                    "indicative only: the worker re-images each fragment "
+                    "before interpolating, so the real band can differ; "
+                    "still, check the FS placement or split the step with "
+                    "an intermediate"
+                    if clash
+                    else None
                 ),
             )
         )

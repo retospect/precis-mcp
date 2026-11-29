@@ -4830,11 +4830,10 @@ class StructureHandler(Handler):
 
     def _render_pair(self, ref: Any, scene: Scene, args: dict[str, Any]) -> Response:
         """``view='pair'`` — the IS/FS NEB-readiness gate table (gr512126,
-        slice 2). Read-only and zero compute: every gate of the spec's
-        Validation table renders one row — measured input, threshold,
-        pass/fail/warn/n/a, and a working ``next=`` on each failed row —
-        so an agent learns why a pair is not NEB-ready before any NEB
-        exists. The partner goes in ``args['other']`` (``fs``/``vs`` also
+        slice 2). This read-only view renders the spec's Validation gates
+        and an advisory interpolation contacts row. Each row gives the
+        measured input, threshold, and verdict, with a working ``next=``
+        for failures and warnings. The partner goes in ``args['other']`` (``fs``/``vs`` also
         accepted), matching ``view='diff'``."""
         from precis.structure import pair_check
 

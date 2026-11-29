@@ -275,6 +275,63 @@ def test_cross_cell_drag_warns_over_five_angstrom() -> None:
     assert "H42" in g.detail and g.next
 
 
+# -- interpolation contacts (gr739800) ---------------------------------------
+
+
+def test_interpolation_contacts_pass_on_the_happy_pair() -> None:
+    scene_is, scene_fs = _pair_scenes()
+    g = _gate(evaluate_pair(scene_is, scene_fs), "interpolation contacts")
+    assert g.verdict == "pass", g.detail
+
+
+def test_interpolation_through_a_slab_atom_warns_without_blocking() -> None:
+    scene_is, scene_fs = _pair_scenes()
+    # Park an adsorbate H on top of a slab atom in the FS: the linear path
+    # ends in a close contact.
+    slab = next(la for la, a in scene_is.atoms.items() if a.element == "Cu")
+    h = scene_fs.atoms["aH4"]
+    h.frac = scene_fs.atoms[slab].frac + np.array([0.0, 0.0, 0.01])
+    verdict = evaluate_pair(scene_is, scene_fs)
+    g = _gate(verdict, "interpolation contacts")
+    assert g.verdict == "warn" and g.next
+    assert f"H42–{scene_is.atom_name(slab)}" in g.detail
+    assert "interpolation contacts" not in [x.gate for x in verdict.failed]
+
+
+def test_interpolation_mid_path_clash_warns_with_clear_endpoints() -> None:
+    """Both endpoints sit 2.0 Å off the stationary atom — clash-free at
+    t=0 and t=1 — but the straight path drives aH1 through aC1 at t=0.5.
+    A check that only scanned the endpoint geometries would pass this."""
+    scene_is = Scene(cell=Cell(np.eye(3) * 20.0, pbc=(False,) * 3))
+    apply_ops(
+        scene_is,
+        [
+            {"op": "add_atom", "element": "C", "cart": [10.0, 10.0, 10.0]},
+            {"op": "add_atom", "element": "H", "cart": [10.0, 10.0, 8.0]},
+        ],
+    )
+    scene_fs = copy.deepcopy(scene_is)
+    scene_fs.atoms["aH1"].frac = np.array([0.5, 0.5, 0.6])  # (10, 10, 12)
+    g = _gate(evaluate_pair(scene_is, scene_fs), "interpolation contacts")
+    assert g.verdict == "warn" and g.next
+    assert "H2–C1" in g.detail and "50%" in g.detail
+
+
+def test_interpolation_contacts_on_an_empty_pair_reports_no_movers() -> None:
+    """Two empty scenes share labels + cell — the scan must not index a
+    (0,) coordinate block."""
+    empty = Scene(cell=Cell(np.eye(3) * 20.0, pbc=(False,) * 3))
+    g = _gate(evaluate_pair(empty, copy.deepcopy(empty)), "interpolation contacts")
+    assert g.verdict == "pass" and g.detail == "no moving atoms"
+
+
+def test_interpolation_contacts_na_when_cells_differ() -> None:
+    scene_is, scene_fs = _pair_scenes()
+    scene_fs.cell = Cell.from_lengths_angles(30, 30, 30)
+    g = _gate(evaluate_pair(scene_is, scene_fs), "interpolation contacts")
+    assert g.verdict == "n/a"
+
+
 # -- one elementary step -----------------------------------------------------
 
 
@@ -336,6 +393,7 @@ def test_view_pair_renders_the_gate_table(structure) -> None:
         "distinct basins",
         "one elementary step",
         "no cross-cell drag",
+        "interpolation contacts",
     ):
         assert gate in body
     # No runs yet: the relaxed gate fails and names both relax edits.
