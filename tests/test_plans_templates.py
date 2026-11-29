@@ -23,6 +23,7 @@ from precis.plans.templates import (
     VALIDATE_TASK_CLASS,
     PlanMint,
 )
+from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 from tests.conftest import id_of
 
@@ -489,6 +490,76 @@ def test_a_paused_hand_land_dispatches_no_reviewer_until_resumed(
     )
     res = pd.run_pass(store, dry_run=True)
     assert any(f"td{mint.ids['review']}" in n and "dispatch" in n for n in res.notes)
+
+
+def test_put_mode_plan_hand_land_mints_through_dispatch(
+    runtime_with_store: PrecisRuntime, store: Store
+) -> None:
+    """td808841 review of gr682541: ``scripts/ship --factory-review``
+    mints through ``tools put --args '{…}'`` — the real args= gate,
+    which refused ``summary``/``vendor``/``head`` as keys todo.put never
+    declared (and folded ``title`` onto ``text``) while the direct-mint
+    tests passed, so the verb exited 1 at step 2 every time. The four
+    hand-land keys are now plan args on both signatures."""
+    head = "ab" * 20
+    out = runtime_with_store.dispatch(
+        "put",
+        {
+            "kind": "todo",
+            "mode": "plan",
+            "__extras__": {
+                "template": "hand-land",
+                "title": "fix(plan): strictest verdict wins",
+                "summary": "subject: fix(plan): strictest verdict wins",
+                "vendor": "claude",
+                "head": head,
+            },
+        },
+    )
+    assert "[error" not in out, out
+    assert "minted plan 'hand-land'" in out, out
+    ids = {k: int(v) for k, v in re.findall(r"(\w+)=td(\d+)", out)}
+    assert {"root", "build", "review"} <= set(ids)
+    build_id = ids["build"]
+    build = _meta(store, build_id)
+    assert build["hand_land"] is True
+    assert build["builder_vendor"] == "claude"
+    assert build["pending_land"] == {
+        "todo_id": build_id,
+        "branch": f"slice/{build_id}",
+        "head": head,
+    }
+    status = {
+        k: next(t.value for t in store.tags_for(i) if t.prefix == "STATUS")
+        for k, i in ids.items()
+    }
+    assert status == {"root": "paused", "build": "done", "review": "open"}
+
+
+def test_put_mode_plan_hand_land_accepts_top_level_args(
+    runtime_with_store: PrecisRuntime, store: Store
+) -> None:
+    """The strict-schema spelling — the same keys declared on the
+    put() verb and sent at the top level — mints identically."""
+    head = "cd" * 20
+    out = runtime_with_store.dispatch(
+        "put",
+        {
+            "kind": "todo",
+            "mode": "plan",
+            "template": "hand-land",
+            "title": "feat(x): y",
+            "summary": "subject: feat(x): y",
+            "vendor": "openai",
+            "head": head,
+        },
+    )
+    assert "[error" not in out, out
+    ids = {k: int(v) for k, v in re.findall(r"(\w+)=td(\d+)", out)}
+    build = _meta(store, ids["build"])
+    assert build["hand_land"] is True
+    assert build["builder_vendor"] == "openai"
+    assert build["pending_land"]["head"] == head
 
 
 # --- spec-build ------------------------------------------------------------

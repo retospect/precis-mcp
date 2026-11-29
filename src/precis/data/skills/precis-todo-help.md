@@ -54,6 +54,7 @@ put(kind="todo", mode="plan", args={"template": "gripe-fix", "gripe_id": 123})
 | `gripe-fix` | `gripe_id` | `lane` |
 | `gripe-fix-direct` | `gripe_id` | `lane` |
 | `spec-build` | `section` | `lane` |
+| `hand-land` (internal; minted by `scripts/ship --factory-review`) | `title` | `summary`, `vendor`, `head` |
 | `slice-tree` | `section` | — |
 | `release-pass` | — | — |
 | `pr-intake` (internal only; unavailable via `put`) | — | — |

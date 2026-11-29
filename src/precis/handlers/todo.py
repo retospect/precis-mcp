@@ -804,6 +804,14 @@ class TodoHandler(NumericRefHandler):
     #: unknown-args= refusal points at both (gr478557).
     supports_comment: ClassVar[bool] = True
 
+    #: ``put`` declares ``title`` for the ``hand-land`` plan arg, but a
+    #: todo's title is still ``text``'s first line — keep the gr635829
+    #: fold on a ``title`` + ``text`` pair and let a lone ``title``
+    #: reach ``put``, which composes it into ``text`` (the taxon
+    #: precedent; without it a declared ``title`` would leave the fold
+    #: and a retitle would be silently dropped).
+    title_is_first_line: ClassVar[bool] = True
+
     #: The ``holds`` column (a lane-breaker ask's held lanes/host) renders
     #: only when a row on the page has one — every other row is empty
     #: (gr735227).
@@ -1509,6 +1517,16 @@ class TodoHandler(NumericRefHandler):
         slices: str | list[Any] | None = None,
         glue: str | list[Any] | None = None,
         bump: str | None = None,
+        # The ``hand-land`` template's args (scripts/ship --factory-review,
+        # td808841 review): ``title`` the conventional squash subject,
+        # ``summary`` the reviewer's brief, ``vendor`` the builder's lane,
+        # ``head`` the pushed sha pinned on meta.pending_land. ``title``
+        # doubles as the gr635829 retitle near-miss outside mode='plan' —
+        # ``title_is_first_line`` keeps the fold there.
+        title: str | None = None,
+        summary: str | None = None,
+        vendor: str | None = None,
+        head: str | None = None,
         # Blind-retry dedupe (gr658432): on a create the key stamps
         # ``meta.idem_key`` on the minted ref (a same-key retry returns
         # the first todo); on ``id=N + text`` it dedupes the appended
@@ -1517,6 +1535,16 @@ class TodoHandler(NumericRefHandler):
         idem_key: str | None = None,
         **_kw: Any,
     ) -> Response:
+        # A lone ``title`` outside mode='plan' is the retitle near-miss
+        # the dispatch fold leaves the handler to compose
+        # (``title_is_first_line``): the todo's title is ``text``'s first
+        # line. Under mode='plan' it stays the ``hand-land`` template arg.
+        if (
+            mode != "plan"
+            and title is not None
+            and (text is None or (isinstance(text, str) and not text.strip()))
+        ):
+            text, title = str(title), None
         text, body = mask_secrets(text), mask_secrets(body)
         # ``id=[...] + text=`` answers a list of asks with one comment —
         # the batch form of the comment-then-close put below (gr735227).
@@ -1553,6 +1581,10 @@ class TodoHandler(NumericRefHandler):
                     "slices": slices,
                     "glue": glue,
                     "bump": bump,
+                    "title": title,
+                    "summary": summary,
+                    "vendor": vendor,
+                    "head": head,
                 },
             )
         # ``put`` creates, or (id=N + text=) appends a comment. ``id``
@@ -1684,6 +1716,10 @@ class TodoHandler(NumericRefHandler):
                         "slices": slices,
                         "glue": glue,
                         "bump": bump,
+                        "title": title,
+                        "summary": summary,
+                        "vendor": vendor,
+                        "head": head,
                     },
                     parent_id=parent_int,
                     refused={

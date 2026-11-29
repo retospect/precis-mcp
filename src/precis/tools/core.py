@@ -2122,7 +2122,9 @@ def put(
     # template= names the plan template, gripe_id=/section=/board= are its
     # arguments, lane= the optional build-lane pin of the gripe-fix forms,
     # iterations=/after=/context= the route-loop's, repo=/slices=/glue=/bump=
-    # the repo-batch's.
+    # the repo-batch's, summary=/vendor=/head= the hand-land's
+    # (scripts/ship --factory-review; its title= arg is the finding
+    # title= declared above — a todo's title is text='s first line).
     # Declared at the verb level (the gr262482 pattern) so strict-schema MCP
     # clients don't strip them; read only under mode='plan'.
     template: str | None = None,
@@ -2137,6 +2139,9 @@ def put(
     slices: str | list[Any] | None = None,
     glue: str | list[Any] | None = None,
     bump: str | None = None,
+    summary: str | None = None,
+    vendor: str | None = None,
+    head: str | None = None,
     # presentation (see precis-pres-help):
     pos: int | None = None,
     meta: dict[str, Any] | None = None,
@@ -2473,6 +2478,9 @@ def put(
                 "slices": slices,
                 "glue": glue,
                 "bump": bump,
+                "summary": summary,
+                "vendor": vendor,
+                "head": head,
                 "pos": pos,
                 "meta": meta,
                 "ref_meta": ref_meta,
