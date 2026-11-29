@@ -3493,6 +3493,88 @@ def test_poll_green_mirror_sync_race_parks_the_land(
     assert any(
         "origin sync did not stick" in t for k, t in pctx.chunks if k == "job_event"
     )
+    # a --quick land had no gate to carry: nothing about its relaunch changes
+    assert handle["flag"] == "--quick" and "raced_after_green" not in handle
+
+
+RACED = ("raced", "main moved on origin: expected ddddddddd, found ccccccccc")
+
+
+def _checked_green_then_sync(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: list[tuple[str, str]],
+) -> tuple[_Store, _Ctx, dict[str, Any]]:
+    """A ``--checked`` land whose ship exited green, polled once against a
+    mirror→origin sync that answers ``outcomes`` in order."""
+    _patch_sync_seams(monkeypatch)
+    monkeypatch.setattr(
+        land_slice._factory_git_mirror, "sync", lambda *a, **k: outcomes.pop(0)
+    )
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = land_slice.submit(_Ctx(store, {**_params(seams), "checked": True}), None)
+    assert handle["flag"] == "--checked"
+    handle["factory_mirror_tips"] = {"main": "d" * 40}
+    _finish(handle, 0, GREEN_LOG)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False  # parked, not done
+    return store, pctx, handle
+
+
+def test_poll_checked_green_mirror_race_relaunches_quick(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: dict[str, datetime],
+) -> None:
+    """gr813863: a checked land whose gate was green and whose push then
+    lost the launch tip's race relaunches ``--quick`` — a second gate
+    that outlasts the gap between two lands loses the same race again —
+    and the todo's receipt says the land went quick after a green gate."""
+    monkeypatch.delenv("PRECIS_LAND_RACED_FALLBACK", raising=False)
+    store, pctx, handle = _checked_green_then_sync(
+        seams, monkeypatch, [RACED, ("ok", "main → origin")]
+    )
+    assert handle["flag"] == "--quick" and handle["raced_after_green"] is True
+    assert handle["main_refusals"] == 1
+    assert pctx.meta_set["compute_handle"]["flag"] == "--quick"
+    assert any("re-runs --quick" in t for k, t in pctx.chunks if k == "job_event")
+    clock["t"] = T0 + timedelta(seconds=land_slice.mirror_sync_backoff_s())
+    assert land_slice.poll(pctx, handle) is False  # the relaunch
+    assert [argv[1] for argv, _kw in seams["launch"]] == ["--checked", "--quick"]
+    assert handle["raced_after_green"] is True  # carried onto the fresh handle
+    handle["factory_mirror_tips"] = {"main": "c" * 40}
+    _finish(handle, 0, GREEN_LOG)
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded"
+    assert any("push lost the race" in c for c in store.comments(42))
+
+
+def test_poll_checked_green_mirror_race_regates_when_fallback_off(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PRECIS_LAND_RACED_FALLBACK=off`` keeps the re-gate."""
+    monkeypatch.setenv("PRECIS_LAND_RACED_FALLBACK", "off")
+    _store, _pctx, handle = _checked_green_then_sync(seams, monkeypatch, [RACED])
+    assert handle["flag"] == "--checked" and "raced_after_green" not in handle
+
+
+def test_poll_checked_green_mirror_sync_error_keeps_the_gate(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a verified race carries the green gate: a sync that could not
+    verify what ship moved (GitHub unreadable, a sha ship did not report)
+    proves nothing about the gate, so the relaunch gates again."""
+    monkeypatch.delenv("PRECIS_LAND_RACED_FALLBACK", raising=False)
+    _store, pctx, handle = _checked_green_then_sync(
+        seams, monkeypatch, [("error", "main: GitHub unreadable after the push")]
+    )
+    assert handle["flag"] == "--checked" and "raced_after_green" not in handle
+    assert any(
+        "ship re-runs on a fresh mirror" in t
+        for k, t in pctx.chunks
+        if k == "job_event"
+    )
 
 
 def test_poll_green_mirror_sync_reads_adopted_tips_from_the_launch_record(

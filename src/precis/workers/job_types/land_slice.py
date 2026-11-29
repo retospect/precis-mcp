@@ -365,7 +365,11 @@ the engine review reads the landed diff, not a checked gate). A
 checked land the selector refuses with
 FULL (a migration or harness diff: :data:`FULL_SELECTOR_MARK`) relaunches
 once with :func:`full_fallback_flag` — ``--quick``, the same lane the
-default already uses (me570388) — without consuming an attempt.
+default already uses (me570388) — without consuming an attempt. A
+checked land whose gate was green and whose mirror→origin push then lost
+the launch tip's race relaunches with :func:`raced_fallback_flag` —
+``--quick`` again — instead of re-running a gate that outlasts the gap
+between two lands (gr813863); the todo's receipt says so.
 After a green land — of a PR node, or of any slice whose todo carries
 ``meta.pr_close = <n>`` (the "land after fixes" slice) — the PR is closed
 with a comment naming the squash sha (:func:`_gh`, the host's ``gh auth``:
@@ -676,6 +680,26 @@ def full_fallback_flag() -> str | None:
     no land relaunches ``--full``) unless ``PRECIS_LAND_FULL_FALLBACK``
     is ``off``, which keeps the refusal a red."""
     value = os.environ.get("PRECIS_LAND_FULL_FALLBACK", "quick").strip().lower()
+    return None if value in ("off", "0", "no", "false") else "--quick"
+
+
+def raced_fallback_flag() -> str | None:
+    """The flag a ``--checked`` land relaunches with after its gate went
+    green and only the mirror→origin push lost the launch tip's race:
+    ``--quick`` unless ``PRECIS_LAND_RACED_FALLBACK`` is ``off``, which
+    keeps the re-gate.
+
+    A mirrored ship reads a frozen copy of origin, so it never sees main
+    move and never takes its own lost-race exit (a spent re-gate budget
+    lands by an in-lock forward merge, no second gate). Without this the
+    lander re-ran the whole gate after every lost race: a forced-checked
+    selection ran 52 minutes while main took a land every 13, so two
+    lands held a builder's gate slots for hours and landed nothing
+    (gr813863). The gate verdict stands for the branch's diff; what a
+    relaunch adds is the commits main took meanwhile, which main's CI
+    verdict and the release gate read — the same promise every
+    ``--quick`` land makes."""
+    value = os.environ.get("PRECIS_LAND_RACED_FALLBACK", "quick").strip().lower()
     return None if value in ("off", "0", "no", "false") else "--quick"
 
 
@@ -5246,7 +5270,13 @@ def _launch_ship(
                 "subject": subject,
                 "flag": flag,
             }
-            for key in ("main_refusals", "last_refusal", "gate_kills", "release_busy"):
+            for key in (
+                "main_refusals",
+                "last_refusal",
+                "gate_kills",
+                "release_busy",
+                "raced_after_green",
+            ):
                 if carry is not None and key in carry:
                     parked[key] = carry[key]
             refusals = int(parked.get("main_refusals") or 0) + 1
@@ -5389,6 +5419,7 @@ def _launch_ship(
                 "gate_kills",
                 "release_busy",
                 "fell_back_full",
+                "raced_after_green",
             ):
                 if carry is not None and key in carry:
                     handle[key] = carry[key]
@@ -5751,10 +5782,31 @@ def _sync_to_origin(
     )
     refusals = int(handle.get("main_refusals") or 0) + 1
     if refusals <= MAX_MAIN_REFUSALS:
+        rerun = "ship re-runs on a fresh mirror"
+        fallback = raced_fallback_flag()
+        if (
+            fallback
+            # "raced" only: the sync verified the ref ship moved against
+            # the sha it reported and the launch tip, so the green gate is
+            # read off state the branch's code cannot write. An "error"
+            # outcome proves no such thing and keeps its flag.
+            and outcome == "raced"
+            and str(handle.get("flag") or _planned_flag(ctx.meta, params))
+            == "--checked"
+        ):
+            # ``_relaunch_when_due`` reads the flag off the parked handle.
+            handle["flag"] = fallback
+            # Carried onto the fresh handle so the todo's receipt says the
+            # land went quick after a green gate.
+            handle["raced_after_green"] = True
+            rerun = (
+                "the checked gate was green, so ship re-runs --quick on a "
+                "fresh mirror (the release gate runs the suite)"
+            )
         ctx.append_chunk(
             "job_event",
             "land_slice: ship pushed the mirror but the origin sync did not "
-            f"stick ({detail}) — deferring; ship re-runs on a fresh mirror",
+            f"stick ({detail}) — deferring; {rerun}",
         )
         return _defer_to_main(
             ctx, handle, cross, refusals, backoff_s=mirror_sync_backoff_s()
@@ -7381,6 +7433,16 @@ def _landed_finish(
                 "release gate runs the suite",
             )
             summary.append("todo: checked→quick fallback noted")
+        if handle.get("raced_after_green"):
+            # gr813863: the gate ran and was green; the land itself went
+            # through --quick on the main that had moved meanwhile.
+            _rs._append_comment(
+                store,
+                todo_id,
+                "checked gate green, the push lost the race to main, landed "
+                "--quick on the moved main — the release gate runs the suite",
+            )
+            summary.append("todo: raced checked→quick land noted")
     except Exception as exc:  # pragma: no cover — the land is real; report it
         log.warning("land_slice: land record on td%d failed", todo_id, exc_info=True)
         summary.append(f"todo: land record FAILED ({exc})")
