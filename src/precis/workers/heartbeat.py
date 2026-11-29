@@ -2234,8 +2234,8 @@ def start_heartbeat_thread(
     reconnects next tick rather than trusting the suspect connection.
 
     The one deliberate way this thread ends the worker is
-    ``activity.warn_if_stuck`` (gr807861): finding a pass over its stuck
-    bound blocked in a database wait, it terminates the process nonzero
+    ``activity.warn_if_stuck`` (gr807861): finding a pass thread parked in
+    one database wait for the whole stuck bound, it terminates the process nonzero
     (``os._exit``, no thread exception involved) so the service manager
     restarts the worker — the backstop for a pass hung on a dead
     connection, which no retry inside the same process could free.

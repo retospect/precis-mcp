@@ -45,8 +45,8 @@ log = logging.getLogger(__name__)
 #: pass thread's stack) from the heartbeat thread. ``worker_logs`` records
 #: only pass ENDS, so a 50-minute silence otherwise can't name its pass.
 #: gr807861 — the warning alone changed nothing in the 2026-11-28 subnet-
-#: move freeze: when the pass thread is also blocked INSIDE the psycopg
-#: driver, the watchdog exits the process directly (see
+#: move freeze: when the pass thread stays parked in ONE psycopg driver
+#: wait for this long, the watchdog exits the process directly (see
 #: :func:`warn_if_stuck`), so the service manager restarts the worker.
 STUCK_WARN_SECONDS = 600.0
 STUCK_WARN_ENV = "PRECIS_PASS_STUCK_WARN_SECONDS"
@@ -70,6 +70,15 @@ _pass_seq = 0
 #: real ``os._exit`` never returns, but a monkeypatched ``_abort_process``
 #: must not fire again on every later tick.
 _db_wait_aborted = False
+
+#: gr812634 — the driver wait each watched thread was last seen parked in:
+#: thread ident → (wait frame, monotonic time it was first seen there).
+#: Read and written only by :func:`warn_if_stuck`, i.e. the heartbeat
+#: thread. A frame object is one call, so the same object on a later tick
+#: means the thread never left that wait, and a different one means a
+#: query returned in between. Keeping the frame referenced is what stops
+#: its identity being reused for a later call.
+_db_waits: dict[int, tuple[types.FrameType, float]] = {}
 
 
 def _utc_now_iso() -> str:
@@ -205,9 +214,9 @@ def _is_selector_frame(frame: types.FrameType) -> bool:
     return f"/{filename}".endswith("/selectors.py")
 
 
-def _stack_is_db_wait(frame: types.FrameType | None) -> bool:
-    """Whether the pass thread is PARKED in the psycopg driver's socket
-    wait — i.e. blocked in a libpq read on the connection. ``conn.execute``
+def _db_wait_frame(frame: types.FrameType | None) -> types.FrameType | None:
+    """The psycopg driver wait frame the thread is PARKED in — i.e. it is
+    blocked in a libpq read on the connection — else None. ``conn.execute``
     and friends bottom out in ``Connection.wait`` → ``waiting.wait_*``;
     the compiled ``wait_c`` leaves no frame so ``connection.py::wait`` is
     innermost there, while the pure-Python waits add a
@@ -222,14 +231,35 @@ def _stack_is_db_wait(frame: types.FrameType | None) -> bool:
     — e.g. a notify handler or wait callback the driver dispatched, now
     blocked in application logic — means the pass is hung in itself, not
     on a dead socket, and does not qualify.
+
+    The returned frame lives as long as that one driver round trip: the
+    wait loops on its selector until the statement's result is in, so the
+    frame identifies the wait (see :data:`_db_waits`).
     """
     while frame is not None:
         if _is_psycopg_wait_frame(frame):
-            return True
+            return frame
         if not _is_selector_frame(frame):
-            return False
+            return None
         frame = frame.f_back
-    return False
+    return None
+
+
+def _held_db_wait(
+    ident: int, frame: types.FrameType | None, now: float
+) -> tuple[types.FrameType | None, float]:
+    """Record the driver wait thread ``ident`` is parked in and return it
+    with the seconds it has been seen there: ``(None, 0.0)`` outside a
+    wait, ``(frame, 0.0)`` for a wait first seen on this tick."""
+    wait = _db_wait_frame(frame)
+    if wait is None:
+        _db_waits.pop(ident, None)
+        return None, 0.0
+    seen = _db_waits.get(ident)
+    if seen is not None and seen[0] is wait:
+        return wait, now - seen[1]
+    _db_waits[ident] = (wait, now)
+    return wait, 0.0
 
 
 def _abort_process(status: int) -> None:
@@ -245,52 +275,74 @@ def _abort_process(status: int) -> None:
 
 
 def warn_if_stuck(threshold: float | None = None) -> bool:
-    """Called from the heartbeat thread: if the active pass has run longer
-    than the threshold outside a DB wait, log ONE WARNING naming it, its
+    """Called from the heartbeat thread on every tick: if the active pass
+    has run longer than the threshold, log ONE WARNING naming it, its
     elapsed time and the pass thread's current stack. Returns True while
     an over-bound pass is seen. Never raises.
 
-    gr807861 — acting on what this already detects: EVERY tick the pass
-    stays over its bound also checks its thread's stack (a pass can freeze
-    in a DB wait only after its warning already fired, so the check is not
-    one-shot like the warning). When the thread is blocked inside the
-    psycopg driver's socket wait, the process exits nonzero once so the
-    service manager restarts the worker — the backstop for any other way a
-    pass can hang. A stuck pass in ordinary code still only gets the
-    warning."""
+    gr807861 — acting on what this already detects: when the pass thread
+    is frozen inside the psycopg driver's socket wait, the process exits
+    nonzero once so the service manager restarts the worker — the backstop
+    for a pass hung on a connection no retry in this process could free.
+    A stuck pass in ordinary code still only gets the warning.
+
+    gr812634 — frozen means the thread stayed parked in the SAME driver
+    wait for the whole bound, not that a long pass was inside a query when
+    it was sampled: ``paper_reconcile`` works through short queries for
+    more than ten minutes, and exiting on one sample restarted two workers
+    every 14 minutes for a day. So every tick, over the bound or not,
+    records the wait the watched thread is parked in (:data:`_db_waits`);
+    a query that returns leaves a different frame behind and the clock
+    starts again. The check runs on every tick because a pass can freeze
+    long after its one-shot warning fired."""
     global _stuck_warned, _db_wait_aborted
     try:
         limit = _stuck_threshold() if threshold is None else threshold
+        over = False
+        warned = False
+        elapsed = 0.0
+        name = ""
+        ident: int | None = None
         seq: int | None = None
         tracked: dict[str, Any] | None = None
+        watched: set[int] = set()
         with _lock:
             now = time.monotonic()
+            if _mono_start is not None and _pass_ident is not None:
+                watched.add(_pass_ident)
+            if _tracked is not None:
+                watched.add(_tracked["ident"])
             if (
                 _mono_start is not None
                 and "pass" in _state
                 and now - _mono_start >= limit
             ):
+                over = True
                 warned = _stuck_warned
-                _stuck_warned = True
                 elapsed = now - _mono_start
                 name = _state["pass"]
                 ident = _pass_ident
                 seq = _pass_seq
             elif _tracked is not None and now - _tracked["start"] >= limit:
+                over = True
                 warned = _tracked["warned"]
-                _tracked["warned"] = True
                 elapsed = now - _tracked["start"]
                 name = _tracked["name"]
                 ident = _tracked["ident"]
                 tracked = _tracked
-            else:
-                return False
-        frame = sys._current_frames().get(ident) if ident is not None else None
-        if ident is not None and _stack_is_db_wait(frame):
-            # Both warning and error handlers can synchronously flush to
-            # Postgres. Stay off that path once a driver wait is observed.
+        frames = sys._current_frames() if watched else {}
+        waits = {i: _held_db_wait(i, frames.get(i), now) for i in watched}
+        for gone in [i for i in _db_waits if i not in watched]:
+            del _db_waits[gone]
+        if not over:
+            return False
+        frame = frames.get(ident) if ident is not None else None
+        wait, held = waits.get(ident, (None, 0.0)) if ident is not None else (None, 0.0)
+        if ident is not None and wait is not None and held >= limit:
             # Pass transitions take this lock, but the driver can return
-            # independently, so resample immediately before exiting.
+            # independently, so resample immediately before exiting. No
+            # logging on this path: both warning and error handlers can
+            # synchronously flush to Postgres.
             with _lock:
                 still = (
                     _mono_start is not None and _pass_seq == seq
@@ -301,11 +353,27 @@ def warn_if_stuck(threshold: float | None = None) -> bool:
                     return False
                 if _db_wait_aborted:
                     return True
-                if _stack_is_db_wait(sys._current_frames().get(ident)):
+                if _db_wait_frame(sys._current_frames().get(ident)) is wait:
                     _db_wait_aborted = True
                     _abort_process(1)
                     return True
+            wait = None  # it returned between the sample and the check
+        if wait is not None and held > 0:
+            # Parked in one wait since an earlier tick: possibly the dead
+            # peer the exit above is for, and logging could park this
+            # thread on the same database. The warning waits for a tick
+            # that sees the thread out of that wait.
+            return True
         if not warned:
+            with _lock:
+                if seq is not None:
+                    if _mono_start is None or _pass_seq != seq or _stuck_warned:
+                        return True
+                    _stuck_warned = True
+                else:
+                    if tracked is None or _tracked is not tracked or tracked["warned"]:
+                        return True
+                    tracked["warned"] = True
             stack = traceback.format_stack(frame) if frame is not None else []
             stack_txt = "".join(stack[-_STUCK_MAX_FRAMES:]).rstrip()
             log.warning(
