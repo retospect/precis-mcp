@@ -210,7 +210,8 @@ the tags, brief and refusal parsing and the source todo's close.
 `reports.weekly` collects factory tables for the deterministic `weekly_report`
 job. It shares gripe closure clocks with the flow view and replaces direct
 draft-section table children atomically, preserving authored prose. Its weekly
-scheduler cadence is opt-in; Git history requires a configured checkout.
+scheduler cadence is on by default (`PRECIS_WEEKLY_REPORT_ENABLED=0` opts
+out); Git history requires a configured checkout.
 
 Builder drift reports schedule ``task_class='skill'`` children after land;
 their live-tool checks run on MCP lanes with writes confined to skills and

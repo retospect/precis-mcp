@@ -267,7 +267,7 @@ def test_git_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "git unavailable" in render_markdown({"Git": git_rows(LO, HI)})
 
 
-def test_weekly_cadence_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_weekly_cadence_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     from precis.workers.job_types import get_job_type
     from precis.workers.registry import SERVICES_BY_NAME
     from precis.workers.scheduler import CADENCES
@@ -275,6 +275,8 @@ def test_weekly_cadence_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PRECIS_WEEKLY_REPORT_ENABLED", raising=False)
     cadence = next(c for c in CADENCES if c.name == "weekly_report")
     assert cadence.interval_s == 7 * 24 * 3600
-    assert cadence.eligible is not None and not cadence.eligible()
+    assert cadence.eligible is not None and cadence.eligible()
+    monkeypatch.setenv("PRECIS_WEEKLY_REPORT_ENABLED", "0")
+    assert not cadence.eligible()
     assert get_job_type("weekly_report") is SPEC
     assert "weekly_report" in SERVICES_BY_NAME

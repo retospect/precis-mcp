@@ -70,7 +70,7 @@ import psycopg
 
 from precis import settings
 from precis.utils.deadline import DeadlineExceeded, call_with_deadline
-from precis.utils.env import env_float
+from precis.utils.env import env_flag, env_float
 from precis.workers.runner import BatchResult, _emit_handler, inner_result_payload
 
 if TYPE_CHECKING:
@@ -1440,7 +1440,13 @@ def _over_daily_budget(store: Store, cadence: str) -> bool:
 
 
 def _weekly_report_eligible() -> bool:
-    return os.environ.get("PRECIS_WEEKLY_REPORT_ENABLED", "0") == "1"
+    """Default-ON (gr813671: shipped opt-in, but no deploy ever set the
+    enabling env, so the cadence never won a claim and the report never
+    appeared — the seeded lease row is exactly what the cadence watchdog
+    alerted on). ``PRECIS_WEEKLY_REPORT_ENABLED=0`` (any non-truthy token)
+    opts out; the seeded row then still feeds the staleness check as
+    designed."""
+    return env_flag("PRECIS_WEEKLY_REPORT_ENABLED", default=True)
 
 
 def _run_weekly_report(store: Store, batch_size: int) -> None:
@@ -1502,7 +1508,7 @@ def _run_weekly_report(store: Store, batch_size: int) -> None:
 #: ``cron_tick`` only *spawns child todos* — those become dispatch candidates
 #: and are gated there, at mint, so marking this cadence too would double-gate
 #: the same spend.
-#: ``weekly_report`` is disabled by default; ``PRECIS_WEEKLY_REPORT_ENABLED=1`` opts in.
+#: ``weekly_report`` is default-ON (gr813671); ``PRECIS_WEEKLY_REPORT_ENABLED=0`` opts out.
 CADENCES: tuple[Cadence, ...] = (
     Cadence(
         name="weekly_report",
