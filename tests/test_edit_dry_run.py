@@ -392,7 +392,7 @@ def test_structure_edit_dry_run_previews_without_write(hub: Hub) -> None:
     )
 
     assert "dry run" in resp.body
-    assert "3 atoms" in resp.body and "aO1" in resp.body
+    assert "3 atoms" in resp.body and "O3" in resp.body
     assert h.get(id="pd_pair").body == body_before
     assert store.structure_version(ref.id) == version
     assert _child_job_count(store, ref.id) == 0
@@ -557,7 +557,7 @@ def test_structure_edit_dry_run_suppresses_saved_relax_state(hub: Hub) -> None:
         dry_run=True,
     )
 
-    assert "3 atoms" in resp.body and "aO1" in resp.body
+    assert "3 atoms" in resp.body and "O3" in resp.body
     assert "# relax[" not in resp.body
     assert "tier:" not in resp.body
     assert "|F|" not in resp.body

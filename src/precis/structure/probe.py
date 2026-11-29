@@ -474,6 +474,7 @@ def vdw_field(
         raise ValueError("no atoms to build a van der Waals field from")
     pad = float(rad.max())
     aabb = (carts.min(axis=0) - pad, carts.max(axis=0) + pad)
+    scene.number_atoms()
 
     def label_of(i: int) -> str:
         atom = scene.atoms[names[i]]
@@ -481,7 +482,7 @@ def vdw_field(
             key = frame_key(int(atom.maker))
             if key:
                 return str(key)
-        return names[i]
+        return scene.atom_name(names[i])
 
     def features_at(p: np.ndarray, _n: np.ndarray, _eps: float) -> Any:
         _d, idx = _nearest_sphere(carts, rad, np.asarray(p, dtype=float)[None, :])

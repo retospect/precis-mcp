@@ -377,13 +377,14 @@ def params_from_spec(
             el = op.get("element")
             if isinstance(el, str) and el:
                 host = el
-    # ``set_element`` is keyed by atom LABEL and labels are stable
+    # ``set_element`` is keyed by atom label and the stored key is stable
     # (:func:`precis.structure.ops._no_atom_msg` — a transmuted atom keeps
-    # its mint name), so the same atom can be re-transmuted by a later op.
-    # Only the LAST element each label ends up as counts: "dope aPd4 to Ag,
-    # then to Cu" is one Cu dopant, and "dope aPd4 to Ag, then back to Pd"
-    # is none. Counting per op instead would report two dopants for a
-    # corrected choice.
+    # its number; only its displayed letter follows the new element), so
+    # the same atom can be re-transmuted by a later op. Only the LAST
+    # element each key ends up as counts: "dope aPd4 to Ag, then to Cu"
+    # is one Cu dopant, and "dope aPd4 to Ag, then back to Pd" is none.
+    # Counting per op instead would report two dopants for a corrected
+    # choice.
     substituted: dict[str, str] = {}
     added: dict[str, str] = {}  # adatom dopant label -> element
     groups: list[dict[str, Any]] = []  # coads groups: species/site/els/labels

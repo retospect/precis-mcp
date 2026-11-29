@@ -22,6 +22,7 @@ enclave rule (class docstrings/inline comments declare the unit instead).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -134,6 +135,36 @@ class Scene:
     #: persists it on ``refs.meta`` (the dedicated counter table is a forward
     #: optimisation).
     label_hi: dict[str, int] = field(default_factory=dict)
+    #: Atom numbers in allocation order, including retired aliases. Keep the
+    #: old graph keys as aliases for recipes and run evidence written before
+    #: numeric addressing. A display label is computed from the live atom.
+    atom_numbers: dict[str, int] = field(default_factory=dict)
+
+    def number_atoms(self, labels: Iterable[str] | None = None) -> None:
+        """Reserve sequential numbers in creation order, including on legacy load."""
+        next_number = max(self.atom_numbers.values(), default=0) + 1
+        for label in self.atoms if labels is None else labels:
+            if label not in self.atom_numbers:
+                self.atom_numbers[label] = next_number
+                next_number += 1
+
+    def atom_name(self, label: str) -> str:
+        """Derive a display name from the live element and reserved number."""
+        return f"{self.atoms[label].element}{self.atom_numbers[label]}"
+
+    def resolve_atom(self, selector: str) -> str:
+        """Resolve a number or current display name to the graph's atom key."""
+        selector = selector.rsplit("#", 1)[-1]
+        if selector in self.atoms:
+            return selector
+        for label, atom in self.atoms.items():
+            number = self.atom_numbers.get(label)
+            if number is not None and selector in (
+                str(number),
+                f"{atom.element}{number}",
+            ):
+                return label
+        return selector
 
     # -- composition / labels ------------------------------------------------
 
@@ -155,6 +186,8 @@ class Scene:
             m = _LABEL_RE.match(label)
             if m and m.group(1) == element:
                 hi = max(hi, int(m.group(2)))
+        while f"a{element}{hi + 1}" in self.atom_numbers:
+            hi += 1
         return f"a{element}{hi + 1}"
 
     # -- geometry ------------------------------------------------------------

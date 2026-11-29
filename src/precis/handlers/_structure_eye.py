@@ -89,14 +89,12 @@ def _focus_keys(
             f"{focus} → {len(hits)} atoms",
         )
     label = focus.lstrip("#")
-    if label.isdigit():
-        i = int(label)
-        if i >= len(labels):
-            raise BadInput(f"{len(labels)} atoms — no ordinal {i}", next=_EYE_NEXT)
-        label = labels[i]
     if label not in scene.atoms:
+        scene.number_atoms()
+        shown = ", ".join(scene.atom_name(la) for la in labels[:8])
         raise BadInput(
-            f"no atom {label!r} on this structure (labels: {', '.join(labels[:8])}…)",
+            f"no atom {label!r} on this structure (atoms: {shown}… — "
+            "a number st<id>#<n>, a name <El><n> or a stored key)",
             next=_EYE_NEXT,
         )
     return "atom", [("", label)], {labels.index(label)}, focus
@@ -107,11 +105,12 @@ def _graph(
 ) -> tuple[dict[tuple[str, str], se_eye.EyeAtom], list[se_eye.EyeEdge]]:
     atoms: dict[tuple[str, str], se_eye.EyeAtom] = {}
     edges: list[se_eye.EyeEdge] = []
+    scene.number_atoms()
     for la, atom in scene.atoms.items():
         key = ("", la)
         atoms[key] = se_eye.EyeAtom(
             key=key,
-            handle=f"{base_handle}~{la}",
+            handle=f"{base_handle}~{scene.atom_name(la)}",
             element=atom.element,
             hyb=atom.hybridization,
         )
@@ -241,7 +240,7 @@ def render(
                 or "—"
             )
         head = [
-            f"{key[1]} {a.element} {a.hyb or '—'} ·{n_bonds} bonds· rings {rings_csv}"
+            f"{scene.atom_name(key[1])} {a.element} {a.hyb or '—'} ·{n_bonds} bonds· rings {rings_csv}"
         ]
         if ext == Extent.TOC:
             return "\n".join(head)

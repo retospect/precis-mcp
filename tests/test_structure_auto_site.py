@@ -235,7 +235,7 @@ class TestSubstitutionBySite:
         with pytest.raises(OpError, match="'atom'") as exc:
             _built({"op": "set_element", "element": "Ni", "site": {"type": "fcc"}})
         assert '"site":{"type":"top"}' in str(exc.value)
-        assert exc.value.next and '"atom":"aCu28"' in exc.value.next
+        assert exc.value.next and '"atom":"Cu28"' in exc.value.next
 
     def test_atom_and_site_together_refuse(self) -> None:
         """Review fix: both given is an error, not 'atom wins'."""

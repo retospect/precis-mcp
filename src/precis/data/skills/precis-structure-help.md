@@ -47,26 +47,33 @@ kind — each relaxed/NEB intermediate along the reaction network is written
 here, as a `structure` design, and drilled into with the probes/views this
 skill documents (`get(kind='structure', id=<handle>, view='atom'|'runs')`).
 
-## Handles & atom labels
+## Handles & atom names
 
 - A design has an `st<id>` handle (shown in the TOC).
-- Each atom is `a<El><n>` — `aPd1`, `aPd2`, `aO1`, `aH7` — **minted in order
-  per element and never recycled** (a vacancy doesn't free its label).
-- Design-scoped path: `st7#aPd123`. Atoms in different designs are unrelated
-  even with the same label.
-- **`set_element` keeps the original label.** Transmuting `aPd28` → Cu leaves
-  it named **`aPd28`** (now a Cu atom) — it does **not** become `aCu…`. Refer to
-  it by its original label in later ops/eyes/measures; there is no `aCu28`.
+- Each atom's identity is a **model-wide number** — minted in creation
+  order and **never recycled** (a vacancy doesn't free its number). Display
+  shows the number under the atom's live element: `Pd1`, `O37`, `Al12`.
+- Design-scoped address: `st7#28` (`st7#Pd28`, the displayed name, resolves
+  the same atom). Atoms in different designs are unrelated even with the
+  same number.
+- **`set_element` changes the displayed name.** Transmuting `Pd28` → Cu
+  shows **`Cu28`** — the number is the identity and the letter follows the
+  live element, so no stale element can ride a name.
+- An op's atom arg also accepts the atom's **stored key** `a<El><n>`
+  (minted per element at creation, kept forever as an alias — `Cu28`'s key
+  stays `aPd28` after the swap) and the bare number `"28"`. Views, findings,
+  eyes and measures print display names.
 - A bond crossing a cell wall carries a **periodic image offset** `[i,j,k]`:
-  `aPd1 — aPd2[−1,0,0]` bonds aPd1 to aPd2's image one cell back along **a**.
+  `Pd1 — Pd2[−1,0,0]` bonds Pd1 to Pd2's image one cell back along **a**.
 
 ## The spatial eye — `extent=...` on `~<focus>`
 
 `get(kind='structure', id='st<id>~<focus>', extent=<rung>)` — the same
 fisheye ladder as every kind (`kwd | summary | verbatim | fisheye |
 fisheye+1hop | fisheye+2hop`), focused on the bond graph instead of the
-link graph. `st<id>#<label>` is an accepted alias for `st<id>~<label>`.
-Focus forms: `<label>` / `#<label>` (one atom), `find:element=<El>` or
+link graph. `st<id>#<n>` is an accepted alias for `st<id>~<n>` (a number,
+display name or stored key all resolve the atom).
+Focus forms: `<atom>` / `#<atom>` (one atom), `find:element=<El>` or
 `find:undercoordinated`, `pi:<id>[/rings|/aromatic]` (a perceived π
 system — `pi:` also works as a region selector on an se block that binds
 the structure, `precis-se-regions-help`). `fisheye` shows the graduated
@@ -117,7 +124,7 @@ put(
   one search card). Optional, recommended.
 - `put` applies the ops eagerly and echoes the TOC, so a bad op surfaces
   immediately. Re-`put`ting a slug **replaces** it (old atoms/bonds
-  soft-retired, recoverable). Atom labels are minted in op order.
+  soft-retired, recoverable). Atom numbers mint in creation order.
 
 ## Import a CIF or a database record
 
@@ -134,10 +141,10 @@ Branch a NEW design off an existing one instead of retyping the whole
 names the parent (slug or `st<id>`); `id=` is the new slug (an existing
 one refuses); `ops` ride `args=` (never `text=`) and are the same table
 as `put`/`edit`, minus `relax` — relax is a compute step on the result,
-not part of a clone. The parent's atoms, labels, cell, constraints and
+not part of a clone. The parent's atoms, numbers, cell, constraints and
 site markers carry over untouched, and the child is auto-linked
 `derived-from` its parent. The ack ends with a pairability line —
-"labels preserved … NEB-pairable with <parent>" when the atom label set
+"atoms preserved … NEB-pairable with <parent>" when the atom set
 survived (an NEB endpoint pair needs it — precis-structure-slab-help),
 "atom set changed" when an op added or removed atoms.
 
@@ -159,13 +166,13 @@ The parent is untouched, so a before/after `view='diff'` reads cleanly.
 |----|------|--------|
 | `set_cell` | `lattice` or `a,b,c,…` + `pbc` | redefine the cell |
 | `slab` | `element`, `size:[nx,ny,nz]`, `vacuum?`, `fix_layers?`, `a?` | **bulk template** — build an fcc(111) metal slab; **clears the scene** and sets the cell + `pbc (true,true,true)` (ASE-exact atom order, so autocatpath can inject it). Omit the top-level `cell`. `size` is `nx×ny` in-plane repeats × `nz` layers — the cell tiles, so one substitution = 1/(nx·ny) ML coverage. `fix_layers` is an **integer count** of *bottom* layers to freeze (`2` = bottom two layers), **not** a list of layer indices. |
-| `add_atom` | `element`, `frac:[fa,fb,fc]`, `site?`, `charge?` | place an atom at a raw fractional coordinate (wraps into the cell) — an escape hatch; on a slab reach for `add_atom_site` first (a hand-typed z buries the adatom inside the metal — preflight rejects an unmarked atom below the top layer). `site` is **declared intent only**, exactly `"subsurface"` or `"interstitial"` — the one legal raw-coordinate below-surface placement: preflight waives the buried verdict for a marked atom (reported as a note) but still fails a hard overlap. `charge` is the declared formal/net charge (integer, default 0 — e.g. a quaternary N `+1`, a carboxylate O `-1`); it feeds the validator's charge-aware valence budget |
-| `add_atom_site` | `element`, `site:{type:"top"\|"bridge"\|"hollow"\|"fcc"\|"hcp", anchors?:[atom labels], near?:label\|element}`, `height?` | place an atom by **naming** a site (1/2/3/3/3 anchors) instead of guessing coordinates — `xy` = the anchors' centroid, `z` = the anchors' top + `height` (Å; default the covalent-radius sum of anchor + placed element). **Omit `anchors`** and precis picks a free site of that type on the slab's top layer (nearest `near`, else the cell centre) — no labels to guess (`precis-structure-slab-help`) |
+| `add_atom` | `element`, `frac:[fa,fb,fc]`, `site?`, `charge?` | place an atom at a raw fractional coordinate (wraps into the cell) — an escape hatch; on a slab reach for `add_atom_site` first (a hand-typed z buries the adatom inside the metal — preflight rejects an unmarked atom below the top layer). `site` is **declared intent only**, exactly `"subsurface"` or `"interstitial"` — the one legal raw-coordinate below-surface placement: preflight waives the buried verdict for a marked atom (reported as a note) but still fails a hard overlap. `charge` is the declared formal/net charge (integer, default 0 — e.g. a quaternary N `+1`, a carboxylate O `-1`); feeds the charge-aware valence budget |
+| `add_atom_site` | `element`, `site:{type:"top"\|"bridge"\|"hollow"\|"fcc"\|"hcp", anchors?:[atoms], near?:atom\|element}`, `height?` | place an atom by **naming** a site (1/2/3/3/3 anchors) instead of guessing coordinates — `xy` = the anchors' centroid, `z` = the anchors' top + `height` (Å; default the covalent-radius sum of anchor + placed element). **Omit `anchors`** and precis picks a free site of that type on the slab's top layer (nearest `near`, else the cell centre) — no atoms to guess (`precis-structure-slab-help`) |
 | `add_adsorbate` | `species:"H"\|"O"\|"N"\|"OH"\|"H2O"\|"NH"\|"NH2"\|"NH3"\|"C"\|"CH"\|"CH2"\|"CH3"\|"CH4"`, `site:{…}` (as above), `height?`, `rotate?` (angle with unit, `"30deg"` or `"0.5 rad"`, about the surface normal; bare nonzero is rejected) | place a whole adsorbate **group** on a named site — binding atom placed like `add_atom_site`, the rest at the species' gas-phase internal geometry, intra-group bonds minted. The upright orientation is a **pre-relaxation starting guess**, not an adsorbed equilibrium — relax after placing. The CHₓ species bind through C (CH₄ sits one H down, a physisorption guess; CH₃/CH₂/CH have the H's up) |
-| `transfer` | `atom`\|`from`, `to`, `distance?`, `order?`, `direction?` | move ONE atom onto an acceptor along the acceptor's open coordination direction (default distance = covalent-radius sum) — the bond-swap step of a reaction endpoint. The moved atom's declared bonds drop and `atom`–`to` is minted. `from` picks the atom bonded to it nearest `to`; an equidistant tie refuses naming the candidates — pick with `atom` |
+| `transfer` | `atom`\|`from`, `to`, `distance?`, `order?`, `direction?` | move ONE atom onto an acceptor along the acceptor's open coordination direction (default distance = covalent-radius sum) — the bond-swap step of a reaction endpoint. The moved atom's declared bonds drop and `atom`–`to` is minted. `from` picks the atom bonded to it nearest `to`; a tie refuses, naming the candidates — pick with `atom` |
 | `move_group` | `atom`, `site:{…}` (as above), `height?` | rigidly move the whole declared-bond fragment containing `atom` so `atom` lands on the site; refuses when the fragment holds a fixed atom or a slab atom (slab = the largest connected metal cluster, so a dopant inside it counts as slab) |
-| `move_atom` | `atom`, ONE of `site:{…}` (as above) \| `frac:[fa,fb,fc]` \| `onto:"<label>"`; `height?` (site only) | reposition ONE existing atom, label/element/declared bonds kept — the NEB-pairable single-atom move (`vacancy`+`add_atom` remints the label): `site` for a displaced adsorbate, `frac`/`onto` (another atom's position) for a lattice hop. Refuses a fixed atom; never re-bonds — `transfer` re-bonds, `move_group` carries a fragment |
-| `set_element` | `atom` or `site:{type:"top"\|"subsurface", near?}`, `element` | transmute — **keeps the atom's label & position** (see caution below); with `site` precis picks a host atom of that slab layer |
+| `move_atom` | `atom`, ONE of `site:{…}` (as above) \| `frac:[fa,fb,fc]` \| `onto:"<atom>"`; `height?` (site only) | reposition ONE atom, number/element/declared bonds kept — the NEB-pairable single-atom move (`vacancy`+`add_atom` re-numbers): `site` for a displaced adsorbate, `frac`/`onto` (another atom's position) for a lattice hop. Refuses a fixed atom; never re-bonds — `transfer` re-bonds, `move_group` carries a fragment |
+| `set_element` | `atom` or `site:{type:"top"\|"subsurface", near?}`, `element` | transmute — **number & position kept; the shown letter follows the new element** (see below); `site` picks a host of that slab layer |
 
 ## Author a design — the edit, bond and marker ops
 
@@ -173,8 +180,8 @@ The rest of the op vocabulary, also used by `edit`:
 
 | op | args | effect |
 |----|------|--------|
-| `vacancy` | `atom` \| `atoms:[…]` \| `site:{type:"top"\|"subsurface"\|"bottom", element?, near?, count?\|fraction?}` | remove atom(s) — labels not recycled; `site` picks from the named z-layer of `element`'s own sublattice (an anion like N resolves too) or the slab's majority host, and `count`/`fraction`>1 removes an **ordered** vacancy set by greedy farthest-point selection — the seed nearest `near`, each next pick the atom farthest from those already chosen (the boridene/defect-ordered derivative off a relaxed parent) |
-| `displace` | `atom`, `vector:[dx,dy,dz]`, `cartesian?` | move one atom, **label preserved** (Cartesian Å by default; `cartesian:false` for a fractional delta) — use it, not `vacancy`+`add_atom` (new label), to build a label-matched NEB final state |
+| `vacancy` | `atom` \| `atoms:[…]` \| `site:{type:"top"\|"subsurface"\|"bottom", element?, near?, count?\|fraction?}` | remove atom(s) — numbers not recycled; `site` picks from the named z-layer of `element`'s own sublattice (an anion like N resolves too) or the slab's majority host, and `count`/`fraction`>1 removes an **ordered** vacancy set by greedy farthest-point selection — the seed nearest `near`, each next pick the atom farthest from those already chosen (the boridene/defect-ordered derivative off a relaxed parent) |
+| `displace` | `atom`, `vector:[dx,dy,dz]`, `cartesian?` | move one atom, **number preserved** (Cartesian Å by default; `cartesian:false` for a fractional delta) — use it, not `vacancy`+`add_atom` (new number), to build an atom-matched NEB final state |
 | `add_bond` | `i`, `j`, `order?`, `image?:[i,j,k]` | declare a bond (intent) |
 | `remove_bond` | `i`, `j` | drop a declared bond |
 | `constrain` | `atoms:[…]`, `kind` | `fixed-x|y|z|all` — freeze axes (use sparingly) |
@@ -189,7 +196,7 @@ The rest of the op vocabulary, also used by `edit`:
 |----|------|--------|
 | `ring` | `element`, `n:3-12`, `aromatic?`, `center?:[x,y,z]`, `normal?:[nx,ny,nz]`, `bond_length?` | mint a regular n-gon ring (Cartesian plane through `center` ⟂ `normal`); `aromatic:true` → order-1.5 aromatic bonds + `hybridization:sp2` on each atom, else order-1 pairwise bonds |
 | `attach` | `from`, `to`, `order?`, `distance?`, `direction?:[x,y,z]`, `from_direction?:[x,y,z]` | rigidly move the whole fragment containing `from` so it bonds to `to` (aligned to `to`'s open coordination direction); `from`/`to` already in the same fragment is rejected — use `add_bond` for a ring closure |
-| `import_fragment` | `design`, `offset?:[x,y,z]` | copy another design's atoms + declared bonds in as a positioned fragment (handler-level; response echoes the old→new label mapping so a follow-up `attach` can reference the new labels) |
+| `import_fragment` | `design`, `offset?:[x,y,z]` | copy another design's atoms + declared bonds in as a positioned fragment (handler-level; response echoes the old→new key mapping so a follow-up `attach` can reference the new atoms) |
 | `from_smiles` | `smiles`, `offset?:[x,y,z]`, `seed?` | mint a whole organic fragment from a SMILES via rdkit ETKDG (needs `precis-mcp[chem]`); deterministic per `(smiles, seed)`; aromatic atoms get `sp2` + order-1.5 `aromatic` bonds; declared formal charge carries in (`[N+](C)(C)(C)C` → `charge:+1`); best-effort MMFF cleanup never fails; v1: geometry + charge only |
 | `relax` | `fidelity?`, `steps?`, `model?`, `cell?`, `fmax?`, `dispersion?` | terminal op — see the ladder below |
 
@@ -337,7 +344,8 @@ is the persisted, named form — see below.
 
 Unlike a `pov` (recomputed each call), an **eye** or **measure** is *saved*
 on the design and **re-evaluated after every edit/relax**, so its value +
-verdict stay live. Anchors are atom **labels** (stable identity), so a marker
+verdict stay live. Anchors are atom **keys** (stable identity — a display
+name resolves the same atom), so a marker
 survives an edit.
 
 ```python

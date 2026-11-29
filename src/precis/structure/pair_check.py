@@ -45,6 +45,7 @@ import numpy as np
 from . import cache, probe, validate
 from .ops import _combined_adjacency, _largest_metal_component
 from .scene import Scene
+from .validate import display_fix
 
 #: Verdict values one gate row can carry.
 PASS = "pass"
@@ -178,6 +179,8 @@ def evaluate_pair(
     """
     out = PairVerdict(is_slug=is_slug, fs_slug=fs_slug)
     g = out.gates.append
+    is_scene.number_atoms()
+    fs_scene.number_atoms()
     is_labels, fs_labels = set(is_scene.atoms), set(fs_scene.atoms)
 
     # ── same atoms ──────────────────────────────────────────────────
@@ -199,18 +202,25 @@ def evaluate_pair(
     else:
         parts = []
         if added or removed:
+            named = [fs_scene.atom_name(la) for la in added] + [
+                is_scene.atom_name(la) for la in removed
+            ]
             parts.append(
-                f"+{len(added)}/-{len(removed)} labels "
-                f"({', '.join((added + removed)[:4])})"
+                f"+{len(added)}/-{len(removed)} labels ({', '.join(named[:4])})"
             )
         if el_diff:
             parts.append(
-                f"element differs on {', '.join(el_diff[:4])} "
-                f"(e.g. {el_diff[0]}: {is_scene.atoms[el_diff[0]].element} vs "
+                f"element differs on "
+                f"{', '.join(fs_scene.atom_name(la) for la in el_diff[:4])} "
+                f"(e.g. {fs_scene.atom_name(el_diff[0])}: "
+                f"{is_scene.atoms[el_diff[0]].element} vs "
                 f"{fs_scene.atoms[el_diff[0]].element})"
             )
         if ch_diff:
-            parts.append(f"charge differs on {', '.join(ch_diff[:4])}")
+            parts.append(
+                f"charge differs on "
+                f"{', '.join(fs_scene.atom_name(la) for la in ch_diff[:4])}"
+            )
         detail = " · ".join(parts)
     g(
         PairGate(
@@ -274,8 +284,9 @@ def evaluate_pair(
             op_strs = []
             for mask, labels in sorted(by_kind.items()):
                 kind = "fixed-all" if mask else "none"
+                named = [fs_scene.atom_name(la) for la in labels]
                 op_strs.append(
-                    f"{{'op': 'constrain', 'atoms': {labels!r}, 'kind': {kind!r}}}"
+                    f"{{'op': 'constrain', 'atoms': {named!r}, 'kind': {kind!r}}}"
                 )
             g(
                 PairGate(
@@ -283,7 +294,7 @@ def evaluate_pair(
                     verdict=FAIL,
                     detail=(
                         f"fixed flags differ on {len(fx_diff)} label(s): "
-                        f"{', '.join(fx_diff[:6])}"
+                        f"{', '.join(fs_scene.atom_name(la) for la in fx_diff[:6])}"
                     ),
                     threshold="fixed flags identical per label",
                     next=(
@@ -355,8 +366,11 @@ def evaluate_pair(
         )
     else:
         fixes = [
-            f"{slug}: {errs[0].suggested_fix}"
-            for slug, errs in ((is_slug, is_errs), (fs_slug, fs_errs))
+            f"{slug}: {display_fix(scene, errs[0].atoms, errs[0].suggested_fix)}"
+            for slug, scene, errs in (
+                (is_slug, is_scene, is_errs),
+                (fs_slug, fs_scene, fs_errs),
+            )
             if errs
         ]
         g(
@@ -434,7 +448,9 @@ def evaluate_pair(
         same_sha = cache.structure_sha(is_scene) == cache.structure_sha(fs_scene)
         disp = _mic_displacements(is_scene, fs_scene, ads_labels)
         moved = sorted(disp.items(), key=lambda kv: kv[1], reverse=True)
-        top_label, top_move = moved[0] if moved else ("—", 0.0)
+        top_label, top_move = (
+            (fs_scene.atom_name(moved[0][0]), moved[0][1]) if moved else ("—", 0.0)
+        )
         distinct = not same_sha and top_move >= _BASIN_MOVE_A
         g(
             PairGate(

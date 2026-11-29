@@ -4359,8 +4359,8 @@ class TestReadField:
         assert "Ir1Pd2" in prompt
         assert "3 atoms" in prompt
         # The substituted atom's real label, grouped under its new element.
-        assert "Ir (1): aPd2" in prompt
-        assert "Pd (2): aPd1 aPd3" in prompt
+        assert "Ir (1): Ir2" in prompt
+        assert "Pd (2): Pd1 Pd3" in prompt
 
     def test_read_structure_carries_geometry(self, store: Any) -> None:
         # gr776647: the st read must answer interatomic-distance questions —
@@ -4403,13 +4403,13 @@ class TestReadField:
         assert "cell Å:" in prompt
         assert "a 10.000" in prompt
         assert "frac coordinates:" in prompt
-        assert "aPd1(0.500,0.500,0.500)" in prompt
-        assert "aN1(0.025,0.500,0.500)" in prompt
+        assert "Pd1(0.500,0.500,0.500)" in prompt
+        assert "N3(0.025,0.500,0.500)" in prompt
         # bond table: shortest first, the wall-crossing image annotated
         assert "bonds (2, MIC Å, shortest first):" in prompt
-        assert "aN1–aPd2 0.500" in prompt
+        assert "N3–Pd4 0.500" in prompt
         assert "img -1,0,0" in prompt
-        assert "aPd1–aO1 1.500" in prompt
+        assert "Pd1–O2 1.500" in prompt
 
     def test_read_structure_without_atoms_says_so(self, store: Any) -> None:
         from precis.structure.cell import Cell

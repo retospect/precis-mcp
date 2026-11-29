@@ -481,6 +481,7 @@ def observe(
     from precis.structure import cache as st_cache
     from precis.structure import probe as st_probe
     from precis.structure import rayview
+    from precis.structure.scene import Scene
     from precis_se import eyeview, rays_macro
     from precis_se.atomic.clearance import VDW_RADII_A
 
@@ -538,7 +539,11 @@ def observe(
         doc = traces(gen.get("trace")) if traces is not None else None
         tr, frame_texts = _frame_texts(doc)
         labels = list(scene.atoms)
+        scene.number_atoms()
         ord_of = {la: i for i, la in enumerate(labels)}
+
+        def _atom_disp(la: str, _s: Scene = scene) -> str:
+            return _s.atom_name(la) if la in _s.atoms else la
 
         def frame_of(la: str, tr: Any = tr, scene: Any = scene) -> str | None:
             if tr is None:
@@ -600,7 +605,11 @@ def observe(
                     event=h.event,
                     subject=h.subject,
                     text=rayview.hit_text(
-                        h, prefix=f"{name}#", block=name, frame_texts=frame_texts
+                        h,
+                        prefix=f"{name}#",
+                        block=name,
+                        frame_texts=frame_texts,
+                        name=_atom_disp,
                     ),
                     atomic=True,
                     nums=nums,

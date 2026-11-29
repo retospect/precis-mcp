@@ -47,7 +47,7 @@ laterally-displaced-adsorbate edit the ``vacancy`` + ``add_atom``
 workaround got wrong, minting a fresh label and breaking the IS/FS label
 correspondence CI-NEB interpolates by. Its target is a named ``site``, an
 absolute ``frac`` coordinate triple, or ``onto`` another atom's position
-(gr791146 — the substitutional lattice hop aN1→aC7's site a CI-NEB
+(gr791146 — the substitutional lattice hop N1→C7's site a CI-NEB
 migration endpoint needs, where no named surface site exists). All three
 keep atom labels stable, so the edited design stays pairable with its
 pre-edit parent.
@@ -153,7 +153,7 @@ _MOVE_ALIASES = frozenset(
         "set_atom_position",
     }
 )
-_DISPLACE_EXAMPLE = '{"op":"displace","atom":"aO1","vector":[0.8,0.0,0.0]}'
+_DISPLACE_EXAMPLE = '{"op":"displace","atom":"O1","vector":[0.8,0.0,0.0]}'
 _DISPLACE_HINT = (
     "'displace' moves one existing atom by 'vector' [dx,dy,dz] (Cartesian Å; "
     "'cartesian': false for a fractional delta) and KEEPS its label — use it "
@@ -165,12 +165,12 @@ _DISPLACE_HINT = (
 #: hint after it (gr791146: the lattice-hop endpoint — the N dopant moving
 #: onto aC7's site — has no named surface site, so the target is absolute
 #: fractional coordinates or the site atom's own label).
-_MOVE_EXAMPLE = '{"op":"move_atom","atom":"aN1","onto":"aC7"}'
+_MOVE_EXAMPLE = '{"op":"move_atom","atom":"N1","onto":"C7"}'
 _MOVE_HINT = (
     "move_atom keeps the atom's label and element and takes ONE target: "
     "'site' {'type': 'top'|'bridge'|'hollow'|'fcc'|'hcp', 'anchors'?: "
     "[labels]} (a named surface site), 'frac' [fa,fb,fc] (absolute "
-    "fractional coordinates — a lattice hop aN1→aC7's site), or 'onto': "
+    "fractional coordinates — a lattice hop N1→C7's site), or 'onto': "
     "'<label>' (copy another atom's position exactly). Never "
     "vacancy+add_atom — that remints the label and breaks IS/FS pairing"
 )
@@ -178,6 +178,7 @@ _MOVE_HINT = (
 
 def apply_ops(scene: Scene, ops: list[dict[str, Any]]) -> Scene:
     """Apply a list of typed ops to ``scene`` in order, mutating it."""
+    scene.number_atoms()
     for op in ops:
         if "op" not in op:
             raise OpError(f"op missing 'op' key: {op!r}")
@@ -201,8 +202,30 @@ def apply_ops(scene: Scene, ops: list[dict[str, Any]]) -> Scene:
                     next=_VACANCY_HINT,
                 )
             raise OpError(f"unknown op: {name!r}")
+        _resolve_atom_selectors(scene, op)
         handler(scene, op)
+        scene.number_atoms()
     return scene
+
+
+def _resolve_atom_selectors(scene: Scene, op: dict[str, Any]) -> None:
+    """Normalize selectors before ops store graph operands or compare keys."""
+    for key in ("atom", "i", "j", "from", "to", "onto"):
+        value = op.get(key)
+        if isinstance(value, (str, int)):
+            op[key] = scene.resolve_atom(str(value))
+    for key in ("atoms", "support"):
+        value = op.get(key)
+        if isinstance(value, list):
+            op[key] = [scene.resolve_atom(str(item)) for item in value]
+    site = op.get("site")
+    if isinstance(site, dict):
+        near = site.get("near")
+        if isinstance(near, (str, int)):
+            site["near"] = scene.resolve_atom(str(near))
+        anchors = site.get("anchors")
+        if isinstance(anchors, list):
+            site["anchors"] = [scene.resolve_atom(str(item)) for item in anchors]
 
 
 def _require_atom(scene: Scene, label: str) -> Atom:
@@ -215,33 +238,37 @@ def _require_atom(scene: Scene, label: str) -> Atom:
 def _no_atom_msg(scene: Scene, label: str) -> str:
     """A friendlier not-found message than a bare miss.
 
-    The common trap (only the strongest models hit it, by doing more): atom
-    labels are **stable** — ``set_element`` transmutes an atom's element but
-    KEEPS its mint-time ``a<El><n>`` label, so an ``aPd28`` doped to Cu is still
-    named ``aPd28``; there is no ``aCu28``. A model that assumes a relabel then
-    references the phantom name. So when a lookup misses on a label with a
-    numeric suffix, surface the atom(s) at that same position (the one the
-    caller likely means) and name the label-retention rule; otherwise fall back
-    to a short roster of what exists.
+    The common trap (only the strongest models hit it, by doing more): an
+    atom's identity is its model-wide **number** — ``set_element``
+    transmutes an atom's element but keeps the number, and the displayed
+    name follows the live element, so a ``Pd28`` doped to Cu reads
+    ``Cu28`` after the swap (``28`` and the stored ``aCu28``-form key
+    still resolve it). A model that remembers the pre-swap name then
+    references a phantom. So when a lookup misses on a selector with a
+    numeric tail, surface the atom holding that number (the one the
+    caller likely means) under its current name; otherwise fall back to
+    a short roster of what exists.
     """
     base = f"no such atom: {label!r}"
     if not scene.atoms:
         return f"{base} — the scene has no atoms yet"
+    scene.number_atoms()
     m = re.search(r"(\d+)$", label)
     if m:
-        n = m.group(1)
-        twins = sorted(
-            lb
-            for lb in scene.atoms
-            if (mm := re.search(r"(\d+)$", lb)) and mm.group(1) == n
+        n = int(m.group(1))
+        twin = next(
+            (lb for lb in scene.atoms if scene.atom_numbers.get(lb) == n),
+            None,
         )
-        if twins:
+        if twin is not None:
+            name = scene.atom_name(twin)
             return (
-                f"{base}. Labels are STABLE: set_element keeps an atom's original "
-                f"mint label when it changes element, so a transmuted atom is not "
-                f"renamed. Did you mean {twins[0]!r}? (same position {n})"
+                f"{base}. Atom numbers are STABLE but the displayed letter "
+                f"follows the live element — set_element renames the atom, "
+                f"never its number. Did you mean {name!r} (atom {n})?"
             )
-    roster = ", ".join(sorted(scene.atoms)[:8])
+    ordered = sorted(scene.atoms, key=lambda lb: scene.atom_numbers[lb])
+    roster = ", ".join(scene.atom_name(lb) for lb in ordered[:8])
     more = "" if len(scene.atoms) <= 8 else f", … ({len(scene.atoms)} atoms total)"
     return f"{base}. Available atoms: {roster}{more}"
 
@@ -275,7 +302,7 @@ def _op_add_atom(scene: Scene, op: dict[str, Any]) -> None:
     else:
         raise OpError("add_atom needs 'frac' or 'cart'")
     label = op.get("label") or scene.next_label(element)
-    if label in scene.atoms:
+    if label in scene.atoms or label in scene.atom_numbers:
         raise OpError(f"duplicate atom label: {label!r}")
     charge_raw = op.get("charge", 0)
     try:
@@ -360,7 +387,7 @@ _SUBST_EXAMPLE = '{"op":"set_element","element":"Ni","site":{"type":"top"}}'
 _SUBST_HINT = (
     "precis picks a host atom of that layer ('near': <label or element> "
     "picks the one beside that atom); or give 'atom' instead of 'site': "
-    '{"op":"set_element","atom":"aCu28","element":"Ni"}'
+    '{"op":"set_element","atom":"Cu28","element":"Ni"}'
 )
 
 
@@ -401,7 +428,7 @@ def _op_add_atom_site(scene: Scene, op: dict[str, Any]) -> None:
     """Place an atom by NAMING a site instead of guessing coordinates.
 
     ``{"op": "add_atom_site", "element": "H", "site": {"type": "hollow",
-    "anchors": ["aPd1", "aPd2", "aPd3"]}, "height": <optional Å>}``. Resolves
+    "anchors": ["Pd1", "Pd2", "Pd3"]}, "height": <optional Å>}``. Resolves
     the site to Cartesian coordinates (:func:`_resolve_site`) and delegates
     to :func:`_op_add_atom` for the actual mint — same label/validation path
     as raw ``add_atom``. Without ``anchors`` precis picks the site itself
@@ -926,7 +953,7 @@ def _op_add_adsorbate(scene: Scene, op: dict[str, Any]) -> None:
     """Place a whole adsorbate group on a NAMED site in one op.
 
     ``{"op": "add_adsorbate", "species": "OH", "site": {"type": "hollow",
-    "anchors": ["aPd1", "aPd2", "aPd3"]}, "height": <optional Å>,
+    "anchors": ["Pd1", "Pd2", "Pd3"]}, "height": <optional Å>,
     "rotate": <optional angle with unit, e.g. "30deg"/"0.5 rad", about z>}``.
 
     The group's **binding atom** lands exactly where :func:`_op_add_atom_site`
@@ -1079,7 +1106,7 @@ def _lattice_atom(scene: Scene, site: dict[str, Any]) -> str:
 #: or a bulk layer).
 _VACANCY_LAYER = {"top": -1, "subsurface": -2, "bottom": 0}
 
-_VACANCY_EXAMPLE = '{"op":"vacancy","atom":"aMo3"}'
+_VACANCY_EXAMPLE = '{"op":"vacancy","atom":"Mo3"}'
 _VACANCY_SITE_EXAMPLE = (
     '{"op":"vacancy","site":{"type":"top","element":"Mo","fraction":0.333}}'
 )
@@ -1787,7 +1814,7 @@ def _op_attach(scene: Scene, op: dict[str, Any]) -> None:
     """Rigidly attach one fragment to another by bonding ``from`` to ``to``
     (§ molecule-mode fragment library).
 
-    ``{"op": "attach", "from": "aC7", "to": "aC1", "order": 1, "distance":
+    ``{"op": "attach", "from": "C7", "to": "C1", "order": 1, "distance":
     <Å, optional>, "direction": [x,y,z] (optional, 'to' fallback),
     "from_direction": [x,y,z] (optional, 'from' fallback)}``.
 
@@ -2069,13 +2096,13 @@ def _op_transfer(scene: Scene, op: dict[str, Any]) -> None:
     of a reaction endpoint (gr512126: CH4 + O* → CH3* + OH* is one
     transfer of an H from C onto the bridging O).
 
-    ``{"op": "transfer", "atom": "aH3", "to": "aO1", "distance?": <Å>,
+    ``{"op": "transfer", "atom": "H3", "to": "O1", "distance?": <Å>,
     "order?": <bond order>, "direction?": [x,y,z]}`` — moves ``atom`` onto
     ``to`` along ``to``'s open coordination direction at the
     covalent-radius sum (or ``distance``), drops ``atom``'s declared
     bonds, and mints the ``atom``–``to`` bond.
 
-    ``{"op": "transfer", "from": "aC1", "to": "aO1", ...}`` — picks the
+    ``{"op": "transfer", "from": "C1", "to": "O1", ...}`` — picks the
     atom declared-bonded to ``from`` that sits nearest ``to`` and writes
     its label back into the op (``op['atom']``) so the stored revision
     names the one reading taken. Two candidates equidistant within
@@ -2181,8 +2208,8 @@ def _op_move_group(scene: Scene, op: dict[str, Any]) -> None:
     lands on a named site — repositioning a whole adsorbate (CH3* to
     another top site) instead of rebuilding it atom by atom (gr512126).
 
-    ``{"op": "move_group", "atom": "aC1", "site": {"type": "top",
-    "anchors": ["aCu32"]}, "height?": <Å>}``
+    ``{"op": "move_group", "atom": "C1", "site": {"type": "top",
+    "anchors": ["Cu32"]}, "height?": <Å>}``
 
     The fragment is the connected component over DECLARED bonds only
     (:func:`_declared_adjacency`): a physisorbed group is never
@@ -2235,14 +2262,14 @@ def _op_move_atom(scene: Scene, op: dict[str, Any]) -> None:
 
     The target is exactly one of:
 
-    - ``site``: ``{"op": "move_atom", "atom": "aO1", "site": {"type": "top",
-      "anchors": ["aCu34"]}, "height": <optional Å>}`` — a named surface
+    - ``site``: ``{"op": "move_atom", "atom": "O1", "site": {"type": "top",
+      "anchors": ["Cu34"]}, "height": <optional Å>}`` — a named surface
       site, for a laterally displaced adsorbate.
-    - ``frac``: ``{"op": "move_atom", "atom": "aN1", "frac": [fa,fb,fc]}``
+    - ``frac``: ``{"op": "move_atom", "atom": "N1", "frac": [fa,fb,fc]}``
       — absolute fractional coordinates, wrapped into the cell
-      (gr791146: the substitutional lattice hop aN1→aC7's site has no
+      (gr791146: the substitutional lattice hop N1→C7's site has no
       named surface site to resolve).
-    - ``onto``: ``{"op": "move_atom", "atom": "aN1", "onto": "aC7"}`` —
+    - ``onto``: ``{"op": "move_atom", "atom": "N1", "onto": "C7"}`` —
       copy another atom's position exactly, by label rather than by
       transcribing its coordinates.
 

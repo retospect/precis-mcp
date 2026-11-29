@@ -157,6 +157,7 @@ _STRUCTURE_OWNED_META_KEYS = frozenset(
         "pbc",
         "version",
         "label_hi",
+        "atom_numbers",
         "composition",
         "description",
         "last_relax",
@@ -235,11 +236,23 @@ class StructureMixin:
         """
         existing = self.get_ref(kind="structure", id=slug)
         created = existing is None
+        if existing is not None:
+            prior_numbers = (existing.meta or {}).get("atom_numbers")
+            if prior_numbers is None:
+                prior, _ = self.structure_load(existing.id)
+                prior_numbers = prior.atom_numbers
+            # A replacement put can arrive with a fresh Scene. Existing
+            # aliases retain their numbers and additions follow the old mark.
+            staged = sorted(scene.atom_numbers, key=scene.atom_numbers.__getitem__)
+            scene.atom_numbers = dict(prior_numbers)
+            scene.number_atoms(staged)
+        scene.number_atoms()
         meta: dict[str, Any] = {
             "lattice": [list(map(float, row)) for row in scene.cell.lattice],
             "pbc": list(scene.cell.pbc),
             "version": version,
             "label_hi": _label_hi(scene),
+            "atom_numbers": dict(scene.atom_numbers),
             # Live-element counts (what a doped slab actually is); label_hi
             # above is label bookkeeping and keeps the pre-dopant prefix.
             "composition": scene.composition(),
@@ -973,7 +986,11 @@ class StructureMixin:
         meta = dict(ref.meta) if (ref is not None and ref.meta) else {}
         lattice = np.array(meta.get("lattice", np.eye(3) * 10.0), dtype=float)
         pbc = tuple(meta.get("pbc", (True, True, True)))
-        scene = Scene(cell=Cell(lattice, pbc), label_hi=dict(meta.get("label_hi", {})))
+        scene = Scene(
+            cell=Cell(lattice, pbc),
+            label_hi=dict(meta.get("label_hi", {})),
+            atom_numbers=dict(meta.get("atom_numbers", {})),
+        )
         if version is None:
             live = "retired_version IS NULL"
             params: tuple[Any, ...] = (ref_id,)
@@ -990,6 +1007,15 @@ class StructureMixin:
                 f"WHERE ref_id = %s AND {live} ORDER BY id ASC",
                 params,
             ).fetchall()
+            if "atom_numbers" not in meta:
+                # Use the first appearance across all revisions so even
+                # legacy vacancies and historical reads agree on the numbers.
+                history = conn.execute(
+                    "SELECT label FROM struct_atoms WHERE ref_id = %s "
+                    "GROUP BY label ORDER BY min(id)",
+                    (ref_id,),
+                ).fetchall()
+                scene.number_atoms(str(label) for (label,) in history)
             brows = conn.execute(
                 "SELECT kind, bond_order, provenance, i, j, image, maker FROM struct_bonds "
                 f"WHERE ref_id = %s AND {live} ORDER BY id ASC",
@@ -1033,6 +1059,7 @@ class StructureMixin:
             )
             handles[str(label)] = int(aid)
             id_to_label[int(aid)] = str(label)
+        scene.number_atoms()
         # Re-apply the declared below-surface intent saved on refs.meta
         # (gr549760): labels are stable identity, so a marker lands back on
         # its atom; an entry whose label was since removed is skipped.

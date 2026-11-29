@@ -855,9 +855,9 @@ def test_derive_from_ack_reports_labels_preserved(structure) -> None:
     )
     assert "labels preserved" in resp.body
     assert "NEB-pairable" in resp.body
-    # The FS really did the bond-swap — aH1 is declared-bonded to aO1.
+    # The FS really did the bond-swap — H2 is declared-bonded to O3.
     bonds = structure.get(id="ch_fs", view="bonds")
-    assert "aH1" in bonds.body and "aO1" in bonds.body
+    assert "H2" in bonds.body and "O3" in bonds.body
 
 
 def test_derive_from_atom_set_change_reports_not_pairable(structure) -> None:

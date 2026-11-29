@@ -279,12 +279,14 @@ def select_atoms(
             )
         out = [labels[i] for i in sysrow.get("atoms") or [] if i < len(labels)]
     else:
-        out = [t.strip().lstrip("#") for t in target.split(",") if t.strip()]
+        scene.number_atoms()
+        out = [scene.resolve_atom(t.strip()) for t in target.split(",") if t.strip()]
         missing = [la for la in out if la not in scene.atoms]
         if missing:
             raise BadInput(
-                f"no atom {missing[0]!r} (labels: {', '.join(labels[:6])}…)",
-                next="target='<label>[,<label>…]' | frame:<key> | find:<pred> | pi:<id>",
+                f"no atom {missing[0]!r} (atoms: "
+                f"{', '.join(scene.atom_name(la) for la in labels[:6])}…)",
+                next="target='<atom>[,<atom>…]' | frame:<key> | find:<pred> | pi:<id>",
             )
     if not out:
         raise BadInput(

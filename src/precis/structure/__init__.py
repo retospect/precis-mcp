@@ -14,6 +14,12 @@ The pair kernels retain JIT compilation when Numba cannot locate their
 source or a writable disk cache. Disk caching only saves compilation across
 processes and must not block structure validation.
 
+Structure reads use model-wide atom numbers for addresses and derive the
+display name from the atom's current element. Existing graph keys remain
+aliases for saved recipes, measures and run evidence. The store reserves
+numbers for retired atoms and seeds legacy numbers in first-appearance
+order across revisions, so reading an old revision cannot shift an address.
+
 Surface endpoint edits use ``move_atom`` to place an existing atom at a
 named site while preserving its label for NEB correspondence and retaining
 its declared bonds; it also takes ``frac`` (absolute fractional

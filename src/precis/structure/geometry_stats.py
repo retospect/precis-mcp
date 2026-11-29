@@ -12,6 +12,7 @@ three bonds by construction). Planar sp2 → 0°, C60 → 11.6°, sp3 → 19.47�
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import combinations
 
@@ -191,8 +192,14 @@ def head_line(stats: GeometryStats) -> str | None:
     return line
 
 
-def render(stats: GeometryStats, *, tier: str) -> str:
-    """Full ``view='stats'`` body. Probe the labelled atoms with view='atom'."""
+def render(
+    stats: GeometryStats, *, tier: str, name: Callable[[str], str] | None = None
+) -> str:
+    """Full ``view='stats'`` body. Probe the labelled atoms with view='atom'.
+
+    ``name`` maps a stored atom key to its display name (``Scene.atom_name``
+    on the live scene — the caller's); ``None`` shows the stored keys."""
+    name = name or (lambda la: la)
     out = [f"# geometry stats · tier: {tier}", f"# reference: {REFERENCE}"]
     if not stats.bonds:
         out.append("no bonds — nothing to measure")
@@ -202,7 +209,8 @@ def render(stats: GeometryStats, *, tier: str) -> str:
     for p, s in sorted(stats.bonds.items(), key=lambda kv: -kv[1].count):
         out.append(
             f"{_pair(p)} | {s.count} | {s.mean:.3f} | {s.std:.3f} | "
-            f"{s.min:.3f} ({'-'.join(s.min_at)}) | {s.max:.3f} ({'-'.join(s.max_at)})"
+            f"{s.min:.3f} ({'-'.join(name(la) for la in s.min_at)}) | "
+            f"{s.max:.3f} ({'-'.join(name(la) for la in s.max_at)})"
         )
     out.append("\n## bond angles (°) per centre element / smallest ring")
     out.append("centre | ring | n | mean | std | min (atoms) | max (atoms)")
@@ -211,7 +219,8 @@ def render(stats: GeometryStats, *, tier: str) -> str:
     ):
         out.append(
             f"{elem} | {ring} | {s.count} | {s.mean:.2f} | {s.std:.2f} | "
-            f"{s.min:.2f} ({'-'.join(s.min_at)}) | {s.max:.2f} ({'-'.join(s.max_at)})"
+            f"{s.min:.2f} ({'-'.join(name(la) for la in s.min_at)}) | "
+            f"{s.max:.2f} ({'-'.join(name(la) for la in s.max_at)})"
         )
     out.append("\n## POAV1 pyramidalization θp (3-coordinated atoms)")
     pv = stats.poav
@@ -220,7 +229,7 @@ def render(stats: GeometryStats, *, tier: str) -> str:
     else:
         out.append(
             f"n {pv.count} · mean {pv.mean:.2f}° · p95 {pv.p95:.2f}° · "
-            f"max {pv.max:.2f}° ({pv.max_at}) · "
+            f"max {pv.max:.2f}° ({name(pv.max_at)}) · "
             f">{THETA_C60}° (C60): {pv.above_c60} · >{THETA_HIGH:g}°: {pv.above_15}"
         )
     return "\n".join(out)

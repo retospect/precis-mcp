@@ -483,6 +483,10 @@ session start).
 
 ## Seams — where changes concentrate
 
+Structure atom addresses use model-wide numbers. The atoms and validation
+views derive names from the live element and number. Saved recipes, graph
+operands and run evidence can still resolve their older atom aliases.
+
 Bulk paper puts accept up to 50 DOIs and queue `paper_ingest` jobs.
 Workers verify those DOIs before pinning stubs for `fetch_oa`, so resolver
 backoff stays off the MCP request path.

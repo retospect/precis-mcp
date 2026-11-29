@@ -1233,15 +1233,6 @@ def _read_bench_text(
     return out + f"\n\n({hint})"
 
 
-def _label_sort_key(label: str) -> tuple[str, int, str]:
-    """Natural order for minted atom labels — ``aPd2`` before ``aPd10``;
-    a label outside the ``a<El><n>`` shape sorts by itself."""
-    m = re.match(r"^(\D+?)(\d+)$", label)
-    if m:
-        return (m.group(1), int(m.group(2)), label)
-    return (label, 0, label)
-
-
 def _structure_read_text(store: Store, ref_id: int) -> str:
     """The composition + geometry read-back a ``read`` on an ``st<id>``
     pulls into the next tick's context (gr584118, gr776647) — the
@@ -1250,11 +1241,11 @@ def _structure_read_text(store: Store, ref_id: int) -> str:
 
     The live scene is the truth: ``composition`` counts the element each
     atom NOW carries, so a ``set_element`` transmutation shows as the new
-    element, and the labels are grouped under that element — a label keeps
-    its mint prefix across ``set_element``, so a substituted Ir atom can
-    wear an ``aPd…`` label and only this grouping reveals it. A stamped
-    ``atom_cost`` rides the head line so the composition can be reconciled
-    against the priced measure the frontier table shows.
+    element — and so does the displayed atom name (``Pd28`` → ``Ga28``):
+    the name derives from the atom's live element plus its model-wide
+    number, the stable identity an address like ``st7#28`` cites. A
+    stamped ``atom_cost`` rides the head line so the composition can be
+    reconciled against the priced measure the frontier table shows.
 
     Geometry rides the same read (gr776647 — labels alone could not check
     an interatomic-distance hypothesis): the cell, per-atom fractional
@@ -1271,6 +1262,7 @@ def _structure_read_text(store: Store, ref_id: int) -> str:
         return "(the handle resolved but the structure failed to load)"
     if not scene.atoms:
         return "(the design has no materialised atoms yet)"
+    scene.number_atoms()
     comp = scene.composition()
     formula = "".join(f"{el}{comp[el]}" for el in sorted(comp))
     slug = str(ref.slug) if ref is not None and ref.slug else f"st{ref_id}"
@@ -1295,8 +1287,8 @@ def _structure_read_text(store: Store, ref_id: int) -> str:
     for label, atom in scene.atoms.items():
         by_el.setdefault(atom.element, []).append(label)
     for el in sorted(by_el):
-        labels = sorted(by_el[el], key=_label_sort_key)
-        shown = labels[:_READ_LABELS_PER_ELEMENT]
+        labels = sorted(by_el[el], key=lambda la: scene.atom_numbers[la])
+        shown = [scene.atom_name(la) for la in labels[:_READ_LABELS_PER_ELEMENT]]
         more = (
             f" …+{len(labels) - _READ_LABELS_PER_ELEMENT} more"
             if len(labels) > _READ_LABELS_PER_ELEMENT
@@ -1330,7 +1322,7 @@ def _structure_read_text(store: Store, ref_id: int) -> str:
     )
     lines.append("frac coordinates:")
     for el in sorted(by_el):
-        labels = sorted(by_el[el], key=_label_sort_key)
+        labels = sorted(by_el[el], key=lambda la: scene.atom_numbers[la])
         shown = labels[:_READ_LABELS_PER_ELEMENT]
         more = (
             f" …+{len(labels) - _READ_LABELS_PER_ELEMENT} more"
@@ -1338,7 +1330,8 @@ def _structure_read_text(store: Store, ref_id: int) -> str:
             else ""
         )
         coords = " ".join(
-            f"{la}({','.join(f'{x:.3f}' for x in scene.atoms[la].frac)})"
+            f"{scene.atom_name(la)}"
+            f"({','.join(f'{x:.3f}' for x in scene.atoms[la].frac)})"
             for la in shown
         )
         lines.append(f"  {el} ({len(labels)}): {coords}{more}")
@@ -1360,7 +1353,10 @@ def _structure_read_text(store: Store, ref_id: int) -> str:
         lines.append(f"bonds ({len(bond_rows)}, MIC Å, shortest first):")
         for i, j, length, order, image in shown_bonds:
             img = f" img {image[0]},{image[1]},{image[2]}" if image != (0, 0, 0) else ""
-            lines.append(f"  {i}–{j} {length:.3f} o{order:g}{img}")
+            lines.append(
+                f"  {scene.atom_name(i)}–{scene.atom_name(j)} "
+                f"{length:.3f} o{order:g}{img}"
+            )
         if len(bond_rows) > len(shown_bonds):
             lines.append(
                 f"  …+{len(bond_rows) - len(shown_bonds)} more (longest elided)"

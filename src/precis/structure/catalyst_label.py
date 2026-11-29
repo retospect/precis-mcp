@@ -15,8 +15,10 @@ is recorded, so callers keep the title-derived name.
 Two recorded facts do the quiet lifting:
 
 - **Slab layers by label arithmetic.** ``slab`` builds fcc(111) in ASE's
-  z-ascending atom order and labels mint ``a<El><n>`` sequentially (never
-  recycled), so ``aPd35`` of a ``[3, 3, 4]`` slab IS a top-layer atom — a
+  z-ascending atom order and atom keys mint ``a<El><n>`` sequentially
+  (never recycled — these are the stored keys an op names, each backed
+  by its model-wide number; the displayed name is derived at read time),
+  so ``aPd35`` of a ``[3, 3, 4]`` slab IS a top-layer atom — a
   ``vacancy`` or a by-label ``set_element`` gets its layer word without
   the geometry. Layer words count from the surface: ``surface`` (depth
   1), ``subsurface`` (2), ``subsurface, layer <depth>`` (deeper). A mint
@@ -55,7 +57,8 @@ from typing import Any
 
 from . import elements
 
-#: Atom-label shape (``a<El><n>`` — minted in op order, never recycled).
+#: Stored atom-key shape (``a<El><n>`` — minted in op order, never
+#: recycled; the displayed name is derived from key + live element).
 _LABEL_RE = re.compile(r"^a([A-Z][a-z]?)(\d+)$")
 
 #: Simple hill-formula parse for an ``add_adsorbate`` species' per-element

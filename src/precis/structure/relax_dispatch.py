@@ -49,6 +49,7 @@ def pack_scene(scene: Scene) -> dict[str, Any]:
         "bonds": [asdict(bond) for bond in scene.bonds],
         "measures": [asdict(measure) for measure in scene.measures],
         "label_hi": dict(scene.label_hi),
+        "atom_numbers": dict(scene.atom_numbers),
     }
 
 
@@ -65,4 +66,5 @@ def unpack_scene(data: dict[str, Any]) -> Scene:
         ],
         measures=[Measure(**measure) for measure in data["measures"]],
         label_hi=dict(data["label_hi"]),
+        atom_numbers=dict(data.get("atom_numbers", {})),
     )

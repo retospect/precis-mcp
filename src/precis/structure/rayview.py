@@ -12,6 +12,7 @@ for a bare structure, where the selector is ``pi:0``).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -32,19 +33,28 @@ def _deg(angle: float | None) -> str:
 
 
 def hit_text(
-    h: RayHit, *, prefix: str, block: str, frame_texts: dict[str, str] | None = None
+    h: RayHit,
+    *,
+    prefix: str,
+    block: str,
+    frame_texts: dict[str, str] | None = None,
+    name: Callable[[str], str] | None = None,
 ) -> str:
-    """One hit's body — everything after the ``s`` column."""
+    """One hit's body — everything after the ``s`` column.
+
+    ``name`` maps a stored atom key to its display name (``Scene.atom_name``
+    on the hit's scene); ``None`` shows the stored keys."""
+    name = name or (lambda la: la)
     pi_sel = f"pi:{block}#" if block else "pi:"
     if h.field == "pass":
-        text = f"pass {prefix}{h.subject}  d {h.data['d']:.2f}  {_deg(h.data['angle'])}"
+        text = f"pass {prefix}{name(h.subject)}  d {h.data['d']:.2f}  {_deg(h.data['angle'])}"
         if "q" in h.data:
             text += f"  q {h.data['q']:+.2f} e"
         return text
     if h.field == "charge":
         return (
             f"esp {h.data['V']:+.2f} V ({h.data['tag']})  near "
-            f"{prefix}{h.data['near']} {h.data['q']:+.2f} e"
+            f"{prefix}{name(h.data['near'])} {h.data['q']:+.2f} e"
         )
     if h.field == "pi":
         if h.subject.startswith("ring:"):
@@ -110,8 +120,14 @@ def render_structure_ray(
     )
     rows = [h for h in tr.hits if start is None or h.s >= start]
     lines = [head]
+    scene.number_atoms()
+
+    def name(la: str) -> str:
+        return scene.atom_name(la) if la in scene.atoms else la
+
     lines += [
-        f"  {fmt_s_A(h.s)}  {hit_text(h, prefix='', block='')}" for h in rows[:MAX_HITS]
+        f"  {fmt_s_A(h.s)}  {hit_text(h, prefix='', block='', name=name)}"
+        for h in rows[:MAX_HITS]
     ]
     if len(rows) > MAX_HITS:
         lines.append(

@@ -164,13 +164,14 @@ def _merged(store: Any, tree: Any, slug: str) -> tuple[Any, Any, Any, Any]:
     edges: list[se_eye.EyeEdge] = []
     for name, bt in bts.items():
         scene = bt.scene
+        scene.number_atoms()
         ord_of = {la: i for i, la in enumerate(scene.atoms)}
         for la, atom in scene.atoms.items():
             relax, level, frozen = _relax_of(name, bt, ord_of[la])
             key = (name, la)
             atoms[key] = se_eye.EyeAtom(
                 key=key,
-                handle=f"{slug}~{name}#{la}",
+                handle=f"{slug}~{name}#{scene.atom_name(la)}",
                 element=atom.element,
                 hyb=atom.hybridization,
                 relax=relax,

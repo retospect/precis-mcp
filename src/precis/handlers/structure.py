@@ -108,6 +108,7 @@ from precis.structure.preflight import PreflightReason
 from precis.structure.preflight import _preflight_enabled as _mlip_preflight_enabled
 from precis.structure.preflight import preflight as _mlip_preflight
 from precis.structure.relax_dispatch import pack_scene, phase, unpack_scene
+from precis.structure.validate import display_atoms, display_fix
 from precis.utils.link_tag_ops import (
     apply_link_ops,
     format_link_tag_ack,
@@ -157,9 +158,17 @@ def _atom_arg(args: dict[str, Any], *, alias: str | None = None) -> str:
             return str(v).strip().split("#")[-1]
     named = " or ".join(f"{k}=" for k in keys)
     raise BadInput(
-        f"missing required arg {named} (an atom label, e.g. args={{'atom': 'aPd2'}})",
+        f"missing required arg {named} (an atom name or number, "
+        "e.g. args={'atom': 'Pd2'})",
         next="get(kind='structure', id='<slug>', view='atoms') for the live labels",
     )
+
+
+def _atom_display(scene: Scene, label: str) -> str:
+    """``scene.atom_name`` for a possibly-retired atom key — bond and
+    measure operands can outlive the atom they name, and the stored key
+    is the honest residue."""
+    return scene.atom_name(label) if label in scene.atoms else label
 
 
 _PROBE_VIEWS = ("atom", "neighborhood", "bonds", "find", "validate", "stats")
@@ -604,6 +613,7 @@ def _preflight_relax(
     scene.bonds = candidate.bonds
     scene.measures = candidate.measures
     scene.label_hi = candidate.label_hi
+    scene.atom_numbers = candidate.atom_numbers
     return result, note
 
 
@@ -1311,7 +1321,8 @@ class StructureHandler(Handler):
             "motivated the design (rel='cites', note='rationale…', "
             "gr161577; surfaced in the TOC's Provenance: section); "
             "delete soft-retires. "
-            "Atoms are a<El><n>, addressed st<id>#a<El><n>. "
+            "Atom labels show the current element and number, e.g. Al7, "
+            "with stable addresses like st123#7. "
             "Postgres-canonical, in-memory probes, no pixels. "
             "See precis-structure-help."
         ),
@@ -3555,7 +3566,7 @@ class StructureHandler(Handler):
     def _put_analyze(
         self, *, id: str | int | None, args: dict[str, Any] | None
     ) -> Response:
-        """``put(id=<slug>, mode='analyze', args={'dopant': ['a3'|'el:Ta'],
+        """``put(id=<slug>, mode='analyze', args={'dopant': ['Cu28'|'el:Ta'],
         'surface': ['el:Pd'], 'bonds': [{'name': 'Pd-N', 'a': 'el:Pd',
         'b': 'el:N'}], 'bond_cutoff': 1.3, 'dft': {...}})`` — mint one
         ``electronic_analysis`` job: a DFT single point on the design's
@@ -3564,8 +3575,9 @@ class StructureHandler(Handler):
 
         The job is a derived compute step (it parents on the structure,
         like a dispatched relax). ``dopant``/``surface`` are atom
-        selectors — a scene label or ``el:<symbol>`` — the container
-        resolves them against the staged POSCAR row order; a bond's
+        selectors — an atom name, number or stored key, or
+        ``el:<symbol>`` — the container resolves them against the staged
+        POSCAR row order; a bond's
         ``a``/``b`` are the same. All are optional: omitting a descriptor
         family just leaves it ``unavailable`` in the result.
 
@@ -3583,7 +3595,7 @@ class StructureHandler(Handler):
         relax."""
         call = (
             "put(kind='structure', id='<slug>', mode='analyze', "
-            "args={'dopant': ['<label>|el:<El>'], 'bonds': "
+            "args={'dopant': ['<atom>|el:<El>'], 'bonds': "
             "[{'name': 'Pd-N', 'a': 'el:Pd', 'b': 'el:N'}]})"
         )
         if id is None or not str(id).strip():
@@ -3610,8 +3622,8 @@ class StructureHandler(Handler):
                 raise BadInput(
                     f"mode='analyze' args.{key} must be a list of "
                     "non-empty selector strings",
-                    next="a selector is a scene atom label ('a3') or "
-                    "'el:<symbol>' (every atom of that element)",
+                    next="a selector is an atom name/number/key ('Cu28') "
+                    "or 'el:<symbol>' (every atom of that element)",
                 )
             return [s.strip() for s in raw]
 
@@ -3662,6 +3674,18 @@ class StructureHandler(Handler):
                 "compute a single point on",
                 next="author atoms first, then analyze",
             )
+        scene.number_atoms()
+
+        def _atom_sel(sel: str) -> str:
+            # ``el:<symbol>`` is an element set; anything else is one atom —
+            # a display name or bare number resolves to its stored key so
+            # the staged POSCAR map matches either surface.
+            return sel if sel.startswith("el:") else scene.resolve_atom(sel)
+
+        dopant = [_atom_sel(s) for s in dopant]
+        surface = [_atom_sel(s) for s in surface]
+        for bond in bonds:
+            bond["a"], bond["b"] = _atom_sel(bond["a"]), _atom_sel(bond["b"])
         version = int((ref.meta or {}).get("version", 0))
         slug = str(ref.slug or id)
         structure_sha = relax_cache.structure_sha(scene)
@@ -4009,7 +4033,7 @@ class StructureHandler(Handler):
         if not focus:
             # Bare ref (or an empty trailing separator like `st7#`).
             return super().eye(id=base, extent=extent, q=q, ring=ring)
-        if focus.lstrip("-").isdigit():
+        if "~" in s and focus.lstrip("-").isdigit():
             # A digit ~ suffix is the chunk selector (st<id>~<ord>),
             # not an atom — the base eye owns it and needs the suffix.
             return super().eye(id=s, extent=extent, q=q, ring=ring)
@@ -4018,7 +4042,11 @@ class StructureHandler(Handler):
         scene, _handles = self.store.structure_load(ref.id)
         if focus.startswith("ray:"):
             return Response(body=self._ray_eye(ref, scene, focus[4:].strip(), ext))
-        return Response(body=render(self.store, ref, scene, focus, ext, q=q, ring=ring))
+        return Response(
+            body=render(
+                self.store, ref, scene, scene.resolve_atom(focus), ext, q=q, ring=ring
+            )
+        )
 
     def _ray_eye(self, ref: Any, scene: Scene, name: str, ext: Any) -> str:
         """``st<id>~ray:<name>``: ``kwd`` the header, ``summary`` + per-field
@@ -4996,7 +5024,7 @@ class StructureHandler(Handler):
                             (
                                 "put(kind='structure', id="
                                 f"{ref.slug!r}, mode='analyze', "
-                                "args={'dopant': ['<label>|el:<El>'], "
+                                "args={'dopant': ['<atom>|el:<El>'], "
                                 "'bonds': [{'name': 'Pd-N', 'a': 'el:Pd', "
                                 "'b': 'el:N'}]})",
                                 "queue the DFT single point",
@@ -5566,6 +5594,7 @@ class StructureHandler(Handler):
         from precis.structure.rayview import render_structure_ray, structure_ray
 
         handle = handle_registry.try_format("structure", int(ref.id)) or str(ref.slug)
+        scene.number_atoms()
         rays = [m for m in scene.measures if m.kind == "ray"]
         if view == "rays":
             if not rays:
@@ -5628,11 +5657,12 @@ class StructureHandler(Handler):
     def _render_markers(self, scene: Scene) -> Response:
         """The design's eyes + measures (§6.8/§7), each re-evaluated against
         the current geometry so value + verdict are live, never stale."""
+        scene.number_atoms()
         if not scene.measures:
             return Response(
                 body="# no eyes or measures yet\n\nNext: edit(kind='structure', "
                 "id=…, ops=[{'op':'eye','name':'active_site',"
-                "'atoms':['aPd12'],'reach':3.0,'for':'the reactive site'}])"
+                "'atoms':['Pd12'],'reach':3.0,'for':'the reactive site'}])"
             )
         rows: list[dict[str, str]] = []
         for m in scene.measures:
@@ -5654,7 +5684,7 @@ class StructureHandler(Handler):
                 {
                     "marker": m.name or m.kind,
                     "kind": m.kind,
-                    "atoms": " ".join(m.operands),
+                    "atoms": " ".join(_atom_display(scene, la) for la in m.operands),
                     "for": (m.for_ or "")[:40],
                     "value": str(shown),
                     "verdict": verdict or "—",
@@ -6831,12 +6861,14 @@ class StructureHandler(Handler):
             force_mags = {} if preview else self._force_magnitudes(scene, ref)
             rows = []
             coord_all = probe.coordination_all(scene)
-            schema = ["atom", "element", "frac", "coord", "fixed"]
+            scene.number_atoms()
+            schema = ["atom", "address", "element", "frac", "coord", "fixed"]
             if not preview:
                 schema.append("|F|")
             for label, atom in scene.atoms.items():
                 row = {
-                    "atom": f"{handle}#{label}",
+                    "atom": scene.atom_name(label),
+                    "address": f"{handle}#{scene.atom_numbers[label]}",
                     "element": atom.element,
                     "frac": ",".join(f"{x:.3f}" for x in atom.frac),
                     "coord": coord_all[label],
@@ -6986,14 +7018,17 @@ class StructureHandler(Handler):
     def _render_probe(
         self, view: str, scene: Scene, args: dict[str, Any], *, ref: Any
     ) -> Response:
+        scene.number_atoms()
         if view == "stats":
             return Response(
                 body=geometry_stats.render(
-                    geometry_stats.compute(scene), tier=self._geometry_tier(ref)
+                    geometry_stats.compute(scene),
+                    tier=self._geometry_tier(ref),
+                    name=scene.atom_name,
                 )
             )
         if view == "atom":
-            label = _atom_arg(args)
+            label = scene.resolve_atom(_atom_arg(args))
             if label not in scene.atoms:
                 raise NotFound(
                     f"no atom {label!r} in this structure",
@@ -7004,7 +7039,7 @@ class StructureHandler(Handler):
             nbrs = probe.neighborhood(scene, label, radius=3.5)
             charge_note = "" if atom.charge == 0 else f" · charge={atom.charge:+d}"
             head = (
-                f"# {label} — {atom.element} frac({','.join(f'{x:.3f}' for x in atom.frac)}) "
+                f"# {scene.atom_name(label)} — {atom.element} frac({','.join(f'{x:.3f}' for x in atom.frac)}) "
                 f"· coord {probe.coordination(scene, label)} · "
                 f"fixed={'yes' if atom.fixed else 'no'}{charge_note}"
             )
@@ -7035,7 +7070,7 @@ class StructureHandler(Handler):
                 head += "\n" + force_note
             rows = [
                 {
-                    "neighbor": n.label,
+                    "neighbor": scene.atom_name(n.label),
                     "element": n.element,
                     "dist": f"{n.distance:.3f}",
                     "image": ",".join(str(x) for x in n.image),
@@ -7050,7 +7085,7 @@ class StructureHandler(Handler):
                 )
             )
         if view == "neighborhood":
-            center = _atom_arg(args, alias="center")
+            center = scene.resolve_atom(_atom_arg(args, alias="center"))
             if center not in scene.atoms:
                 raise NotFound(
                     f"no atom {center!r} in this structure",
@@ -7060,7 +7095,7 @@ class StructureHandler(Handler):
             radius = float(args.get("radius", 3.0))
             rows = [
                 {
-                    "neighbor": n.label,
+                    "neighbor": scene.atom_name(n.label),
                     "element": n.element,
                     "dist": f"{n.distance:.3f}",
                     "image": ",".join(str(x) for x in n.image),
@@ -7075,7 +7110,7 @@ class StructureHandler(Handler):
                 for n in probe.neighborhood(scene, center, radius)
             ]
             return Response(
-                body=f"# neighbourhood of {center} within {radius} Å (minimum image)\n"
+                body=f"# neighbourhood of {scene.atom_name(center)} within {radius} Å (minimum image)\n"
                 + "# frac: stored fractional coordinates; cart_image_A: neighbor image in Å\n"
                 + render_agent_table(
                     rows,
@@ -7092,8 +7127,8 @@ class StructureHandler(Handler):
         if view == "bonds":
             rows = [
                 {
-                    "i": b.i,
-                    "j": b.j,
+                    "i": _atom_display(scene, b.i),
+                    "j": _atom_display(scene, b.j),
                     "order": f"{b.order:g}",
                     "kind": b.kind,
                     "provenance": b.provenance,
@@ -7113,7 +7148,10 @@ class StructureHandler(Handler):
                 element=args.get("element"),
                 undercoordinated=bool(args.get("undercoordinated", False)),
             )
-            return Response(body="# found: " + (", ".join(labels) or "(none)"))
+            return Response(
+                body="# found: "
+                + (", ".join(scene.atom_name(la) for la in labels) or "(none)")
+            )
         # validate — the hard-reject gate (error) plus the advisory VSEPR/
         # hybridization tier (warn); the latter never blocks anything, it's
         # display-only here (see vsepr.py's module docstring).
@@ -7133,10 +7171,10 @@ class StructureHandler(Handler):
             {
                 "severity": f.severity,
                 "rule": f.rule,
-                "atoms": ",".join(f.atoms),
+                "atoms": ",".join(display_atoms(scene, f.atoms)),
                 "measured": f"{f.measured}",
                 "expected": f"{f.expected}",
-                "fix": f.suggested_fix,
+                "fix": display_fix(scene, f.atoms, f.suggested_fix),
             }
             for f in findings
         ]
@@ -7154,6 +7192,7 @@ class StructureHandler(Handler):
         """The §6.2/§6.3/§6.5/§6.6 navigation probes — spatial rays/planes/
         spheres, graph topology (path/rings/fragments), diff, and the uniform
         embodiment readout. All pure reads over the hydrated Scene."""
+        scene.number_atoms()
         if view == "line":
             origin = _vec(args, "origin", default=[0.0, 0.0, 0.0])
             direction = _vec(args, "direction", "dir")
@@ -7167,7 +7206,7 @@ class StructureHandler(Handler):
             hits = probe.line(scene, origin, direction, radius)
             rows = [
                 {
-                    "atom": h.label,
+                    "atom": scene.atom_name(h.label),
                     "element": h.element,
                     "along": f"{h.along:.3f}",
                     "offset": f"{h.offset:.3f}",
@@ -7193,7 +7232,7 @@ class StructureHandler(Handler):
             phits = probe.plane(scene, point, normal, thickness)
             rows = [
                 {
-                    "atom": h.label,
+                    "atom": scene.atom_name(h.label),
                     "element": h.element,
                     "off": f"{h.signed:+.3f}",
                     "u": f"{h.u:.3f}",
@@ -7233,8 +7272,8 @@ class StructureHandler(Handler):
                 acol = "∠"
             rows = [
                 {
-                    "i": c.i,
-                    "j": c.j,
+                    "i": _atom_display(scene, c.i),
+                    "j": _atom_display(scene, c.j),
                     "order": f"{c.order:g}",
                     "length": f"{c.length:.3f}",
                     acol: f"{c.angle_to_normal:.1f}",
@@ -7247,8 +7286,8 @@ class StructureHandler(Handler):
                 + render_agent_table(rows, schema=["i", "j", "order", "length", acol])
             )
         if view == "path":
-            a = str(args.get("a") or args.get("from") or "").split("#")[-1]
-            b = str(args.get("b") or args.get("to") or "").split("#")[-1]
+            a = scene.resolve_atom(str(args.get("a") or args.get("from") or ""))
+            b = scene.resolve_atom(str(args.get("b") or args.get("to") or ""))
             if a not in scene.atoms or b not in scene.atoms:
                 raise NotFound(
                     "path needs a= and b= as live atom labels",
@@ -7257,16 +7296,24 @@ class StructureHandler(Handler):
                 )
             chain = probe.path(scene, a, b)
             if chain is None:
-                return Response(body=f"# no bond path {a} → {b} (disconnected)")
+                return Response(
+                    body=f"# no bond path {scene.atom_name(a)} → "
+                    f"{scene.atom_name(b)} (disconnected)"
+                )
             return Response(
-                body=f"# path {a} → {b} ({len(chain) - 1} bonds)\n" + " → ".join(chain)
+                body=f"# path {scene.atom_name(a)} → {scene.atom_name(b)} "
+                f"({len(chain) - 1} bonds)\n"
+                + " → ".join(scene.atom_name(la) for la in chain)
             )
         if view == "rings":
             max_size = int(args.get("max_size", 8))
             found = probe.rings(scene, max_size)
             if not found:
                 return Response(body=f"# no rings ≤ {max_size} atoms")
-            lines = [f"- {len(r)}-ring: {', '.join(r)}" for r in found]
+            lines = [
+                f"- {len(r)}-ring: {', '.join(scene.atom_name(la) for la in r)}"
+                for r in found
+            ]
             return Response(body=f"# {len(found)} ring(s)\n" + "\n".join(lines))
         if view == "fragments":
             comps = probe.fragments(scene)
@@ -7275,7 +7322,8 @@ class StructureHandler(Handler):
                     "fragment": f"f{i + 1}",
                     "size": str(len(c)),
                     "formula": self._frag_formula(scene, c),
-                    "atoms": ", ".join(c if len(c) <= 8 else [*c[:8], "…"]),
+                    "atoms": ", ".join(scene.atom_name(la) for la in c[:8])
+                    + (" …" if len(c) > 8 else ""),
                 }
                 for i, c in enumerate(comps)
             ]
@@ -7300,20 +7348,36 @@ class StructureHandler(Handler):
             head = f"# diff {other} → this · RMSD {d.rmsd:.3f} Å · max move {d.max_disp:.3f} Å"
             parts = [head]
             if d.atoms_added:
-                parts.append("added: " + ", ".join(d.atoms_added))
+                parts.append(
+                    "added: " + ", ".join(scene.atom_name(la) for la in d.atoms_added)
+                )
             if d.atoms_removed:
-                parts.append("removed: " + ", ".join(d.atoms_removed))
+                parts.append(
+                    "removed: "
+                    + ", ".join(oscene.atom_name(la) for la in d.atoms_removed)
+                )
             if d.bonds_formed:
                 parts.append(
-                    "bonds formed: " + ", ".join(f"{i}-{j}" for i, j in d.bonds_formed)
+                    "bonds formed: "
+                    + ", ".join(
+                        f"{_atom_display(scene, i)}-{_atom_display(scene, j)}"
+                        for i, j in d.bonds_formed
+                    )
                 )
             if d.bonds_broken:
                 parts.append(
-                    "bonds broken: " + ", ".join(f"{i}-{j}" for i, j in d.bonds_broken)
+                    "bonds broken: "
+                    + ", ".join(
+                        f"{_atom_display(oscene, i)}-{_atom_display(oscene, j)}"
+                        for i, j in d.bonds_broken
+                    )
                 )
             top = [m for m in d.moved if m[1] > 1e-6][:10]
             if top:
-                rows = [{"atom": la, "moved": f"{dd:.3f}"} for la, dd in top]
+                rows = [
+                    {"atom": scene.atom_name(la), "moved": f"{dd:.3f}"}
+                    for la, dd in top
+                ]
                 parts.append(render_agent_table(rows, schema=["atom", "moved"]))
             return Response(body="\n".join(parts))
         # pov — the §6.6 embodiment readout
@@ -7324,11 +7388,8 @@ class StructureHandler(Handler):
                 next="get(kind='structure', id='<slug>', view='pov', "
                 "args={'support': '<label>'})",
             )
-        support = (
-            [str(support_raw).split("#")[-1]]
-            if isinstance(support_raw, str)
-            else [str(s).split("#")[-1] for s in support_raw]
-        )
+        operands = [support_raw] if isinstance(support_raw, (str, int)) else support_raw
+        support = [scene.resolve_atom(str(value)) for value in operands]
         missing = [s for s in support if s not in scene.atoms]
         if missing:
             raise NotFound(
@@ -7339,11 +7400,16 @@ class StructureHandler(Handler):
         reach = float(args.get("reach", 3.0))
         p = probe.pov(scene, support, reach)
         head = (
-            f"# pov · i_am={p.i_am} · i_include=[{', '.join(p.i_include)}] · "
+            f"# pov · i_am={p.i_am} · "
+            f"i_include=[{', '.join(scene.atom_name(la) for la in p.i_include)}] · "
             f"reach {reach} Å"
         )
         rows = [
-            {"touch": la, "element": scene.atoms[la].element, "dist": f"{dist:.3f}"}
+            {
+                "touch": scene.atom_name(la),
+                "element": scene.atoms[la].element,
+                "dist": f"{dist:.3f}",
+            }
             for la, dist in p.i_touch
         ]
         return Response(

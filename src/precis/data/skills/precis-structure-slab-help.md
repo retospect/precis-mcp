@@ -38,9 +38,11 @@ through `edit` it wipes whatever the design already held.
 | `fix_layers` | int | `0` | COUNT of bottom layers to freeze — **not** a list of layer indices |
 | `a` | Å | ASE reference | lattice constant |
 
-Atoms mint `aCu1…aCu36` in ASE order — on a `[3,3,4]` the **top layer is
-the last `nx·ny` labels** (`aCu28…aCu36`), the first `2·nx·ny` the frozen
-bottom. One substitution in a `3×3` top layer is 1/9 ML coverage.
+Atoms take numbers 1…36 in ASE order, displayed `Cu1…Cu36` — on a
+`[3,3,4]` the **top layer is the last `nx·ny` atoms** (`Cu28…Cu36`), the
+first `2·nx·ny` the frozen bottom. One substitution in a `3×3` top layer
+is 1/9 ML coverage. (Ops also accept the stored `aCu…` keys; views print
+the display names.)
 
 ### Worked example — an Ni adatom on Cu(111)
 
@@ -52,9 +54,9 @@ put(
 )
 ```
 
-37 atoms: `aNi1` lands on top of `aCu28` at the default covalent-radius
-height (~2.6 Å above the surface). An adatom is `add_atom_site`, never a
-hand-computed `frac`.
+37 atoms: the Ni adatom — number 37, shown `Ni37` — lands on `Cu28` at
+the default covalent-radius height (~2.6 Å above the surface). An adatom
+is `add_atom_site`, never a hand-computed `frac`.
 
 ### Worked example — an Ni single-atom alloy + a bridging O
 
@@ -66,10 +68,11 @@ put(
 )
 ```
 
-`set_element` transmutes `aCu28` into the Ni dopant **but keeps the
-label** — later ops still address it as `aCu28`; there is no `aNi28`. The
-O lands over the Ni–Cu bridge (`aCu28`–`aCu29` midpoint + ~1.9 Å default
-height): 37 atoms, an O* bridging the dopant. A CH4 spectator is one more
+`set_element` transmutes `Cu28` into the Ni dopant — it keeps **number
+28** and now shows **`Ni28`** (the stored key `aCu28` still resolves it;
+there is no stale `Cu28` left). The O lands over the Ni–Cu bridge
+(`Ni28`–`Cu29` midpoint + ~1.9 Å default height): 37 atoms, an O*
+bridging the dopant. A CH4 spectator is one more
 `add_adsorbate` (`species:"CH4"`, `site:{"type":"top",…}`,
 `height:2.5`).
 
@@ -168,9 +171,10 @@ put(kind="structure", id="cu_rh_ad_o_ch4", text='{"ops":[
 ```
 
 `Rh` is a syntax example; any dopant element works the same way. The
-adatom mints as `aRh1` (`a<El><n>`, counted per element). A site's
+adatom takes the next number — 37, shown `Rh37` (numbers mint across
+the whole model, not per element). A site's
 height is taken from its HIGHEST anchor, so the O on the
-`aRh1`–`aCu33` bridge sits above the adatom rather than down at the
+`Rh37`–`Cu33` bridge sits above the adatom rather than down at the
 host layer. The CH4 spectator takes a neighbouring host top site
 (C···O ~3.7 Å). A CH4 on the adatom itself needs a taller `height`
 (3.3 clears it for Rh): at 2.5 the validator infers a C–adatom bond
@@ -215,8 +219,8 @@ Site ops carry the geometry; you never type a z.
 
 1. Seed the slab, substitute the dopant, and place both adsorbates in
    ONE op list. `set_element` REPLACES a top-layer Cu with the Ni — it
-   is not an adatom on one. `aCu31` is the top site beside the
-   aCu28–aCu29 bridge, so CH4 and the bridging O start as neighbours
+   is not an adatom on one. `Cu31` is the top site beside the
+   `Cu28`–`Cu29` bridge, so CH4 and the bridging O start as neighbours
    (C···O ~2.3 Å) and the reacting pair is adjacent before anything
    moves. The O takes its default height (the anchors' covalent-radius
    sum, ~1.9 Å) and NO declared bond to the slab — a surface contact is

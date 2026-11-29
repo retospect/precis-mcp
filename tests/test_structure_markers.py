@@ -305,7 +305,7 @@ def test_derive_branches_new_slug_with_lineage(structure):
         to="pd_base_o",
         ops=[{"op": "add_atom", "element": "O", "frac": [0.5, 0.5, 0.5]}],
     )
-    assert "derived" in resp.body and "aO1" in resp.body
+    assert "derived" in resp.body and "O3" in resp.body
 
     parent = resolve_live_slug_ref(structure.store, kind="structure", id="pd_base")
     child = resolve_live_slug_ref(structure.store, kind="structure", id="pd_base_o")

@@ -107,7 +107,7 @@ def test_shuffled_labels_fail_same_atoms_with_derive_next() -> None:
     verdict = evaluate_pair(scene_is, other, is_slug="cu_is", fs_slug="cu_fs")
     g = _gate(verdict, "same atoms")
     assert g.verdict == "fail"
-    assert "aO1" in g.detail and "aO9" in g.detail
+    assert "O43" in g.detail and "O37" in g.detail
     assert "derive_from" in g.next and "'cu_is'" in g.next
     # Geometry gates that need a shared label set go n/a, not garbage.
     assert _verdict(verdict, "same fixed set") == "n/a"
@@ -272,7 +272,7 @@ def test_cross_cell_drag_warns_over_five_angstrom() -> None:
     verdict = evaluate_pair(scene_is, scene_fs)
     g = _gate(verdict, "no cross-cell drag")
     assert g.verdict == "warn"
-    assert "aH4" in g.detail and g.next
+    assert "H42" in g.detail and g.next
 
 
 # -- one elementary step -----------------------------------------------------

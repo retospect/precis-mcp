@@ -6743,8 +6743,11 @@ def _atom_lookup(
         if i >= len(labels):
             return f"{node.name!r} has {len(labels)} atoms — no ordinal {i}"
         return node.name, i, bt.scene.atoms[labels[i]]
+    bt.scene.number_atoms()
+    ref = bt.scene.resolve_atom(ref)
     if ref not in bt.scene.atoms:
-        return f"no atom {ref!r} on {node.name!r} (labels: {', '.join(labels[:8])}…)"
+        shown = ", ".join(bt.scene.atom_name(la) for la in labels[:8])
+        return f"no atom {ref!r} on {node.name!r} (atoms: {shown}…)"
     return node.name, labels.index(ref), bt.scene.atoms[ref]
 
 

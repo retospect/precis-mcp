@@ -33,7 +33,7 @@ from typing import Any
 
 from . import elements, probe
 from .scene import Scene
-from .validate import findings_cached
+from .validate import display_fix, findings_cached
 
 #: Elements whose valence is one fixed number, so "below the budget" means an
 #: open valence. S/P (hypervalent), metals and noble gases are excluded —
@@ -172,6 +172,7 @@ def check(
             ports = list(getattr(scene, "ports", {}).values())
         scene = scene.flatten()
     scene = _normalised(scene)
+    scene.number_atoms()
     ported = _port_atoms(ports)
 
     def frame_of(labels: Sequence[str]) -> int | None:
@@ -192,7 +193,7 @@ def check(
                 rule=rule,
                 severity=first.severity,
                 atoms=tuple(first.atoms[:_NAMED]),
-                detail=first.suggested_fix,
+                detail=display_fix(scene, first.atoms, first.suggested_fix),
                 count=len(issues),
                 frame=frame_of(first.atoms),
             )
@@ -200,7 +201,10 @@ def check(
     opens = _open_valence(scene, ported)
     if opens:
         labels = [lab for lab, _el, _d in opens]
-        desc = ", ".join(f"{lab} ({el}, {d:g} open)" for lab, el, d in opens[:_NAMED])
+        desc = ", ".join(
+            f"{scene.atom_name(lab)} ({el}, {d:g} open)"
+            for lab, el, d in opens[:_NAMED]
+        )
         more = f", +{len(opens) - _NAMED} more" if len(opens) > _NAMED else ""
         out.append(
             ChemFinding(

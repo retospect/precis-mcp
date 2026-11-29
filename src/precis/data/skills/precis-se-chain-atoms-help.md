@@ -100,7 +100,7 @@ distance, 11.9/17.5 Å, right-handed.
 Every level one atom of a realized region belongs to, innermost first,
 each row with a token you can cite:
 `args={'block': 'stem.s0', 'atom': 44}` (0-based ordinal in the bound
-structure) or `'atom': 'aO44'` (the label a finding prints). Rows: atom
+structure) or `'atom': 'aO44'` (the stored key — a finding prints the display name `O44`, which resolves the same atom). Rows: atom
 ("O3' of DG 4") → residue → base pair (`stem@3`, both letters, both
 strand domains) → strand domain → strand → segment → helix → ancestors.
 A loop nucleotide has no pair row and no domain row.

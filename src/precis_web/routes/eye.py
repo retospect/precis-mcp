@@ -77,7 +77,9 @@ _SKILL_PREFIX = "sk:"
 #: to nest an ``<a>`` on the base inside it. The ``~`` focus allows the
 #: selector alphabet (``: / ( ) [ ] , ! * + - _ .``) but not trailing
 #: sentence punctuation (stripped below); the ``#`` focus requires the
-#: ``#a<El><n>`` atom shape so ``issue#5`` and ``c#1`` stay text.
+#: legacy atom shape or a numeric atom address on a structure handle
+#: (``st7#12``, ``st7#Al12`` — a display name resolves the same atom),
+#: so ``issue#5`` and ``c#1`` stay text.
 #: A ``/`` boundary keeps tokens out of URL path segments
 #: (``/eye/td573348`` in a pasted URL stays text). A token admitted on
 #: its own boundary may carry ``/<handle>`` tails — a handle chained
@@ -89,6 +91,7 @@ _TOKEN_IN_TEXT = re.compile(
     r"sk:[a-z0-9][a-z0-9-]*"
     r"|[a-z0-9][a-z0-9-]*~[A-Za-z0-9_.#:/()\[\],!*+-]+"
     r"|[a-z0-9][a-z0-9-]*#a[A-Z][a-z]?\d+"
+    r"|st\d+#(?:[A-Z][a-z]?)?\d+"
     r"|[a-z]{2}\d+"
     r")((?:/[a-z]{2}\d+)*)(?![\w-])"
 )
@@ -231,7 +234,7 @@ def linkify_handles(
             if live and (
                 seg.startswith(_SKILL_PREFIX)
                 or "~" in seg
-                or "#a" in seg
+                or "#" in seg
                 or handle_registry.parse(seg) is not None
             ):
                 href = _eye_href(seg, extent, kinds=kinds, spaces=spaces)
@@ -339,7 +342,8 @@ def _linkify_more_hints(
 def _handle_target(handle: str, store: Any = None) -> dict[str, Any] | None:
     """The ``get`` args that focus ``handle``, or ``None`` when it is not a
     handle at all (a query). ``~``/``#`` focus forms (``st7~aC12``,
-    ``hcol-a2~p#aC12``, ``st7#aC12``) route by their base: the decimal
+    ``hcol-a2~p#C12``, ``st7#12`` — a stored ``a<El><n>`` key resolves
+    the same atom) route by their base: the decimal
     handle's kind, else an ``se``/``structure`` slug when ``store`` is
     given (structure-workspaces 2e)."""
     h = handle.strip()

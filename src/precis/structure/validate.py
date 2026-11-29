@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from . import elements, probe
@@ -76,6 +78,23 @@ class ValidationIssue:
     #: advisory tier). Defaults to 'error' so every existing construction
     #: here stays valid without naming it.
     severity: str = "error"
+
+
+def display_atoms(scene: Scene, atoms: Iterable[str]) -> list[str]:
+    """Display names for a finding's atom keys — the stored key when the
+    atom no longer resolves (a retired atom's number stays reserved, but
+    its element is gone with it)."""
+    return [scene.atom_name(la) if la in scene.atoms else la for la in atoms]
+
+
+def display_fix(scene: Scene, atoms: Iterable[str], text: str) -> str:
+    """``text`` with each atom key of ``atoms`` swapped for its display
+    name — the ``suggested_fix`` render for the live scene."""
+    names = {la: scene.atom_name(la) for la in atoms if la in scene.atoms}
+    if not names:
+        return text
+    keys = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    return re.sub(rf"(?<!\w)(?:{keys})(?!\w)", lambda m: names[m[0]], text)
 
 
 def validate(scene: Scene) -> list[ValidationIssue]:

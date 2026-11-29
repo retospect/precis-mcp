@@ -454,6 +454,13 @@ def test_linkify_handles_hover_preview_fetches_on_demand() -> None:
     assert 'hx-get="/preview/skill' not in out
 
 
+def test_linkify_handles_links_numeric_structure_atom_addresses() -> None:
+    out = linkify_handles("st7#12 and issue#5")
+    assert 'href="/eye/st7%2312?' in out
+    assert 'hx-get="/preview/structure/7"' in out
+    assert "and issue#5" in out
+
+
 def test_linkify_handles_tag_chips_link_to_the_tag_view() -> None:
     """gr575024: a ``[ns:value]`` chip links to ``/tags/refs?tag=`` —
     the stored tag view — and hovers its carry-count from

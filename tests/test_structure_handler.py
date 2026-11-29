@@ -17,6 +17,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.structure import StructureHandler, guard_energy_comparable
+from precis.store import Store
 from tests._timing import budget
 
 _PD = json.dumps(
@@ -76,7 +77,7 @@ def no_local_mlip(monkeypatch):
 def test_put_creates_lists_and_round_trips(structure):
     resp = structure.put(id="pd_pair", text=_PD)
     assert "created" in resp.body
-    assert "Pd2" in resp.body and "aPd1" in resp.body and "pbc[TTF]" in resp.body
+    assert "Pd2" in resp.body and "Pd1" in resp.body and "pbc[TTF]" in resp.body
     # listing shows it
     assert "pd_pair" in structure.get().body
     # TOC reloads from the DB
@@ -199,13 +200,13 @@ def test_derive_null_op_entry_is_a_named_refusal(structure):
 def test_atom_and_neighborhood_and_bonds_probes(structure):
     structure.put(id="pd_pair", text=_PD)
     atom = structure.get(id="pd_pair", view="atom", args={"atom": "aPd1"})
-    assert "aPd2" in atom.body and "2.6" in atom.body
+    assert "Pd2" in atom.body and "2.6" in atom.body
     nb = structure.get(
-        id="pd_pair", view="neighborhood", args={"center": "aPd1", "radius": 3.0}
+        id="pd_pair", view="neighborhood", args={"center": "Pd1", "radius": 3.0}
     )
-    assert "aPd2" in nb.body
+    assert "Pd2" in nb.body
     bonds = structure.get(id="pd_pair", view="bonds")
-    assert "aPd1" in bonds.body and "aPd2" in bonds.body
+    assert "Pd1" in bonds.body and "Pd2" in bonds.body
 
 
 def test_edit_applies_ops_and_persists(structure):
@@ -214,7 +215,7 @@ def test_edit_applies_ops_and_persists(structure):
         id="pd_pair",
         ops=[{"op": "add_atom", "element": "O", "frac": [0.5, 0.5, 0.5]}],
     )
-    assert "edited" in resp.body and "aO1" in resp.body
+    assert "edited" in resp.body and "O3" in resp.body
     # persisted: a fresh TOC shows the O
     assert "O1" in structure.get(id="pd_pair").body
 
@@ -282,7 +283,62 @@ def test_validate_view_flags_too_long_bond(structure):
     )
     structure.put(id="longbond_view", text=bad)
     findings = structure.get(id="longbond_view", view="validate")
-    assert "bond_too_long" in findings.body and "aO1" in findings.body
+    assert "bond_too_long" in findings.body and "O1,H2" in findings.body
+
+
+def test_legacy_dopants_keep_atom_numbers_across_clone_and_vacancy(
+    structure: StructureHandler, store: Store
+) -> None:
+    structure.put(
+        id="legacy-dopants",
+        text=json.dumps(
+            {
+                "cell": {"a": 10, "b": 10, "c": 10},
+                "ops": [
+                    {
+                        "op": "add_atom",
+                        "element": "Al",
+                        "label": "aB1",
+                        "frac": [0, 0, 0],
+                    },
+                    {
+                        "op": "add_atom",
+                        "element": "P",
+                        "label": "aN1",
+                        "frac": [0.1, 0, 0],
+                    },
+                ],
+            }
+        ),
+    )
+    parent = store.get_ref(kind="structure", id="legacy-dopants")
+    assert parent is not None
+    with store.tx() as conn:
+        conn.execute(
+            "UPDATE refs SET meta = meta - 'atom_numbers' WHERE ref_id = %s",
+            (parent.id,),
+        )
+    findings = structure.get(id="legacy-dopants", view="validate").body
+    assert "Al1,P2" in findings and "aB1" not in findings and "aN1" not in findings
+    assert "1.542" in findings
+    structure.derive(
+        id="legacy-dopants",
+        to="ga-dopants",
+        ops=[{"op": "set_element", "atom": f"st{parent.id}#1", "element": "Ga"}],
+    )
+    child = store.get_ref(kind="structure", id="ga-dopants")
+    assert child is not None
+    atoms = structure.get(id="ga-dopants", view="atoms").body
+    assert "Ga1" in atoms and f"st{child.id}#1" in atoms and "Al1" not in atoms
+    structure.edit(
+        id="ga-dopants",
+        ops=[
+            {"op": "vacancy", "atoms": ["Ga1", 2]},
+            {"op": "add_atom", "element": "C", "frac": [0, 0, 0]},
+        ],
+    )
+    scene, _ = store.structure_load(child.id)
+    assert scene.atom_name(next(iter(scene.atoms))) == "C3"
 
 
 def test_bad_payload_and_missing_atom_raise(structure):
@@ -865,15 +921,13 @@ def test_nav_views_line_fragments_pov(structure):
         view="line",
         args={"origin": [0, 0, 0], "direction": [1, 0, 0], "radius": 0.5},
     )
-    assert "aPd1" in line.body and "aPd2" in line.body
+    assert "Pd1" in line.body and "Pd2" in line.body
     # one bonded fragment of size 2
     frags = structure.get(id="pd_pair", view="fragments")
     assert "1 fragment" in frags.body and "Pd2" in frags.body
     # embodiment readout
-    pov = structure.get(
-        id="pd_pair", view="pov", args={"support": "aPd1", "reach": 3.0}
-    )
-    assert "i_am=atom" in pov.body and "aPd2" in pov.body
+    pov = structure.get(id="pd_pair", view="pov", args={"support": "Pd1", "reach": 3.0})
+    assert "i_am=atom" in pov.body and "Pd2" in pov.body
 
 
 def test_diff_view_compares_two_designs(structure):
@@ -882,7 +936,7 @@ def test_diff_view_compares_two_designs(structure):
     moved["ops"][1]["frac"] = [0.40, 0.0, 0.0]  # push aPd2 out
     structure.put(id="pd_moved", text=json.dumps(moved))
     d = structure.get(id="pd_moved", view="diff", args={"other": "pd_pair"})
-    assert "RMSD" in d.body and "aPd2" in d.body
+    assert "RMSD" in d.body and "Pd2" in d.body
 
 
 def test_clean_relax_records_a_run(structure):
@@ -1728,9 +1782,9 @@ def test_default_get_is_summary_head_above_threshold(structure):
     body = structure.get(id="big_pd").body
     assert "45 atoms" in body and "bbox" in body and "# validate:" in body
     assert "view='atoms'" in body
-    assert "aPd7" not in body  # no per-atom rows
+    assert "Pd7" not in body  # no per-atom rows
     full = structure.get(id="big_pd", view="atoms").body
-    assert "aPd7" in full and "# bbox" in full
+    assert "Pd7" in full and "# bbox" in full
 
 
 def test_default_get_is_summary_head_and_names_the_title(structure):
@@ -1742,9 +1796,9 @@ def test_default_get_is_summary_head_and_names_the_title(structure):
     body = structure.get(id="pd_pair").body
     assert body.splitlines()[0].startswith("# pd_pair · Pd pair catalyst ·")
     assert "# validate:" in body and "atoms not listed" in body
-    assert "aPd1" not in body  # no per-atom rows, even below the old 40 cap
+    assert "Pd1" not in body  # no per-atom rows, even below the old 40 cap
     full = structure.get(id="pd_pair", view="atoms").body
-    assert "aPd1" in full and "atoms not listed" not in full
+    assert "Pd1" in full and "atoms not listed" not in full
 
 
 def test_default_get_head_survives_an_untitled_structure(structure):
@@ -1762,9 +1816,9 @@ def test_atom_views_require_atom_key(structure):
         with pytest.raises(NotFound):
             structure.get(id="pd_pair", view=view, args={"atom": "aZz9"})
     nb = structure.get(id="pd_pair", view="neighborhood", args={"atom": "aPd1"})
-    assert "aPd2" in nb.body
-    alias = structure.get(id="pd_pair", view="neighborhood", args={"center": "aPd1"})
-    assert "aPd2" in alias.body
+    assert "Pd2" in nb.body
+    alias = structure.get(id="pd_pair", view="neighborhood", args={"center": "Pd1"})
+    assert "Pd2" in alias.body
 
 
 def test_validate_leads_with_count_by_rule_table(structure):
@@ -1868,10 +1922,10 @@ def test_neighborhood_exposes_vacancy_labels_and_periodic_coordinates(
     assert "view='neighborhood'" in summary
     assert "coordinates" in summary
     body = structure.get(
-        id="rh_pd_boundary", view="neighborhood", args={"atom": "aRh1", "radius": 3.0}
+        id="rh_pd_boundary", view="neighborhood", args={"atom": "Rh1", "radius": 3.0}
     ).body
-    assert "aPd1" in body
-    assert "aPd2" not in body
+    assert "Pd2" in body
+    assert "Pd3" not in body
     assert "2.600" in body
     assert "-1,0,0" in body
     assert "0.790000,0.500000,0.500000" in body
