@@ -101,10 +101,10 @@ def _deploy(
     return _run_deploy(fx, fakebin, tmp_path / "record.txt", sha, *args, extra_env=env)
 
 
-def _layout_at_marker(fx: Fixture) -> str:
-    """Commit the deploy-tree layout and pin the marker to it; returns the
-    sha a change commit can diff against."""
-    sha = _commit_files(fx, _LAYOUT)
+def _layout_at_marker(fx: Fixture, extra: dict[str, str] | None = None) -> str:
+    """Commit the deploy-tree layout (plus ``extra`` files) and pin the marker
+    to it; returns the sha a change commit can diff against."""
+    sha = _commit_files(fx, {**_LAYOUT, **(extra or {})})
     fx.set_marker(sha)
     return sha
 
@@ -183,6 +183,89 @@ def test_a_meta_dependency_maps_to_the_parents_playbook(
     assert result.returncode == 0, out
     assert "ADVISORY: deploy/roles/asa_common changed since" in out, out
     assert "ansible-playbook deploy/playbooks/31-asa-bot.yml" in out, out
+
+
+def _deps(*roles: str) -> str:
+    """A role's meta/main.yml naming ``roles`` as dependencies."""
+    return "---\ndependencies:\n" + "".join(f"  - role: {r}\n" for r in roles)
+
+
+def _touch(*roles: str) -> dict[str, str]:
+    return {f"deploy/roles/{r}/defaults/main.yml": "---\nx: 1\n" for r in roles}
+
+
+def test_a_dependency_of_a_covered_role_is_not_advised(
+    fx: Fixture, tmp_path: Path
+) -> None:
+    # precis_web is imported, so its dependency renders with it (gr636361)
+    _layout_at_marker(
+        fx,
+        {
+            "deploy/roles/precis_web/meta/main.yml": _deps("shared_vars"),
+            "deploy/roles/shared_vars/defaults/main.yml": "---\n{}\n",
+        },
+    )
+    sha = _commit_files(fx, _touch("shared_vars"))
+    result = _deploy(fx, tmp_path, sha, "--pinned")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "ADVISORY" not in out, out
+
+
+def test_a_dependency_of_an_uncovered_role_is_still_advised(
+    fx: Fixture, tmp_path: Path
+) -> None:
+    # same run: shared_vars rides on covered precis_web, asa_common only on
+    # asa_bot, whose playbook redeploy-precis.yml does not import
+    _layout_at_marker(
+        fx,
+        {
+            "deploy/roles/precis_web/meta/main.yml": _deps("shared_vars"),
+            "deploy/roles/shared_vars/defaults/main.yml": "---\n{}\n",
+        },
+    )
+    sha = _commit_files(fx, _touch("shared_vars", "asa_common"))
+    result = _deploy(fx, tmp_path, sha, "--pinned")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "ADVISORY: deploy/roles/asa_common changed since" in out, out
+    assert "ansible-playbook deploy/playbooks/31-asa-bot.yml" in out, out
+    assert "deploy/roles/shared_vars changed since" not in out, out
+
+
+def test_a_two_level_dependency_chain_is_covered(fx: Fixture, tmp_path: Path) -> None:
+    _layout_at_marker(
+        fx,
+        {
+            "deploy/roles/precis_web/meta/main.yml": _deps("mid_role"),
+            "deploy/roles/mid_role/meta/main.yml": _deps("leaf_role"),
+            "deploy/roles/mid_role/defaults/main.yml": "---\n{}\n",
+            "deploy/roles/leaf_role/defaults/main.yml": "---\n{}\n",
+        },
+    )
+    sha = _commit_files(fx, _touch("mid_role", "leaf_role"))
+    result = _deploy(fx, tmp_path, sha, "--pinned")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "ADVISORY" not in out, out
+
+
+def test_a_dependency_cycle_terminates(fx: Fixture, tmp_path: Path) -> None:
+    _layout_at_marker(
+        fx,
+        {
+            "deploy/roles/pythonorg/meta/main.yml": _deps("cyc_a"),
+            "deploy/roles/cyc_a/meta/main.yml": _deps("cyc_b"),
+            "deploy/roles/cyc_b/meta/main.yml": _deps("cyc_a", "pythonorg"),
+            "deploy/roles/cyc_a/defaults/main.yml": "---\n{}\n",
+            "deploy/roles/cyc_b/defaults/main.yml": "---\n{}\n",
+        },
+    )
+    sha = _commit_files(fx, _touch("cyc_a", "cyc_b"))
+    result = _deploy(fx, tmp_path, sha, "--pinned")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "ADVISORY" not in out, out
 
 
 def test_a_changed_unimported_playbook_is_named(fx: Fixture, tmp_path: Path) -> None:
