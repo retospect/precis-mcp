@@ -23,8 +23,8 @@ Pass taxonomy
   ``dispatch`` mints jobs for open todos with ``meta.executor``, passing
   parent ``prio`` down the DAG. See ``docs/runbooks/minter-ops.md``.
 
-Rescue clocks breaker waits from first park because rechecks refresh
-status. Queued jobs wait when operator holds cover every eligible host
+Rescue clocks breaker waits from first park and honors placement holds.
+Terminal nodes settle their own rescue asks so dispatch can resume
 (:mod:`.factory_rescue`).
 Release digests hold nightly repairs until merge-back. Mirror fetches avoid receive hooks
 (:mod:`.factory_git_mirror`).

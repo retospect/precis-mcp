@@ -47,7 +47,11 @@ with a ``won't-do`` up its parent chain), which the pass closes
 :data:`precis.workers.factory_rescue.ORPHAN_BATCH` closes a pass
 (gr576258) — and except an already-old rescue: a node silent past
 :data:`precis.workers.factory_rescue.STALE_ASK_AFTER` closes the same
-way, one ask per LIVE node (gr666159).
+way, one ask per LIVE node (gr666159). A rescued node that closed
+terminal with its ask still open — its job ran after all, it landed,
+a hand close won — is settled first. Its live rescue asks close ``won't-do``
+and their blocker edges are removed. A ``done`` node sheds its rescue tag
+(gr812810).
 
 ``dedupe_pending`` coalesces a pass whose previous run is still pending.
 Workers never import handlers: every write goes through ``enter_rescue``.
@@ -83,7 +87,10 @@ DESCRIPTION: str = (
     "one claude-sub diagnose task, a REARM verdict re-arms it once, else "
     "one ask-user todo — except an orphan under a closed ancestor or "
     "an already-old rescue, which close won't-do with no ask (one ask "
-    "per live node). Read-only while the factory kill switch is on."
+    "per live node); a node that closed terminal with its ask open is "
+    "settled (rescue ask won't-do, blocker edge removed, rescue tag shed on done). "
+    "Read-only while "
+    "the factory kill switch is on."
 )
 
 

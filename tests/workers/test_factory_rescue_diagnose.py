@@ -1615,3 +1615,140 @@ def test_retag_after_answered_ask_rearms_releases_the_claim(store: Store) -> Non
     assert _rescue_tags(store, task) == []
     assert "claimed-by:lane-devin" not in _open_tags(store, task)
     assert _status(store, task) == "open"
+
+
+# ── a terminal node settles its open rescue ask (gr812810) ──────────
+
+
+def test_done_node_settles_its_open_rescue_ask(store: Store) -> None:
+    """gr812810: the node the ask questions closes ``done`` — its job
+    ran after all or the slice landed — and the pass settles the dead
+    question itself: the live ask closes ``won't-do`` and the
+    ``rescue:`` tag goes with it."""
+    root = _root(store)
+    task = _rescued(store, root, cls="stalled")
+    fr.run_rescue_pass(store, NOW)
+    (ask,) = _ask_refs(store)
+    assert _blocked_by(store, task) == [ask]
+    store.add_tag(
+        task, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.settled == [task]
+    assert _status(store, ask) == "won't-do"
+    assert _blocked_by(store, task) == []
+    assert _rescue_tags(store, task) == []
+    assert _status(store, task) == "done"
+    assert any("nothing to retry" in c for c in _comments(store, ask))
+
+    # a second pass writes nothing: settled is settled
+    res2 = fr.run_rescue_pass(store, NOW + timedelta(minutes=2))
+    assert res2.settled == [] and res2.asked == []
+
+
+def test_wont_do_node_settles_its_ask_but_keeps_the_tag(store: Store) -> None:
+    """A hand-closed ``won't-do`` gets the same ask settle — but keeps
+    the ``rescue:`` tag as the record of why the node died (the
+    ``_close_wont_do`` rule); only a finished node sheds it."""
+    root = _root(store)
+    task = _rescued(store, root, cls="stalled")
+    fr.run_rescue_pass(store, NOW)
+    (ask,) = _ask_refs(store)
+    store.add_tag(
+        task,
+        Tag.closed("STATUS", "won't-do"),
+        set_by="system",
+        replace_prefix=True,
+    )
+
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.settled == [task]
+    assert _status(store, ask) == "won't-do"
+    assert _blocked_by(store, task) == []
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+@pytest.mark.parametrize("with_legacy_rescue_ask", [False, True])
+def test_settlement_preserves_coordinator_ruling(
+    store: Store, with_legacy_rescue_ask: bool
+) -> None:
+    root = _root(store)
+    task = _rescued(store, root, cls="stalled")
+    meta = {
+        "ask": {
+            "kind": "ruling",
+            "options": ["retry"],
+            "blocks": f"td{task}",
+            "context": "test",
+        },
+    }
+    coordinator = _node(
+        store, root, title="Coordinator ruling", meta=meta, tags=("ask-user",)
+    )
+    store.add_link(
+        src_ref_id=task, dst_ref_id=coordinator, relation="blocked-by", set_by="system"
+    )
+    legacy = None
+    if with_legacy_rescue_ask:
+        legacy = _node(
+            store,
+            root,
+            title=f"td{task}: in rescue (stalled) — stalled: retry?",
+            meta=meta,
+            tags=("ask-user",),
+        )
+        store.add_link(
+            src_ref_id=task, dst_ref_id=legacy, relation="blocked-by", set_by="system"
+        )
+    store.add_tag(
+        task, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+
+    res = fr.run_rescue_pass(store, NOW)
+
+    assert _status(store, coordinator) == "open"
+    assert _blocked_by(store, task) == [coordinator]
+    if legacy is not None:
+        assert res.settled == [task]
+        assert _status(store, legacy) == "won't-do"
+        assert _rescue_tags(store, task) == []
+    else:
+        assert res.settled == []
+        assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+def test_done_node_with_no_live_ask_keeps_its_tag(store: Store) -> None:
+    """No live ask, nothing to settle: the tag on a closed node is the
+    episode's record — a watchdog won't-do close leaves one the same
+    way — and the node is never selected for settling."""
+    root = _root(store)
+    task = _rescued(store, root, cls="stalled")
+    ask = _rescue_ask(store, root, task, "stalled", status="done")
+    store.add_tag(
+        task, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+
+    res = fr.run_rescue_pass(store, NOW)
+
+    assert res.settled == []
+    assert _status(store, ask) == "done"
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+def test_settle_dry_run_writes_nothing(store: Store) -> None:
+    root = _root(store)
+    task = _rescued(store, root, cls="stalled")
+    fr.run_rescue_pass(store, NOW)
+    (ask,) = _ask_refs(store)
+    store.add_tag(
+        task, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1), dry_run=True)
+
+    assert res.would == [(task, "settle")] and res.settled == []
+    assert _status(store, ask) == "open"
+    assert _rescue_tags(store, task) == ["rescue:stalled"]

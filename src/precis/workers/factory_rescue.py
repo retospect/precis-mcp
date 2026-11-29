@@ -7,7 +7,11 @@ S1 built :func:`enter_rescue`; S2 built the stall watchdog
 diagnose task (``claude-sub`` lane — or the ``pick_lane`` fallback when
 that pin is dead, gr604579 — ``meta.rescue_for``), a ``rescue:
 REARM`` verdict re-arms it once with a corrected brief, and anything
-else files ONE ask-user todo blocking the node.
+else files ONE ask-user todo blocking the node. A node that closes
+terminal still tagged — its job ran after all, the slice landed, a
+hand close won — has its live rescue ask settled ``won't-do`` and its
+blocker edge removed by the same pass. A ``done`` close also sheds the tag
+(gr812810).
 
 A node in RESCUE carries the open tag ``rescue:<class>``. ``enter_rescue``
 is the one writer: it tags the node once, files or finds ONE live gripe
@@ -2426,7 +2430,14 @@ def run_stall_pass(store: Store, now: datetime, dry_run: bool = False) -> StallR
 # ask still open on it is superseded with it, never a flood — but a
 # nonterminal child job defers the close even when every signal
 # predates the bound (the orphan path's live-job guard, td673697
-# review): the job may still land. A rescued
+# review): the job may still land. Before any of that judging the pass
+# settles the episodes a close outlived (gr812810):
+# ``_rescued_nodes`` sees only ``open``/``doing``, so a node that
+# reached a terminal STATUS still tagged — its job ran after all, the
+# slice landed, a hand close won — kept its ruling ask open and parked
+# the plan behind a dead question; ``_closed_rescued`` finds those and
+# ``_settle_rescued_close`` closes the node's live rescue asks ``won't-do``
+# and removes their blocker edges. A ``done`` node sheds its rescue tag. A rescued
 # gripe is skipped with a note (``meta.ask.blocks`` takes a todo handle
 # only). Read-only while the factory is switched off; ``dry_run`` lists
 # ``would`` and writes nothing.
@@ -2508,8 +2519,11 @@ class RescuePassResult:
 
     ``diagnosing`` / ``rearmed`` / ``asked`` / ``closed`` carry the node
     ids this pass wrote for (``closed`` the orphans set ``won't-do``,
-    gr576258); ``would`` the ``(node id, action)`` pairs a dry run lists
-    (``"diagnose"`` / ``"rearm"`` / ``"ask"`` / ``"close"``); ``waiting``
+    gr576258); ``settled`` the nodes already terminal whose live rescue
+    asks this pass closed with them (gr812810); ``would`` the
+    ``(node id, action)`` pairs a dry run lists
+    (``"diagnose"`` / ``"rearm"`` / ``"ask"`` / ``"close"`` /
+    ``"settle"``); ``waiting``
     the nodes a hold or an in-flight diagnose covered; ``read_only``
     the kill-switch reason that forced the dry run.
     """
@@ -2520,6 +2534,7 @@ class RescuePassResult:
     rearmed: list[int] = field(default_factory=list)
     asked: list[int] = field(default_factory=list)
     closed: list[int] = field(default_factory=list)
+    settled: list[int] = field(default_factory=list)
     would: list[tuple[int, str]] = field(default_factory=list)
     waiting: int = 0
     notes: list[str] = field(default_factory=list)
@@ -2530,6 +2545,7 @@ class RescuePassResult:
             "rearmed": len(self.rearmed),
             "asked": len(self.asked),
             "closed": len(self.closed),
+            "settled": len(self.settled),
             "would": len(self.would),
             "waiting": self.waiting,
             "dry_run": self.dry_run,
@@ -2542,7 +2558,7 @@ class RescuePassResult:
         return (
             f"factory_rescue_tick: diagnose minted={len(self.diagnosing)} "
             f"rearmed={len(self.rearmed)} asked={len(self.asked)} "
-            f"closed={len(self.closed)} "
+            f"closed={len(self.closed)} settled={len(self.settled)} "
             f"would={len(self.would)} waiting={self.waiting} "
             f"dry_run={self.dry_run}"
         )
@@ -2650,6 +2666,52 @@ def _rescued_gripes(store: Store) -> list[int]:
             """,
         ).fetchall()
     return [int(r[0]) for r in rows]
+
+
+def _closed_rescued(
+    conn: Any, ref_id: int | None = None
+) -> list[tuple[int, str, list[int]]]:
+    """Terminal rescued nodes with their live rescue ask IDs (gr812810).
+
+    The ask must name this node in ``meta.ask.blocks`` and carry the
+    rescue class stamp or the original rescue title. Other ruling asks
+    can block the same node. The pass scan and locked recheck use the
+    same provenance check.
+    """
+    rows = conn.execute(
+        """
+            SELECT DISTINCT ON (r.ref_id) r.ref_id, t.value,
+                   array_agg(DISTINCT b.ref_id ORDER BY b.ref_id)
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+              JOIN links l ON l.src_ref_id = r.ref_id AND l.relation = 'blocked-by'
+              JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.ref_id = COALESCE(%s, r.ref_id)
+               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
+               AND NOT (r.meta ? 'rescue_for')
+               AND COALESCE(
+                     (SELECT s.value FROM ref_tags rs
+                        JOIN tags s ON s.tag_id = rs.tag_id
+                       WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') = ANY(%s)
+               AND b.kind = 'todo' AND b.retired_at IS NULL
+               AND l.src_chunk_id IS NULL AND l.dst_chunk_id IS NULL
+               AND b.meta->'ask'->>'blocks' = 'td' || r.ref_id
+               AND (b.meta ? 'rescue_cls'
+                    OR starts_with(b.title, 'td' || r.ref_id || ': in rescue ('))
+               AND COALESCE(
+                     (SELECT s.value FROM ref_tags rs JOIN tags s USING (tag_id)
+                       WHERE rs.ref_id = b.ref_id AND s.namespace = 'STATUS' LIMIT 1),
+                     'open') <> ALL(%s)
+             GROUP BY r.ref_id, t.value
+             ORDER BY r.ref_id, t.value
+            """,
+        (ref_id, sorted(TERMINAL_TODO_STATUSES), sorted(BLOCKER_TERMINAL_STATUSES)),
+    ).fetchall()
+    return [(int(rid), value[len("rescue:") :], asks) for rid, value, asks in rows]
 
 
 def _rescued_hold(store: Store, n: Any) -> str | None:
@@ -3771,6 +3833,96 @@ def _close_diagnose(
             )
 
 
+def _settle_rescued_close(
+    store: Store,
+    res: RescuePassResult,
+    ref_id: int,
+    cls: str,
+) -> None:
+    """A node carrying ``rescue:<cls>`` closed terminal with its ruling
+    ask still open (gr812810): the gap healed — the job ran after all
+    or the slice landed — or a hand close won, so the question has no
+    answer left. Settle it the unplaced-ask way
+    (``plan_dispatch._step_unplaced``). Close this node's live rescue asks
+    ``won't-do`` and remove their ``blocked-by`` edges in one transaction.
+    A ``done`` node sheds its rescue tags. Other terminal statuses retain
+    them as a record of the episode."""
+    if res.dry_run:
+        res.would.append((ref_id, "settle"))
+        res.notes.append(
+            f"td{ref_id}: would settle — terminal with rescue:{cls} and a live ask"
+        )
+        return
+    with store.atomic() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        # Recheck under the lock (the ``_close_wont_do`` pattern): a
+        # racer that re-opened the node wins; nothing is written.
+        tags_now = store.tags_for(ref_id, conn=conn)
+        status = next((str(t.value) for t in tags_now if t.prefix == "STATUS"), "open")
+        if status not in TERMINAL_TODO_STATUSES:
+            res.notes.append(f"td{ref_id}: STATUS {status} under the lock; not settled")
+            return
+        candidates = _closed_rescued(conn, ref_id)
+        if not candidates:
+            res.notes.append(
+                f"td{ref_id}: no live rescue ask under the lock; not settled"
+            )
+            return
+        ((_, cls, asks),) = candidates
+        for ask_id in asks:
+            store.add_tag(
+                ask_id,
+                Tag.closed("STATUS", "won't-do"),
+                set_by="system",
+                replace_prefix=True,
+                conn=conn,
+            )
+            _comment(
+                store,
+                conn,
+                ask_id,
+                "todo_comment",
+                f"superseded — td{ref_id} is {status}; nothing to retry",
+            )
+            store.remove_link(
+                src_ref_id=ref_id, dst_ref_id=ask_id, relation="blocked-by", conn=conn
+            )
+        shed: list[str] = []
+        if status == "done":
+            shed = [
+                str(t.value)
+                for t in tags_now
+                if t.namespace == "open" and str(t.value).startswith("rescue:")
+            ]
+            for v in shed:
+                store.remove_tag(ref_id, Tag.open(v), conn=conn)
+        _comment(
+            store,
+            conn,
+            ref_id,
+            "todo_comment",
+            f"rescue: td{ref_id} is {status} — the {cls} episode's "
+            f"{len(asks)} live ask(s) settled won't-do"
+            + ("; rescue tag shed" if shed else ""),
+        )
+    res.settled.append(ref_id)
+    res.notes.append(
+        f"td{ref_id}: is {status} — {len(asks)} live ask(s) closed won't-do"
+        + ("; rescue tag shed" if shed else "")
+    )
+    plan = _subtree_plan(store, ref_id)
+    n = plan.nodes.get(ref_id)
+    root = _plan_root_of(n) if n is not None else None
+    if root is not None:
+        log_plan_event(
+            store,
+            ref_id,
+            f"rescue:{cls} settled — td{ref_id} is {status}; "
+            f"{len(asks)} live ask(s) closed won't-do",
+            root=root,
+        )
+
+
 def _fix_repo() -> Path | None:
     """The worker host's git checkout for ancestry reads: the fix repo
     (``PRECIS_FIX_REPO_DIR``, as ``plan_tick``'s python roots read it),
@@ -4215,6 +4367,23 @@ def run_rescue_pass(
             f"gr{gid}: a rescued gripe cannot be diagnosed or asked "
             "(meta.ask.blocks takes a todo handle only); skipped"
         )
+    # gr812810: first settle the episodes the node outlived — a node
+    # that closed terminal still tagged ``rescue:<cls>`` with its ruling
+    # ask open parks the plan behind a dead question.
+    with store.pool.connection() as conn:
+        closed_rescued = _closed_rescued(conn)
+    for ref_id, cls, _ in closed_rescued:
+        try:
+            _settle_rescued_close(store, res, ref_id, cls)
+        except Exception as exc:  # one failing node must not stop the pass
+            log.warning(
+                "factory_rescue: rescue-pass settle on td%d raised",
+                ref_id,
+                exc_info=True,
+            )
+            res.notes.append(
+                f"td{ref_id}: rescue settle failed ({type(exc).__name__}: {exc})"
+            )
     for ref_id, cls, tag_at in _rescued_nodes(store):
         try:
             _judge_rescued(store, now, res, ref_id, cls, tag_at, pd)
