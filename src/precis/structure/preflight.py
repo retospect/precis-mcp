@@ -48,11 +48,16 @@ except ImportError:  # ASE not installed — module still imports; using the
 
 # ── element-in-box (the box is the *MLIP*, not EMT) ────────────────────────
 
-#: MACE-MP-0/medium's element coverage: Z 1-89, excluding the noble gases
-#: (He/Ne/Ar/Kr/Xe/Rn — MACE-MP wasn't trained on them, they don't bond).
+#: MACE-MP's element coverage — the ``z_table`` the deployed checkpoints
+#: actually ship (the mpa-0 / mace-mp-0 family: Z 1-83 + 89-94; Po, At, Rn,
+#: Fr and Ra are absent, and a structure carrying one crashes
+#: ``z_table.index`` inside the calculator as a bare "Z is not in list" —
+#: gr811958). The noble gases the table technically includes (He/Ne/Ar/
+#: Kr/Xe) stay out of the box anyway: MACE-MP was never trained on them
+#: and they don't bond.
 #: TODO: source this from the active backend's actual coverage once the
 #: relax rung's model selection is introspectable, rather than hardcoding
-#: mace-medium's palette here.
+#: the palette here.
 MACE_MP_ELEMENTS: frozenset[str] = frozenset(
     {
         "H",
@@ -133,11 +138,12 @@ MACE_MP_ELEMENTS: frozenset[str] = frozenset(
         "Tl",
         "Pb",
         "Bi",
-        "Po",
-        "At",
-        "Fr",
-        "Ra",
         "Ac",
+        "Th",
+        "Pa",
+        "U",
+        "Np",
+        "Pu",
     }
 )
 

@@ -2,9 +2,9 @@
 
 The local grind of the autonomous loop: a tick proposes candidate
 materials, each becomes a `structure` that ``serves`` the quest (the graph
-*is* the memory of explored space); its relax dispatches on the GPU node
-(derived compute lane, content-addressed so a re-proposed candidate is a
-cache hit); a later harvest reads measures back into the logbook. Failed
+*is* the memory of explored space); its relax runs inline, reuses a cached
+result, or queues a derived compute job. A later harvest reads measures
+back into the logbook. Failed
 candidates stay linked and get a ``ruled-out:`` tag so the proposer never
 re-treads them; converged ones feed the Pareto frontier
 (:mod:`precis.quest.frontier`).
@@ -23,8 +23,7 @@ append a second mint entry.
 Compute dispatch is **off by default** (``compute=False`` on the tick); the
 manual ``precis quest tick --compute`` and the autonomous coordinator loop
 (:mod:`precis.quest.loop`, gated ``PRECIS_QUEST_LOOP_ENABLED``) turn it on.
-``dispatch_relax`` is a thin, defensive wrapper (degrades to a note on any
-error) — the seam tests monkeypatch to avoid real compute.
+``dispatch_relax`` reports the handler's relax outcome and version to callers.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from precis.errors import BadInput, NotFound
 from precis.quest.atomcost import atom_cost, dearest
@@ -1147,6 +1146,13 @@ def ensure_candidate(
     return _ensure_candidate_detail(store, quest_id, proposal, hub=hub)[0]
 
 
+@dataclass(frozen=True)
+class RelaxDispatch:
+    note: str
+    outcome: Literal["queued", "reused", "available", "refused"]
+    on_version: int | None = None
+
+
 def dispatch_relax(
     store: Store,
     structure_ref_id: int,
@@ -1156,7 +1162,9 @@ def dispatch_relax(
     model: str | None = None,
     steps: int = 200,
     cell: str | None = None,
-) -> str:
+    fmax: float | None = None,
+    preflight: str | None = None,
+) -> RelaxDispatch:
     """Dispatch a relax on a candidate structure (the derived compute lane).
 
     A thin, **defensive** wrapper over ``StructureHandler.edit(op='relax')``:
@@ -1165,25 +1173,47 @@ def dispatch_relax(
     pass ``requested_by`` — that would arm a ``derived_job_succeeded`` auto-check
     that *closes* the requester, and a quest never closes; the loop instead
     harvests measures when they land (:func:`harvest_measures`). Returns a short
-    status note; never raises (a compute hiccup must not fail the tick).
+    status note with the outcome and its structure version. Handler refusals
+    stay local to the candidate so a compute hiccup does not fail the tick.
     """
     refs = store.fetch_refs_by_ids({structure_ref_id})
     ref = refs.get(structure_ref_id)
     if ref is None or ref.slug is None:
-        return f"relax skipped: structure {structure_ref_id} not found"
+        return RelaxDispatch(
+            f"relax skipped: structure {structure_ref_id} not found", "refused"
+        )
     hub = hub or _hub_for(store)
-    from precis.handlers.structure import StructureHandler
+    from precis.handlers.structure import RelaxResponse, StructureHandler
 
     op: dict[str, Any] = {"op": "relax", "fidelity": fidelity, "steps": steps}
-    if model is not None:
-        op["model"] = model
-    if cell is not None:
-        op["cell"] = cell
+    for key, value in {
+        "model": model,
+        "cell": cell,
+        "fmax": fmax,
+        "preflight": preflight,
+    }.items():
+        if value is not None:
+            op[key] = value
     try:
-        StructureHandler(hub=hub).edit(id=str(ref.slug), ops=[op])
+        response = StructureHandler(hub=hub).edit(id=str(ref.slug), ops=[op])
     except Exception as e:
-        return f"relax dispatch failed for {ref.slug}: {e}"
-    return f"relax[{fidelity}] dispatched for {ref.slug}"
+        return RelaxDispatch(f"relax dispatch failed for {ref.slug}: {e}", "refused")
+    if not isinstance(response, RelaxResponse) or response.ref_id is None:
+        return RelaxDispatch(
+            f"relax dispatch failed for {ref.slug}: {response.body}", "refused"
+        )
+    if response.ref_id == structure_ref_id:
+        return RelaxDispatch(
+            f"relax[{fidelity}] result available for {ref.slug}",
+            "available",
+            response.on_version,
+        )
+    outcome: Literal["queued", "reused"] = "reused" if response.reused else "queued"
+    return RelaxDispatch(
+        f"relax[{fidelity}] {outcome} for {ref.slug} (jo{response.ref_id})",
+        outcome,
+        response.on_version,
+    )
 
 
 def _job_status(tags: list[Any]) -> str | None:
@@ -4347,9 +4377,10 @@ def _latest_relax_job(
     """The latest ``struct_relax`` job's ``(STATUS, meta)`` under this candidate.
 
     ``meta`` carries ``failure_class`` when the job failed (``"infra"`` vs
-    ``"non-convergence"`` — see :mod:`precis.workers.job_types.struct_relax`),
-    which the harvest loop below reads to decide whether a failure is a real
-    physical verdict on the candidate or just the executor dying.
+    ``"non-convergence"`` vs ``"input"`` — see
+    :mod:`precis.workers.job_types.struct_relax`), which the harvest loop
+    below reads to decide whether a failure is a real verdict on the
+    candidate or just the executor dying.
     """
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -5257,8 +5288,22 @@ def harvest_measures(
       terminal ``STATUS``): the bookmark never passes an unresolved job, and
       a newer finished sibling waits behind it rather than being logged
       again on every pass. A job that ended without measures holds nothing.
-    * latest relax job failed for **genuine non-convergence** → one-shot
-      ``ruled-out:relax-failed`` tag + `dead-end` entry.
+    * latest relax job failed with a **verdict on the candidate** →
+      one-shot ``ruled-out:relax-failed`` tag + `dead-end` entry. Two
+      shapes: ``failure_class="non-convergence"`` (the optimiser ran and
+      reported a genuine physical failure) logs "relax failed to
+      converge"; ``failure_class="input"`` (the job was refused before
+      the optimiser ran — an element outside the backend's trained
+      coverage, gr811958, or a preparation ``BadInput``) logs "relax
+      input refused" and carries the recorded ``meta.error`` instead.
+      Either way the verdict only binds while it describes the LIVE
+      geometry: the job's ``params.on_version`` is compared against
+      ``store.structure_version``, and a verdict minted on a superseded
+      version (an edit may have replaced the element the refusal names)
+      never rules out — it re-dispatches once per version so the current
+      atoms earn their own verdict. The retry preserves the failed request's
+      settings. A queued or reused job or a saved result stamps its version
+      in ``meta.quest_relax_stale_dispatch_v``; a refused request stays eligible.
     * latest relax job failed with ``failure_class="infra"`` (container/
       executor died, not a physical verdict) → never ruled out. With
       ``hub`` given: first infra failure re-dispatched once
@@ -6091,10 +6136,10 @@ def harvest_measures(
                     store.struct_neb_stamp_harvest(s.id, rerun_stamps)
 
         # Rule out a candidate whose relax job failed for a genuine physical
-        # reason (once) — but NOT an infra failure (container/executor died),
-        # which carries no verdict on the candidate. An infra failure instead
-        # gets retried once (hub given), then gripes on a second occurrence
-        # — see the docstring above.
+        # or input reason (once) — but NOT an infra failure (container/
+        # executor died), which carries no verdict on the candidate. An
+        # infra failure instead gets retried once (hub given), then gripes
+        # on a second occurrence — see the docstring above.
         already_out = any(str(t).startswith("ruled-out:") for t in store.tags_for(s.id))
         relax_job = _latest_relax_job(store, s.id)
         if not already_out and relax_job is not None and relax_job[0] == "failed":
@@ -6125,16 +6170,98 @@ def harvest_measures(
                         f"infra failure persists for [{handle}] (gripe already filed)"
                     )
             else:
-                store.add_tag(s.id, Tag.open("ruled-out:relax-failed"), set_by="system")
-                append_entry(
-                    store,
-                    quest_id,
-                    text=f"ruled out [{handle}] ({name}): relax failed to converge",
-                    entry_type="dead-end",
-                    by=MEASURED_BY,
-                )
-                ruled_out += 1
-                notes.append(f"ruled-out [{handle}]")
+                # Either verdict is only as current as the geometry it ran
+                # on: dispatch stamps ``params.on_version``
+                # (``StructureHandler._dispatch_relax``), so a failure filed
+                # on a SUPERSEDED version describes atoms the candidate no
+                # longer carries — an edit may have replaced the very
+                # element the refusal names (gr811958, td812079 review).
+                # Ruling the edited candidate out on it would kill it
+                # permanently, so a stale verdict re-dispatches once per
+                # version instead: the live geometry earns its own verdict,
+                # and a genuine refusal on it then rules out honestly.
+                # ``hub=None`` stays note-only, as does the
+                # fidelity_restale_cap=0 hold.
+                raw_params = job_meta.get("params")
+                job_params = raw_params if isinstance(raw_params, dict) else {}
+                on_version = job_params.get("on_version")
+                current_version = store.structure_version(s.id)
+                try:
+                    stale = (
+                        on_version is not None and int(on_version) != current_version
+                    )
+                except (TypeError, ValueError):
+                    stale = False
+                if stale:
+                    redispatched = (s.meta or {}).get("quest_relax_stale_dispatch_v")
+                    if (
+                        hub is not None
+                        and not rerun_held
+                        and redispatched != current_version
+                    ):
+                        # Replay only relax options. The old input snapshot,
+                        # version and routing fields belong to the failed job.
+                        settings = {
+                            key: job_params[key]
+                            for key in (
+                                "fidelity",
+                                "model",
+                                "steps",
+                                "cell",
+                                "fmax",
+                                "preflight",
+                            )
+                            if key in job_params
+                        }
+                        if "fidelity" not in settings:
+                            settings.setdefault("cell", relax_cell)
+                        result = dispatch_relax(store, s.id, hub=hub, **settings)
+                        # Inline/cache results save a new version. Stamp the
+                        # handler's version so the old verdict cannot trigger
+                        # another edit of that result on the next harvest.
+                        if result.on_version is not None:
+                            store.stamp_ref_meta(
+                                s.id,
+                                {"quest_relax_stale_dispatch_v": result.on_version},
+                            )
+                        notes.append(
+                            f"stale relax verdict for [{handle}] "
+                            f"(job ran on v{on_version}, live v{current_version}) "
+                            f"— not ruled out; {result.note}"
+                        )
+                    else:
+                        notes.append(
+                            f"stale relax verdict for [{handle}] "
+                            f"(job ran on v{on_version}, live v{current_version}) "
+                            "— not ruled out"
+                        )
+                else:
+                    # Two verdict shapes reach this branch (gr811958): a real
+                    # ``non-convergence`` (the optimiser ran and lost) and an
+                    # ``input`` refusal (the job never reached the optimiser —
+                    # an element outside the backend's trained coverage, or a
+                    # preparation ``BadInput``). Logging the latter as "failed
+                    # to converge" would lie about a run that never happened,
+                    # so the dead-end carries the recorded refusal instead.
+                    store.add_tag(
+                        s.id, Tag.open("ruled-out:relax-failed"), set_by="system"
+                    )
+                    if failure_class == "input":
+                        verdict = (
+                            "relax input refused — "
+                            f"{job_meta.get('error') or 'no reason recorded'}"
+                        )
+                    else:
+                        verdict = "relax failed to converge"
+                    append_entry(
+                        store,
+                        quest_id,
+                        text=f"ruled out [{handle}] ({name}): {verdict}",
+                        entry_type="dead-end",
+                        by=MEASURED_BY,
+                    )
+                    ruled_out += 1
+                    notes.append(f"ruled-out [{handle}]")
 
         # Autocatpath (barrier-lane) infra failure — the dossier-owned-by-process mirror of the
         # relax infra branch above, on the *barrier* lane. Unlike relax (where a
@@ -8374,9 +8501,9 @@ def run_compute_step(
         if was_dup:
             duplicates += 1
         if dispatch:
-            note = dispatch_relax(store, sid, hub=hub, cell=relax_cell)
-            notes.append(note)
-            if note.startswith("relax["):
+            result = dispatch_relax(store, sid, hub=hub, cell=relax_cell)
+            notes.append(result.note)
+            if result.outcome in ("queued", "reused"):
                 dispatched += 1
             if reaction is not None:
                 cnote = dispatch_autocatpath(

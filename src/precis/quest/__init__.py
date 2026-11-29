@@ -58,9 +58,9 @@ Package-level invariants (detail lives on the named module):
   backfills the stamp on pre-cutover candidates and flags energy-degenerate
   same-composition pairs (``frontier``). The tick prompt states the tiling
   rules (``tick._reaction_context``).
-- **Infra failure is never a physical verdict.** A failed relax or
-  autocatpath job retries once then gripes — it is never ``ruled-out:``
-  (``compute``; dossier-owned-by-process).
+- **Verdicts follow geometry.** Infra failures retry once, then gripe.
+  Stale relax verdicts replay their settings. Stamp the handler's saved
+  version so inline results settle the retry (``compute.harvest_measures``).
 - **Seed budgets preserve full-network search.** Defaults, caps, runner margins
   and retry eligibility: ``compute._autocatpath_wall_seconds`` (gr614723).
 - **Barrier assurance separates ranking from strict credit.** PASS keeps

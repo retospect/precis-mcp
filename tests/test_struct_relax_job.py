@@ -1676,6 +1676,89 @@ def test_default_ml_runner_call_overrun_carries_the_overrun(structure, monkeypat
     assert "one calculator call" in str(exc)
 
 
+_RA_POSCAR = (
+    "\n".join(
+        [
+            "Ra1",
+            "1.0",
+            "  15.0000000000000000  0.0000000000000000  0.0000000000000000",
+            "  0.0000000000000000  15.0000000000000000  0.0000000000000000",
+            "  0.0000000000000000  0.0000000000000000  15.0000000000000000",
+            "  Ra",
+            "  1",
+            "Direct",
+            "  0.5000000000000000  0.5000000000000000  0.5000000000000000",
+        ]
+    )
+    + "\n"
+)
+
+
+def _emt_with_coverage(monkeypatch, zs: list[int]) -> Any:
+    """An EMT calculator carrying a MACE-style ``z_table`` stub — the
+    published coverage :func:`_calculator_atomic_numbers` reads."""
+    import sys
+    from types import SimpleNamespace
+
+    from ase.calculators.emt import EMT
+
+    emt = EMT()
+    setattr(emt, "z_table", SimpleNamespace(zs=zs))
+    # Same sys.modules patch as _use_emt — the dotted path resolves to the
+    # re-exported *function* relax, not the module.
+    monkeypatch.setattr(
+        sys.modules["precis.structure.relax"],
+        "_ml_calculator",
+        lambda *a, **kw: emt,
+    )
+    return emt
+
+
+def test_default_ml_runner_refuses_an_uncovered_element(monkeypatch):
+    """gr811958: the coverage pre-check fires before the optimiser.
+
+    The deployed MACE-MP checkpoints cover Z 1-83 + 89-94, so a geometry
+    carrying Ra (Z=88) used to die inside the backend's ``z_table.index``
+    as a bare "88 is not in list" — indistinguishable from an infra blip.
+    The runner now names the uncovered element up front.
+    """
+    from precis.structure import export
+
+    if not export.ase_available():
+        pytest.skip("ASE not installed in this environment")
+    _emt_with_coverage(monkeypatch, [46])  # Pd only — Ra is outside
+    with pytest.raises(struct_relax._UncoveredElement) as ei:
+        struct_relax._default_ml_runner(
+            poscar=_RA_POSCAR,
+            fidelity="ml",
+            model="mace_mp",
+            steps=20,
+            cell=None,
+            timeout=120.0,
+        )
+    assert "Ra" in str(ei.value) and "Z=88" in str(ei.value)
+
+
+def test_inproc_uncovered_element_is_an_input_failure(structure, monkeypatch):
+    """gr811958: an element outside the calculator's trained coverage is a
+    verdict on the candidate's composition (``input`` — the quest rules it
+    out), never an infra blip worth a re-dispatch."""
+    from precis.structure import export
+
+    if not export.ase_available():
+        pytest.skip("ASE not installed in this environment")
+    _emt_with_coverage(monkeypatch, [8])  # O only — the Pd pair is outside
+    structure.put(id="pd_pair", text=_PD)
+    params = _build_params(structure, fidelity="ml")
+    ctx, events = _fake_ctx(structure.store, params)
+    struct_relax._dispatch(ctx, struct_relax.SPEC)
+    fails = [e for e in events if e[0] == "fail"]
+    assert len(fails) == 1
+    assert fails[0][1]["failure_class"] == "input"
+    assert "Pd" in fails[0][1]["reason"] and "Z=46" in fails[0][1]["reason"]
+    assert ("status", "succeeded") not in events
+
+
 def test_inproc_call_overrun_stamps_seconds_and_call_on_the_job(structure, monkeypatch):
     """Dispatch-level (gr518100): the call that returns past the
     deadline records ``deadline_overrun_s``/``deadline_overrun_call`` on

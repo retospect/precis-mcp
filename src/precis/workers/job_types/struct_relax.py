@@ -929,6 +929,43 @@ def _final_geometry(
     }
 
 
+class _UncoveredElement(ValueError):
+    """The staged geometry carries an element the calculator's trained
+    coverage cannot evaluate (gr811958).
+
+    The MACE-MP family's shipped ``z_table`` covers Z 1-83 + 89-94 — Po,
+    At, Rn, Fr and Ra are absent — so a candidate carrying one died inside
+    the backend's ``z_table.index`` as a bare ``"88 is not in list"``
+    ValueError, which the catch-all then misclassified as ``infra`` and
+    the quest retried forever. This is a composition verdict on the
+    candidate (a property no re-dispatch can fix), so
+    :func:`_dispatch_inproc` classes it ``input``, not ``infra``."""
+
+
+def _calculator_atomic_numbers(calc: Any) -> set[int] | None:
+    """The atomic numbers ``calc`` was built to evaluate, when the backend
+    publishes a coverage table — the MACE family's ``z_table.zs``, looked
+    through ASE mixing wrappers (the DFT-D3 ``SumCalculator``) where every
+    term must cover the element, so the tables intersect. ``None`` for a
+    backend that publishes no table (tblite, CHGNet): coverage cannot be
+    pre-checked there and a miss keeps its previous failure shape."""
+    zs = getattr(getattr(calc, "z_table", None), "zs", None)
+    if zs is not None:
+        return {int(z) for z in zs}
+    inners = getattr(calc, "calcs", None)
+    if inners is None:
+        inners = getattr(getattr(calc, "mixer", None), "calcs", None)
+    if inners:
+        tables = [
+            table
+            for inner in inners
+            if (table := _calculator_atomic_numbers(inner)) is not None
+        ]
+        if tables:
+            return set.intersection(*tables)
+    return None
+
+
 class _RelaxDeadline(RuntimeError):
     """The in-process relax blew its wall-clock cap (see :func:`_relax_timeout_s`).
 
@@ -998,6 +1035,13 @@ def _default_ml_runner(
     calculator built for ITS card, never the first claim's (td655172
     review, take two). ``None`` leaves the backend's own default, the
     unbound behaviour. xtb is CPU-only and ignores it.
+
+    Before the first optimiser step the staged atoms' elements are checked
+    against the calculator's published coverage table
+    (:func:`_calculator_atomic_numbers`, the MACE ``z_table.zs``): an
+    uncovered element raises :class:`_UncoveredElement` — the honest
+    verdict the raw ``"Z is not in list"`` ValueError used to launder into
+    an infra failure (gr811958).
     """
     import io
     import time
@@ -1017,6 +1061,25 @@ def _default_ml_runner(
         atoms.calc = _xtb_calculator()
     else:
         atoms.calc = _ml_calculator(model, device=device)
+
+    # Coverage pre-check (gr811958): an element outside the calculator's
+    # trained table dies inside the backend's own ``z_table.index`` as a
+    # bare "Z is not in list" ValueError — indistinguishable from an infra
+    # blip to the failure classifier, so it was retried forever. Check the
+    # published table up front and raise the honest verdict.
+    covered = _calculator_atomic_numbers(atoms.calc)
+    if covered is not None:
+        missing = sorted(set(atoms.get_atomic_numbers().tolist()) - covered)
+        if missing:
+            from ase.data import chemical_symbols
+
+            raise _UncoveredElement(
+                f"element(s) "
+                f"{', '.join(f'{chemical_symbols[z]} (Z={z})' for z in missing)} "
+                f"outside the {model} calculator's trained coverage "
+                f"({len(covered)} elements) — a candidate property, not a "
+                "host problem; no re-dispatch can succeed"
+            )
 
     curve: list[float] = []
     deadline = time.monotonic() + timeout
@@ -1096,7 +1159,9 @@ def _dispatch_inproc(
     candidate: the geometry is fine, this host just isn't provisioned. The
     quest loop reads ``failure_class`` to decide whether a candidate is ruled
     out, and ruling a structure out because a node lacked a wheel would be a
-    lie it never revisits.
+    lie it never revisits. The mirror image is :class:`_UncoveredElement` —
+    an element the backend's trained coverage cannot evaluate is **input**,
+    a verdict on the candidate's composition, not the host (gr811958).
     """
     from precis.structure.relax import RelaxUnsupported
 
@@ -1173,6 +1238,17 @@ def _dispatch_inproc(
             f"{timeout:.0f}s wall-clock cap ({exc}) -- raise "
             "PRECIS_DFT_RELAX_TIMEOUT_S, lower steps, or shrink the cell",
             failure_class="infra",
+        )
+        return
+    except _UncoveredElement as exc:
+        # A composition verdict on the candidate (gr811958): the backend
+        # cannot evaluate an element the geometry carries, so re-dispatch
+        # can only reproduce the same crash. ``input`` — same class as a
+        # preparation refusal — so the quest rules the candidate out
+        # instead of burning an infra retry against it.
+        ctx.record_failure(
+            f"struct_relax: relax[{fidelity}] cannot evaluate this candidate: {exc}",
+            failure_class="input",
         )
         return
     except Exception as exc:  # pragma: no cover - defensive

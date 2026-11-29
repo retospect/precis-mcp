@@ -240,6 +240,13 @@ _HOST_METAL_ELEMENTS = frozenset(
 )  # fmt: skip
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RelaxResponse(Response):
+    """A queued job or a saved relax result, with its exact structure version."""
+
+    on_version: int
+
+
 @dataclass
 class _NeedsDispatch:
     """A deferred relax request with immutable input and a cheap queue digest.
@@ -2334,10 +2341,15 @@ class StructureHandler(Handler):
         with phase(ref.id, "record_run"):
             self._record_run(ref.id, relax_result, version)
         _scene, handles = self.store.structure_load(ref.id)
+        response = self._toc_response(
+            _scene, ref, handles, head_verb="edited", relax_summary=relax_summary
+        )
+        if relax_result is not None:
+            response = RelaxResponse(
+                body=response.body, ref_id=ref.id, on_version=version
+            )
         return self._with_echo(
-            self._toc_response(
-                _scene, ref, handles, head_verb="edited", relax_summary=relax_summary
-            ),
+            response,
             _combine_echo(import_echo, preflight_caveats),
         )
 
@@ -6667,8 +6679,10 @@ class StructureHandler(Handler):
         )
         if nd.preflight_note:
             preflight_line += f"# {nd.preflight_note}\n"
-        return Response(
+        return RelaxResponse(
             ref_id=job_resp.ref_id,
+            reused=job_resp.reused,
+            on_version=version,
             body=(
                 f"# relax[{nd.fidelity}] dispatched to the GPU node{note}\n"
                 f"{preflight_line}\n"

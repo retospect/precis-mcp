@@ -195,7 +195,7 @@ EMT_ELEMENTS = frozenset({"Al", "Ni", "Cu", "Pd", "Ag", "Pt", "Au", "H", "C", "N
 
 #: MACE-OFF23's element coverage — small-molecule organic chemistry (Kovács
 #: et al. 2023, arXiv:2312.15211: H, C, N, O, F, P, S, Cl, Br, I), not the
-#: Z1-89 materials palette MACE-MP-0 covers
+#: Z1-83 + 89-94 materials palette the MACE-MP checkpoints ship
 #: (:data:`preflight.MACE_MP_ELEMENTS`). Used both to register the
 #: ``mace_off`` calculator's coverage and to route a relax with no explicit
 #: ``model=`` toward it (:func:`route_ml_model`).

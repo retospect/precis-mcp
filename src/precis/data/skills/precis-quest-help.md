@@ -678,11 +678,23 @@ reads it — acquisitions and gate-passing links only.
 concrete atomistic `structure` (a periodic cell + atoms) becomes a
 `structure` that `serves` the quest (the graph *is* the memory of
 explored space), content-addressed so re-proposing a material is a cache
-hit. Its relax is dispatched on the GPU node (the derived compute lane);
+hit. Its relax may run inline, reuse a cached result, or queue a derived
+compute job;
 a later tick **harvests** the result into a `result` logbook entry (with
-an energy + step-count cost that feeds the tote). A candidate whose relax
-fails is `ruled-out:`-tagged so the proposer never re-treads it. The
-converged candidates form a **Pareto frontier** over the quest's
+an energy + step-count cost that feeds the tote). A failed relax rules
+the candidate out (`ruled-out:`-tagged so the proposer never re-treads
+it) only when the failure is a verdict on the *current* geometry — a
+genuine non-convergence, or an `input` refusal (the job never reached
+the optimiser: an element outside the backend's trained coverage, or a
+rejected input; the dead-end entry carries the recorded reason). An
+`infra` failure — the executor or container died — carries no verdict:
+it is retried once, then a bounded gripe is filed, never ruled out. A
+candidate verdict stamped on a superseded version is stale (an edit may
+have swapped the element a refusal names). Harvest retries the same
+relax settings on the live geometry. A queued or reused job or a saved
+result settles that version. A dispatch refusal stays eligible for retry.
+The converged candidates form a
+**Pareto frontier** over the quest's
 objective vector (override via `meta.rubric_objectives` — a list of
 `{key, sense}` items; add `"optional": true` to an axis a lower ladder
 tier cannot yet measure, e.g. `P_side`, so a candidate lacking it is still

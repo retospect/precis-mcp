@@ -1618,6 +1618,265 @@ class TestHarvest:
         assert step.ruled_out == 1
         assert any(str(t).startswith("ruled-out:") for t in store.tags_for(sid))
 
+    def test_input_relax_failure_dead_end_keeps_the_refusal(self, store: Any) -> None:
+        """gr811958: ``failure_class="input"`` means the job was refused
+        before the optimiser ran (an element outside the backend's trained
+        coverage, a preparation ``BadInput``). It still rules out — a
+        composition verdict, not an infra blip — but the dead-end entry
+        must carry the recorded refusal, not "failed to converge"."""
+        from precis.store import Tag
+        from precis.utils import handle_registry
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Ra", "structure": _SPEC}
+        )
+        assert sid is not None
+        job = store.insert_ref(
+            kind="job",
+            slug=None,
+            title="struct_relax",
+            meta={
+                "job_type": "struct_relax",
+                "failure_class": "input",
+                "error": (
+                    "struct_relax: relax[ml] cannot evaluate this candidate: "
+                    "element(s) Ra (Z=88) outside the mace_mp calculator's "
+                    "trained coverage"
+                ),
+            },
+            parent_id=sid,
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "failed"), set_by="system")
+        step = compute_mod.harvest_measures(store, qid)
+        assert step.ruled_out == 1
+        assert any(str(t).startswith("ruled-out:") for t in store.tags_for(sid))
+        handle = handle_registry.try_format("structure", sid)
+        assert handle is not None
+        dead_ends = [
+            b
+            for b in store.chunks.list_chunks_for_ref(qid)
+            if b.chunk_kind == "quest_log"
+            and (b.meta or {}).get("entry_type") == "dead-end"
+        ]
+        assert any(
+            f"ruled out [{handle}] (Ra): relax input refused — "
+            "struct_relax: relax[ml] cannot evaluate this candidate" in b.text
+            for b in dead_ends
+        )
+        assert not any("failed to converge" in b.text for b in dead_ends)
+
+    def test_stale_input_relax_failure_does_not_rule_out(self, store: Any) -> None:
+        """td812079 review / gr811958: a relax refusal is only a verdict on
+        the geometry it ran on. Dispatch stamps ``params.on_version``; when
+        an edit has since bumped the structure's ``meta.version`` (e.g. Ra
+        swapped for a covered element), the stale refusal must NOT rule the
+        edited candidate out — the live atoms carry no verdict yet."""
+        from precis.store import Tag
+        from precis.utils import handle_registry
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Ra", "structure": _SPEC}
+        )
+        assert sid is not None
+        store.stamp_ref_meta(sid, {"version": 3})  # a later edit bumped the design
+        job = store.insert_ref(
+            kind="job",
+            slug=None,
+            title="struct_relax",
+            meta={
+                "job_type": "struct_relax",
+                "failure_class": "input",
+                "params": {"on_version": 1},
+                "error": (
+                    "struct_relax: relax[ml] cannot evaluate this candidate: "
+                    "element(s) Ra (Z=88) outside the mace_mp calculator's "
+                    "trained coverage"
+                ),
+            },
+            parent_id=sid,
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "failed"), set_by="system")
+        step = compute_mod.harvest_measures(store, qid)
+        assert step.ruled_out == 0
+        assert not any(str(t).startswith("ruled-out:") for t in store.tags_for(sid))
+        handle = handle_registry.try_format("structure", sid)
+        assert handle is not None
+        assert any(f"stale relax verdict for [{handle}]" in n for n in step.notes)
+        dead_ends = [
+            b
+            for b in store.chunks.list_chunks_for_ref(qid)
+            if b.chunk_kind == "quest_log"
+            and (b.meta or {}).get("entry_type") == "dead-end"
+        ]
+        assert not dead_ends
+
+    @pytest.mark.parametrize("cell", [None, "full"])
+    def test_stale_relax_replays_gpaw_request_on_live_geometry(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch, cell: str | None
+    ) -> None:
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Fe", "structure": _SPEC}
+        )
+        assert sid is not None
+        ref = store.fetch_refs_by_ids({sid})[sid]
+        hub = Hub(store=store)
+        settings: dict[str, Any] = {
+            "fidelity": "gpaw",
+            "model": "rpbe",
+            "steps": 37,
+            "fmax": 0.02,
+            "preflight": "emt",
+        }
+        if cell is not None:
+            settings["cell"] = cell
+        job = store.insert_ref(
+            kind="job",
+            slug=None,
+            title="struct_relax",
+            meta={
+                "job_type": "struct_relax",
+                "failure_class": "input",
+                "params": {
+                    **settings,
+                    "on_version": 1,
+                    "input_scene": {},
+                    "target_node": "old-node",
+                },
+            },
+            parent_id=sid,
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "failed"), set_by="system")
+        StructureHandler(hub=hub).edit(
+            id=ref.slug,
+            ops=[{"op": "add_atom", "element": "Fe", "frac": [0.5, 0.5, 0.5]}],
+        )
+        version = store.structure_version(sid)
+
+        monkeypatch.delenv("PRECIS_DFT_NODE", raising=False)
+        step = compute_mod.harvest_measures(store, qid, hub=hub, relax_cell="inplane")
+        assert step.ruled_out == 0
+        assert any("relax dispatch failed" in note for note in step.notes)
+        assert (
+            "quest_relax_stale_dispatch_v"
+            not in store.fetch_refs_by_ids({sid})[sid].meta
+        )
+
+        monkeypatch.setenv("PRECIS_DFT_NODE", "maple")
+        step = compute_mod.harvest_measures(store, qid, hub=hub, relax_cell="inplane")
+        assert step.ruled_out == 0
+        assert any("relax[gpaw] queued" in note for note in step.notes)
+        latest = compute_mod._latest_relax_job(store, sid)
+        assert latest is not None
+        status, job_meta = latest
+        assert status == "queued"
+        params = job_meta["params"]
+        assert {key: params[key] for key in settings} == settings
+        assert params.get("cell") == cell
+        assert params["on_version"] == version
+        assert params["target_node"] == "maple"
+        assert len(params["input_scene"]["atoms"]) == 2
+        assert (
+            store.fetch_refs_by_ids({sid})[sid].meta["quest_relax_stale_dispatch_v"]
+            == version
+        )
+
+        result = compute_mod.dispatch_relax(store, sid, hub=hub, **settings)
+        assert result.outcome == "reused"
+        assert result.on_version == version
+
+    @pytest.mark.parametrize("cached", [False, True])
+    def test_stale_relax_saved_result_stamps_output_version(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch, cached: bool
+    ) -> None:
+        from precis.structure.relax import RelaxResult
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store,
+            qid,
+            {
+                "name": "Pd",
+                "structure": {
+                    **_SPEC,
+                    "ops": [
+                        {"op": "add_atom", "element": "Pd", "frac": [0.0, 0.0, 0.5]}
+                    ],
+                },
+            },
+        )
+        assert sid is not None
+        version = store.structure_version(sid)
+        job = store.insert_ref(
+            kind="job",
+            slug=None,
+            title="struct_relax",
+            meta={
+                "job_type": "struct_relax",
+                "failure_class": "non-convergence",
+                "params": {"on_version": version - 1, "fidelity": "emt"},
+            },
+            parent_id=sid,
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "failed"), set_by="system")
+        if cached:
+
+            def cache_hit(*args: Any, **kwargs: Any) -> RelaxResult:
+                return RelaxResult(
+                    rung="emt",
+                    converged=True,
+                    n_steps=0,
+                    max_disp=0.0,
+                    from_cache=True,
+                )
+
+            monkeypatch.setattr(StructureHandler, "_cache_hit_result", cache_hit)
+
+        hub = Hub(store=store)
+        step = compute_mod.harvest_measures(store, qid, hub=hub)
+        assert step.ruled_out == 0
+        assert any("relax[emt] result available" in note for note in step.notes)
+        assert store.structure_version(sid) == version + 1
+        assert (
+            store.fetch_refs_by_ids({sid})[sid].meta["quest_relax_stale_dispatch_v"]
+            == version + 1
+        )
+        step = compute_mod.harvest_measures(store, qid, hub=hub)
+        assert step.ruled_out == 0
+        assert store.structure_version(sid) == version + 1
+
+    def test_current_version_input_relax_failure_still_rules_out(
+        self, store: Any
+    ) -> None:
+        """The staleness guard must not shield a CURRENT-version refusal:
+        ``params.on_version`` matching ``meta.version`` rules out exactly as
+        before — the guard only rescues verdicts on superseded geometry."""
+        from precis.store import Tag
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Ra", "structure": _SPEC}
+        )
+        assert sid is not None
+        store.stamp_ref_meta(sid, {"version": 3})
+        job = store.insert_ref(
+            kind="job",
+            slug=None,
+            title="struct_relax",
+            meta={
+                "job_type": "struct_relax",
+                "failure_class": "input",
+                "params": {"on_version": 3},
+            },
+            parent_id=sid,
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "failed"), set_by="system")
+        step = compute_mod.harvest_measures(store, qid)
+        assert step.ruled_out == 1
+        assert any(str(t).startswith("ruled-out:") for t in store.tags_for(sid))
+
     def test_infra_relax_failure_does_not_rule_out_candidate(self, store: Any) -> None:
         """The real bug this pins: a `struct_relax` job that failed for an
         INFRA reason (container/docker/executor died — ``failure_class=
@@ -12294,9 +12553,9 @@ class TestReactionCoDispatch:
         relax_calls: list[int] = []
         autocatpath_calls: list[tuple[int, dict]] = []
 
-        def _fake_relax(_store: Any, sid: int, **_kw: Any) -> str:
+        def _fake_relax(_store: Any, sid: int, **_kw: Any) -> compute_mod.RelaxDispatch:
             relax_calls.append(sid)
-            return f"relax[ml] dispatched for {sid}"
+            return compute_mod.RelaxDispatch(f"relax[ml] queued for {sid}", "queued")
 
         def _fake_autocatpath(_store: Any, sid: int, cfg: dict, **_kw: Any) -> str:
             autocatpath_calls.append((sid, cfg))
@@ -12364,7 +12623,9 @@ class TestReactionCoDispatch:
             return f"autocatpath[emt] dispatched for {sid} → pathway p"
 
         monkeypatch.setattr(
-            compute_mod, "dispatch_relax", lambda *a, **k: "relax[ml] dispatched"
+            compute_mod,
+            "dispatch_relax",
+            lambda *a, **k: compute_mod.RelaxDispatch("relax[ml] queued", "queued"),
         )
         monkeypatch.setattr(compute_mod, "dispatch_autocatpath", _fake_autocatpath)
         qid = _mk_quest(store, "Lowest-barrier Pd catalyst for NO→NH₃")
@@ -12386,7 +12647,9 @@ class TestReactionCoDispatch:
             return f"autocatpath[emt] dispatched for {sid} → pathway p"
 
         monkeypatch.setattr(
-            compute_mod, "dispatch_relax", lambda *a, **k: "relax[ml] dispatched"
+            compute_mod,
+            "dispatch_relax",
+            lambda *a, **k: compute_mod.RelaxDispatch("relax[ml] queued", "queued"),
         )
         monkeypatch.setattr(compute_mod, "dispatch_autocatpath", _fake_autocatpath)
         qid = _mk_quest(store, "Lowest-barrier Pd catalyst for NO→NH₃")
@@ -12423,9 +12686,9 @@ class TestReactionCoDispatch:
 
         def _fake_relax(
             _s: Any, sid: int, *, cell: str | None = None, **_k: Any
-        ) -> str:
+        ) -> compute_mod.RelaxDispatch:
             seen.append(cell)
-            return f"relax[ml] dispatched for {sid}"
+            return compute_mod.RelaxDispatch(f"relax[ml] queued for {sid}", "queued")
 
         monkeypatch.setattr(compute_mod, "dispatch_relax", _fake_relax)
         monkeypatch.setattr(
@@ -13337,9 +13600,9 @@ class TestTickProposals:
     ) -> None:
         calls: list[int] = []
 
-        def _fake_relax(_store: Any, sid: int, **_kw: Any) -> str:
+        def _fake_relax(_store: Any, sid: int, **_kw: Any) -> compute_mod.RelaxDispatch:
             calls.append(sid)
-            return f"relax[ml] dispatched for {sid}"
+            return compute_mod.RelaxDispatch(f"relax[ml] queued for {sid}", "queued")
 
         monkeypatch.setattr(compute_mod, "dispatch_relax", _fake_relax)
         qid = _mk_quest(store, "A striving")
