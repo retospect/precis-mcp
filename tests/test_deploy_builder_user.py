@@ -13,6 +13,7 @@ what it rendered before.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -272,8 +273,84 @@ def _unit_env(**ctx: Any) -> dict[str, Any]:
             ctx["precis_builder_home"] + "/.cache/precis/coverage-db"
         ),
     }
+    base["precis_builder_path"] = _eval(
+        _defaults()["precis_builder_path"], **{**base, **ctx}
+    )
     rendered = env.from_string(expr).render(**{**base, **ctx})
     return eval(rendered, {})
+
+
+@pytest.mark.parametrize(
+    ("os_family", "home", "platform_path"),
+    [
+        ("linux", "/home/coder", ""),
+        ("darwin", "/Users/coder", "/opt/homebrew/bin:/Library/TeX/texbin:"),
+    ],
+)
+def test_ship_toolchain_checks_the_unit_path(
+    os_family: str, home: str, platform_path: str
+) -> None:
+    unit = _unit_env(os_family=os_family, precis_builder_home=home)
+    check = _task(_tasks("toolchain.yml"), "The ship tools resolve")
+    assert _eval(check["environment"]["PATH"], precis_builder_path=unit["PATH"]) == (
+        f"/opt/precis/venv/bin:{home}/.local/bin:{platform_path}"
+        "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    )
+
+
+def test_gate_extras_sync_covers_unmanaged_builders() -> None:
+    """gr702380 review: a `deploy` builder's checkout serves lands the
+    same way a managed one's does — the extras tasks must not gate on
+    precis_builder_manage_user."""
+    tasks = _tasks("toolchain.yml")
+    for prefix in (
+        "Read the gate checkout lockfile checksum",
+        "Read the last successful gate sync marker",
+        "Probe the checkout venv for the gate extras",
+        "Sync and record the checkout gate extras",
+    ):
+        task = _task(tasks, prefix)
+        when = task.get("when") or []
+        if isinstance(when, str):
+            when = [when]
+        assert not any("manage_user" in str(cond) for cond in when), prefix
+
+
+def test_gate_extras_sync_resolves_uv_on_the_unit_path() -> None:
+    """A `deploy` builder's uv comes from the worker plays, not
+    ~/.local/bin — the sync resolves `uv` through the unit PATH."""
+    block = _task(_tasks("toolchain.yml"), "Sync and record")
+    assert block["environment"]["PATH"] == "{{ precis_builder_path }}"
+    sync = _task(block["block"], "Sync the checkout venv")
+    argv = sync["ansible.builtin.command"]["argv"]
+    assert "['uv', 'sync', '--locked']" in argv
+
+
+def test_gate_extras_retry_until_the_current_lock_was_synced() -> None:
+    sync = _task(_tasks("toolchain.yml"), "Sync and record")
+    env = _env()
+    env.filters["hash"] = lambda value, algorithm: hashlib.new(
+        algorithm, value.encode("utf-8")
+    ).hexdigest()
+    should_sync = env.compile_expression(sync["when"][0])
+    current = "new-lock web paper"
+    old_marker = hashlib.sha256(b"old-lock web paper").hexdigest()
+    current_marker = hashlib.sha256(current.encode("utf-8")).hexdigest()
+
+    for marker, probe_rc, expected in (
+        ({}, 0, True),
+        ({"checksum": old_marker}, 0, True),
+        ({"checksum": current_marker}, 1, True),
+        ({"checksum": current_marker}, 0, False),
+    ):
+        assert (
+            should_sync(
+                _builder_sync_marker={"stat": marker},
+                _builder_sync_record=current,
+                _builder_extras_probe={"rc": probe_rc},
+            )
+            is expected
+        )
 
 
 def test_unit_env_points_docker_at_the_rootless_socket() -> None:

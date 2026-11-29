@@ -42,6 +42,17 @@ precis_builder_subid_count: 65536
 # literal home.
 precis_fix_repo_dir: "{{ precis_builder_home }}/precis-fix-repo"
 
+# The extras synced into the checkout's venv for `scripts/ship --checked`
+# (gr702380: web → fastapi, paper → marker-pdf → openai/anthropic), and
+# the neutral global git identity lands commit under when the host sets
+# none (no hostname, no personal address — the factory's *.invalid
+# convention).
+precis_builder_sync_extras:
+  - web
+  - paper
+precis_builder_git_name: "precis builder"
+precis_builder_git_email: "builder@precis.invalid"
+
 # The lander's coverage map directory (PRECIS_COVERAGE_DB_DIR): land_slice runs
 # `scripts/ship --checked` as this account, and scripts/impacted-tests reads
 # <dir>/.coverage; without a map it falls back to its static, wider selection.
@@ -54,6 +65,10 @@ precis_builder_coverage_db_dir: "{{ precis_builder_home }}/.cache/precis/coverag
 # (imported ahead of this role in 20i); the name mirrors that role's
 # default so an override lands on both.
 precis_builder_venv: "{{ precis_worker_venv | default('/opt/precis/venv') }}"
+precis_builder_path: >-
+  {{ precis_builder_venv + '/bin:' + precis_builder_home + '/.local/bin:'
+     + ('/opt/homebrew/bin:/Library/TeX/texbin:' if os_family == 'darwin' else '')
+     + '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' }}
 
 # Worker DSN — same expression as precis_worker_dsn (agent_rw pre-cutover,
 # precis_system after); password resolution rides ~deploy/.pgpass (§L).

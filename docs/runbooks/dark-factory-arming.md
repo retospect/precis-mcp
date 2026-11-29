@@ -1387,13 +1387,34 @@ matters. Operator steps; the coordinator does not run them for a builder.
    during deployment, set `precis_deploy_gate_image_build: true` with at
    least 60 GB free in the VM and GitHub authentication for `deploy`.
    A builder's docker must hold both images too: the heartbeat advertises
-   `gate_image` (and `uv_bin`) only then. Once one live host advertises
-   them with a job's other tokens, `land_slice`/`run_slice` place only on
-   hosts that advertise them; until then placement ignores the pair, so the
-   rollout never strands every build. Set `precis_builder_gate_image_source`
-   to a host that has them and the builder role loads the missing ones
-   (`docker save | docker load`). A job that reaches a host without them
-   fails at once with `host lacks <image|tool>` and re-mints elsewhere.
+   `gate_image` (and `uv_bin`) only then. `land_slice` adds `gh_bin` — the
+   drift helper's `gh api graphql` and the PR close shell out to `gh` —
+   advertised when `gh` resolves on the slice PATH. Once one live host
+   advertises them with a job's other tokens, `land_slice`/`run_slice`
+   place only on hosts that advertise them; until then placement ignores
+   the rollout tokens, so the rollout never strands every build. Set
+   `precis_builder_gate_image_source` to a host that has them and the
+   builder role loads the missing ones (`docker save | docker load`). The
+   role's toolchain tasks install the rest of the ship toolchain for the
+   builder user: `gh` (apt on Linux, brew on Darwin), `uv` under
+   `~/.local/bin`, a neutral global git identity (`precis_builder_git_name`
+   / `precis_builder_git_email` — no hostname, no personal address) and
+   the checkout venv's `web` and `paper` extras
+   (`precis_builder_sync_extras`, for every builder user — slice attempts
+   whose lane skips `run_slice`'s own extras sync seed their `.venv`
+   from this checkout, and the `deploy` builders lands run on have no
+   other provision pass). The role records the lockfile checksum and
+   selected extras after a successful sync. It runs
+   `gh`/`uv`/`git`/`docker --version` as the builder user with the unit's
+   PATH. Verify GitHub access separately with `gh api rate_limit` as that
+   user with the lander's factory authentication environment.
+   A land also tops its own clone's `.venv` up from the checkout's
+   lockfile (`_slice_ws.sync_build_env`, the same call build attempts
+   get) and verifies the extras on the clone ship will run in — so a
+   checkout the extras sync never reached still lands once `uv` and the
+   lockfile are readable. The land preflight names the host and the
+   missing tool, Git identity, or tree venv imports. Provision the
+   pinned build-ref host and retry the land using the existing build.
 2. Hold the builder at zero before anything can claim: set the cap key
    `claim.executor_cap.ssh_node.<host>-coder` to 0 through the claim-setting
    door (`put(kind='job', mode='setting', args={'key': ..., 'value': 0,

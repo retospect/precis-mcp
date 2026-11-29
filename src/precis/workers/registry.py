@@ -1401,7 +1401,9 @@ SERVICES: tuple[ServiceSpec, ...] = (
         label="Land slice (job)",
         category="jobs",
         kind=ServiceKind.JOB,
-        placement=frozenset({"repo_checkout", "git", "gate_image", "uv_bin"}),
+        # ``gh_bin`` over run_slice's floor: the drift helper and the PR
+        # close shell out to ``gh`` (gr702380).
+        placement=frozenset({"repo_checkout", "git", "gate_image", "uv_bin", "gh_bin"}),
         one_line="Land a slice's branch with scripts/ship --quick on the "
         "host that ran it.",
         doc_skill="precis-job-help",

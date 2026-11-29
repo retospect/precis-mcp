@@ -1,0 +1,147 @@
+---
+# The gate toolchain on the builder user's PATH (gr702380): land_slice
+# runs scripts/ship as precis_builder_user, and ship and its hooks exec
+# gh (the drift helper's `gh api graphql`, the PR close), uv (`uv run`,
+# `uv sync`), git and the docker client. A missing one used to surface
+# mid-land — `exec: uv: not found`, or a drift probe deferring forever
+# on "page 1 unanswered". gh is a system package (apt on Linux, brew on
+# Darwin); uv is a per-user install under ~/.local/bin, which the unit
+# PATH and run_slice.path_with_user_uv both cover. The closing check
+# execs each tool AS the builder user with the unit's PATH so a lane
+# that cannot run ship never comes up silently.
+
+- name: Install gh (Linux)
+  when: os_family == "linux"
+  ansible.builtin.apt:
+    name: gh
+    state: present
+    update_cache: true
+    lock_timeout: 120
+  become: true
+  register: _builder_gh_apt
+  until: _builder_gh_apt is succeeded
+  retries: 3
+  delay: 10
+
+- name: Install gh (macOS)
+  when: os_family == "darwin"
+  community.general.homebrew:
+    name: gh
+    state: present
+  become: false
+
+# uv: the astral installer lands ~/.local/bin/uv for the managed builder
+# user (a `deploy` builder's uv is provisioned by the worker plays).
+- name: Install uv for the builder user (managed users only)
+  when: precis_builder_manage_user | bool
+  ansible.builtin.shell: >-
+    set -o pipefail && curl -LsSf https://astral.sh/uv/install.sh | sh
+  args:
+    executable: /bin/bash
+    creates: "{{ precis_builder_home }}/.local/bin/uv"
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  environment:
+    HOME: "{{ precis_builder_home }}"
+    UV_INSTALL_DIR: "{{ precis_builder_home }}/.local/bin"
+    UV_NO_MODIFY_PATH: "1"
+  timeout: 300
+
+# A neutral global identity: lands showed `<host>.(none)` — no hostname
+# and no personal address, matching the factory's *.invalid convention.
+- name: Neutral git identity for the builder user (managed users only)
+  when: precis_builder_manage_user | bool
+  community.general.git_config:
+    name: "{{ item.name }}"
+    scope: global
+    value: "{{ item.value }}"
+  loop:
+    - { name: user.name, value: "{{ precis_builder_git_name }}" }
+    - { name: user.email, value: "{{ precis_builder_git_email }}" }
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  environment:
+    HOME: "{{ precis_builder_home }}"
+
+# The checkout's own venv needs the extras ship --checked imports (web:
+# fastapi; paper: marker-pdf → openai, anthropic — gr702380 audit), for
+# every builder user: slice attempts whose lane skips run_slice's own
+# extras sync (reviewer, generator, profile) seed their .venv from this
+# checkout, and a `deploy` builder's lands and lanes have no other
+# provision pass. uv resolves through the unit PATH — a managed user's
+# ~/.local/bin/uv leads it, a `deploy` builder's comes from the worker
+# plays wherever they put it. Remember the successful sync, even across
+# failed provisioning runs.
+- name: Read the gate checkout lockfile checksum
+  ansible.builtin.stat:
+    path: "{{ precis_fix_repo_dir }}/uv.lock"
+    checksum_algorithm: sha256
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  register: _builder_lock
+
+- name: Read the last successful gate sync marker
+  ansible.builtin.stat:
+    path: "{{ precis_fix_repo_dir }}/.venv/.precis-gate-sync"
+    checksum_algorithm: sha256
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  register: _builder_sync_marker
+
+- name: Probe the checkout venv for the gate extras
+  ansible.builtin.command:
+    argv:
+      - "{{ precis_fix_repo_dir }}/.venv/bin/python"
+      - "-I"
+      - "-c"
+      - "import fastapi, marker, openai, anthropic"
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  register: _builder_extras_probe
+  changed_when: false
+  failed_when: false
+
+- name: Sync and record the checkout gate extras
+  when:
+    - (_builder_sync_marker.stat.checksum | default('')) != (_builder_sync_record | hash('sha256')) or
+      ((_builder_extras_probe.rc | default(1)) != 0)
+  vars:
+    _builder_sync_record: "{{ _builder_lock.stat.checksum }} {{ precis_builder_sync_extras | join(' ') }}"
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  environment:
+    HOME: "{{ precis_builder_home }}"
+    PATH: "{{ precis_builder_path }}"
+  block:
+    - name: Invalidate the sync marker before changing the venv
+      ansible.builtin.file:
+        path: "{{ precis_fix_repo_dir }}/.venv/.precis-gate-sync"
+        state: absent
+
+    - name: Sync the checkout venv with the gate extras
+      ansible.builtin.command:
+        argv: >-
+          {{ ['uv', 'sync', '--locked']
+             + (precis_builder_sync_extras | map('regex_replace', '^', '--extra=') | list) }}
+        chdir: "{{ precis_fix_repo_dir }}"
+      timeout: 900
+
+    - name: Record the lockfile and extras after a successful sync
+      ansible.builtin.copy:
+        content: "{{ _builder_sync_record }}"
+        dest: "{{ precis_fix_repo_dir }}/.venv/.precis-gate-sync"
+        mode: "0644"
+
+- name: The ship tools resolve as the builder user on the unit PATH
+  ansible.builtin.command: "{{ item }} --version"
+  loop:
+    - gh
+    - uv
+    - git
+    - docker
+  become: true
+  become_user: "{{ precis_builder_user }}"
+  environment:
+    HOME: "{{ precis_builder_home }}"
+    PATH: "{{ precis_builder_path }}"
+  changed_when: false

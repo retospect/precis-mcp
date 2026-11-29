@@ -1314,10 +1314,11 @@ def placement_requires(
 #: together with the rest of the job's tokens (gr701559). ``gate_image``
 #: needs both gate images on the probing heartbeat's docker and is new: a
 #: fleet where no host advertises it yet would leave every build and land
-#: unplaceable. Until one host does, the job places on its other tokens
-#: and the submit preflight (``capability_probe.gate_host_lack``) refuses
-#: a host that cannot run the gate.
-ROLLOUT_PLACEMENT_TOKENS = frozenset({"gate_image", "uv_bin"})
+#: unplaceable. ``gh_bin`` (gr702380, land_slice only) rolls out the same
+#: way. Until one host does, the job places on its other tokens and the
+#: submit preflight (``capability_probe.gate_host_lack``) refuses a host
+#: that cannot run the gate.
+ROLLOUT_PLACEMENT_TOKENS = frozenset({"gate_image", "uv_bin", "gh_bin"})
 
 
 def effective_placement(

@@ -128,6 +128,14 @@
 - name: Gate images on the builder's docker (gr701559)
   ansible.builtin.import_tasks: gate_images.yml
 
+# ── gate toolchain on the builder PATH (gr702380) ──────────────────
+# gh (apt/brew), uv (~/.local/bin), a neutral git identity, the
+# checkout's web+paper extras, and a closing check that execs gh/uv/
+# git/docker AS the builder user on the unit PATH — a lane that cannot
+# run ship must fail the play, not defer every land mid-gate.
+- name: Gate toolchain for the builder user (gh, uv, git, docker)
+  ansible.builtin.import_tasks: toolchain.yml
+
 # ── bwrap sandbox (Ubuntu 24.04 AppArmor userns restriction) ─────────
 # codex sandboxes every session with bwrap, which needs an unprivileged
 # user namespace. Ubuntu 24.04 sets kernel.apparmor_restrict_unprivileged_
@@ -326,10 +334,7 @@
          | combine(precis_identity_env | default({}))
          | combine({
              'HOME': precis_builder_home,
-             'PATH': precis_builder_venv + '/bin:'
-               + precis_builder_home + '/.local/bin:'
-               + ('/opt/homebrew/bin:/Library/TeX/texbin:' if os_family == 'darwin' else '')
-               + '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+             'PATH': precis_builder_path,
              'PGPASSFILE': precis_builder_home + '/.pgpass',
              'PRECIS_DEVIN_BIN': precis_builder_home + '/.local/bin/devin',
              'PRECIS_DATABASE_URL': precis_builder_dsn,

@@ -29,7 +29,10 @@ SLICE_HOST: dict[str, int | None] = {
 
 #: The gate-host tokens run_slice / land_slice declare (gr701559); they
 #: bind only once a live host advertises them (``effective_placement``).
+#: land_slice adds ``gh_bin`` (gr702380): the drift helper and the PR
+#: close shell out to ``gh``.
 GATE = {"gate_image", "uv_bin"}
+LAND_GATE = GATE | {"gh_bin"}
 GATE_HOST: dict[str, int | None] = {**SLICE_HOST, "gate_image": 1, "uv_bin": 1}
 
 
@@ -86,7 +89,7 @@ def _alert_open(store: Store, fingerprint: str) -> bool:
     ("name", "placement"),
     [
         ("run_slice", {"repo_checkout", "builder", "git"} | GATE),
-        ("land_slice", {"repo_checkout", "git"} | GATE),
+        ("land_slice", {"repo_checkout", "git"} | LAND_GATE),
         ("repo_release", {"repo_checkout", "git"}),
         ("pin_bump", {"repo_checkout", "git"}),
         ("release_cut", {"repo_checkout", "git"}),
@@ -397,7 +400,7 @@ def test_adapter_placement_tokens_cover_every_slice_adapter() -> None:
         (
             {"job_type": "land_slice", "adapter": "kimi_tree"},
             None,
-            {"repo_checkout", "git"} | GATE,
+            {"repo_checkout", "git"} | LAND_GATE,
         ),
         # A job_type with no spec places nowhere.
         ({"job_type": "no_such_type"}, None, set()),
@@ -449,7 +452,7 @@ def test_placement_gap_reads_the_substituted_token() -> None:
         ),
         (
             {"job_type": "land_slice", "params": {"repo": "catpath"}},
-            {"repo_checkout", "git", "repo_checkout_catpath"} | GATE,
+            {"repo_checkout", "git", "repo_checkout_catpath"} | LAND_GATE,
         ),
         (
             {"job_type": "repo_release", "params": {"repo": "catpath"}},
@@ -473,13 +476,16 @@ def test_placement_gap_reads_the_substituted_token() -> None:
         ),
         (
             {"job_type": "land_slice", "params": {"repo": "precis"}},
-            {"repo_checkout", "git"} | GATE,
+            {"repo_checkout", "git"} | LAND_GATE,
         ),
         (
             {"job_type": "run_slice", "params": {"repo": ""}},
             {"repo_checkout", "builder", "git"} | GATE,
         ),
-        ({"job_type": "land_slice", "params": {}}, {"repo_checkout", "git"} | GATE),
+        (
+            {"job_type": "land_slice", "params": {}},
+            {"repo_checkout", "git"} | LAND_GATE,
+        ),
     ],
 )
 def test_placement_requires_adds_the_second_repo_token(
@@ -575,7 +581,7 @@ def test_gate_tokens_bind_only_once_a_host_advertises_them() -> None:
 
     meta = {"job_type": "land_slice", "params": {"todo_id": 1}}
     bare = {"repo_checkout", "git"}
-    gated = bare | GATE
+    gated = bare | LAND_GATE
     assert effective_placement(meta, {"h1": bare}) == frozenset(bare)
     assert _placement_ok(meta, {"h1": bare}, "h1")
     assert placement_gap(meta, {"h1": bare}) == frozenset()
@@ -599,9 +605,9 @@ def test_pinned_land_waits_on_a_bare_host_once_gate_hosts_exist() -> None:
 
     meta = {"job_type": "land_slice", "params": {"todo_id": 1, "target_node": "h1"}}
     bare = {"repo_checkout", "git"}
-    fleet = {"h1": bare, "h2": bare | GATE}
+    fleet = {"h1": bare, "h2": bare | LAND_GATE}
     assert not _placement_ok(meta, fleet, "h2")
-    assert placement_gap(meta, fleet) == frozenset(bare | GATE)
+    assert placement_gap(meta, fleet) == frozenset(bare | LAND_GATE)
     assert placement_gap(meta, {"h1": bare}) == frozenset()
 
 

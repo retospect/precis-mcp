@@ -411,6 +411,10 @@ def _fake_workspace(
         ws.append(("delete_builds", todo))
         return f"attempt refs of td{todo}: deleted"
 
+    def sync_build_env(src_root: Path, tree: Path) -> str:
+        ws.append(("sync_build_env", {"src_root": src_root, "tree": tree}))
+        return f"synced the .venv of {tree.name} with paper/web extras"
+
     def _is_wip(hub: Path, sha: str) -> bool:
         return sha in calls["wip"]
 
@@ -423,6 +427,7 @@ def _fake_workspace(
         cut,
         drop,
         delete_builds,
+        sync_build_env,
     ):
         monkeypatch.setattr(_slice_ws, fn.__name__, fn)
     calls["attempt_dir"] = _slice_ws.attempt_dir
@@ -2344,7 +2349,7 @@ def test_submit_nothing_to_land_closes_done(
     tags = store.tag_strings(42)
     assert "STATUS:done" in tags and "claimed-by:lane-claude-sub" not in tags
     # the useless clone and the todo's attempt refs are still cleaned up
-    assert _ws_names(seams) == ["drop", "delete_builds"]
+    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
 
 
 def _oracle(monkeypatch: pytest.MonkeyPatch, remote: dict[str, str] | None) -> None:
@@ -2506,7 +2511,8 @@ def test_submit_ignores_the_builders_worktree_param(
     handle = land_slice.submit(ctx, None)
     assert ctx.failure is None and handle is not None
     assert handle["worktree"] == str(seams["tree"])
-    assert _ws_names(seams) == []  # the folder was there: nothing cut
+    # the folder was there: nothing cut — only the extras top-up ran.
+    assert _ws_names(seams) == ["sync_build_env"]
 
 
 # ── the land's own clone (gr741695) ────────────────────────────────
@@ -2554,7 +2560,13 @@ def test_submit_cuts_its_own_clone_at_the_commit_to_land(
     ctx, handle = _cut_submit(store, seams)
 
     assert ctx.failure is None and handle is not None
-    assert _ws_names(seams) == ["ensure_hub", "sync_hub", "hub_tip", "cut"]
+    assert _ws_names(seams) == [
+        "ensure_hub",
+        "sync_hub",
+        "hub_tip",
+        "cut",
+        "sync_build_env",
+    ]
     [sync] = _ws_args(seams, "sync_hub")
     assert sync["url"] == GITHUB_URL and sync["base"] == "main"
     [cut] = _ws_args(seams, "cut")
@@ -2872,7 +2884,7 @@ def test_a_resumed_land_finds_its_own_folder_and_cuts_nothing(
     ctx, handle = _cut_submit(store, seams)
 
     assert ctx.failure is None and handle["worktree"] == str(seams["tree"])
-    assert _ws_names(seams) == []
+    assert _ws_names(seams) == ["sync_build_env"]
 
 
 def test_a_folder_with_no_launch_on_record_is_dropped_and_cut_again(
@@ -2913,7 +2925,7 @@ def test_a_folder_with_a_launch_on_record_is_kept(
         )
 
     assert land_slice.submit(ctx, None) is not None
-    assert _ws_names(seams) == []
+    assert _ws_names(seams) == ["sync_build_env"]
 
 
 def test_an_unfinished_folder_that_cannot_be_dropped_fails_attempt_free(
@@ -3058,7 +3070,7 @@ def test_poll_green_after_land_notify(
     # worktree remove / branch -D in a host checkout, and the task's
     # ``meta.build_ref`` is cleared
     assert _ws_args(seams, "drop") == [seams["tree"]]
-    assert _ws_names(seams) == ["drop", "delete_builds"]
+    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
     assert _ws_args(seams, "delete_builds") == [42]
     assert _cleanup_cmds(seams) == []
     assert store.refs[42].meta["build_ref"] is None
@@ -4051,7 +4063,7 @@ def test_poll_nothing_new_lands_no_sha(
     assert "e249413a7" not in summary
     assert "no net diff" in summary and "gate td44: left pending" in summary
     # the clone and the todo's attempt refs are still cleaned up
-    assert _ws_names(seams) == ["drop", "delete_builds"]
+    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
 
 
 def test_poll_no_diff_reland_fills_the_gate_from_the_landed_comment(
@@ -4338,7 +4350,8 @@ def test_the_floor_is_stamped_before_the_land_record(
     with pytest.raises(SystemExit):
         land_slice.poll(_Ctx(store, _params(seams)), handle)
     assert store.refs[42].meta["build_floor"] == 901
-    assert _ws_names(seams) == []  # the cleanup never ran
+    # submit's env top-up ran; the cleanup never did.
+    assert _ws_names(seams) == ["sync_build_env"]
 
 
 def test_a_conflict_stamp_reads_head_and_ref_from_the_cut(
@@ -4554,7 +4567,7 @@ def test_poll_red_lint_fails_with_the_cross_line(seams: dict[str, Any]) -> None:
     # commit — so the land's clone is dropped (and no branch is pushed);
     # the attempt refs stay: the rebuild continues from them
     assert _cleanup_cmds(seams) == []
-    assert _ws_names(seams) == ["drop"]
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
     assert not seams["tree"].exists()
     assert "landed_sha" not in pctx.meta_set
 
@@ -4580,7 +4593,8 @@ def test_a_red_land_saves_nothing_and_leaves_the_hub_alone(
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is True
     assert pctx.status == "failed" and pushed == []
-    assert _ws_names(seams) == ["drop"]  # no delete_builds: the work is unlanded
+    # no delete_builds: the work is unlanded
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
     assert store.refs[42].meta["build_ref"] == {"a": 1}
     assert any("dropped" in t for k, t in pctx.chunks if k == "job_event")
 
@@ -4605,7 +4619,7 @@ def test_a_red_with_a_ship_still_behind_the_folder_keeps_it(
     finally:
         os.close(fd)
     assert pctx.status == "failed"
-    assert _ws_names(seams) == [] and seams["tree"].is_dir()
+    assert _ws_names(seams) == ["sync_build_env"] and seams["tree"].is_dir()
     assert any(
         "kept for the host sweep" in t for k, t in pctx.chunks if k == "job_event"
     )
@@ -4690,7 +4704,8 @@ def test_a_rebase_or_merge_conflict_stamps_the_task_before_the_drop(
     assert set(conflict) == {"head", "ref", "base_tip", "files", "at", "job"}
     # read from the clone while it was still there, then the folder went
     assert seams["conflict_reads"] == [True]
-    assert _ws_names(seams) == ["drop"] and not seams["tree"].exists()
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
+    assert not seams["tree"].exists()
 
 
 def test_a_conflict_stamp_falls_back_to_the_pending_land_then_the_branch(
@@ -5599,11 +5614,12 @@ def test_submit_records_the_preflight_when_the_land_goes_on(
     ctx, handle = _submit(store, seams)
     assert handle["pid"] == 5151 and len(seams["launch"]) == 1
     kinds = [k for k, _ in ctx.chunks]
-    assert kinds == ["job_event", "job_event"]
-    assert ctx.chunks[0][1] == (
+    assert kinds == ["job_event", "job_event", "job_event"]
+    assert ctx.chunks[0][1].startswith("land_slice: td42 synced the .venv")
+    assert ctx.chunks[1][1] == (
         f"land_slice: drift preflight (lander identity): age=3.2; {found}"
     )
-    assert ctx.chunks[1][1].startswith("land_slice: scripts/ship --quick")
+    assert ctx.chunks[2][1].startswith("land_slice: scripts/ship --quick")
     # the helper's own none-green: ship makes the refusal, the job still says so
     seams["preflight"] = _preflight(2, "", NONE_GREEN_DIAG)
     seams["launch"].clear()
@@ -5611,14 +5627,14 @@ def test_submit_records_the_preflight_when_the_land_goes_on(
     store2.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     ctx2, handle2 = _submit(store2, seams)
     assert handle2["pid"] == 5151
-    assert ctx2.chunks[0][1].endswith(f"age=-; {NONE_GREEN_DIAG}")
+    assert ctx2.chunks[1][1].endswith(f"age=-; {NONE_GREEN_DIAG}")
     # no helper in the tree: nothing to say
     seams["preflight"] = {"ran": False, "rc": None, "age": "", "diag": ""}
     store3 = _Store()
     store3.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     ctx3, _handle3 = _submit(store3, seams)
-    assert [k for k, _ in ctx3.chunks] == ["job_event"]
-    assert ctx3.chunks[0][1].startswith("land_slice: scripts/ship")
+    assert [k for k, _ in ctx3.chunks] == ["job_event", "job_event"]
+    assert ctx3.chunks[1][1].startswith("land_slice: scripts/ship")
 
 
 def test_gate_unknown_rules() -> None:
@@ -5655,7 +5671,8 @@ def test_submit_parks_when_the_lander_identity_cannot_read_the_gate(
     assert ctx.meta_set["compute_handle_released"] is False
     assert ctx.meta_set["land_subject"] == SUBJECT
     assert ctx.meta_set["deadline"] == T0.timestamp() + 1800 + land_slice.wall_seconds()
-    [(kind, text)] = ctx.chunks
+    # the first event is the clone's env top-up; the deferral is the second.
+    [_env_note, (kind, text)] = ctx.chunks
     assert kind == "job_event"
     assert text.startswith(
         "land_slice: deferred (main-side refusal #1): " + land_slice.UNKNOWN_GATE_CROSS
@@ -5847,6 +5864,35 @@ def test_drift_preflight_runs_the_helper_under_the_factory_identity(
     pre = _REAL_DRIFT_PREFLIGHT(tree)
     assert pre["ran"] is True and pre["rc"] is None and pre["age"] == ""
     assert pre["diag"] == "helper did not answer (TimeoutExpired)"
+
+
+def test_drift_preflight_names_a_missing_gh(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr702380: no ``gh`` on the land env's PATH — the probe short-
+    circuits with a diag that names the lack instead of the helper's
+    blind "page 1 unanswered", and still fails closed."""
+    tree = seams["tree"]
+    helper = tree / "scripts" / "last-gated-main-sha"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(land_slice._factory_git, "factory_git_token", lambda: None)
+    monkeypatch.setattr(
+        land_slice._factory_git,
+        "git_auth_env",
+        lambda base=None: {"GH_TOKEN": "x", "PATH": "/nonexistent-dir"},
+    )
+    seen: list[list[str]] = []
+
+    def spy_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(land_slice.subprocess, "run", spy_run)
+    pre = _REAL_DRIFT_PREFLIGHT(tree)
+    assert pre["ran"] and "gh not installed" in pre["diag"]
+    assert seen == [], "the helper ran without gh to answer it"
+    assert land_slice._gate_unknown(pre) is True
 
 
 def test_drift_preflight_never_runs_branch_code_under_the_token(
@@ -7398,7 +7444,7 @@ def test_kill_signals_ship_and_pushes_nothing(
     land_slice.kill(ctx, handle)
     assert signalled == [(5151, signal.SIGTERM)]
     assert pushed == []
-    assert seams["tree"].is_dir() and _ws_names(seams) == []
+    assert seams["tree"].is_dir() and _ws_names(seams) == ["sync_build_env"]
 
 
 def test_kill_skips_a_pgid_owned_by_another_user(
@@ -9464,7 +9510,7 @@ def test_already_on_main_identical_tree_finishes_green_without_ship(
     assert ctx.meta_set["ship_status"] == "already-landed"
     assert ctx.meta_set.get("landed_sha") is None
     assert any("landed: nothing" in c for c in store.comments(42))
-    assert _ws_names(seams) == ["drop", "delete_builds"]
+    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
 
 
 def test_already_on_main_subject_match_finishes_with_sha(
@@ -10188,12 +10234,124 @@ def test_submit_refuses_a_host_lacking_the_gate_on_the_first_attempt(
     """gr701559: no premodels/precis-dev image or no uv → the land fails at
     once (a clean unclaim, no defer loop), before any git or ship call."""
     monkeypatch.setattr(
-        land_slice._capability_probe, "gate_host_lack", lambda: "image precis-dev"
+        land_slice._capability_probe,
+        "gate_host_lack",
+        lambda **_kw: "image precis-dev",
     )
     store = _Store()
     store.add_todo(42)
     ctx = _Ctx(store, _params(seams))
     assert land_slice.submit(ctx, None) is None
     assert ctx.status == "failed"
-    assert ctx.failure is not None and "host lacks image precis-dev" in ctx.failure
+    assert ctx.failure is not None and "lacks image precis-dev" in ctx.failure
     assert seams["git"] == [] and seams["launch"] == []
+
+
+@pytest.mark.parametrize(
+    ("missing", "diagnostic"),
+    [
+        ("GIT_AUTHOR_IDENT", "Git identity (GIT_AUTHOR_IDENT)"),
+        ("GIT_COMMITTER_IDENT", "Git identity (GIT_COMMITTER_IDENT)"),
+    ],
+)
+def test_submit_refuses_a_missing_git_identity_on_the_pinned_host(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+    diagnostic: str,
+) -> None:
+    monkeypatch.delenv(land_slice._capability_probe.GATE_PREFLIGHT_ENV)
+    monkeypatch.setenv("PRECIS_HOST_NAME", "builder-test")
+    monkeypatch.setattr(
+        land_slice._capability_probe, "gate_host_lack", lambda *, land: None
+    )
+    checked: list[str] = []
+
+    def probe(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[bytes]:
+        assert argv[0] == "git"
+        assert argv[1:-1] == ["-c", "user.useConfigOnly=true", "var"]
+        checked.append(argv[-1])
+        return subprocess.CompletedProcess(argv, int(argv[-1] == missing))
+
+    monkeypatch.setattr(land_slice.subprocess, "run", probe)
+    store = _Store()
+    store.add_todo(42)
+    ctx = _Ctx(store, _params(seams))
+    assert land_slice.submit(ctx, None) is None
+    assert ctx.status == "failed"
+    assert ctx.failure is not None and "host builder-test lacks" in ctx.failure
+    assert diagnostic in ctx.failure
+    assert checked[-1] == missing
+    assert any(
+        "Provision the pinned build-ref host" in msg for msg in store.comments(42)
+    )
+    assert seams["git"] == [] and seams["launch"] == []
+
+
+def test_submit_tops_the_land_tree_up_from_the_host_lockfile(
+    seams: dict[str, Any],
+) -> None:
+    """gr702380 review: the land runs the same extras sync a build
+    attempt gets — against the tree it will ship from, not the host
+    checkout's .venv — so a checkout whose own venv the deploy role
+    never provisioned (an unmanaged ``deploy`` builder's) still lands."""
+    _cut_seams(seams)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+
+    ctx, handle = _cut_submit(store, seams)
+
+    assert ctx.failure is None and handle is not None
+    [sync] = _ws_args(seams, "sync_build_env")
+    assert sync["src_root"] == run_slice.slice_root()
+    assert sync["tree"] == seams["tree"]
+
+
+def test_submit_refuses_a_land_tree_that_cannot_import_the_gate_extras(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr702380 review: the extras probe runs on the land's own tree —
+    the ``.venv`` ship's host-side ``uv run`` steps use — after the land
+    tops it up from the host checkout's lockfile. A tree still missing
+    them refuses with the host named, before any ship launches."""
+    _cut_seams(seams)
+    monkeypatch.delenv(land_slice._capability_probe.GATE_PREFLIGHT_ENV)
+    monkeypatch.setenv("PRECIS_HOST_NAME", "builder-test")
+    monkeypatch.setattr(
+        land_slice._capability_probe, "gate_host_lack", lambda *, land: None
+    )
+    tree = seams["tree"]
+    venv_python = str(tree / ".venv" / "bin" / "python")
+    real_run = subprocess.run
+    probed: list[str] = []
+
+    def probe(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[bytes]:
+        if argv[0] == "git":
+            return subprocess.CompletedProcess(argv, 0)
+        if argv[0] == venv_python:
+            probed.append(argv[0])
+            assert argv[1:] == [
+                "-I",
+                "-c",
+                "import fastapi, marker, openai, anthropic",
+            ]
+            assert Path(kw["cwd"]) == tree
+            return subprocess.CompletedProcess(argv, 1)
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(land_slice.subprocess, "run", probe)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    ctx = _Ctx(store, _cut_params(seams))
+    assert land_slice.submit(ctx, None) is None
+    assert ctx.status == "failed"
+    assert ctx.failure is not None and "host builder-test lacks" in ctx.failure
+    assert "land tree venv imports for the web and paper extras" in ctx.failure
+    assert probed == [venv_python]
+    assert _ws_args(seams, "sync_build_env"), (
+        "the land never tried to provision the extras into its own tree"
+    )
+    assert any(
+        "Provision the pinned build-ref host" in msg for msg in store.comments(42)
+    )
+    assert seams["launch"] == []

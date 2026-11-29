@@ -3374,6 +3374,71 @@ def _cut_land_folder(
     )
 
 
+def _land_host_lack() -> str | None:
+    """Check the gate tools and the worker identity before cutting a land."""
+    lack = _capability_probe.gate_host_lack(land=True)
+    if lack is not None or _capability_probe.gate_preflight_off():
+        return lack
+    env = land_env()
+    # The land's clone has its own local config. Confirm the identity that
+    # will survive the clone, including an explicit identity in the unit
+    # env: ask git from a non-repo cwd, so only env, global and system
+    # config can answer.
+    for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        try:
+            git = subprocess.run(
+                ["git", "-c", "user.useConfigOnly=true", "var", var],
+                cwd="/",
+                env=env,
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return f"usable Git identity ({var})"
+        if git.returncode != 0:
+            return f"configured Git identity ({var})"
+    return None
+
+
+def _land_tree_lack(ctx: Any, host: str, tree: Path) -> str | None:
+    """What the land's own tree still lacks for ship's host-side steps —
+    the web and paper extras its ``uv run pytest --collect-only`` (the
+    checked selector) and ``uv run`` tools import — probed on the tree's
+    own ``.venv``, the environment ship actually runs in, never the host
+    checkout's (gr702380 review: probing ``slice_root()/.venv`` refused
+    every land a provision pass had never reached — an unmanaged
+    ``deploy`` builder's checkout has no such pass). ``None`` when the
+    tree has them, or when the whole gate preflight is off."""
+    if _capability_probe.gate_preflight_off():
+        return None
+    try:
+        with admission.hold(
+            ctx.store,
+            host,
+            admission.Footprint(mem_mb=128, wall_s=15),
+            admission.job_holder(ctx.ref_id),
+        ):
+            extras = subprocess.run(
+                [
+                    str(tree / ".venv" / "bin" / "python"),
+                    "-I",
+                    "-c",
+                    "import fastapi, marker, openai, anthropic",
+                ],
+                cwd=tree,
+                env=land_env(),
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        return "usable land-tree venv with the web and paper extras"
+    if extras.returncode != 0:
+        return "land tree venv imports for the web and paper extras"
+    return None
+
+
 def submit(ctx: Any, spec: Any) -> Any:
     """Detached submit half: cut this land's own clone from the hub at the
     commit to land (:func:`_cut_land_folder`; a PR land keeps its worktree),
@@ -3399,18 +3464,17 @@ def submit(ctx: Any, spec: Any) -> Any:
         return None
     assert isinstance(todo_id, int)
     lane = params.get("lane")
-    # gr701559: a host without the gate images or uv can never run ship —
-    # refuse on the first attempt (the slot frees, the land re-mints on a
-    # host that advertises ``gate_image``) instead of deferring to the deadline.
-    lack = _capability_probe.gate_host_lack()
+    # gr701559 / gr702380: check the pinned host before cutting its clone.
+    host = os.environ.get("PRECIS_HOST_NAME") or os.uname().nodename
+    lack = _land_host_lack()
     if lack is not None:
         _fail(
             ctx,
             todo_id,
             lane,
-            f"host lacks {lack}",
-            handoff=f"land refused: host lacks {lack}; re-landing on a host "
-            "that advertises it. Do not rebuild.",
+            f"host {host} lacks {lack}",
+            handoff=f"land refused: host {host} lacks {lack}. Provision the "
+            "pinned build-ref host and retry the land using the existing build.",
             attempt_free="host-lacks-gate",
             folder=FOLDER_KEEP,
         )
@@ -3489,6 +3553,43 @@ def submit(ctx: Any, spec: Any) -> Any:
         except _slice_ws.WorkspaceError as exc:
             _fail_workspace(ctx, todo_id, lane, str(exc))
             return None
+    # gr702380: top the tree's .venv up with the gate extras from the host
+    # checkout's lockfile — what run_slice does for every build attempt —
+    # then require them in the environment ship will run in. The land
+    # provisions its own clone, so a checkout the deploy role never
+    # reached (an unmanaged `deploy` builder's) still lands.
+    try:
+        sync_note = _slice_ws.sync_build_env(_rs.slice_root(), tree)
+    except RuntimeError as exc:
+        _fail_workspace(ctx, todo_id, lane, str(exc))
+        return None
+    ctx.append_chunk("job_event", f"land_slice: td{todo_id} {sync_note}")
+    try:
+        lack = _land_tree_lack(ctx, host, tree)
+    except admission.Refused as exc:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"land host preflight deferred on {host}: {exc}",
+            handoff=f"land deferred: {host} lacks capacity for the gate preflight. "
+            "Retry when capacity frees.",
+            attempt_free=ADMISSION_RED_CLASS,
+            folder=FOLDER_KEEP,
+        )
+        return None
+    if lack is not None:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"host {host} lacks {lack}",
+            handoff=f"land refused: host {host} lacks {lack}. Provision the "
+            "pinned build-ref host and retry the land using the existing build.",
+            attempt_free="host-lacks-gate",
+            folder=FOLDER_KEEP,
+        )
+        return None
     if onto is not None:
         _fetch_onto(tree, onto)
         ctx.set_meta(land_target=onto)
@@ -5975,6 +6076,19 @@ def _drift_preflight(
         helper = _preflight_helper(tree)
         if helper is None:
             return out
+    env = _factory_git.git_auth_env(base=land_env())
+    # gr702380: the helper's read is `gh api graphql`; when the land env's
+    # PATH carries no gh at all the helper can only answer "page 1
+    # unanswered" — name the real lack instead. (A PATH-less env — a
+    # test's bare token dict — cannot be judged, so it skips the check.)
+    path = env.get("PATH")
+    if path is not None and shutil.which("gh", path=path) is None:
+        out.update(
+            ran=True,
+            diag="gh not installed on the lander's PATH "
+            "(the drift helper's `gh api graphql` cannot run)",
+        )
+        return out
     try:
         cp = subprocess.run(
             [
@@ -6001,7 +6115,7 @@ def _drift_preflight(
             # worker's whole env (gr659929). The allowlist's
             # GIT_NO_REPLACE_OBJECTS also blinds planted refs/replace
             # for the helper's own `git rev-list` read of the tree.
-            env=_factory_git.git_auth_env(base=land_env()),
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",

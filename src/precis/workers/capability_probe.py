@@ -536,28 +536,53 @@ def _probe_gate_image() -> int | None:
     return None if unknown else 1
 
 
-def _probe_uv_bin() -> int:
-    """``uv`` on the PATH the slice jobs run with (user ``~/.local/bin``
+def _probe_tool_on_slice_path(tool: str) -> int:
+    """``tool`` on the PATH the slice jobs run with (user ``~/.local/bin``
     included, as ``run_slice.path_with_user_uv`` builds it)."""
     if gate_preflight_off():
         return 1
     from precis.workers.job_types import run_slice
 
     path = run_slice.path_with_user_uv(os.environ.get("PATH"))
-    return 1 if shutil.which("uv", path=path) else 0
+    return 1 if shutil.which(tool, path=path) else 0
 
 
-def gate_host_lack() -> str | None:
+def _probe_uv_bin() -> int:
+    return _probe_tool_on_slice_path("uv")
+
+
+def _probe_gh_bin() -> int:
+    """``gh`` on the slice PATH: the land's drift helper and PR close
+    shell out to it (gr702380)."""
+    return _probe_tool_on_slice_path("gh")
+
+
+#: The tools ``scripts/ship`` and its hooks exec on a gate host, probed on
+#: the slice PATH (gr702380: a missing one used to surface mid-land as
+#: ``exec: uv: not found`` or a blind "page 1 unanswered" drift probe).
+#: ``docker`` is in the list — a missing client used to misreport as
+#: "image precis-mcp:premodels". (It must not LEAD the literal: the
+#: launch-admission ratchet reads a ``("docker", ...)`` tuple as argv.)
+GATE_TOOLS: tuple[str, ...] = ("git", "uv", "docker")
+#: Extra tools only a LAND needs: the drift helper's ``gh api graphql``
+#: and the PR close (gr702380). A build never shells out to ``gh``.
+LAND_TOOLS: tuple[str, ...] = ("gh",)
+
+
+def gate_host_lack(*, land: bool = False) -> str | None:
     """What this host lacks to run a gate — ``"image precis-dev"``,
-    ``"tool uv"`` — or ``None`` when it has all of it (or could not tell:
-    an unreadable daemon never refuses). The land/run submit preflight."""
+    ``"tool uv"``, ``"tool gh"`` — or ``None`` when it has all of it (or
+    could not tell: an unreadable daemon never refuses). The land/run
+    submit preflight; ``land=True`` adds :data:`LAND_TOOLS`."""
     if gate_preflight_off():
         return None
+    tools = GATE_TOOLS + (LAND_TOOLS if land else ())
+    for tool in tools:
+        if _probe_tool_on_slice_path(tool) == 0:
+            return f"tool {tool}"
     for image in GATE_IMAGES:
         if _image_present(image) is False:
             return f"image {image}"
-    if _probe_uv_bin() == 0:
-        return "tool uv"
     return None
 
 
@@ -902,6 +927,7 @@ _PROBES: dict[str, Callable[[], int | None]] = {
     "repo_checkout": _probe_repo_checkout,
     "gate_image": _probe_gate_image,
     "uv_bin": _probe_uv_bin,
+    "gh_bin": _probe_gh_bin,
     "autocatpath": _probe_autocatpath,
     "has_mace": _probe_has_mace,
     "latexmk": _probe_latexmk,

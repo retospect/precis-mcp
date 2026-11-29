@@ -1048,16 +1048,30 @@ def test_image_present_tells_absent_from_unreachable(
 def test_gate_host_lack_names_what_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """gr702380: the check names the missing tool — docker and gh included
+    for a land — before the image lack, not mid-land."""
     monkeypatch.delenv(cap.GATE_PREFLIGHT_ENV, raising=False)
+    have: set[str] = set()
+    monkeypatch.setattr(
+        cap, "_probe_tool_on_slice_path", lambda tool: int(tool in have)
+    )
     monkeypatch.setattr(cap, "_image_present", lambda image: image != "precis-dev")
+    have.update({"docker", "git", "uv", "gh"})
     assert cap.gate_host_lack() == "image precis-dev"
     monkeypatch.setattr(cap, "_image_present", lambda image: True)
-    monkeypatch.setattr(cap, "_probe_uv_bin", lambda: 0)
+    have.discard("uv")
     assert cap.gate_host_lack() == "tool uv"
-    monkeypatch.setattr(cap, "_probe_uv_bin", lambda: 1)
+    have.add("uv")
+    have.discard("docker")
+    assert cap.gate_host_lack() == "tool docker"
+    have.add("docker")
+    have.discard("gh")
     assert cap.gate_host_lack() is None
+    assert cap.gate_host_lack(land=True) == "tool gh"
+    have.add("gh")
+    assert cap.gate_host_lack(land=True) is None
     monkeypatch.setattr(cap, "_image_present", lambda image: None)
-    assert cap.gate_host_lack() is None
+    assert cap.gate_host_lack(land=True) is None
 
 
 def test_gate_tokens_gate_land_and_run_placement() -> None:
