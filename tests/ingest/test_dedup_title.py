@@ -565,6 +565,25 @@ def test_first_family_normalisation() -> None:
     assert _first_family([{"name": "Smith, J."}]) == "smith"
 
 
+def test_family_agrees_affiliation_marks() -> None:
+    """gr813485: a surname plus one glued affiliation mark (a superscript
+    letter or digit run flattened by PDF extraction) is the same surname;
+    a longer trailing run is a name part, and the mark is only ever extra
+    text on ONE side."""
+    from precis.utils.title_merge import _family_agrees
+
+    assert _family_agrees("wang", "wanga")
+    assert _family_agrees("wanga", "wang")
+    assert _family_agrees("li", "lia")
+    assert _family_agrees("gong", "gonga")
+    assert _family_agrees("wang", "wang1")
+    assert _family_agrees("wang", "wang")
+    assert not _family_agrees("li", "lian")  # a name part, not a mark
+    assert not _family_agrees("wang", "wangab")  # two letters is a name part
+    assert not _family_agrees("wang", "li")
+    assert not _family_agrees("wang", "")
+
+
 def test_first_author_agreement() -> None:
     """gr574291: name *format* differences are not author-mismatches, and
     absent/placeholder bylines are *no evidence* (``None``), never a
@@ -579,6 +598,14 @@ def test_first_author_agreement() -> None:
     assert agree([{"name": "C. Zhang"}], [{"name": "Chenyu Zhang"}])
     assert agree([{"name": "Z. Chenyu"}], [{"name": "Chenyu Zhang"}])
     assert agree(["Zhang, Chenyu"], [{"name": "Zhang et al"}])
+    # gr813485: an affiliation mark glued onto the surname by PDF text
+    # extraction is furniture, not a different person.
+    assert agree([{"family": "Wang", "given": "Liqi"}], [{"name": "Liqi Wanga"}])
+    assert agree([{"name": "Liqi Wang"}], [{"name": "Liqi Wanga"}])
+    assert agree([{"name": "Hong Li"}], [{"name": "Hong Lia"}])
+    assert agree([{"family": "Gong"}], [{"name": "Xuhe Gonga"}])
+    # ...but a longer trailing run is a name part, not a mark.
+    assert agree([{"name": "Hong Li"}], [{"name": "Wei Lian"}]) is False
     # Absent / placeholder / collective evidence → unknown, not a verdict.
     assert agree(None, [{"family": "Zhang"}]) is None
     assert agree([], [{"family": "Zhang"}]) is None

@@ -65,7 +65,7 @@ from precis.store._body_predicate import has_body_sql
 from precis.store._identifiers_ops import _dropped_pairs
 from precis.store._links_ops import _carry_notes_to_survivor
 from precis.store.revision_context import trust_door
-from precis.utils.title_merge import _first_family, title_merge_refusal
+from precis.utils.title_merge import _family_agrees, _first_family, title_merge_refusal
 
 log = logging.getLogger(__name__)
 
@@ -1787,7 +1787,11 @@ def fold_stub_into_held_twin(
         ):
             continue
         held_family = _first_family(cauthors)
-        if stored_family and held_family and stored_family != held_family:
+        if (
+            stored_family
+            and held_family
+            and not _family_agrees(stored_family, held_family)
+        ):
             continue
         if (
             title_merge_refusal(

@@ -1993,6 +1993,76 @@ _SPLIT_MIN_SIDE_KEYED = 2
 #: overlap stays well above this.
 _SPLIT_MAX_BOUNDARY_JACCARD = 0.05
 
+#: How far around the flagged boundary the paper's own title/byline may
+#: repeat for the SI-restart read (:func:`_si_restart_at_boundary`): the
+#: keyword break can fall a chunk or two before the SI title page (the
+#: page's title terms still overlap the main text) or right at it.
+_SI_RESTART_WINDOW = 3
+
+#: A repeated opening line only counts as a title/byline repeat when it
+#: is substantial — short furniture (a running journal head, a section
+#: label) repeats anywhere and proves nothing.
+_SI_RESTART_MIN_LINE_CHARS = 20
+_SI_RESTART_MIN_LINE_WORDS = 4
+
+#: Markup tags on a chunk line — stripped before the repeat comparison so
+#: a ``<sup>a</sup>`` on one rendering of the byline can't defeat it.
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _si_norm(text: str) -> str:
+    """Tag-stripped :func:`_norm` — the repeat comparison's text fold."""
+    return _norm(_TAG_RE.sub(" ", text))
+
+
+def _si_restart_at_boundary(body: Sequence[tuple[int, str]], boundary_ord: int) -> bool:
+    """The flagged boundary is the paper's own Supporting Information, not
+    a second article (gr813485).
+
+    ``body`` is ``(ord, text)`` for the ref's body chunks in reading
+    order. The keyword-divergence verdict alone cannot tell "paper + its
+    own SI" from "two unrelated articles": an SI's tables and figures
+    share no KeyBERT terms with the main text, so a paper whose PDF ends
+    in its Supporting Information reads as a sharp partway break. Two
+    legs together make the call, both required:
+
+    * the paper's own opening repeats at the boundary — a substantial
+      line from the body's first chunks (the title or the byline) appears
+      again in a chunk within :data:`_SI_RESTART_WINDOW` ords of the
+      boundary. An SI title page restates the paper's title and byline;
+      a second, unrelated article never repeats them.
+    * the run from that repeat onward is SI-shaped — a chunk at or after
+      the repeat opens with an SI marker (:data:`_SI_MARKER_RE`: a
+      "Supporting Information" heading, "Table S1", "Figure S2", ...).
+      Without this leg a running head repeating near a genuine splice
+      boundary would suppress the verdict.
+    """
+    opening = {
+        n
+        for _, text in body[:3]
+        for ln in text.splitlines()
+        if len(ln.split()) >= _SI_RESTART_MIN_LINE_WORDS
+        and len(n := _si_norm(ln)) >= _SI_RESTART_MIN_LINE_CHARS
+    }
+    if not opening:
+        return False
+    repeat_ord: int | None = None
+    for ord_, text in body:
+        if (
+            not boundary_ord - _SI_RESTART_WINDOW
+            <= ord_
+            <= (boundary_ord + _SI_RESTART_WINDOW)
+        ):
+            continue
+        normed = _si_norm(text)
+        if any(n in normed for n in opening):
+            repeat_ord = ord_ if repeat_ord is None else min(repeat_ord, ord_)
+    if repeat_ord is None:
+        return False
+    return any(
+        _SI_MARKER_RE.search(text[:300]) for ord_, text in body if ord_ >= repeat_ord
+    )
+
 
 @dataclass(frozen=True)
 class BodySplitVerdict:
@@ -2041,7 +2111,11 @@ def classify_body_split(
       wins; ties take the earliest.
 
     Conservative: ``None`` (no confident boundary) is the common case and
-    leaves the paper on the normal title-fix route.
+    leaves the paper on the normal title-fix route. The keyword signal
+    alone cannot tell a second article from the paper's own Supporting
+    Information restarting at the break — :func:`_body_split_verdict`
+    applies that text read (:func:`_si_restart_at_boundary`, gr813485)
+    before any caller acts on a verdict.
     """
     n = len(chunk_keywords)
     if n < _SPLIT_MIN_CHUNKS:
@@ -2087,14 +2161,33 @@ def classify_body_split(
 
 
 def _body_split_verdict(store: Store, ref_id: int) -> BodySplitVerdict | None:
-    """Run :func:`classify_body_split` over the ref's stored body chunks."""
+    """Run :func:`classify_body_split` over the ref's stored body chunks.
+
+    A sharp boundary is not a split when it is the paper's own Supporting
+    Information starting over (gr813485): :func:`_si_restart_at_boundary`
+    reads the boundary region's text for the two-legged SI signature —
+    the keyword break alone cannot tell "paper + its SI" from two
+    unrelated articles, and filing the split ask for the paper's own SI
+    stalls a record that needs no partition.
+    """
     with store.pool.connection() as conn:
         rows = conn.execute(
-            "SELECT ord, keywords FROM chunks "
+            "SELECT ord, keywords, text FROM chunks "
             "WHERE ref_id = %s AND ord >= 0 ORDER BY ord",
             (ref_id,),
         ).fetchall()
-    return classify_body_split([(int(o), k) for o, k in rows])
+    verdict = classify_body_split([(int(o), k) for o, k, _ in rows])
+    if verdict is not None and _si_restart_at_boundary(
+        [(int(o), str(t or "")) for o, _, t in rows], verdict.boundary_ord
+    ):
+        log.info(
+            "paper_hygiene: ref_id=%s split boundary at ord %s not filed — "
+            "the paper's own supporting information restarts there",
+            ref_id,
+            verdict.boundary_ord,
+        )
+        return None
+    return verdict
 
 
 #: Tag + ``meta.source`` marking a "fix this paper's title" human todo.
@@ -2638,7 +2731,10 @@ def repair_junk_title_papers(
     one. The diversion reuses :func:`classify_body_split` over the
     ``chunks.keywords`` the ``view='toc'`` cluster breakdown segments
     by; a keyword-barren body is unjudgeable and falls through to the
-    normal legs.
+    normal legs. A sharp boundary that is the paper's own Supporting
+    Information restarting (repeated opening title/byline, SI furniture
+    past the break) is no concatenation — the paper keeps the registry
+    legs (:func:`_si_restart_at_boundary`, gr813485).
 
     Returns one :class:`TitleRepairOutcome` per candidate; ``dry_run``
     (default) resolves but writes nothing.
@@ -3175,7 +3271,11 @@ def raise_junk_title_papers(
     ``waiting-for:<login>`` + :data:`SPLIT_FIX_TAG` with
     ``meta.source`` = :data:`SPLIT_FIX_SOURCE`. The reroute closes only
     OPEN title-fix todos; closed non-done ones (won't-do / auto-timeout)
-    are a human's verdict and stay untouched.
+    are a human's verdict and stay untouched. A boundary that is the
+    paper's own Supporting Information restarting — the opening
+    title/byline repeated at the break, SI furniture past it — is not a
+    concatenation and stays on the title-fix route
+    (:func:`_si_restart_at_boundary`, gr813485).
 
     Skipped: retired papers; human-verified papers (a human already judged
     the title — repair never stamps them, so they could never leave this

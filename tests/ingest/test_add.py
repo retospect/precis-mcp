@@ -1097,6 +1097,37 @@ class TestStubIdentityGate:
             conn.commit()
         assert merged == stub.id
 
+    def test_affiliation_glued_surname_reconciles(self, store):
+        """gr813485: PDF text extraction glues the byline's superscript
+        affiliation letters onto the family names (``Liqi Wanga``,
+        ``Xuhe Gonga``); the stub's clean registry byline is the same
+        people — not an author-mismatch."""
+        stub = self._doi_stub(
+            store,
+            "wang26",
+            "Zebra finch neuroplasticity in changing climates",
+            authors=[
+                {"family": "Wang", "given": "Liqi"},
+                {"family": "Gong", "given": "Xuhe"},
+            ],
+            doi="10.1234/wang26",
+        )
+        survivor = store.insert_ref(
+            kind="paper",
+            slug="wanghld",
+            title="Zebra finch neuroplasticity in changing climates",
+            authors=[{"name": "Liqi Wanga"}, {"name": "Xuhe Gonga"}],
+        )
+        with store.pool.connection() as conn:
+            merged = _reconcile_orphan_stub(
+                store,
+                survivor_ref_id=survivor.id,
+                file_stem="wang26",
+                conn=conn,
+            )
+            conn.commit()
+        assert merged == stub.id
+
     def test_family_first_name_order_reconciles(self, store):
         """A registry's ``Zhang Chenyu`` (family-first, no comma) is the
         same person as ``{"family": "Zhang", "given": "Chen-Yu"}``."""

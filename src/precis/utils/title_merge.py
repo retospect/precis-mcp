@@ -223,6 +223,37 @@ def _first_person(authors: Any) -> tuple[str, str]:
     return "", ""
 
 
+#: A glued affiliation mark at the end of a folded surname: exactly one
+#: lowercase letter (the byline's superscript ``a``/``b``/… flattened by
+#: PDF text extraction) or a short digit run (``Wang1``). Anything longer
+#: is a name part, not furniture — ``Lian`` is a surname, not ``Li`` plus
+#: a mark (gr813485).
+_AFFIL_MARK_RE = re.compile(r"(?:[a-z]|\d{1,3})")
+
+
+def _family_agrees(a: str, b: str) -> bool:
+    """Whether two folded family names read as the same surname.
+
+    Exact equality, or one side is the other plus a glued affiliation
+    mark (:data:`_AFFIL_MARK_RE`): PDF text extraction flattens the
+    byline's superscript affiliation letters/digits onto the family name,
+    so ``Liqi Wangᵃ`` parses as ``wanga`` and the stub identity check
+    refused the same five people as ``author-mismatch`` (gr813485 —
+    ``Wanga``/``Gonga``/``Xiaoa``/``Lia`` vs ``Wang``/``Gong``/``Xiao``/
+    ``Li``). The mark is only ever *extra trailing text on one side*, so
+    two genuinely different surnames still disagree; the shorter side
+    must keep at least two letters — a one-letter remainder is an
+    initial, judged by the initial-tolerant paths instead.
+    """
+    if a == b:
+        return True
+    for long, short in ((a, b), (b, a)):
+        if len(short) >= 2 and long.startswith(short):
+            if _AFFIL_MARK_RE.fullmatch(long[len(short) :]):
+                return True
+    return False
+
+
 def _name_tokens_agree(a: frozenset[str], b: frozenset[str]) -> bool:
     """Token sets equal up to initials: the leftovers pair off — one side's
     leftover tokens are all single characters and EVERY leftover token on
@@ -250,7 +281,9 @@ def first_author_agreement(stub_authors: Any, held_authors: Any) -> bool | None:
     mismatch (gr574291). Otherwise compares names as people, not strings:
 
     - surnames agree under :func:`precis.identity._entry_surname`
-      (particles, trailing initials, honorifics all folded), or
+      (particles, trailing initials, honorifics all folded), exactly or
+      up to a glued affiliation mark (:func:`_family_agrees` — ``wanga``
+      is ``Wang`` plus the byline's flattened superscript, gr813485), or
     - the whole name's normalised token set agrees — casefolded,
       accent/hyphen-folded and order-insensitive, so ``"Zhang Chenyu"``
       ~ ``"Chen-Yu Zhang"`` ~ ``"Zhang, Chen-Yu"`` — with single-char
@@ -263,7 +296,7 @@ def first_author_agreement(stub_authors: Any, held_authors: Any) -> bool | None:
     a_toks, b_toks = _name_tokens(a_label), _name_tokens(b_label)
     if not a_toks or not b_toks:
         return None
-    if a_fam and a_fam == b_fam:
+    if a_fam and b_fam and _family_agrees(a_fam, b_fam):
         return True
     if a_toks == b_toks or _name_tokens_agree(a_toks, b_toks):
         return True
@@ -353,6 +386,6 @@ def title_merge_refusal(
             return "year-unknown"
     elif abs(int(stub_year) - int(held_year)) > 1:
         return "year-mismatch"
-    if a and b and a != b:
+    if a and b and not _family_agrees(a, b):
         return "author-mismatch"
     return None

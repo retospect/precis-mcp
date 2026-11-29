@@ -2975,7 +2975,12 @@ _GECKO_KWS = ["gecko", "seta", "adhesive", "foot-hair", "van der waals"]
 
 
 def _kw_body(
-    store: Store, ref_id: int, specs: list[list[str] | None], *, kind: str = "paragraph"
+    store: Store,
+    ref_id: int,
+    specs: list[list[str] | None],
+    *,
+    kind: str = "paragraph",
+    texts: list[str] | None = None,
 ) -> None:
     """Body chunks carrying KeyBERT keyword labels, in ``ord`` order."""
     with store.pool.connection() as conn:
@@ -2984,7 +2989,13 @@ def _kw_body(
                 conn.execute(
                     "INSERT INTO chunks (ref_id, ord, chunk_kind, text, keywords) "
                     "VALUES (%s, %s, %s, %s, %s)",
-                    (ref_id, i, kind, f"body text {i}", kws),
+                    (
+                        ref_id,
+                        i,
+                        kind,
+                        texts[i] if texts is not None else f"body text {i}",
+                        kws,
+                    ),
                 )
 
 
@@ -3054,6 +3065,85 @@ class TestClassifyBodySplit:
         # no near-zero boundary exists.
         specs[10] = _GECKO_KWS
         assert classify_body_split(list(enumerate(specs))) is None
+
+
+class TestSiRestartAtBoundary:
+    """gr813485: the paper's own Supporting Information restarting at the
+    keyword break is not a second article — the two-legged read (repeated
+    opening title/byline + SI furniture past the repeat) tells them apart."""
+
+    _TITLE = "Tracing charge transport in perovskite solar cells"
+    _BYLINE = "Liqi Wang, Xuhe Gong and Hong Li"
+
+    def _body(self, *, repeat: bool = True, si: bool = True) -> list[tuple[int, str]]:
+        body = [(i, f"body text {i}") for i in range(7)]
+        body[0] = (0, f"{self._TITLE}\n{self._BYLINE}\nbody text 0")
+        if repeat:
+            body.append((7, f"{self._TITLE}\n{self._BYLINE}"))
+        else:
+            body.append(
+                (7, "A second article begins here\nSomeone Else and Other Author")
+            )
+        if si:
+            body.extend([(8, "Table S1. Computed rates"), (9, "Figure S1. Spectra")])
+        else:
+            body.extend([(8, "unrelated prose one"), (9, "unrelated prose two")])
+        return body
+
+    def test_si_restart_is_recognised(self) -> None:
+        from precis.ingest.paper_hygiene import _si_restart_at_boundary
+
+        assert _si_restart_at_boundary(self._body(), 7) is True
+
+    def test_markup_variant_byline_still_repeats(self) -> None:
+        """The opening byline's ``<sup>`` affiliation marks and the SI
+        page's glued letters fold to the same text."""
+        from precis.ingest.paper_hygiene import _si_restart_at_boundary
+
+        body = self._body()
+        body[0] = (
+            0,
+            "Tracing charge transport in perovskite solar cells\n"
+            "Liqi Wang<sup>a</sup>, Xuhe Gong<sup>a</sup> and Hong Li<sup>a</sup>\n"
+            "body text 0",
+        )
+        body[7] = (
+            7,
+            "Tracing charge transport in perovskite solar cells\n"
+            "Liqi Wanga, Xuhe Gonga and Hong Lia",
+        )
+        assert _si_restart_at_boundary(body, 7) is True
+
+    def test_no_title_repeat_is_a_split(self) -> None:
+        from precis.ingest.paper_hygiene import _si_restart_at_boundary
+
+        assert _si_restart_at_boundary(self._body(repeat=False), 7) is False
+
+    def test_no_si_furniture_is_a_split(self) -> None:
+        """A repeated running head alone must not suppress: the run past
+        the repeat has to be SI-shaped too."""
+        from precis.ingest.paper_hygiene import _si_restart_at_boundary
+
+        assert _si_restart_at_boundary(self._body(si=False), 7) is False
+
+    def test_repeat_outside_the_window_is_a_split(self) -> None:
+        from precis.ingest.paper_hygiene import _si_restart_at_boundary
+
+        body = [(i, f"body text {i}") for i in range(12)]
+        body[0] = (0, f"{self._TITLE}\n{self._BYLINE}\nbody text 0")
+        body[9] = (9, f"{self._TITLE}\n{self._BYLINE}")
+        body[10] = (10, "Table S1. Computed rates")
+        # The repeat sits at ord 9 — outside the ±3 window around ord 5...
+        assert _si_restart_at_boundary(body, 5) is False
+        # ...but inside the window around ord 7, where it is the paper's SI.
+        assert _si_restart_at_boundary(body, 7) is True
+
+    def test_short_opening_lines_prove_nothing(self) -> None:
+        from precis.ingest.paper_hygiene import _si_restart_at_boundary
+
+        body = [(i, f"body text {i}") for i in range(10)]
+        body[7] = (7, "body text 7\nTable S1. Computed rates")
+        assert _si_restart_at_boundary(body, 7) is False
 
 
 class TestBodySplitRouting:
@@ -3223,6 +3313,53 @@ class TestBodySplitRouting:
         assert any("won't-do" in t for t in old_tags), old_tags
         assert not any("done" in t for t in old_tags), old_tags
         assert BODY_SPLIT_TAG in _tags(store, rid)
+
+    def _si_appendix(self, store: Store, *, slug: str) -> int:
+        """gr813485's shape: a junk-titled paper whose sharp keyword break
+        is its own Supporting Information restarting (repeated title and
+        byline, then Table S1 / Figure S1)."""
+        rid = store.insert_ref(kind="paper", slug=slug, title="__").id
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE refs SET created_at = now() - interval '30 days' "
+                "WHERE ref_id = %s",
+                (rid,),
+            )
+        texts = [f"body text {i}" for i in range(11)]
+        texts[0] = (
+            "Tracing charge transport in perovskite solar cells\n"
+            "Liqi Wang, Xuhe Gong and Hong Li\nbody text 0"
+        )
+        texts[7] = (
+            "Supporting Information\n"
+            "Tracing charge transport in perovskite solar cells\n"
+            "Liqi Wang, Xuhe Gong and Hong Li"
+        )
+        texts[8] = "Table S1. Computed rates"
+        texts[9] = "Figure S1. Spectra"
+        texts[10] = "Figure S2. More spectra"
+        _kw_body(store, rid, _concat_specs(7, 4), texts=texts)
+        return rid
+
+    def test_own_supporting_information_is_not_a_split(self, store: Store) -> None:
+        """gr813485: the SI-restarting body keeps the title-fix route — no
+        split todo, no body:needs_split tag."""
+        from precis.ingest.paper_hygiene import BODY_SPLIT_TAG
+
+        rid = self._si_appendix(store, slug="si-appendix")
+        self._stamp(store, rid)
+        assert raise_junk_title_papers(store, dry_run=False) == [rid]
+        (todo,) = self._todos(store, rid)
+        assert todo[2] == "paper_hygiene:title_fix:batch"
+        assert BODY_SPLIT_TAG not in _tags(store, rid)
+
+    def test_body_split_verdict_suppressed_for_own_si(self, store: Store) -> None:
+        """The funnel both the repair diversion and the raise leg share
+        returns no verdict when the boundary is the paper's own SI."""
+        from precis.ingest.paper_hygiene import _body_split_verdict
+
+        rid = self._si_appendix(store, slug="si-verdict")
+        assert _body_split_verdict(store, rid) is None
 
     def test_open_title_fix_todo_on_plain_junk_is_not_refiled(
         self, store: Store
