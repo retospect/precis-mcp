@@ -430,7 +430,9 @@ def _run_asks_triage(store: Store, batch_size: int) -> None:
     """One asks triage tick (gr652333): the gate on the owner's
     needs-you list — take up to 10 untriaged asks rows, one model
     call each on the registered ``asks_triage.tier`` (default
-    ``big``), resolve/route/rewrite and stamp.
+    ``big``), resolve/route/rewrite and stamp; a terminal row
+    (needs-terminal/credentials, gr812552) is kept by rule with no
+    call.
     Dark unless ``service_config`` lights ``asks_triage`` for this host
     — gated per host on the cadence (``service=``) and again inside the
     pass. ``batch_size`` is unused — the pass's own batch cap is the
@@ -1705,11 +1707,13 @@ CADENCES: tuple[Cadence, ...] = (
     ),
     # gr652333: the asks ("needs you") triage tick — same 15-minute
     # shape as gripe_triage's, one model call per untriaged row
-    # (cap 10/fire, tier from the registered `asks_triage.tier`).
+    # (cap 10/fire, tier from the registered `asks_triage.tier`);
+    # terminal rows (needs-terminal/credentials) are kept by rule with
+    # no call (gr812552).
     # `service` gates the claim on the host's resolved
     # asks_triage prio and the pass re-checks inside; `eligible` is the
-    # same strict claude-binary probe. spends=True: each row bills one
-    # model call, so the daily ceiling gates the fire.
+    # same strict claude-binary probe. spends=True: each model-triaged
+    # row bills one call, so the daily ceiling gates the fire.
     Cadence(
         name="asks_triage",
         interval_s=15 * 60,

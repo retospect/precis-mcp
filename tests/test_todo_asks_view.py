@@ -669,6 +669,21 @@ def test_asks_marks_terminal_rows(handler: TodoHandler, hub: Hub) -> None:
     assert "[terminal]" not in plain_line
 
 
+def test_reto_queue_credentials_row_is_terminal(
+    handler: TodoHandler, hub: Hub, store: Store
+) -> None:
+    """gr812552: a ``credentials`` row — a key only the owner can pull
+    from a vendor portal into the vault — groups under TERMINAL, not
+    CHAT."""
+    cred = _waiting(handler, "Set the vendor API key in the prod vault", "credentials")
+    chat = _waiting(handler, "Pick the merge order")
+    body = asks_view.render_reto_queue(store).body
+    assert body.index(f"td{cred}") < body.index("CHAT (1)")
+    row = next(r for r in asks_view.reto_queue(store) if r.ref_id == cred)
+    assert row.needs == asks_view.NEED_TERMINAL
+    assert f"td{chat}" in body
+
+
 def test_queue_includes_reto_gripe_and_warn_alert(
     handler: TodoHandler, hub: Hub, store: Store
 ) -> None:

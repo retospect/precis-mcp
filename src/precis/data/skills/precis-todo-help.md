@@ -250,11 +250,17 @@ The `asks_triage` service (15-minute tick, dark unless its
 `service_config` prio lights it) reads each untriaged asks row and
 resolves, routes, or rewrites it before it reaches the owner; every
 handled row carries an `asks-triage:<outcome>` stamp, and both list
-headers report any `N untriaged` left behind. An
+headers report any `N untriaged` left behind. A terminal row
+(`needs-terminal` / `credentials`) is kept by rule with no model call —
+an action only the owner can perform is never routed away — and a
+mis-routed one (routed stamp + `waiting-for:coordinator` + an
+owner-only tag) is recovered back onto his list on the next tick. An
 `ask-user:uncertain-halt-outcome` row is a halted lane, not a
 question: the pass re-audits the prior attempt and re-arms it only
 when the audit verifies (stamp `rearmed`); otherwise it parks on the
-coordinator queue (`routed`) with the audit attached. A row it routes
+coordinator queue (`routed`) with the audit attached — unless the row
+is terminal, in which case the held park stays with the owner (`kept`).
+A row it routes
 `chore:<kind>` folds into that kind's batch todo and parks on
 `waiting-for:chore-batch` — the batch owns the work; lift the park
 only as the batch drains the member, never to run the member itself.

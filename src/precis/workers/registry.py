@@ -1724,7 +1724,9 @@ SERVICES: tuple[ServiceSpec, ...] = (
         # row (prio > 0) lights it.
         # uses_model: one call per untriaged row (≤10/tick) on the
         # registered `asks_triage.tier` setting (default Sonnet-class
-        # `big`; `frontier` is the spec's "clever" lift).
+        # `big`; `frontier` is the spec's "clever" lift). Terminal rows
+        # (needs-terminal/credentials) bypass the model — kept by rule
+        # (gr812552).
         name="asks_triage",
         label="Asks triage",
         category="health",
@@ -1736,8 +1738,8 @@ SERVICES: tuple[ServiceSpec, ...] = (
         cost_sources=("asks_triage",),
         one_line="15-minute LLM tick over the untriaged asks rows — "
         "resolves, routes (coordinator queue / chore batch) or rewrites "
-        "each with an asks-triage: stamp; dark until service_config "
-        "lights it.",
+        "each with an asks-triage: stamp; terminal rows keep by rule "
+        "with no call; dark until service_config lights it.",
         doc_skill="precis-todo-help",
     ),
     ServiceSpec(

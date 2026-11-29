@@ -135,7 +135,9 @@ The asks view marks these rows `[terminal]`, and
 ahead of the chat answers and the hand work (`want-paper` /
 `needs-hands` land under HANDS). File a terminal chore the same shape
 as any queue item — verb-first title, what it unblocks, the default if
-nobody runs it — plus the tag.
+nobody runs it — plus the tag. A **`credentials`** tag marks the
+same group for a secret only the person can set — a prod-vault key,
+a vendor-portal fetch — and groups under TERMINAL too.
 
 ## Close an item once the person answered
 

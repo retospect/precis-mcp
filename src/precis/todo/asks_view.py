@@ -29,12 +29,14 @@ Triage (gr652333): the ``asks_triage`` pass stamps every row it handles
 with an ``asks-triage:<outcome>`` open tag + ``meta.asks_triage``. A row
 stamped ``resolved`` or ``routed`` leaves this list — it is closed,
 parked on the coordinator queue (``waiting-for:coordinator`` —
-``view='coordinator'``; also where an ``uncertain-halt-outcome`` row
-whose prior attempt fails the re-arm audit lands), or folded —
+``view='coordinator'``), or folded —
 parked ``waiting-for:chore-batch`` so a member carrying a dispatch
 signal can't run its own copy — into a ``chore:<kind>`` worker
-batch; ``kept`` and ``rearmed`` rows stay and
-carry their stamp. Both rendered headers report the rows still WITHOUT
+batch. When the re-arm audit refuses an ``uncertain-halt-outcome``
+row, it routes to the coordinator queue. Rows in the TERMINAL group
+stay parked on the owner's list and receive the ``kept`` stamp.
+``kept`` and ``rearmed`` rows stay and carry their stamp.
+Both rendered headers report the rows still WITHOUT
 a stamp as ``N untriaged`` — the spec's done-check: after a sweep every
 row is stamped, and the ones that aren't are counted out loud.
 
@@ -123,6 +125,10 @@ NEED_HANDS = "hands"
 #: Group order for :func:`render_reto_queue` — terminal first (the
 #: shell jobs), then the chat answers, then hands.
 NEED_ORDER: tuple[str, ...] = (NEED_TERMINAL, NEED_CHAT, NEED_HANDS)
+#: Open tags putting a row in ``needs='terminal'``: ``needs-terminal``
+#: is the convention precis-user-queue-help fixes; ``credentials`` is a
+#: vault/portal secret only the owner can set (gr812552).
+_TERMINAL_TAGS: frozenset[str] = frozenset({"needs-terminal", "credentials"})
 #: Open tags putting a row in ``needs='hands'``: ``needs-hands`` is the
 #: generic mark, ``want-paper`` the hand-fetch convention
 #: (precis-user-queue-help).
@@ -413,10 +419,11 @@ def _reto_answer(tags: list[str]) -> str:
 
 
 def _needs_of(tags: list[str]) -> str:
-    """The row's ``needs`` bucket (gr653289): ``needs-terminal`` →
-    terminal, ``needs-hands``/``want-paper`` → hands, else chat.
-    Terminal wins when both stick — a shell job is never only hands."""
-    if "needs-terminal" in tags:
+    """The row's ``needs`` bucket (gr653289): ``needs-terminal``/
+    ``credentials`` → terminal, ``needs-hands``/``want-paper`` → hands,
+    else chat. Terminal wins when both stick — a shell job is never
+    only hands."""
+    if _TERMINAL_TAGS.intersection(tags):
         return NEED_TERMINAL
     if _HANDS_TAGS.intersection(tags):
         return NEED_HANDS

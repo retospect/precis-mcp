@@ -7,7 +7,9 @@ really need him (deny-path acknowledgements, decided lock-file rescues,
 ~85 paper chores, ~16 ``ask-user:uncertain-halt-outcome`` agent halts
 that are not questions at all, cold memory-compaction reviews). Before
 a row may reach the owner this pass runs one high-priority triage call
-per row on a capable model: it reads the row plus one-two hops of
+per row on a capable model — a terminal row (needs-terminal /
+credentials) is kept by rule with no call (gr812552, below): the call
+reads the row plus one-two hops of
 context (parent, blocked slice, linked gripe/paper/memory, comments —
 and, one hop past the parent or blocked slice, the refs THEY link to,
 where the deciding gripe usually hangs) and resolves it, routes it to
@@ -47,11 +49,12 @@ The reply is a strict JSON object::
 Applied per row (each row's write is its own short transaction — no
 transaction is ever held across the model call; the write tx re-locks
 the row and revalidates it is still a live, unstamped, listed row
-before applying, so a concurrent answer or stamp is never overwritten;
-the tx runs inside a ``generated``/worker trust context,
-:func:`_verdict_context` — the pass is a converted writer so a retitle
-on a version-1 trust-stamped row records a ``revise`` act instead of
-refusing and re-billing the same row every tick, gr812697):
+before applying — re-reading the owner-only tags too, so a concurrent
+answer, stamp or owner-only tag is never overwritten; the tx runs
+inside a ``generated``/worker trust context, :func:`_verdict_context`
+— the pass is a converted writer so a retitle on a version-1
+trust-stamped row records a ``revise`` act instead of refusing and
+re-billing the same row every tick, gr812697):
 
 * ``kept`` stays on the owner's list; an ``ask`` payload replaces
   ``meta.ask`` through the same guards lint the todo handler applies
@@ -81,6 +84,23 @@ refusing and re-billing the same row every tick, gr812697):
   runs its own copy of the chore alongside the batch's (review
   td676676). A ``route`` outside the closed set downgrades to
   ``kept``.
+* ``kept`` is also the by-rule verdict — BEFORE the model call — for
+  a terminal row: one whose ``needs`` bucket is ``terminal``
+  (``needs-terminal``, ``credentials`` — a shell, vault or
+  vendor-portal action no session can perform). The model reads "not a
+  decision" as "not for the owner" and routes such a row to the
+  coordinator queue, where nobody can supply it (gr812552 — its first
+  prod tick sent a prod-vault key and a needs-terminal rescue there).
+  The rule stamps ``kept`` and never spends the call. ``hands`` rows
+  (``needs-hands``/``want-paper``) are NOT by-rule kept: they are the
+  paper chores and hand-fetches the model can resolve (proof the paper
+  landed) or route to the chore queue (review td812767). The write
+  rechecks the marker under the row lock both ways (review td812767):
+  a by-rule keep whose owner-only marker was removed after selection
+  drops unstamped — an ordinary ask is never permanently stamped
+  without its model call — and a model ``routed`` verdict on a row
+  that turned owner-only mid-call downgrades to ``kept`` rather than
+  strip the owner's wait tag.
 * ``rearmed`` is never a model verdict: a row carrying
   ``ask-user:uncertain-halt-outcome`` is an agent halt parked for
   review, not a question. The pass calls
@@ -92,7 +112,18 @@ refusing and re-billing the same row every tick, gr812697):
   ``asks-triage:rearmed``; a refused one keeps the park and routes the
   row to the coordinator queue stamped ``asks-triage:routed`` — a
   genuinely uncertain retry is a lane decision with the audit attached,
-  not a blind re-arm and not an owner question.
+  not a blind re-arm and not an owner question. The exception is an
+  owner-only TERMINAL row (gr812552): no session can act on it, so a
+  refused release holds the park ON the owner's list stamped
+  ``asks-triage:kept`` instead of routing.
+
+A row a PRE-fix tick already mis-routed never comes back on its own —
+the ``routed`` stamp hides it from the asks model and the by-rule keep
+reads only unstamped rows. Each tick therefore first runs
+:func:`_recover_misrouted` over the stale shape (``asks-triage:routed``
++ ``waiting-for:coordinator`` + an owner-only tag — the first prod
+tick's td530697/td530699/td657320), restoring ``waiting-for:reto`` and
+restamping the row a by-rule ``kept``; the sweep is self-limiting.
 
 Every row the pass handles — kept, resolved, routed, rearmed — gets
 the stamp: open tag ``asks-triage:<outcome>`` and
@@ -129,7 +160,7 @@ from precis.corpus_layout import host_name
 from precis.errors import BadInput, NotFound
 from precis.store.revision_context import RevisionContext, revision_context
 from precis.store.types import Tag
-from precis.todo import asks_view, blocker_terminal_sql, guards
+from precis.todo import TERMINAL_TODO_STATUSES, asks_view, blocker_terminal_sql, guards
 from precis.utils import handle_registry
 from precis.utils.env import env_float, env_int
 from precis.utils.llm.json_reply import extract_json_object
@@ -447,12 +478,22 @@ Outcomes:
   the blocked work landed. "proof" is REQUIRED: a ref handle
   (gr<N>/td<N>/pa<N>/me<N>/qu<N>) or commit sha showing it. With no
   proof do NOT resolve — keep the row instead.
-- "routed": it never needed the human. route "coordinator" for a fleet-
-  coordinator ticket (a lane/harness decision, an acknowledged blocker
-  with no real question); route "chore:paper-metadata" or
-  "chore:stub-reconcile" for a repetitive mechanical chore the worker
-  queue batches.
-- "kept": a real decision only the human can make. If the question is
+- "routed": it never needed the human personally — a session can act
+  on it. route "coordinator" for a fleet-coordinator ticket (a
+  lane/harness decision, an acknowledged blocker with no real
+  question); route "chore:paper-metadata" or "chore:stub-reconcile"
+  for a repetitive mechanical chore the worker queue batches. NEVER
+  route an action only the owner can perform — a shell/vault/host
+  login, a vendor-portal credential fetch, physical or browser work:
+  "not a decision" does NOT mean "not for the owner".
+- "kept": a real decision only the human can make. (Terminal rows —
+  needs-terminal / credentials — never reach you: the pass keeps them
+  by rule. A needs-hands / want-paper row is NOT automatically kept:
+  check whether the paper or fetch already landed and resolve it with
+  proof, or route it to "chore:paper-metadata" when it is a batchable
+  chore; keep it only when the hand work genuinely still needs the
+  owner.)
+  If the question is
   vague, delegating, or stale, rewrite it: "question" is the new
   bounded title and "ask" replaces meta.ask —
   {{"kind": "ruling" | "design-verdict" | "approval",
@@ -472,7 +513,10 @@ on a guess.
 
 @dataclass(frozen=True, slots=True)
 class Verdict:
-    """One validated model verdict (post-downgrade)."""
+    """One validated model verdict (post-downgrade). ``by_rule`` marks
+    the owner-only keep the pass stamps WITHOUT a model call
+    (gr812552): the write rechecks the marker under the row lock and
+    drops the verdict unstamped when it is gone (review td812767)."""
 
     outcome: str  # kept | resolved | routed | rearmed
     reason: str
@@ -481,6 +525,7 @@ class Verdict:
     ask: dict[str, Any] | None = None
     question: str = ""
     note: str = ""
+    by_rule: bool = False
 
 
 def _proof_ok(proof: Any) -> bool:
@@ -775,7 +820,7 @@ def _writer(model: str) -> dict[str, str]:
 
 
 def _verdict_context(
-    row: asks_view.AskRow, verdict: Verdict, model: str
+    handle: str, verdict: Verdict, model: str
 ) -> contextlib.AbstractContextManager[RevisionContext]:
     """The revision/trust context every verdict write tx runs under.
 
@@ -788,7 +833,7 @@ def _verdict_context(
     semantic change records a ``revise`` act and re-stamps the row
     ``generated/hunch`` rather than refusing."""
     return revision_context(
-        f"asks_triage:{verdict.outcome} {row.handle}",
+        f"asks_triage:{verdict.outcome} {handle}",
         actor=SERVICE_NAME,
         trust_origin="generated",
         trust_actor_type="worker",
@@ -805,10 +850,13 @@ def _apply_verdict(
 ) -> str | None:
     """Apply one verdict in its own short transaction; return the stamp
     outcome written (``None`` — row skipped unstamped — when the locked
-    revalidation finds it answered, closed or already stamped)."""
+    revalidation finds it answered, closed or already stamped, or a
+    by-rule keep's owner-only marker gone). The same locked recheck
+    downgrades a ``routed`` verdict to ``kept`` when an owner-only tag
+    landed during the model call (review td812767)."""
     ref_id = int(row.ref_id or 0)
     if verdict.outcome == "rearmed":
-        with _verdict_context(row, verdict, model), store.tx() as conn:
+        with _verdict_context(row.handle, verdict, model), store.tx() as conn:
             fresh = _revalidate(conn, ref_id, require_tag=_UNCERTAIN)
             if fresh is None:
                 return None
@@ -829,6 +877,28 @@ def _apply_verdict(
             # The audit refuses release: a genuinely uncertain retry is
             # a lane decision, not a blind re-arm and not an owner
             # question — hold the park, route to the coordinator queue.
+            # Exception (gr812552): an owner-only TERMINAL row is never
+            # a coordinator ticket — no session can supply a vault key
+            # or run his shell — so the held park stays with the owner.
+            if asks_view._needs_of(fresh) == asks_view.NEED_TERMINAL:
+                kept = replace(
+                    verdict,
+                    outcome="kept",
+                    note=(
+                        "re-arm refused by the prior-attempt audit: "
+                        f"{detail} — owner-only terminal row kept"
+                    ),
+                )
+                _comment(
+                    store,
+                    conn,
+                    ref_id,
+                    f"asks-triage: kept — halt park held: {detail} "
+                    "(an owner-only terminal row is never a coordinator "
+                    "ticket)",
+                )
+                _stamp(store, conn, ref_id, kept, when, model)
+                return "kept"
             routed = replace(
                 verdict,
                 outcome="routed",
@@ -846,10 +916,28 @@ def _apply_verdict(
             _stamp(store, conn, ref_id, routed, when, model)
             return "routed"
 
-    with _verdict_context(row, verdict, model), store.tx() as conn:
+    with _verdict_context(row.handle, verdict, model), store.tx() as conn:
         fresh = _revalidate(conn, ref_id)
         if fresh is None:
             return None
+        owner_only = asks_view._needs_of(fresh) == asks_view.NEED_TERMINAL
+        if verdict.by_rule and not owner_only:
+            # The by-rule keep read the selection snapshot; the
+            # owner-only marker is gone now, so this is an ordinary
+            # ask — drop the verdict UNSTAMPED and let a later tick
+            # spend the model call on it (review td812767).
+            return None
+        if verdict.outcome == "routed" and owner_only:
+            # An owner-only tag landed while the model was thinking —
+            # routing would strip the owner's wait tag for a queue no
+            # session can act on. Keep the row instead (review
+            # td812767).
+            verdict = replace(
+                verdict,
+                outcome="kept",
+                route="",
+                note="an owner-only tag landed during the model call — kept",
+            )
         if verdict.outcome == "resolved":
             set_status(store, ref_id, "done", conn=conn)
             comment = (
@@ -928,6 +1016,112 @@ def _route_call(store: Store, prompt: str) -> LlmResult:
 # ── the pass ───────────────────────────────────────────────────────
 
 
+def _recover_misrouted(store: Store, when: datetime) -> int:
+    """Restore owner-only rows a PRE-fix tick routed to the coordinator
+    queue; return how many were recovered this pass.
+
+    The by-rule keep only reads UNSTAMPED rows on the owner's list, and
+    the asks model hides ``routed`` rows — so a terminal row the model
+    routed before gr812552 was fixed (the first prod tick sent a
+    prod-vault key and a needs-terminal rescue there: td530697,
+    td530699, td657320) is stranded in a queue no session can act on.
+    Each tick recovers the stale shape — ``asks-triage:routed`` +
+    ``waiting-for:coordinator`` + an owner-only tag — back onto the
+    owner's list: the coordinator tag sheds for ``waiting-for:reto``
+    and the row restamps a by-rule ``kept``. Self-limiting: a recovered
+    row no longer matches the shape. Each row's write is its own short
+    transaction with the same locked recheck as a verdict write, so a
+    row answered or re-tagged mid-sweep is left alone."""
+    with store.pool.connection() as conn:
+        cands = conn.execute(
+            """
+            SELECT r.ref_id FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.resolved_at IS NULL
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt
+                        JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') <> ALL(%s)
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                      AND t.value = %s)
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                      AND t.value = %s)
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                      AND t.value = ANY(%s))
+             ORDER BY r.ref_id
+            """,
+            (
+                list(TERMINAL_TODO_STATUSES),
+                asks_view.COORDINATOR_TAG,
+                f"{asks_view.TRIAGE_PREFIX}routed",
+                list(asks_view._TERMINAL_TAGS),
+            ),
+        ).fetchall()
+    recovered = 0
+    for (rid,) in cands:
+        rid = int(rid)
+        verdict = Verdict(
+            outcome="kept",
+            reason="an owner-only terminal action — no session can do it",
+            note="recovered from a mis-route to the coordinator queue (gr812552)",
+        )
+        try:
+            with _verdict_context(f"td{rid}", verdict, ""), store.tx() as conn:
+                row = conn.execute(
+                    "SELECT resolved_at FROM refs WHERE ref_id = %s "
+                    "AND kind = 'todo' AND retired_at IS NULL FOR UPDATE",
+                    (rid,),
+                ).fetchone()
+                if row is None or row[0] is not None:
+                    continue
+                tag_rows = conn.execute(
+                    "SELECT t.namespace, t.value FROM ref_tags rt "
+                    "JOIN tags t ON t.tag_id = rt.tag_id "
+                    "WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'STATUS')",
+                    (rid,),
+                ).fetchall()
+                status = next((str(v) for ns, v in tag_rows if ns == "STATUS"), "open")
+                fresh = [str(v) for ns, v in tag_rows if ns == "OPEN"]
+                if (
+                    status in TERMINAL_TODO_STATUSES
+                    or f"{asks_view.TRIAGE_PREFIX}routed" not in fresh
+                    or asks_view.COORDINATOR_TAG not in fresh
+                    or asks_view._needs_of(fresh) != asks_view.NEED_TERMINAL
+                ):
+                    # The shape moved on since the sweep query — a
+                    # concurrent answer or retag owns the row now.
+                    continue
+                store.remove_tag(rid, Tag.open(asks_view.COORDINATOR_TAG), conn=conn)
+                store.remove_tag(
+                    rid, Tag.open(f"{asks_view.TRIAGE_PREFIX}routed"), conn=conn
+                )
+                store.add_tag(
+                    rid, Tag.open("waiting-for:reto"), set_by="system", conn=conn
+                )
+                _comment(
+                    store,
+                    conn,
+                    rid,
+                    "asks-triage: recovered — an owner-only terminal row "
+                    "was routed to the coordinator queue, where no session "
+                    "can act on it; restored to the owner's list (gr812552)",
+                )
+                _stamp(store, conn, rid, verdict, when, "")
+        except Exception:
+            log.warning("asks_triage: recovery failed for %s", rid, exc_info=True)
+            continue
+        recovered += 1
+    return recovered
+
+
 def run_asks_triage_pass(
     store: Store,
     *,
@@ -939,7 +1133,10 @@ def run_asks_triage_pass(
     :func:`asks_triage_enabled`. ``claimed`` = rows attempted,
     ``ok`` = outcomes applied (stamped), ``failed`` = write-tx failures.
     An unavailable model stops the tick and returns ``report_only`` —
-    the rows stay unstamped, not re-billed.
+    the rows stay unstamped, not re-billed. Before candidate selection
+    the tick recovers owner-only rows a pre-gr812552 tick mis-routed to
+    the coordinator queue (:func:`_recover_misrouted`; the count lands
+    in ``extra['recovered']``).
 
     ``llm`` injects the model call for tests (``(prompt) -> LlmResult``;
     default :func:`_route_call`)."""
@@ -948,6 +1145,7 @@ def run_asks_triage_pass(
     when = now if now is not None else datetime.now(UTC)
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
+    recovered = _recover_misrouted(store, when)
     batch = (
         limit
         if limit is not None
@@ -968,7 +1166,13 @@ def run_asks_triage_pass(
     )
     candidates = candidates[:batch]
     if not candidates:
-        return BatchResult(handler=SERVICE_NAME, claimed=0, ok=0, failed=0)
+        return BatchResult(
+            handler=SERVICE_NAME,
+            claimed=0,
+            ok=0,
+            failed=0,
+            extra={"recovered": recovered} if recovered else {},
+        )
     ids = [int(r.ref_id or 0) for r in candidates]
     tags_by_ref = asks_view._open_tags(store, ids)
     ok = 0
@@ -996,6 +1200,37 @@ def run_asks_triage_pass(
                 log.warning(
                     "asks_triage: rearm write failed for %s", rid, exc_info=True
                 )
+                failed += 1
+                continue
+            if applied is not None:
+                ok += 1
+            else:
+                skipped += 1
+            continue
+        if row.needs == asks_view.NEED_TERMINAL:
+            # gr812552: a shell/vault/vendor-portal action only the
+            # owner can perform is never a coordinator ticket — the
+            # model reads "not a decision" as "not for the owner".
+            # Kept by rule, no model call. Hands rows (needs-hands /
+            # want-paper) are NOT caught here: they go to the model,
+            # which can resolve or route them (review td812767).
+            attempted += 1
+            try:
+                applied = _apply_verdict(
+                    store,
+                    row,
+                    Verdict(
+                        outcome="kept",
+                        reason=(
+                            f"an owner-only {row.needs} action — no session can do it"
+                        ),
+                        by_rule=True,
+                    ),
+                    when,
+                    model="",
+                )
+            except Exception:
+                log.warning("asks_triage: kept write failed for %s", rid, exc_info=True)
                 failed += 1
                 continue
             if applied is not None:
@@ -1041,6 +1276,8 @@ def run_asks_triage_pass(
             log.warning("asks_triage: outcome write failed for %s", rid, exc_info=True)
             failed += 1
     extra: dict[str, Any] = {"skipped": skipped}
+    if recovered:
+        extra["recovered"] = recovered
     if llm_error:
         extra["llm_error"] = llm_error
     return BatchResult(

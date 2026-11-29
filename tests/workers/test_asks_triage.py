@@ -9,9 +9,15 @@ stamp each writes, the kept outcome's ``meta.ask`` rewrite through the
 guards lint (and its ``ask-user:<question>`` tag swap), the
 proof/unknown-route downgrades, malformed replies leaving the row
 unstamped, the post-call lock/revalidation (an answer landed mid-call
-is never overwritten), chore batching, the re-arm's prior-attempt
-audit (verified → released; refused → coordinator route), and the
-service_config dark gate.
+is never overwritten), the terminal-row by-rule keep (gr812552 —
+needs-terminal/credentials only; hands rows still go to the model,
+review td812767) and its locked recheck both ways (an owner-only tag
+landing mid-call downgrades a ``routed`` verdict; the marker removed
+mid-pass drops the by-rule keep unstamped), the recovery sweep that
+restores a pre-fix mis-routed owner-only row to the owner's list, the
+terminal exception in the re-arm's refused-audit path, chore batching,
+the re-arm's prior-attempt audit (verified → released; refused →
+coordinator route), and the service_config dark gate.
 """
 
 from __future__ import annotations
@@ -135,6 +141,30 @@ def _ask_todo(
     return rid
 
 
+def _misroute(store: Store, rid: int) -> None:
+    """Hand-stamp the pre-gr812552 mis-route shape — the ask markers
+    shed for ``waiting-for:coordinator`` and the ``asks-triage:routed``
+    stamp on tag and meta — the state the first prod tick left
+    td530697/td530699/td657320 in (routed rows are hidden from the asks
+    model, so no pass verb can recreate it)."""
+    for t in _tags(store, rid):
+        if t == "ask-user" or t.startswith("ask-user:") or t == "waiting-for:reto":
+            store.remove_tag(rid, Tag.open(t))
+    store.add_tag(rid, Tag.open("waiting-for:coordinator"), set_by="system")
+    store.add_tag(rid, Tag.open("asks-triage:routed"), set_by="system")
+    store.stamp_ref_meta(
+        rid,
+        {
+            "asks_triage": {
+                "outcome": "routed",
+                "route": "coordinator",
+                "reason": "not a decision",
+                "at": "2026-11-29T13:36:00+00:00",
+            }
+        },
+    )
+
+
 def _llm(verdicts: dict[int, Any]) -> Any:
     """A stubbed per-row call: parse ``handle: td<N>`` out of the
     prompt's row block and reply with that row's verdict."""
@@ -186,11 +216,17 @@ def _meta(store: Store, ref_id: int) -> dict[str, Any]:
 
 def test_dark_without_service_config(store: Store) -> None:
     rid = _ask_todo(store, "Approve the carve-out?")
+    stranded = _ask_todo(store, "Set the vendor key in the prod vault")
+    store.add_tag(stranded, Tag.open("credentials"), set_by="agent")
+    _misroute(store, stranded)
     result = asks_triage.run_asks_triage_pass(
         store, llm=_llm({rid: {"outcome": "kept", "reason": "x"}})
     )
     assert (result.claimed, result.ok, result.failed) == (0, 0, 0)
     assert "asks-triage:kept" not in _tags(store, rid)
+    # Dark means dark: the recovery sweep doesn't run either.
+    assert "recovered" not in result.extra
+    assert "asks-triage:routed" in _tags(store, stranded)
 
 
 def test_outcomes_applied(store: Store) -> None:
@@ -305,6 +341,144 @@ def test_resolved_without_proof_downgrades_to_kept(store: Store) -> None:
     assert "proof" in _meta(store, rid)["asks_triage"]["note"]
 
 
+def test_owner_only_rows_kept_by_rule_without_model_call(store: Store) -> None:
+    """gr812552: a terminal row — ``needs-terminal`` or ``credentials`` —
+    is stamped ``asks-triage:kept`` by rule and never reaches the model:
+    the model reads "not a decision" as "not for the owner" and routes
+    it to the coordinator queue, where no session can supply the key.
+    The row keeps its ask markers and stays on the owner's list. Hands
+    rows (``needs-hands``/``want-paper``) are NOT by-rule kept (review
+    td812767): they still reach the model, which can resolve them with
+    proof or route them to the chore queue — stamping them kept without
+    a call would park the ~85 paper chores on the owner's list for
+    good."""
+    _light(store)
+    term = _ask_todo(store, "Reto at the terminal: clear the stale git locks")
+    store.add_tag(term, Tag.open("needs-terminal"), set_by="agent")
+    cred = _ask_todo(store, "Set PRECIS_FARNELL_API_KEY in the prod vault")
+    store.add_tag(cred, Tag.open("credentials"), set_by="agent")
+    paper = _ask_todo(store, "Fetch by hand: the paywalled paper")
+    store.add_tag(paper, Tag.open("want-paper"), set_by="agent")
+
+    stub = _llm(
+        {paper: {"outcome": "resolved", "reason": "the paper landed", "proof": "pa123"}}
+    )
+
+    def llm(prompt: str) -> LlmResult:
+        m = re.search(r"handle: td(\d+)", prompt)
+        assert m and int(m.group(1)) == paper, (
+            f"terminal rows never reach the model:\n{prompt}"
+        )
+        return stub(prompt)
+
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert (result.claimed, result.ok, result.failed) == (3, 3, 0)
+    for rid in (term, cred):
+        tags = _tags(store, rid)
+        assert "asks-triage:kept" in tags
+        assert "ask-user" in tags
+        assert "waiting-for:coordinator" not in tags
+        stamp = _meta(store, rid)["asks_triage"]
+        assert stamp["outcome"] == "kept" and "model" not in stamp
+    # The want-paper row went to the model and was resolved with proof.
+    assert _status(store, paper) == "done"
+    assert "asks-triage:resolved" in _tags(store, paper)
+    rows = {r.ref_id: r for r in asks_view.asks_model(store).rows}
+    assert (rows[term].needs, rows[term].triage) == ("terminal", "kept")
+    assert rows[cred].needs == "terminal"
+    assert paper not in rows
+
+
+def test_owner_only_tag_landed_mid_call_downgrades_routed(store: Store) -> None:
+    """Review td812767: the by-rule keep reads a selection snapshot, so
+    the write re-reads the tags under the row lock — an owner-only tag
+    (``needs-terminal``/``credentials``) landing DURING the model call
+    downgrades a ``routed`` verdict to ``kept`` instead of stripping
+    the owner's wait tag for a queue no session can act on."""
+    _light(store)
+    rid = _ask_todo(store, "Approve the vault rotation plan?")
+
+    def llm(prompt: str) -> LlmResult:
+        # The owner-only marker lands while the model is thinking.
+        store.add_tag(rid, Tag.open("needs-terminal"), set_by="agent")
+        return LlmResult(
+            text=json.dumps(
+                {
+                    "outcome": "routed",
+                    "route": "coordinator",
+                    "reason": "not a decision",
+                }
+            ),
+            cost_usd=0.0,
+            turns_used=None,
+            model="stub",
+            tier=Tier.FRONTIER,
+            data=None,
+        )
+
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert (result.claimed, result.ok, result.failed) == (1, 1, 0)
+    tags = _tags(store, rid)
+    assert "asks-triage:kept" in tags
+    assert "asks-triage:routed" not in tags
+    assert "ask-user" in tags  # the owner's wait tag survives
+    assert "waiting-for:coordinator" not in tags
+    stamp = _meta(store, rid)["asks_triage"]
+    assert stamp["outcome"] == "kept"
+    assert "owner-only" in stamp["note"]
+    assert stamp["model"] == "stub"  # the call WAS spent on this row
+    row = next(r for r in asks_view.asks_model(store).rows if r.ref_id == rid)
+    assert (row.needs, row.triage) == ("terminal", "kept")
+
+
+def test_owner_only_marker_removed_mid_pass_drops_the_by_rule_keep(
+    store: Store,
+) -> None:
+    """Review td812767: the by-rule keep is decided from the selection
+    snapshot — if the owner-only marker is gone by the write (removed
+    while an earlier row's model call ran), the verdict drops UNSTAMPED
+    instead of permanently stamping an ordinary ask kept; the next tick
+    spends the model call on it."""
+    _light(store)
+    ordinary = _ask_todo(store, "Approve the carve-out?")
+    term = _ask_todo(store, "Reto at the terminal: rotate the key")
+    store.add_tag(term, Tag.open("needs-terminal"), set_by="agent")
+
+    def llm(prompt: str) -> LlmResult:
+        # While the first row is with the model, the terminal chore
+        # is done and its marker comes off.
+        store.remove_tag(term, Tag.open("needs-terminal"))
+        return LlmResult(
+            text=json.dumps({"outcome": "kept", "reason": "a real decision"}),
+            cost_usd=0.0,
+            turns_used=None,
+            model="stub",
+            tier=Tier.FRONTIER,
+            data=None,
+        )
+
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert (result.claimed, result.ok, result.failed) == (2, 1, 0)
+    assert result.extra["skipped"] == 1
+    assert "asks-triage:kept" in _tags(store, ordinary)
+    # The ex-terminal row is NOT stamped kept by rule — it is an
+    # ordinary ask again, still waiting for its model call.
+    tags = _tags(store, term)
+    assert not any(t.startswith("asks-triage:") for t in tags)
+    assert "ask-user" in tags
+    assert not _meta(store, term).get("asks_triage")
+    row = next(r for r in asks_view.asks_model(store).rows if r.ref_id == term)
+    assert (row.needs, row.triage) == ("chat", "")
+
+    # The next tick triages it through the model.
+    result = asks_triage.run_asks_triage_pass(
+        store, llm=_llm({term: {"outcome": "kept", "reason": "a real decision"}})
+    )
+    assert (result.claimed, result.ok) == (1, 1)
+    stamp = _meta(store, term)["asks_triage"]
+    assert stamp["outcome"] == "kept" and stamp["model"] == "stub"
+
+
 def test_uncertain_halt_rearmed(store: Store) -> None:
     """An ``ask-user:uncertain-halt-outcome`` row is a halt park, not a
     question: the pass releases it through halt_recovery's release
@@ -389,6 +563,115 @@ def test_uncertain_halt_audit_refusal_routes_to_coordinator(store: Store) -> Non
     # On the coordinator queue, off the owner's asks list.
     assert any(r.ref_id == rid for r in asks_view.coordinator_model(store))
     assert all(r.ref_id != rid for r in asks_view.asks_model(store).rows)
+
+
+def test_uncertain_halt_refusal_keeps_a_terminal_row(store: Store) -> None:
+    """gr812552 (review td812767): the uncertain-halt branch runs BEFORE
+    the by-rule terminal keep, and its refused audit used to route the
+    row to the coordinator queue — where no session can act on an
+    owner-only row. A terminal row's refused release now holds the park
+    ON the owner's list, stamped ``asks-triage:kept``."""
+    _light(store)
+    rid = _todo(
+        store,
+        "Reto at the terminal: clear the stale git locks",
+        meta={"llm_tier": None},
+    )
+    jid = _job(store, rid, meta={"transcript": _WRITE_TRANSCRIPT})
+    store.stamp_ref_meta(
+        rid, {"halt": {"class": "infra", "job_ref": jid, "retry_safe": False}}
+    )
+    store.add_tag(rid, Tag.open("ask-user:uncertain-halt-outcome"), set_by="system")
+    store.add_tag(rid, Tag.open("needs-terminal"), set_by="agent")
+    called = []
+
+    def llm(prompt: str) -> LlmResult:
+        called.append(prompt)
+        raise AssertionError("uncertain-halt rows never reach the model")
+
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert (result.claimed, result.ok) == (1, 1)
+    assert not called
+    tags = _tags(store, rid)
+    assert "asks-triage:kept" in tags
+    assert "asks-triage:routed" not in tags
+    assert "waiting-for:coordinator" not in tags
+    assert "ask-user:uncertain-halt-outcome" in tags  # the park holds
+    stamp = _meta(store, rid)["asks_triage"]
+    assert stamp["outcome"] == "kept"
+    assert "re-arm refused" in stamp["note"]
+    assert "retry_released" not in _meta(store, rid).get("halt", {})
+    # On the owner's queue in the TERMINAL group, off the coordinator's.
+    assert all(r.ref_id != rid for r in asks_view.coordinator_model(store))
+    row = next(r for r in asks_view.asks_model(store).rows if r.ref_id == rid)
+    assert (row.needs, row.triage) == ("terminal", "kept")
+    assert any(r.ref_id == rid for r in asks_view.reto_queue(store))
+
+
+def test_misrouted_owner_only_rows_recovered(store: Store) -> None:
+    """gr812552 (review td812767): a row the pre-fix tick routed to the
+    coordinator queue is stranded — the ``routed`` stamp hides it from
+    the asks model and the by-rule keep reads only unstamped rows. The
+    tick's recovery sweep restores an owner-only mis-route to the
+    owner's list (``waiting-for:reto``, restamped ``kept``); a routed
+    row with no owner-only tag stays on the coordinator queue."""
+    _light(store)
+    term = _ask_todo(store, "Reto at the terminal: clear the stale git locks")
+    store.add_tag(term, Tag.open("needs-terminal"), set_by="agent")
+    _misroute(store, term)
+    cred = _ask_todo(store, "Set PRECIS_FARNELL_API_KEY in the prod vault")
+    store.add_tag(cred, Tag.open("credentials"), set_by="agent")
+    _misroute(store, cred)
+    lane = _ask_todo(store, "A lane decision for the coordinator")
+    _misroute(store, lane)
+
+    def llm(prompt: str) -> LlmResult:
+        raise AssertionError("recovered rows are stamped — no model call")
+
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert (result.claimed, result.ok, result.failed) == (0, 0, 0)
+    assert result.extra["recovered"] == 2
+    for rid in (term, cred):
+        tags = _tags(store, rid)
+        assert "waiting-for:reto" in tags
+        assert "waiting-for:coordinator" not in tags
+        assert "asks-triage:routed" not in tags
+        assert "asks-triage:kept" in tags
+        stamp = _meta(store, rid)["asks_triage"]
+        assert stamp["outcome"] == "kept" and "route" not in stamp
+        assert "recovered" in stamp["note"]
+    # A routed row with no owner-only tag is NOT recovered.
+    tags = _tags(store, lane)
+    assert "waiting-for:coordinator" in tags
+    assert "asks-triage:routed" in tags
+    needs = {r.ref_id: r.needs for r in asks_view.reto_queue(store)}
+    assert needs[term] == asks_view.NEED_TERMINAL
+    assert needs[cred] == asks_view.NEED_TERMINAL
+    assert lane not in needs
+    assert {r.ref_id for r in asks_view.coordinator_model(store)} == {lane}
+    # The recovery is self-limiting: a second tick finds nothing.
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert "recovered" not in result.extra
+
+
+def test_misrouted_auto_timeout_row_stays_closed(store: Store) -> None:
+    _light(store)
+    rid = _ask_todo(store, "Recover the terminal job")
+    store.add_tag(rid, Tag.open("needs-terminal"), set_by="agent")
+    _misroute(store, rid)
+    store.add_tag(rid, Tag.closed("STATUS", "auto-timeout"), set_by="system")
+
+    def llm(prompt: str) -> LlmResult:
+        raise AssertionError("closed rows do not need a model call")
+
+    result = asks_triage.run_asks_triage_pass(store, llm=llm)
+    assert "recovered" not in result.extra
+    assert _status(store, rid) == "auto-timeout"
+    tags = _tags(store, rid)
+    assert "waiting-for:coordinator" in tags
+    assert "asks-triage:routed" in tags
+    assert "waiting-for:reto" not in tags
+    assert "asks-triage:kept" not in tags
 
 
 def test_chore_rows_fold_into_one_batch(store: Store) -> None:
@@ -635,8 +918,9 @@ def test_kept_refused_rewrite_still_stamps_kept(
         ),
     )
     tags = _tags(store, rid)
-    assert f"ask-user:{original}" in tags
-    assert f"ask-user:{rewritten}" not in tags
+    # Open-tag values store lowercased (Tag.open) — assert the stored form.
+    assert f"ask-user:{original.lower()}" in tags
+    assert f"ask-user:{rewritten.lower()}" not in tags
     meta = _meta(store, rid)
     assert meta["ask"] == original_ask
     with store.pool.connection() as conn:
