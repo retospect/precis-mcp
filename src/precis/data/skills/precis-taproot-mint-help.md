@@ -291,9 +291,16 @@ passed were "measurements", "voltammetry", "DFT", "analysis", "mass
 spectrometry" and "Electrochemical measurements". Qualify the technique
 with what was measured. Editing a hub title does not re-run the lint.
 
-**Same-session dedup.** The dedup judge sees same-session hubs: a hub
-you minted earlier in this session is judged against, and a same-paper
-near-duplicate is refused. Attach with `dedup='attach:fi<N>'`; force
+**Same-session dedup.** The candidate pool can include earlier hubs from
+this session when the bounded ANN search or the supporting passage and
+paper lookups retrieve them. The paper lookup retrieves only hubs
+without a successful body embedding. In `embedding` mode, a measured
+ANN distance past 0.35 yields `different` without an LLM call. Candidates
+from the passage and paper lookups still go to the judge, even if ANN
+also found them. A confirmed match attaches automatically. When placement
+returns `new`, a near-duplicate found by the containment check causes
+a refusal unless you force the mint. Attach explicitly with
+`dedup='attach:fi<N>'`; force
 with `dedup='force'` (both ride in `args=` on the put, e.g.
 `args={'dedup': 'force'}`). A force can still merge into a fresh own
 hub, and files a review todo.

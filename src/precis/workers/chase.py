@@ -2004,7 +2004,7 @@ def _taproot_bridge(
     Called from :func:`advance_finding` right after :func:`_snapshot_chain`,
     on the SAME ``conn`` — so the hub/edge write lands in the same
     transaction as the ``STATUS:established`` flip. The
-    ``block``/``dedup_judge``/``place`` → :func:`~precis.taproot.hub.apply_placement`
+    ``block``/``judge_candidate``/``place`` → :func:`~precis.taproot.hub.apply_placement`
     write is wrapped in a nested transaction (savepoint): a taproot failure
     (bad embedder, dispatch error, a genuine bug) rolls back only the
     taproot write, never the surrounding established-flip -- the chase's
@@ -2034,9 +2034,12 @@ def _taproot_bridge(
     never sees a :class:`~precis.taproot.canon.ClaimExtraction` and never
     decomposes — it still builds one flat ``CanonicalClaim`` from
     ``finding.title`` and routes it through the single-claim
-    ``block``/``dedup_judge``/``place`` → :func:`~precis.taproot.hub.apply_placement`
-    path exactly as before. A chase-minted hub can therefore still be a
-    composite (bundling multiple conjuncts) until a human migration pass
+    ``block``/``judge_candidate``/``place`` → :func:`~precis.taproot.hub.apply_placement`
+    path. In ``embedding`` mode, candidates beyond
+    :data:`~precis.taproot.canon.DEDUP_MAX_DISTANCE` receive a
+    ``judge="embedding"`` verdict without an LLM call.
+    A chase-minted hub can still be a composite (bundling multiple
+    conjuncts) until a human migration pass
     revisits it; :func:`precis.taproot.backfill.apply_chunk` is the only
     caller currently wired to the decomposition-aware
     :func:`~precis.taproot.hub.apply_extraction` write door. Deliberate scope
