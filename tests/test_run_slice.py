@@ -15475,6 +15475,12 @@ def test_reviewer_of_a_second_repo_launches_in_a_clone_at_the_landed_sha(
     brief = (tree / "scratch" / "brief.md").read_text(encoding="utf-8")
     assert f"detached checkout at the landed commit `{_SHA9}`" in brief
     assert "Add the Pd row to the grid." in brief and "scripts/test" not in brief
+    deny_block = brief.split("## Deny paths\n\n", 1)[1].split("\n## ", 1)[0]
+    assert "factory router" in deny_block
+    assert "coordinator ask" in deny_block
+    assert [line for line in deny_block.splitlines() if line.startswith("- ")] == [
+        "- `.github/**`"
+    ]
     [(argv, kw)] = seams["launch"]
     assert kw["cwd"] == tree
     assert not any("mcp" in a.lower() for a in argv[:-1])

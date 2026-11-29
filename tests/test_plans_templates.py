@@ -1025,6 +1025,115 @@ def test_preland_reviewer_brief_requires_docs_and_one_hop_review() -> None:
     assert "`anchors:` line" in brief
 
 
+def test_deny_brief_block_lists_every_path() -> None:
+    """gr764084: the block names the resolved set and its two sources, so
+    the reviewer does not undercount the list by reading ``lanes.py``
+    alone (governed skills are absent from ``lanes.py``; a reviewer
+    reading only the factory tuples called a governed-skill fix
+    rebuildable and the rebuild routed back to the coordinator). An empty
+    set renders no section, so a fixture without a resolved list keeps
+    the old brief shape."""
+    from precis.plans import templates as T
+
+    deny = ("src/precis/plans/lanes.py", "src/precis/data/skills/bug.md")
+    block = T.deny_brief_block(deny)
+    assert "## Deny paths" in block
+    for path in deny:
+        assert f"- `{path}`" in block
+    assert "governs" in block
+    assert T.deny_brief_block(()) == ""
+
+
+def test_review_deny_paths_matches_the_router(store: Store) -> None:
+    """gr764084: the launch-resolved list the reviewer reads is the set
+    the router routes with — compared against
+    ``plan_dispatch._node_deny_paths`` itself, so a drift between the two
+    fails here (the one-way import rule keeps ``run_slice`` restating the
+    union instead of calling it)."""
+    from datetime import UTC, datetime
+
+    from precis.plans.governs import governed_skill_paths
+    from precis.workers.job_types import plan_dispatch as pd
+    from precis.workers.job_types import run_slice as rs
+
+    def plan_for(tags: dict[str, datetime]) -> tuple[pd._Plan, pd._Node]:
+        n = pd._Node(
+            id=1,
+            kind="todo",
+            parent_id=None,
+            title="t",
+            meta={},
+            status="open",
+            created_at=datetime.now(UTC),
+            prio=None,
+            depth=0,
+            root=1,
+            open_tags=tags,
+        )
+        return pd._Plan(roots=[1], nodes={1: n}, blockers={}), n
+
+    plan, n = plan_for({})
+    deny = rs._review_deny_paths(store, "precis")
+    assert deny == pd._node_deny_paths(store, plan, n)
+    assert set(governed_skill_paths()) <= set(deny)
+    tagged = {"repo:catpath": datetime.now(UTC)}
+    plan, n = plan_for(tagged)
+    assert rs._review_deny_paths(store, "catpath") == pd._node_deny_paths(
+        store, plan, n
+    )
+
+
+def test_reviewer_launch_brief_inlines_the_deny_block() -> None:
+    """gr764084: the deny list reaches the reviewer at launch, resolved
+    then — never minted into the node body, which a ``factory.deny_relaxed``
+    flip or a governs-corpus change between mint and launch would stale."""
+    from precis.workers.job_types import run_slice as rs
+
+    deny = ("src/precis/plans/lanes.py", "src/precis/data/skills/bug.md")
+    brief = rs.render_brief(
+        todo_id=1,
+        title="Review the td2 land",
+        body="Review td2's land.",
+        latest=None,
+        lane="claude-sub",
+        model="m",
+        effort="high",
+        generator=True,
+        role="reviewer",
+        review_deny=deny,
+    )
+    assert "## Deny paths" in brief
+    for path in deny:
+        assert f"- `{path}`" in brief
+    # A builder names its own "Paths you may not write" but carries no
+    # judging block, and a reviewer launched with no resolved list (a
+    # hand-built fixture) keeps the old shape.
+    builder = rs.render_brief(
+        todo_id=1,
+        title="Build the widget",
+        body="Do X.",
+        latest=None,
+        lane="claude-sub",
+        model="m",
+        effort="high",
+        deny_paths=deny,
+    )
+    assert "Paths you may not write" in builder
+    assert "## Deny paths" not in builder
+    bare = rs.render_brief(
+        todo_id=1,
+        title="Review the td2 land",
+        body="Review td2's land.",
+        latest=None,
+        lane="claude-sub",
+        model="m",
+        effort="high",
+        generator=True,
+        role="reviewer",
+    )
+    assert "## Deny paths" not in bare
+
+
 # -- repo-release node (td659522 step 3 R8) ----------------------------------
 
 
@@ -1771,12 +1880,15 @@ def _reviewer_root(store: Store) -> tuple[int, int]:
 
 
 def test_mint_reviewer_default_is_unchanged(store: Store) -> None:
-    """``repo`` left out: the precis body, no repo tag, the blocked-by edge."""
+    """``repo`` left out: the precis body, no repo tag, the blocked-by edge.
+    The body carries no deny list: the reviewer reads it at launch,
+    resolved then (gr764084)."""
     from precis.plans import templates as T
 
     root, target = _reviewer_root(store)
     rid = T.mint_reviewer(store, root, target)
     assert _body(store, rid) == T._reviewer_brief(target)
+    assert "## Deny paths" not in _body(store, rid)
     tags = {t.value for t in store.tags_for(rid)}
     assert f"plan:{root}" in tags and not [t for t in tags if t.startswith("repo:")]
     assert _meta(store, rid)["generate"] == {"role": "reviewer", "from": f"td{target}"}

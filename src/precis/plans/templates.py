@@ -418,6 +418,42 @@ def _reviewer(target_id: int, *, preland: bool = False) -> dict[str, Any]:
     return meta
 
 
+def deny_brief_block(deny: tuple[str, ...], *, repo: str = _lanes.DEFAULT_REPO) -> str:
+    """The reviewer brief's deny section; empty for an empty set (gr764084).
+    ``run_slice.render_brief`` inlines it at launch from the launch-resolved
+    set (``run_slice._review_deny_paths``) — never minted into the node body,
+    which a settings or corpus change since the mint would stale. Names the
+    list's two sources so the reviewer does not undercount it by reading
+    ``lanes.py`` alone — governed skills are not there."""
+    if not deny:
+        return ""
+    lines = "\n".join(f"- `{p}`" for p in deny)
+    if repo != _lanes.DEFAULT_REPO:
+        return (
+            "## Deny paths\n\n"
+            f"The factory router uses the following deny paths for `{repo}`, "
+            "resolved at launch. Judge FIX findings against this list. A fix "
+            "that needs to write a listed path routes to the coordinator ask.\n\n"
+            f"{lines}"
+        )
+    return (
+        "## Deny paths\n\n"
+        "The list below is the ROUTING list: the set the router "
+        "(`plan_dispatch._node_deny_paths`) routes with, resolved when this "
+        "session launched — `lanes.deny_paths_for(store)` plus every skill "
+        "whose frontmatter declares `governs: factory` (either form, read "
+        "from this worker's filesystem by `plans/governs.py`; governed "
+        "skills are not in `lanes.py`, so reading `lanes.py` alone "
+        "undercounts it, gr764084). The enforced write fence is the land "
+        "gate's own set, which reads governed skills from the land ref, so "
+        "the two can differ when the worker's checkout and the land ref "
+        "differ. Judge a FIX finding against this list: a fix that needs to "
+        "write one of these paths is not rebuildable on a factory lane — it "
+        "routes to the "
+        f"coordinator ask instead.\n\n{lines}"
+    )
+
+
 def _reviewer_brief(
     target_id: int, *, slices: bool = False, preland: bool = False
 ) -> str:

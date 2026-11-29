@@ -98,6 +98,77 @@ run without precis MCP. Host-side token-dir recovery belongs to
 |---------------------|-----------------|-----------------------------------------------|
 | `boundary_probe`    | `ssh_node`      | Mechanical fence for a slice branch (no LLM, no store writes): for each boundary the branch diff hits (`envelope`, `slice_env`, `safe_fetch`, `deny_list`), it runs that boundary's probe against the branch tree in an isolated test container with no network, plus the branch's version of the probe when the diff changes or adds it (both must pass; a deleted probe is cannot-run). A probe exits pass, breach with the finding, or cannot-run (including a timeout). `meta.probes` records each run; a boundary with no registered probe is refused `unprobed`; anything but all-pass fails the job. Params: `worktree`, optional `branch`, `target_node` |
 
+## Lane deny paths — where the list lives, and lifting one
+
+Every slice session carries a "Paths you may not write" list; the
+land gate re-checks the branch against its own fence, built
+from the same two parts, and both count:
+
+- the factory globs in `src/precis/plans/lanes.py`. `STRICT_DENY`
+  is `FACTORY_DENY_WRITE_PATHS` (the ship harness, the factory's
+  own modules, alerts) plus `HUMAN_ONLY_PATHS` (secret-placing
+  deploy files, inventories, the harness's own rules — never
+  relaxable), de-duplicated; `lanes.deny_paths_for(store)`
+  resolves the set per slice — strict by default,
+  `HUMAN_ONLY_PATHS + INTERIM_DENY` when `factory.deny_relaxed`
+  is on.
+- the governed skills: any skill whose frontmatter declares
+  `governs: factory` or `governs: [factory]` (both forms parse).
+  `src/precis/plans/governs.py` resolves them from the land base,
+  so a branch cannot un-tag the fence; they are NOT in
+  `lanes.py`, and reading `lanes.py` alone undercounts the list
+  (gr764084: a reviewer called a governed-skill fix "rebuildable"
+  because the file was not on the factory list, and the rebuild
+  routed straight back to the coordinator).
+
+The router (`plan_dispatch._node_deny_paths`) routes a brief
+whose judged text names a deny path to a coordinator ask instead
+of minting a builder. A reviewer judges FIX findings against the
+same routing list, resolved when it launches and inlined into its
+brief (gr764084). That is the routing list, not the enforced
+fence: it reads governed skills from the worker's filesystem,
+while the write gates read them from the land ref. The two differ
+only when the worker's checkout and the land ref do.
+For Catpath, the reviewer brief and router use the Catpath repo
+profile's deny paths.
+
+The ask says "land it by hand, mint a builder outside the
+factory's deny rules, or drop the node". The how-to, for the
+owner:
+
+- Land it by hand: the owner edits and ships in the main checkout
+  — the only route for a governed skill or a human-only path,
+  which no setting lifts. The factory never does this.
+- Mint a builder outside the deny rules: `scripts/prod-precis
+  settings set factory.deny_relaxed true` (DB-only, default off;
+  `settings clear factory.deny_relaxed` reverts). The set shrinks
+  to `HUMAN_ONLY_PATHS + INTERIM_DENY` — the governed skills stay
+  denied, because the router and the write gates add them back on
+  top of `deny_paths_for`. A land on a lifted engine path stamps
+  `meta.engine_paths` and rides the review-before-cut gate; it
+  ships `--checked` only when the impacted-tests selector's
+  answer is a small spot selection (a `SHARED_WRITE_PATHS` diff
+  always; anything else `--quick`, like every land). An agent
+  asked to flip the setting files an `ask-user` todo instead
+  ([[precis-work-help]]).
+- Re-arm the blocked todo: close the ask `acknowledged`. The
+  next tick re-judges the todo's text against the current set
+  and dispatches a builder when no named path is still denied;
+  a text still naming one routes to a fresh ask.
+- Drop the node: close the ask `acknowledged` and the todo
+  `STATUS:won't-do`.
+
+There is no per-path one-off exception: the write gates accept
+no single-file override, so "authorise the builder to touch just
+this denied file" is not a state the factory can be put in — the
+choice is a hand land, the whole-list relax, or a drop. The only
+coded exceptions are content-checked ones (a `pin_bump` land
+raising just its `autocatpath_min_version` line, td659522). Reto
+ruled 2026-11-29 (gr813132, not built) that builders will be
+allowed on deny paths, a gate change judged by the gate's
+previous version. Arming detail lives in
+`docs/runbooks/dark-factory-arming.md`.
+
 ## Release lanes
 
 The release pass and release-fix job types (`release_cut`,

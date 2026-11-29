@@ -44,6 +44,16 @@ Modules (each lands as its own slice under td540836):
   A todo's body and newest brief keep separate deny-path scopes: body
   labels must not hide the brief's requested edit.
 
+The reviewer's deny list (``run_slice._review_deny_paths``) is the
+routing list the router uses, resolved at reviewer launch. Its governed
+skills come from the worker's filesystem
+(``governs.governed_skill_paths``), whereas the write gates (run_slice
+post-check, land_slice) read them from the land ref
+(``governs.governed_skill_paths_at_ref``) so a branch cannot un-tag the
+fence. The sources differ on purpose: routing is advisory and fails open,
+the gates fail closed. The two lists can disagree when the worker's
+checkout and the land ref are at different revisions (gr764084).
+
 The dispatcher tick lives with the other job types
 (``precis.workers.job_types``), not here: this package holds the plan
 model and its pure evaluators, the worker side holds the pass.

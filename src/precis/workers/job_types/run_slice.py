@@ -3312,6 +3312,7 @@ def _render_repo_review_brief(
     shas: Sequence[str] = (),
     body: str = "",
     latest: str | None = None,
+    review_deny: tuple[str, ...] = (),
 ) -> str:
     """The launch brief of a reviewer of a ``profile`` (second-repo) slice
     (td659522 step 5). The session works in a detached tree at ``sha``, off
@@ -3324,7 +3325,11 @@ def _render_repo_review_brief(
     first line of the final message, in the grammar and with the marker of
     :func:`_reviewer_close`'s verdict; poll posts that message as the
     ``handoff:`` comment and ``plan_dispatch._read_verdict`` reads it there."""
-    from precis.plans.templates import REVIEW_GRAMMAR, REVIEW_READONLY_MARKER
+    from precis.plans.templates import (
+        REVIEW_GRAMMAR,
+        REVIEW_READONLY_MARKER,
+        deny_brief_block,
+    )
 
     name = profile.name
     checks = [*profile.lint_cmds, *profile.test_cmds]
@@ -3379,6 +3384,8 @@ def _render_repo_review_brief(
         lines += ["", "## This review's brief", "", body.strip()]
     if latest and latest.strip():
         lines += ["", "## Latest brief / handoff on this review", "", latest.strip()]
+    if review_deny:
+        lines += ["", deny_brief_block(review_deny, repo=name)]
     lines += [
         "",
         "## When done: your verdict",
@@ -3957,6 +3964,7 @@ def render_brief(
     mcp: bool = True,
     read_mcp: str | None = None,
     deny_paths: tuple[str, ...] | None = None,
+    review_deny: tuple[str, ...] = (),
     lane_models: tuple[str, ...] = (),
     target: str | None = None,
     adapter: str | None = None,
@@ -3994,6 +4002,9 @@ def render_brief(
     that role's instruction, worded for a lane with or without the MCP.
     ``target`` (:func:`_review_target`) is the reviewed todo inlined for a
     reviewer. Names the ``deny_paths`` the session may not write.
+    ``review_deny`` (:func:`_review_deny_paths`, reviewer generators only)
+    inlines the launch-resolved deny list the router routes with, so the
+    reviewer judges FIX findings against the same set (gr764084).
     Devin's ``adapter`` also gets its worker-run supplied-test contract;
     missing supplied tests fall back to the checked land.
     ``read_mcp`` (:func:`_read_mcp_scope`) swaps the no-MCP paragraph for
@@ -4027,7 +4038,12 @@ def render_brief(
                     f"none for repo {profile.name!r}"
                 )
             return _render_repo_review_brief(
-                profile, todo_id=todo_id, body=body, latest=latest, **review
+                profile,
+                todo_id=todo_id,
+                body=body,
+                latest=latest,
+                review_deny=review_deny,
+                **review,
             )
         if generator:
             raise ValueError(
@@ -4110,6 +4126,10 @@ def render_brief(
 
         lines += ["", MIGRATION_DDL_BRIEF]
     if generator:
+        if role == "reviewer" and review_deny:
+            from precis.plans.templates import deny_brief_block
+
+            lines += ["", deny_brief_block(review_deny)]
         close = _ROLE_CLOSE.get(role or "")
         if close is not None:
             lines += close(todo_id, mcp)
@@ -4936,6 +4956,25 @@ def _slice_deny(store: Any, repo: str, lane: _lanes.Lane) -> tuple[str, ...]:
         if profile.deny_paths is not None:
             return profile.deny_paths
     return lane.deny_write_paths
+
+
+def _review_deny_paths(store: Any, repo: str) -> tuple[str, ...]:
+    """The deny set a reviewer judges FIX findings against, resolved at
+    launch for the target repository (gr764084) — the router's
+    ``plan_dispatch._node_deny_paths`` union, restated because the
+    dependency stays one-way (``tests/test_plans_templates.py`` pins the
+    parity against the router's own function): the default repo's
+    relaxed-aware factory set plus the governed skills, another repo its
+    profile's own list. Resolved at launch, not minted into the node
+    body: a ``factory.deny_relaxed`` flip or a governs-corpus change
+    between mint and launch would stale a minted list, and the router
+    recomputes it at dispatch."""
+    if repo == _lanes.DEFAULT_REPO:
+        return _lanes.deny_paths_for(store) + _governs.governed_skill_paths()
+    profile = _lanes.repo_profile(repo)
+    if profile is not None and profile.deny_paths is not None:
+        return profile.deny_paths
+    return _lanes.deny_paths_for(store)
 
 
 def _repo_reviewer(profile: _lanes.RepoProfile | None, meta: Any) -> bool:
@@ -8563,6 +8602,10 @@ def submit(ctx: Any, spec: Any) -> Any:
             )
         deny = _slice_deny(store, repo, lane) + governed
         brief_kwargs["deny_paths"] = deny
+        if _generate_role(todo.meta) == "reviewer":
+            # Resolve the router's set at launch so settings or corpus
+            # changes since mint are reflected in the FIX brief (gr764084).
+            brief_kwargs["review_deny"] = _review_deny_paths(store, repo)
         if not repo_review:
             # A held slice's attempt ref is fetched into this clone before
             # the brief names the head to judge (gr741695).
