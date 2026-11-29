@@ -87,6 +87,11 @@ _TITLE_FIX_PER_PASS = 10
 # Max front-matter metadata sweeps per pass (gr658886) — SQL-only, no
 # network, so a backlog still drains within a couple of passes.
 _FRONT_MATTER_PER_PASS = 50
+# Max id-less stubs the title reconcile compares per pass (gr812717).
+# Each compare is one index-served trigram probe now, and the per-stub
+# held-set stamp is the resume cursor — the backlog trickles instead of
+# rescanning every stub every run.
+_TITLE_SIM_PER_PASS = 500
 
 
 def _due(store: Store) -> bool:
@@ -134,7 +139,10 @@ def run_paper_reconcile_pass(store: Store, *, limit: int | None = None) -> Batch
 
             review: list[TitleMatchReview] = []
             title_outcomes = reconcile_by_title_similarity(
-                store, dry_run=False, limit=limit, review_out=review
+                store,
+                dry_run=False,
+                limit=min(limit or _TITLE_SIM_PER_PASS, _TITLE_SIM_PER_PASS),
+                review_out=review,
             )
             pdf_outcomes = reconcile_by_pdf_sha256(store, dry_run=False, limit=limit)
             doi_outcomes = reconcile_by_doi_case(store, dry_run=False, limit=limit)

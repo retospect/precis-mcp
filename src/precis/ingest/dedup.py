@@ -11,7 +11,12 @@ Entry points share one merge primitive:
   ingested as two refs) to the best survivor.
 * **Phase 3** (:func:`reconcile_by_title_similarity`): the title sweep —
   folds a leaked *identifier-less* stub into the held paper its title
-  names, leaving sub-confidence matches for review.
+  names, leaving sub-confidence matches for review. Bounded per call
+  (gr812717): each compared stub is stamped with the signature it was
+  judged against — the held set plus its own match inputs — and the
+  backlog runs least-recently-compared first, so a run does a slice,
+  progress survives a held-set change, and an unchanged held set never
+  re-triggers a compare.
 * **Acquire-time** (:func:`fold_stub_into_held_twin`): the identifier-
   *bearing* twin of Phase 3 — a stub that carries an arXiv/DOI id (so
   both the sweep and the mint-time title guard skip it) folds at
@@ -46,6 +51,7 @@ built.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -1473,19 +1479,60 @@ _TITLE_AUTO_SIM = 0.85
 #: auto-merged.
 _TITLE_REVIEW_SIM = 0.6
 
+#: The ``meta.title_reconcile_sig`` value a stub row must carry to count
+#: as already compared (gr812717): the pass's held-set signature joined
+#: to a hash of the stub's own match inputs, so a corrected title, year
+#: or authors invalidates the stamp the same as a held-set change
+#: (review td812974). The JSON array preserves field boundaries and NULLs.
+_WANT_SIG_SQL = "%s || '|' || md5(jsonb_build_array(r.title, r.year, r.authors)::text)"
+
 #: Live, id-less, PDF-less paper stubs — the only refs this pass may retire.
 #: (A stub carrying any external id is reconcile-able by the DOI/pdf paths
-#: and chaseable by fetch_oa, so it's out of scope here.)
-_TITLE_STUB_SQL = """
-    SELECT r.ref_id, r.title, r.year, r.authors
+#: and chaseable by fetch_oa, so it's out of scope here.) The
+#: ``title_reconcile_sig`` clause skips stubs already compared against the
+#: current held set and their own current inputs (gr812717); the ``%s OR``
+#: disjunct is the full-manual-view escape (``pending_only=False``).
+#: Candidates run least-recently-attempted first — ``title_reconcile_at``
+#: is the resume cursor — so progress survives a held-set change instead
+#: of restarting at the lowest ref_id.
+_TITLE_STUB_SQL = f"""
+    SELECT r.ref_id, r.title, r.year, r.authors, {_WANT_SIG_SQL}
       FROM refs r
      WHERE r.kind = 'paper' AND r.retired_at IS NULL
        AND r.pdf_sha256 IS NULL AND r.title IS NOT NULL
        AND NOT EXISTS (
              SELECT 1 FROM ref_identifiers ri
               WHERE ri.ref_id = r.ref_id AND ri.id_kind = ANY(%s))
-     ORDER BY r.ref_id
+       AND (%s OR r.meta->>'title_reconcile_sig' IS DISTINCT FROM {_WANT_SIG_SQL})
+     ORDER BY CASE WHEN %s AND jsonb_typeof(r.meta->'title_reconcile_at') = 'number'
+                   THEN (r.meta->>'title_reconcile_at')::float8 END
+              ASC NULLS FIRST,
+              r.ref_id ASC
+     LIMIT %s
 """
+
+#: Signature of "the current set of held papers" a stub's
+#: ``meta.title_reconcile_sig`` stamp is checked against (gr812717).
+#: Hash eligible IDs and match inputs in ref_id order. A body gain/loss
+#: can swap members without touching refs, and unrelated ref edits do
+#: not affect matching. Per-row hashes keep the aggregate compact.
+_HELD_SET_SIG_SQL = (
+    "SELECT md5(coalesce(string_agg("
+    "    md5(jsonb_build_array(r.ref_id, r.title, r.year, r.authors)::text), "
+    "    '' ORDER BY r.ref_id), '')) FROM refs r "
+    "WHERE r.kind = 'paper' AND r.retired_at IS NULL "
+    "  AND r.pdf_sha256 IS NOT NULL AND r.title IS NOT NULL "
+    f"  AND {has_body_sql('r')}"
+)
+
+#: ``refs.meta`` key holding the signature a stub was last compared
+#: against (gr812717): ``<held-set sig>|<md5 of the stub's match
+#: inputs>`` — a mismatch on either half re-compares the stub.
+_TITLE_RECONCILE_SIG_KEY = "title_reconcile_sig"
+#: ``refs.meta`` key holding the compare time (epoch seconds) — the
+#: resume cursor the bounded pass orders by, so progress survives a
+#: held-set change (review td812974).
+_TITLE_RECONCILE_AT_KEY = "title_reconcile_at"
 
 
 @dataclass
@@ -1514,6 +1561,7 @@ def reconcile_by_title_similarity(
     limit: int | None = None,
     source: str = "reconcile",
     review_out: list[TitleMatchReview] | None = None,
+    pending_only: bool = True,
 ) -> list[ReconcileOutcome]:
     """Fold id-less title-only stubs into the held paper they duplicate.
 
@@ -1527,35 +1575,89 @@ def reconcile_by_title_similarity(
     to ``review_out`` (when provided) and never merged. Dry-run (default)
     plans the merges without writing. Returns one :class:`ReconcileOutcome`
     per auto-merged stub.
-    """
-    with store.pool.connection() as conn:
-        stubs = conn.execute(_TITLE_STUB_SQL, (list(_MIGRATABLE_ID_KINDS),)).fetchall()
-    if limit:
-        stubs = stubs[:limit]
 
-    outcomes: list[ReconcileOutcome] = []
-    for stub_id, stub_title, stub_year, stub_authors in stubs:
-        stub_id = int(stub_id)
-        with store.pool.connection() as conn:
-            row = conn.execute(
+    Bounded (gr812717): ``limit`` caps the stubs compared this call, and
+    each compared stub is stamped ``meta.title_reconcile_sig`` with the
+    signature it was judged against — the held-set signature plus a hash
+    of the stub's own title/year/authors — and
+    ``meta.title_reconcile_at`` with the compare time. A stub whose
+    stamp still matches is skipped wholesale; the rest run
+    least-recently-attempted first, so the pass resumes where it stopped
+    and progress survives a held-set change (review td812974) instead of
+    rescanning the whole stub backlog from the top. A failed merge clears
+    the signature and advances the attempt time so it stays eligible
+    behind older attempts. ``pending_only``
+    (default) is that bounded worker sweep; ``False`` re-compares every
+    stub — the slower full view a manual review run wants. The per-stub
+    probe uses the indexable ``title %`` operator (transaction-local
+    ``pg_trgm.similarity_threshold``); ``similarity()`` stays in the
+    select list only.
+    """
+    # Read the held signature, stub inputs and probes from one snapshot.
+    # Release it before applying merges or stamping progress.
+    with store.tx() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        # A bare aggregate (no GROUP BY) always returns exactly one row.
+        sig_row = conn.execute(_HELD_SET_SIG_SQL).fetchone()
+        assert sig_row is not None
+        held_sig = sig_row[0]
+        stubs = conn.execute(
+            _TITLE_STUB_SQL,
+            (
+                held_sig,
+                list(_MIGRATABLE_ID_KINDS),
+                not pending_only,
+                held_sig,
+                pending_only,
+                limit if limit is not None and limit > 0 else None,
+            ),
+        ).fetchall()
+        # The original CLI accepted negative limits as Python slice endpoints.
+        if limit is not None and limit < 0:
+            stubs = stubs[:limit]
+
+        # The threshold is transaction-local for the pooled connection.
+        conn.execute(
+            "SELECT set_config('pg_trgm.similarity_threshold', %s, true)",
+            (str(_TITLE_REVIEW_SIM),),
+        )
+        matches = [
+            conn.execute(
                 "SELECT r.ref_id, r.year, similarity(r.title, %s) AS sim, "
                 "       r.title, r.authors "
                 "FROM refs r "
                 "WHERE r.kind = 'paper' AND r.retired_at IS NULL "
                 "  AND r.pdf_sha256 IS NOT NULL AND r.title IS NOT NULL "
-                "  AND similarity(r.title, %s) >= %s "
-                # Survivor must be a *truly ingested* copy — a pdf_sha256
-                # AND body chunks — not a bare held-flag. We never retire a
-                # stub in favour of a paper we can't show we actually have.
+                "  AND r.title %% %s "
+                # The survivor must have both a PDF and body chunks.
                 f"  AND {has_body_sql('r')} "
                 "ORDER BY sim DESC, r.ref_id ASC LIMIT 1",
-                (stub_title, stub_title, _TITLE_REVIEW_SIM),
+                (stub_title, stub_title),
             ).fetchone()
+            for _, stub_title, _, _, _ in stubs
+        ]
+
+    def stamp(stub_ref_id: int, want_sig: str | None) -> None:
+        if not dry_run:
+            store.stamp_ref_meta(
+                stub_ref_id,
+                {
+                    _TITLE_RECONCILE_SIG_KEY: want_sig,
+                    _TITLE_RECONCILE_AT_KEY: time.time(),
+                },
+            )
+
+    outcomes: list[ReconcileOutcome] = []
+    for stub, row in zip(stubs, matches, strict=True):
+        stub_id, stub_title, stub_year, stub_authors, want_sig = stub
+        stub_id = int(stub_id)
         if row is None:
+            stamp(stub_id, want_sig)
             continue
         held_id, held_year, sim = int(row[0]), row[1], float(row[2])
         held_title, held_authors = row[3], row[4]
         if held_id == stub_id:  # defensive; a stub has no PDF so can't self-match
+            stamp(stub_id, want_sig)
             continue
         refusal = title_merge_refusal(
             stub_title, stub_year, stub_authors, held_title, held_year, held_authors
@@ -1581,7 +1683,9 @@ def reconcile_by_title_similarity(
                 )
             except Exception:
                 log.exception("reconcile: title stub #%s failed", stub_id)
-        elif review_out is not None:
+                stamp(stub_id, None)
+            continue
+        if review_out is not None:
             review_out.append(
                 TitleMatchReview(
                     stub_ref_id=stub_id,
@@ -1591,6 +1695,7 @@ def reconcile_by_title_similarity(
                     reason=refusal if refusal is not None else "low-similarity",
                 )
             )
+        stamp(stub_id, want_sig)
     return outcomes
 
 

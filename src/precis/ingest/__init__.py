@@ -1,7 +1,7 @@
 """Ingest pipeline: PDF → refs → chunks → derived queue.
 
-The preprint sweep verifies Crossref publication after S2 matching and
-serializes the upgrade while retaining the held preprint for provenance.
+The preprint sweep verifies publication via Crossref after S2 matching
+and serializes upgrades, retaining held preprints for provenance.
 
 Public surface
 
@@ -12,29 +12,25 @@ Public surface
   :func:`precis.ingest.blocks.fill_embeddings` — reusable block
   helpers shared by paper and patent ingest pipelines.
 
-After every successful paper result, including a duplicate retry,
-``precis_add`` attempts staged (URL-backed draft) finding promotion against
-the committed
-body. A matching source and quote enter ordinary citation chase; retained
-verifier metadata never establishes trust. Bodyless papers safely leave staged
-findings untouched (``finding_drafts.py``).
+On paper success or duplicate retry, ``precis_add`` checks staged URL-backed
+findings against the committed body. Matching sources and quotes enter
+citation chase. Verifier metadata confers no trust. Bodyless papers leave
+drafts staged (``finding_drafts.py``).
 
 Page coverage (``page_coverage``) flags unrenderable page addresses for on-demand repair.
 
-Short held article previews can take a longer agent-supplied PDF through
-``paper_pull``. Hash-pinned ingest replaces the body only on growth, keeping
-the old PDF alias and journaling both hashes and the source URL. Failed
-downloads or extractions leave the old body available.
+``paper_pull`` accepts longer agent-supplied PDFs for held previews.
+Hash-pinned ingest grows the body, retaining the old PDF alias and
+journaling both hashes and the URL. Download or extraction failure
+preserves the old body.
 
-An unnamed no-DOI inbox PDF can fill a bodyless stub when a unique
-lexical candidate agrees with the title and byline pattern in the
-first article opening, located independently of held stub titles.
-Lexical hits without corroboration from that opening leave possible-match
-events. Named-target refusals and duplicate outcomes are journalled on
-the target and surfaced in paper status alongside fetch outcomes.
-A foreign article's head in the tail is journalled as a suspected
-boundary — naming the held stub that owns it when one does — under a
-multi-article tag; the extract itself is never cut.
+Unnamed no-DOI inbox PDFs can fill a bodyless stub when a unique lexical
+match agrees with the first article's title and byline. Opening detection
+is independent of stub titles. Uncorroborated hits leave possible-match
+events. Paper status shows journalled named-target refusals and duplicate
+outcomes alongside fetch outcomes. Foreign article starts in the tail
+leave a multi-article boundary event naming any owning stub, with the
+extract intact.
 
 Enrichment withholds contested registry metadata for human review:
 substantial Crossref/local title disagreement, zero distinctive opening
@@ -69,10 +65,8 @@ Draft DOI recovery (``doi_fetch.py``) requires a persistent non-DOI
 identifier. Lookup misses and write refusals share an attempt stamp so
 capped batches can advance. Transport failures remain eligible for retry.
 
-The legacy ``.acatome`` bundle parser that this package re-exported
-through B6 was deleted in B7. Callers that still need bundle
-parsing should pin to ``precis<0.7``; otherwise migrate to the
-direct ingest path via :func:`precis_add`.
+B7 removed the legacy ``.acatome`` re-export. Bundle callers can pin
+``precis<0.7`` or migrate to :func:`precis_add`.
 
 Misfiled paper → presentation conversion (``pres_convert``) re-extracts the
 held PDF into one chunk per slide and retires the paper in one transaction.
@@ -87,10 +81,18 @@ Retraction Watch Record IDs identify them across checks, including Watch
 records without a DOI. Only a shared DOI reconciles live records from the
 two providers, since another notice can have the same nature.
 
-Cite-key and notice-slug allocation reserve aliases to preserve citations.
-The partial trigram index on ``ref_identifiers.id_value`` supports prefix
-probes for both. Duplicate ingest returns the canonical cite key because
-the watcher uses it to name corpus files.
+Cite-key and notice-slug allocation reserve aliases to preserve citations
+and use the partial trigram index on ``ref_identifiers.id_value`` for prefix
+probes. Duplicate ingest returns the canonical cite key for watcher filenames.
+
+Title reconciliation probes at most 500 stubs per worker pass with
+indexable trigram lookups. The held-set signature and probes share a read
+snapshot so stamps reflect the actual comparisons. Stamps skip repeats until the
+stub's title, year or authors change, or those inputs or membership
+change among PDF-backed papers with body chunks. Oldest attempts run
+first. Failed merges clear the stamp and advance the attempt time so
+retries leave room for later stubs. Manual ``reconcile-duplicates``
+rechecks stamped stubs.
 
 Discovery layer (F20)
 ---------------------

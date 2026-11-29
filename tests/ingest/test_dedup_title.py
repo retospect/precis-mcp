@@ -18,10 +18,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from psycopg import Connection
 
 from precis.dispatch import Hub
 from precis.handlers import paper as paper_mod
 from precis.handlers.paper import PaperHandler
+from precis.ingest import dedup
 from precis.ingest.dedup import (
     TitleMatchReview,
     fold_stub_into_held_twin,
@@ -835,3 +837,305 @@ def test_resolver_byline_corroborates_despite_conflicting_hint(
 
     assert result.ref_id == held
     assert store.find_ref_by_identifier("arxiv", arxiv, kind="paper") == held
+
+
+# ── bounded sweep (gr812717) ──────────────────────────────────────
+
+
+def _reconcile_sig(store: Store, ref_id: int) -> str | None:
+    """The stub's ``meta.title_reconcile_sig`` stamp, or ``None``."""
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT meta->>'title_reconcile_sig' FROM refs WHERE ref_id = %s",
+            (ref_id,),
+        ).fetchone()
+    return None if row is None else row[0]
+
+
+def _reconcile_at(store: Store, ref_id: int) -> float | None:
+    """The stub's ``meta.title_reconcile_at`` compare-time, or ``None``."""
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT meta->>'title_reconcile_at' FROM refs WHERE ref_id = %s",
+            (ref_id,),
+        ).fetchone()
+    return None if row is None or row[0] is None else float(row[0])
+
+
+def test_reconcile_bounds_per_call_and_stamps_compared_stubs(
+    store: Store,
+) -> None:
+    """gr812717: the pass compares at most ``limit`` stubs per call, stamps
+    each compared stub with the held-set signature, and skips a stamped
+    stub while the held set is unchanged — re-comparing it only once a new
+    held paper moves the signature."""
+    _held(
+        store,
+        n=40,
+        slug="held40",
+        title="Unrelated Held Paper Concerning Quantum Widget Coherence",
+        year=2021,
+    )
+    stub1 = store.insert_ref(
+        kind="paper",
+        slug="sigone",
+        title="First Unmatched Stub Title About Nothing Held",
+        year=2020,
+    ).id
+    stub2 = store.insert_ref(
+        kind="paper",
+        slug="sigtwo",
+        title="Second Unmatched Stub Title About Nothing Held",
+        year=2020,
+    ).id
+
+    # One stub per call: the lower ref_id is compared first.
+    reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    assert _reconcile_sig(store, stub1) is not None
+    assert _reconcile_sig(store, stub2) is None
+
+    # The next call skips stub1 — its stamp still matches the held set —
+    # and compares stub2 instead of rescanning from the top.
+    reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    assert _reconcile_sig(store, stub2) is not None
+    assert _ref_state(store, stub1)["deleted"] is False
+    assert _ref_state(store, stub2)["deleted"] is False
+
+    # A held-set change (a new held paper carrying stub1's title) moves
+    # the signature, so stub1 is compared again — and folds.
+    held2 = _held(
+        store,
+        n=41,
+        slug="held41",
+        title="First Unmatched Stub Title About Nothing Held",
+        year=2020,
+    )
+    applied = reconcile_by_title_similarity(store, dry_run=False, limit=10)
+    assert any(
+        o.survivor_ref_id == held2 and stub1 in o.duplicate_ref_ids for o in applied
+    )
+    assert _ref_state(store, stub1)["deleted"] is True
+
+
+def test_reconcile_progress_survives_held_set_changes(store: Store) -> None:
+    """td812974: a held-set change must not restart the sweep at the
+    lowest ref_id — candidates run least-recently-compared first, so the
+    backlog drains across passes even when the held set shifts every run."""
+    _held(
+        store,
+        n=50,
+        slug="held50",
+        title="Held Paper About Topological Widget Mechanics",
+        year=2021,
+    )
+    stubs = [
+        store.insert_ref(
+            kind="paper",
+            slug=f"prog{i}",
+            title=f"Unmatched Progress Stub Number {i} About Nothing Held",
+            year=2020,
+        ).id
+        for i in range(3)
+    ]
+
+    # Pass 1 compares the two lowest ref_ids (never-compared order by id).
+    reconcile_by_title_similarity(store, dry_run=False, limit=2)
+    assert _reconcile_at(store, stubs[0]) is not None
+    assert _reconcile_at(store, stubs[1]) is not None
+    assert _reconcile_at(store, stubs[2]) is None
+
+    # The held set shifts: every stamp goes stale. A restart-at-the-top
+    # pass would redo stubs[0]+stubs[1] and starve stubs[2] forever;
+    # least-recently-compared ordering takes stubs[2] (never compared)
+    # then stubs[0] (oldest stamp) instead.
+    _held(
+        store,
+        n=51,
+        slug="held51",
+        title="Another Held Paper On Lattice Widget Dynamics",
+        year=2022,
+    )
+    reconcile_by_title_similarity(store, dry_run=False, limit=2)
+    at0 = _reconcile_at(store, stubs[0])
+    at1 = _reconcile_at(store, stubs[1])
+    at2 = _reconcile_at(store, stubs[2])
+    assert at0 is not None and at1 is not None and at2 is not None
+    assert at0 > at1
+
+    # With the held set quiet again the one remaining stale stub is the
+    # only candidate; afterwards all three carry the same held signature.
+    reconcile_by_title_similarity(store, dry_run=False, limit=2)
+    sigs = [_reconcile_sig(store, s) for s in stubs]
+    assert all(s is not None for s in sigs)
+    assert len({s.split("|")[0] for s in sigs if s is not None}) == 1
+
+
+def test_reconcile_recompares_after_held_membership_swap(store: Store) -> None:
+    title = "Quantum Transport Across Twisted Bilayer Graphene Interfaces"
+    incoming = _held(store, n=52, slug="incoming", title=title)
+    outgoing = _held(
+        store, n=53, slug="outgoing", title="Polymer Synthesis Using Boron Catalysts"
+    )
+    _held(store, n=54, slug="newest", title="Wetland Birds Across Alpine Valleys")
+    with store.pool.connection() as conn:
+        conn.execute("DELETE FROM chunks WHERE ref_id = %s", (incoming,))
+    stub = store.insert_ref(kind="paper", slug="swapstub", title=title, year=2020).id
+
+    assert reconcile_by_title_similarity(store, dry_run=False, limit=1) == []
+    assert _reconcile_sig(store, stub) is not None
+
+    # Only chunks change. The held count and newest held ref stay the same.
+    with store.pool.connection() as conn:
+        conn.execute("DELETE FROM chunks WHERE ref_id = %s", (outgoing,))
+        conn.execute(
+            "INSERT INTO chunks (ref_id, ord, chunk_kind, text) "
+            "VALUES (%s, 0, 'paragraph', 'Restored body text')",
+            (incoming,),
+        )
+    outcomes = reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    assert [(o.survivor_ref_id, o.duplicate_ref_ids) for o in outcomes] == [
+        (incoming, [stub])
+    ]
+
+
+def test_reconcile_probes_the_snapshot_used_for_the_signature(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    title = "Quantum Transport Across Twisted Bilayer Graphene Interfaces"
+    held = _held(store, n=56, slug="snapshotheld", title=title)
+    stub = store.insert_ref(
+        kind="paper", slug="snapshotstub", title=title, year=2020
+    ).id
+    execute = Connection.execute
+
+    def change_body_between_reads(
+        conn: Connection, query: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        result = execute(conn, query, *args, **kwargs)
+        if query == dedup._HELD_SET_SIG_SQL:
+            with store.tx() as writer:
+                writer.execute("DELETE FROM chunks WHERE ref_id = %s", (held,))
+        elif isinstance(query, str) and "r.title %% %s" in query:
+            with store.tx() as writer:
+                writer.execute(
+                    "INSERT INTO chunks (ref_id, ord, chunk_kind, text) "
+                    "VALUES (%s, 0, 'paragraph', 'Restored body text')",
+                    (held,),
+                )
+        return result
+
+    monkeypatch.setattr(Connection, "execute", change_body_between_reads)
+    outcomes = reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    assert [(o.survivor_ref_id, o.duplicate_ref_ids) for o in outcomes] == [
+        (held, [stub])
+    ]
+
+
+def test_reconcile_manual_zero_limit_is_uncapped(store: Store) -> None:
+    stubs = [
+        store.insert_ref(kind="paper", slug=f"zero{i}", title=f"Unmatched stub {i}").id
+        for i in range(2)
+    ]
+
+    reconcile_by_title_similarity(store, dry_run=False, limit=0, pending_only=False)
+
+    assert all(_reconcile_sig(store, stub) is not None for stub in stubs)
+
+
+def test_reconcile_failed_merge_yields_to_later_stubs(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    title = "Quantum Transport Across Twisted Bilayer Graphene Interfaces"
+    _held(store, n=55, slug="retryheld", title=title)
+    failed = store.insert_ref(kind="paper", slug="retrystub", title=title, year=2020).id
+    later = store.insert_ref(
+        kind="paper", slug="laterstub", title="Wetland Birds Across Alpine Valleys"
+    ).id
+    attempts: list[int] = []
+
+    def fail_merge(_store: Store, *, duplicate_ref_id: int, **_kwargs: Any) -> None:
+        attempts.append(duplicate_ref_id)
+        raise RuntimeError("merge failed")
+
+    monkeypatch.setattr(dedup, "merge_duplicate", fail_merge)
+    reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    first_attempt = _reconcile_at(store, failed)
+    assert first_attempt is not None
+    assert _reconcile_sig(store, failed) is None
+
+    reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    assert attempts == [failed]
+    assert _reconcile_sig(store, later) is not None
+
+    reconcile_by_title_similarity(store, dry_run=False, limit=1)
+    assert attempts == [failed, failed]
+    retry_attempt = _reconcile_at(store, failed)
+    assert retry_attempt is not None and retry_attempt > first_attempt
+    assert _reconcile_sig(store, failed) is None
+
+
+def test_reconcile_recompares_stub_after_its_match_inputs_change(
+    store: Store,
+) -> None:
+    """td812974: the stamp covers the stub's own title/year/authors, so
+    correcting a previously compared stub re-compares it without waiting
+    for a held-set change."""
+    _held(
+        store,
+        n=60,
+        slug="held60",
+        title="Held Paper About Perovskite Widget Annealing",
+        year=2021,
+    )
+    stub = store.insert_ref(
+        kind="paper",
+        slug="editme",
+        title="Stub Title Before Correction About Nothing Held",
+        year=2020,
+    ).id
+
+    reconcile_by_title_similarity(store, dry_run=False, limit=10)
+    before = _reconcile_sig(store, stub)
+    assert before is not None
+
+    # The held set is unchanged; only the stub's match inputs moved.
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE refs SET title = %s, year = %s WHERE ref_id = %s",
+            ("Corrected Stub Title Still About Nothing Held", 2019, stub),
+        )
+    reconcile_by_title_similarity(store, dry_run=False, limit=10)
+    after = _reconcile_sig(store, stub)
+    assert after is not None and after != before
+
+
+def test_reconcile_full_view_recompares_stamped_stubs(store: Store) -> None:
+    """td812974: ``pending_only=False`` — the operator's manual review —
+    re-compares every stub, including ones the bounded pass already
+    stamped against the unchanged held set."""
+    _held(
+        store,
+        n=70,
+        slug="held70",
+        title="Held Paper About Thermoelectric Widget Films",
+        year=2021,
+    )
+    stub = store.insert_ref(
+        kind="paper",
+        slug="fullview",
+        title="A Stamped Stub About Nothing Held",
+        year=2020,
+    ).id
+
+    reconcile_by_title_similarity(store, dry_run=False, limit=10)
+    at1 = _reconcile_at(store, stub)
+    assert at1 is not None
+
+    # The bounded re-run skips the still-current stub.
+    reconcile_by_title_similarity(store, dry_run=False, limit=10)
+    assert _reconcile_at(store, stub) == at1
+
+    # The full view re-compares and re-stamps it.
+    reconcile_by_title_similarity(store, dry_run=False, limit=10, pending_only=False)
+    at2 = _reconcile_at(store, stub)
+    assert at2 is not None and at2 > at1

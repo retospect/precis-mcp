@@ -29,8 +29,11 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
             "modulo case, and id-less title-only stubs that duplicate a "
             "held paper (fuzzy title, high-confidence only) — to the best "
             "survivor, soft-deleting the rest. Ambiguous title matches are "
-            "flagged for review, never merged. Also prints the DOI audit: "
-            "stored DOIs with trailing citation punctuation. "
+            "flagged for review, never merged. The title sweep is the full "
+            "manual view: it re-compares every stub, where the worker's "
+            "bounded pass compares only a slice of the not-yet-compared "
+            "backlog and stamps its progress (gr812717). Also prints the "
+            "DOI audit: stored DOIs with trailing citation punctuation. "
             "Dry-run by default; --apply to commit."
         ),
     )
@@ -90,10 +93,17 @@ def run(args: argparse.Namespace) -> None:
     # Phase 3 — id-less title-only stubs that duplicate a held paper (the
     # near-duplicate class that shares no identifier). Auto-merges only the
     # high-confidence band; the ambiguous band is printed for human review,
-    # never merged.
+    # never merged. ``pending_only=False`` keeps this the full manual
+    # review view — every stub is re-compared — where the worker's bounded
+    # pass sweeps only a slice of the not-yet-compared backlog (gr812717,
+    # review td812974).
     review: list[TitleMatchReview] = []
     title_outcomes = reconcile_by_title_similarity(
-        store, dry_run=dry_run, limit=args.limit, review_out=review
+        store,
+        dry_run=dry_run,
+        limit=args.limit,
+        review_out=review,
+        pending_only=False,
     )
     for o in title_outcomes:
         print(o.line())
