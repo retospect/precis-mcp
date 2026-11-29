@@ -369,14 +369,52 @@ def finish_mint(store: Any, todo_id: int, *, conn: Any = None) -> bool:
 
 _VERDICT_RE = re.compile(r"^\s*(no-op|moot|validated):\s*(\S.*?)\s*$", re.IGNORECASE)
 
+#: A leading list, heading or quote mark before a verdict line
+#: (``- ``, ``* ``, ``+ ``, ``1. ``, ``# ``, ``> ``) — markdown dressing,
+#: not prose (gr813018).
+_LEAD_MARK_RE = re.compile(r"(?:>\s*|[-*+]\s+|#+\s+|\d+[.)]\s+)")
+
+#: Wrapping pairs a verdict line can carry, longest first so ``**`` wins
+#: over ``*`` and `` ``` `` over `` ` `` (gr813018): the briefs show the
+#: verdict forms inside backticks and a lane that copies the example
+#: literally produces a line the bare ``^\s*`` readers skip — a correct
+#: commit-less `` `moot: …` `` exit then counted as a failed attempt.
+_VERDICT_WRAPS: tuple[str, ...] = ("```", "``", "**", "`", "*", '"', "'")
+
+
+def unwrap_verdict_line(line: str) -> str:
+    """``line`` with markdown dressing stripped (gr813018): whitespace,
+    leading list/quote marks and wrapping pairs of backticks, asterisks
+    or quotes — the backticked `` `moot: …` `` a lane pastes straight out
+    of its brief still reads as the verdict it meant."""
+    text = line.strip()
+    while text:
+        lead = _LEAD_MARK_RE.match(text)
+        if lead is not None:
+            text = text[lead.end() :].lstrip()
+            continue
+        wrap = next(
+            (
+                w
+                for w in _VERDICT_WRAPS
+                if len(text) > 2 * len(w) and text.startswith(w) and text.endswith(w)
+            ),
+            None,
+        )
+        if wrap is None:
+            break
+        text = text[len(wrap) : -len(wrap)].strip()
+    return text
+
 
 def generator_verdict(result: str | None) -> tuple[str, str] | None:
     """``(kind, why)`` when the first non-empty line of ``result`` is one of
     :data:`GENERATOR_VERDICTS`, else ``None``. Named for the generator case
     it was built for; task slices use it the same way."""
     for line in (result or "").splitlines():
-        if line.strip():
-            m = _VERDICT_RE.match(line)
+        text = unwrap_verdict_line(line)
+        if text:
+            m = _VERDICT_RE.match(text)
             return (m.group(1).lower(), m.group(2)) if m else None
     return None
 
@@ -387,7 +425,7 @@ def any_verdict(text: str | None) -> tuple[str, str] | None:
     without the first-line rule (gr602896): the verdict in a ``handoff:``
     comment or a job's log tail may sit under prose."""
     for line in (text or "").splitlines():
-        m = _VERDICT_RE.match(line)
+        m = _VERDICT_RE.match(unwrap_verdict_line(line))
         if m:
             return (m.group(1).lower(), m.group(2))
     return None

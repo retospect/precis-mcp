@@ -421,7 +421,13 @@ from precis.plans import governs as _governs
 from precis.plans import lanes as _lanes
 from precis.plans import outcome as _outcome
 from precis.plans import release as _release
-from precis.plans.nodes import MOOT_TAG, any_verdict, generator_verdict, node_kind
+from precis.plans.nodes import (
+    MOOT_TAG,
+    any_verdict,
+    generator_verdict,
+    node_kind,
+    unwrap_verdict_line,
+)
 from precis.plans.todo_chain import CLIP_MARKER, HANDOFF_JOB_KEY
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
@@ -9896,10 +9902,13 @@ _ACCEPTANCE_TEST_TIMEOUT_S = 3600.0
 
 
 def _moot_line(result: str | None) -> str | None:
-    """The first ``moot:`` line in the session's result, stripped."""
+    """The first ``moot:`` line in the session's result, stripped of
+    whitespace and markdown dressing (gr813018 — the brief shows the
+    form inside backticks, so a literal copy wraps the line)."""
     for ln in (result or "").splitlines():
-        if _MOOT_LINE_RE.match(ln):
-            return ln.strip()
+        text = unwrap_verdict_line(ln)
+        if _MOOT_LINE_RE.match(text):
+            return text
     return None
 
 
@@ -10203,7 +10212,11 @@ def _posted_verdict(store: Any, todo_id: int) -> tuple[str, str] | None:
     whichever is newest. Comments are read newest-first; the scan stops
     at the SECOND ``handoff:``/``brief:`` marker (the previous attempt's
     boundary) — a bare verdict comment between the two markers is a
-    ruling on this attempt, anything older is not."""
+    ruling on this attempt, anything older is not. A non-``handoff:``
+    body is read by :func:`generator_verdict` — the verdict on its first
+    non-empty line, td604234's rule the plan tick already keeps: a
+    ``brief:`` that shows the verdict form as an example, backticked or
+    bare, is no ruling (gr813018)."""
     chunks = sorted(
         (
             c
@@ -10222,7 +10235,9 @@ def _posted_verdict(store: Any, todo_id: int) -> tuple[str, str] | None:
             if boundary_seen:
                 break
             boundary_seen = True
-        hit = any_verdict(body[len("handoff:") :] if handoff else body)
+        hit = (
+            any_verdict(body[len("handoff:") :]) if handoff else generator_verdict(body)
+        )
         if hit is not None:
             return hit
     return None
@@ -10268,9 +10283,10 @@ def _fix_moot(
     :data:`NO_COMMIT_KEY` stamps stands, unless :func:`_fix_declared`
     holds (gr648125)."""
     for ln in (result or "").splitlines():
-        m = _FIX_VERIFIED_RE.match(ln)
+        text = unwrap_verdict_line(ln)
+        m = _FIX_VERIFIED_RE.match(text)
         if m is not None and _FIX_VERIFIED_GREEN_RE.search(m.group(1)):
-            return {"kind": "verified", "line": ln.strip()[:300]}
+            return {"kind": "verified", "line": text[:300]}
     line = _moot_line(result)
     if line is None:
         return None
@@ -10320,8 +10336,9 @@ def _fix_declared(
     nothing and declared nothing stays :data:`NO_COMMIT_KEY`."""
     line = None
     for ln in (result or "").splitlines():
-        if _DECLARED_RE.match(ln):
-            line = ln.strip()
+        text = unwrap_verdict_line(ln)
+        if _DECLARED_RE.match(text):
+            line = text
             break
     if line is None or not _diff_empty(tree, base):
         return None

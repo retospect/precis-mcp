@@ -157,7 +157,7 @@ from typing import Any
 
 from precis.plans import release as _release
 from precis.plans.gates import sha_deployed
-from precis.plans.nodes import finish_mint
+from precis.plans.nodes import finish_mint, unwrap_verdict_line
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo.guards import check_ask_meta
@@ -388,7 +388,9 @@ def _comment_outcome(text: str) -> tuple[str, str] | None:
     ``handoff: verified: …``), so the ``handoff:`` prefix is stripped
     before that line is read — not only its later lines. ``None`` —
     other comments never count: a brief quoting the verdict grammar is
-    no outcome (td604234)."""
+    no outcome (td604234). A candidate line's markdown dressing strips
+    first — the backticked `` `no-op: …` `` a lane copies out of its
+    brief is still the close it meant (gr813018)."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return None
@@ -398,6 +400,7 @@ def _comment_outcome(text: str) -> tuple[str, str] | None:
     else:
         candidates = lines[:1]
     for s in candidates:
+        s = unwrap_verdict_line(s)
         m = _LANDED_SHA_RE.match(s)
         if m is not None and m.group(1).lstrip("0"):
             return "landed", m.group(1).lower()

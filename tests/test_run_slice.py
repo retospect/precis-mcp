@@ -7327,6 +7327,49 @@ def test_poll_fix_node_verified_marker_closes_done(
     assert seams["lands"] == []
 
 
+@pytest.mark.parametrize(
+    ("result", "want_kind"),
+    [
+        ("`moot: td42 already fixed by d0dc82d40`\n", "moot"),
+        ("> moot: td42 already fixed by d0dc82d40\n", "moot"),
+        ("`verified: 3 test ids green on origin/main`\n", "verified"),
+        ("- no-op: the digest's ids are green on main\n", "declared"),
+    ],
+    ids=["backticked-moot", "quoted-moot", "backticked-verified", "bulleted-noop"],
+)
+def test_poll_fix_node_wrapped_markers_close_done(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    result: str,
+    want_kind: str,
+) -> None:
+    """gr813018: the fix node's markers get the same unwrapping — the
+    briefs show ``moot:``/``verified:`` inside backticks, so a lane that
+    copies the form literally still earns the close (``_fix_moot``'s
+    ancestor-verified moot and ``verified:`` marker; a ``no-op:`` takes
+    ``_fix_declared``'s empty-diff arm)."""
+    store = _Store()
+    store.add_todo(42, "Fix the failures", tags=("plan:1",))
+    _fix_norepro_env(store, monkeypatch)
+    ctx, handle = _submit(store, seams)
+    _finish(
+        handle,
+        0,
+        json.dumps({"is_error": False, "result": result}) + "\n",
+    )
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded" and pctx.failure is None
+    fv = pctx.meta_set[run_slice.FIX_VERIFIED_KEY]
+    assert fv["kind"] == want_kind
+    if want_kind == "moot":
+        assert fv["sha"] == "d0dc82d40"
+    tags = store.tag_strings(42)
+    assert "STATUS:done" in tags
+    assert "verdict:moot" not in tags
+    assert not any(t.startswith("attempt:") for t in tags)
+
+
 def test_poll_fix_node_declared_moot_on_an_empty_diff_closes_done(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -7580,12 +7623,41 @@ def test_poll_generator_with_no_children_fails_and_releases(
         ("Validated: the fix holds.", ("validated", "the fix holds.")),
         ("BLOCKED: MCP 401.", None),
         ("", None),
+        # gr813018 (td761569): the briefs show the verdict forms inside
+        # backticks and a lane that copies the example literally wraps
+        # the line — dressing strips before the verdict read.
+        ("`moot: gr1 is already done`", ("moot", "gr1 is already done")),
+        ("**No-Op: section is thick enough.**", ("no-op", "section is thick enough.")),
+        ('"validated: the fix holds."', ("validated", "the fix holds.")),
+        ("> moot: gr1 is already done", ("moot", "gr1 is already done")),
+        ("- no-op: nothing to add", ("no-op", "nothing to add")),
+        ("`moot:`", None),
     ],
 )
 def test_generator_verdict_parse(text: str, want: tuple[str, str] | None) -> None:
     from precis.plans.nodes import generator_verdict
 
     assert generator_verdict(text) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("Done.\n`moot: gr1 is already done`\n", ("moot", "gr1 is already done")),
+        ("Note:\n- no-op: nothing to add", ("no-op", "nothing to add")),
+        ("prose\n> moot: gr1 gone", ("moot", "gr1 gone")),
+        ("moot:", None),
+        ("`moot:`", None),
+        ("nothing here", None),
+    ],
+)
+def test_any_verdict_parse(text: str, want: tuple[str, str] | None) -> None:
+    """gr602896's position-free read gets the same unwrapping (gr813018):
+    a ``moot:`` under prose, in a bullet or inside backticks counts;
+    a bare or wrapped empty ``moot:`` never does."""
+    from precis.plans.nodes import any_verdict
+
+    assert any_verdict(text) == want
 
 
 def test_poll_generator_noop_verdict_closes_it_as_done(seams: dict[str, Any]) -> None:
@@ -8812,6 +8884,87 @@ def test_poll_verified_moot_closes_and_stamps_the_sha(
     assert ["merge-base", "--is-ancestor", "f628e681f", "origin/main"] in git_cmds
     assert ["show", "-s", "--format=%B", "f628e681f"] in git_cmds
     assert ["cat-file", "-e", "origin/main:tests/test_widget.py"] in git_cmds
+
+
+def test_poll_backticked_moot_line_verifies(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813018 (jo812993, td761569): the builder copied the brief's
+    verdict form literally — its final message's first line was the
+    moot INSIDE backticks — and the ``^\\s*moot`` readers skipped it, so
+    a correct commit-less exit counted as a failed attempt and the
+    build re-dispatched. The wrapped line reads as the verdict it
+    meant: the same verified close, ``verdict:moot`` tag and
+    ``meta.moot_verified`` stamp a bare line earns."""
+    _pin_plan_gripe(monkeypatch)
+    store = _mooted_store()
+    seams["show_msg"] = "fix(plan): close the moot chain (gr7)\n"
+    ctx, handle = _submit(store, seams)
+    _finish(
+        handle,
+        0,
+        json.dumps(
+            {
+                "is_error": False,
+                "result": "`moot: gr7 already fixed by f628e681f`\nNothing to land.",
+            }
+        )
+        + "\n",
+    )
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded" and pctx.failure is None
+    tags = store.tag_strings(42)
+    assert {"STATUS:done", "verdict:moot"} <= tags
+    assert not any(
+        t.startswith("attempt:") or t.startswith("claimed-by:") for t in tags
+    )
+    mv = pctx.meta_set[run_slice.MOOT_VERIFIED_KEY]
+    assert mv["sha"] == "f628e681f"
+    assert mv["line"].startswith("moot: gr7")
+    assert seams["lands"] == []
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "moot: gr7 already fixed by f628e681f",
+        "`moot: gr7 already fixed by f628e681f`",
+    ],
+    ids=["bare", "backticked"],
+)
+def test_poll_brief_comment_example_verdict_never_closes(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, example: str
+) -> None:
+    """gr813018's related hole (td604234's rule): with no ``handoff:``
+    posted — an empty result posts none — the ``brief:`` is the newest
+    marker ``_posted_verdict`` scans, and it must still refuse the
+    grammar echo: a verdict-shaped line inside a brief, backticked or
+    bare, is an example, not a ruling. The empty no-commit exit stays a
+    failed attempt."""
+    _pin_plan_gripe(monkeypatch)
+    store = _Store()
+    store.add_todo(50, "Fix gr7 plan")
+    store.add_todo(
+        42,
+        "Fix gr7",
+        parent_id=50,
+        tags=("plan:50",),
+        comments=(
+            "brief: check the gate on main. If it is already green, end "
+            f"your run with\n{example}\nas the "
+            "first line of your final message.",
+        ),
+    )
+    ctx, handle = _submit(store, seams)
+    _finish(handle, 0, json.dumps({"is_error": False, "result": ""}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set[run_slice.NO_COMMIT_KEY] is True
+    tags = store.tag_strings(42)
+    assert "verdict:moot" not in tags
+    assert "attempt:1" in tags
 
 
 @pytest.mark.parametrize(

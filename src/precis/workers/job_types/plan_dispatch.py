@@ -655,6 +655,7 @@ from precis.plans.nodes import (
     finish_mint,
     generator_verdict,
     node_kind,
+    unwrap_verdict_line,
 )
 from precis.plans.todo_chain import (
     BRIEF_GRAMMAR,
@@ -11339,10 +11340,13 @@ _MOOT_OR_NOOP_RE = re.compile(r"^\s*(?:moot|no-op)\s*:", re.IGNORECASE)
 
 def _verdict_line(text: str) -> str | None:
     """The first ``moot:``/``no-op:`` line in a job's event text, ≤300
-    chars, or ``None`` (td584381 S1a F4)."""
+    chars, or ``None`` (td584381 S1a F4). Markdown dressing strips
+    first — the backticked `` `moot: …` `` a lane copies out of its
+    brief reads as the verdict it meant (gr813018)."""
     for ln in text.splitlines():
-        if _MOOT_OR_NOOP_RE.match(ln):
-            return ln.strip()[:300]
+        unwrapped = unwrap_verdict_line(ln)
+        if _MOOT_OR_NOOP_RE.match(unwrapped):
+            return unwrapped[:300]
     return None
 
 
