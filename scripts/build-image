@@ -35,6 +35,16 @@ fi
 
 SERVICE="${1:-precis}"
 
+# The test-image repair must have an exact lock commit before touching Docker.
+# shellcheck source=scripts/lib/autocatpath-wheel.sh
+source scripts/lib/autocatpath-wheel.sh
+AUTOCATPATH_REV="$(autocatpath_locked_sha uv.lock 2>/dev/null || true)"
+if [[ "$SERVICE" == precis-dev && "${#AUTOCATPATH_REV}" != 40 ]]; then
+    echo "ERR: build-image: precis-dev requires a full autocatpath Git commit in uv.lock." >&2
+    echo "     Restore uv.lock from the revision being tested and rerun scripts/build-image precis-dev." >&2
+    exit 1
+fi
+
 # Free-space floor (gr544137): one dev-image build used ~50 GB, and two builds
 # that ran out of disk at the final unpack broke the fleet's :latest. Refuse up
 # front, reading free space the way scripts/test does (docker-disk.sh).
@@ -109,11 +119,8 @@ UV_LOCK_SHA256="$(shasum -a 256 uv.lock | cut -d ' ' -f1)"
 # v0.23.0 for part of the day), so
 # resolving main's HEAD here would bake an engine the lock never took. Docker
 # keys the layer on command text, so threading the sha also busts the cache
-# exactly when the pin moves. Falls back to main's HEAD, then the bare `main`
-# ref, when the lock has no git-sourced autocatpath (an index-resolved pin).
-# shellcheck source=scripts/lib/autocatpath-wheel.sh
-source scripts/lib/autocatpath-wheel.sh
-AUTOCATPATH_REV="$(autocatpath_locked_sha uv.lock 2>/dev/null || true)"
+# exactly when the pin moves. The fallback is for other service builds
+# when the lock has no git-sourced autocatpath.
 if [[ -z "$AUTOCATPATH_REV" ]]; then
     AUTOCATPATH_REV="$(git_network ls-remote https://github.com/retospect/catpath main | cut -f1)"
 fi
@@ -163,6 +170,9 @@ docker compose -f "${INFRA_COMPOSE}" -f "${OVERRIDE_FILE}" build \
     "${SERVICE}" || build_rc=$?
 if [[ "${build_rc}" != 0 ]]; then
     echo "[build-image] build failed (exit ${build_rc}); ${IMAGE} left untouched" >&2
+    if [[ "$SERVICE" == precis-dev && -z "$GH_TOKEN" ]]; then
+        echo "[build-image] No GitHub credential for private autocatpath. Run gh auth login or set GH_TOKEN, then retry." >&2
+    fi
     exit "${build_rc}"
 fi
 

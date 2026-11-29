@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from importlib import metadata
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from _pytest.outcomes import Exit
 
 REPO = Path(__file__).resolve().parent.parent
 _SPEC = importlib.util.spec_from_file_location(
@@ -182,3 +185,182 @@ def test_real_lock_parses():
     assert "autocatpath" in mod.locked_pins(
         (REPO / "uv.lock").read_text(encoding="utf-8")
     )
+
+
+# --- conftest skew refusal (gr564507) ----------------------------------------
+# pytest-inner.sh only WARNS on drift, so the suite refuses in
+# tests/conftest.py's pytest_configure. These tests pin the refusal's
+# behaviour against tests.conftest itself (already imported by the session,
+# so `import tests.conftest` returns the live module), exercised through the
+# checker's own functions — conftest loads the real check-lock-pins.py, only
+# uv.lock and the per-name installed-state lookup are faked (a wheel
+# install is a state with commit=None: its direct_url.json records none).
+
+
+def _conftest() -> ModuleType:
+    import tests.conftest as conftest
+
+    return conftest
+
+
+def _locked_tree(
+    conftest: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Serve LOCK as conftest's uv.lock; the checker stays the real one."""
+    lock = tmp_path / "uv.lock"
+    lock.write_text(LOCK, encoding="utf-8")
+    monkeypatch.setattr(conftest, "_UV_LOCK_PATH", lock)
+    monkeypatch.delenv("PRECIS_LOCK_SKEW_ALLOW", raising=False)
+
+
+def test_locked_git_install_is_clean(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A VCS install records the resolved commit in direct_url.json — the
+    # state the image rebuild produces.
+    conftest = _conftest()
+    _locked_tree(conftest, monkeypatch, tmp_path)
+    installed = {"autocatpath": ("0.31.0", COMMIT)}
+    assert conftest._lock_pin_stale(installed.get) == []
+    conftest._refuse_skewed_engine_image(installed.get)
+
+
+def test_wheel_install_is_stale_refusal_names_repair(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A wheel records no commit, so the git-pinned entry can never pass —
+    # the gr564507 postmortem overlay. The refusal marks it a revision skew
+    # at the locked version and names the documented repair.
+    conftest = _conftest()
+    _locked_tree(conftest, monkeypatch, tmp_path)
+    installed = {"autocatpath": ("0.31.0", None)}
+    stale = conftest._lock_pin_stale(installed.get)
+    assert len(stale) == 1
+    assert "autocatpath (image 0.31.0, uv.lock 0.31.0)" in stale[0]
+    assert "revision skew" in stale[0]
+    assert "none recorded" in stale[0]
+    assert COMMIT in stale[0]
+    with pytest.raises(Exit) as excinfo:
+        conftest._refuse_skewed_engine_image(installed.get)
+    assert excinfo.value.returncode == int(pytest.ExitCode.USAGE_ERROR)
+    msg = excinfo.value.msg
+    assert "revision skew" in msg
+    assert "scripts/build-image precis-dev" in msg
+    assert "gh auth login" in msg
+    assert "git+https://" not in msg
+    assert "PRECIS_LOCK_SKEW_ALLOW" in msg
+    assert "PRECIS_TEST_ENV" in msg
+    assert "not authoritative" in msg
+
+
+def test_version_skew_is_named_as_such(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    conftest = _conftest()
+    _locked_tree(conftest, monkeypatch, tmp_path)
+    installed = {"autocatpath": ("0.30.0", COMMIT)}
+    stale = conftest._lock_pin_stale(installed.get)
+    assert len(stale) == 1
+    assert "version skew" in stale[0]
+    assert "revision skew" not in stale[0]
+
+
+def test_checker_error_refuses_naming_cause_and_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    conftest = _conftest()
+    _locked_tree(conftest, monkeypatch, tmp_path)
+    bad = tmp_path / "check-lock-pins.py"
+    bad.write_text("raise RuntimeError('broken')", encoding="utf-8")
+    monkeypatch.setattr(conftest, "_CHECK_LOCK_PINS_PATH", bad)
+    with pytest.raises(Exit) as excinfo:
+        conftest._refuse_skewed_engine_image(lambda name: None)
+    assert excinfo.value.returncode == int(pytest.ExitCode.USAGE_ERROR)
+    msg = excinfo.value.msg
+    assert "could not run" in msg
+    assert "check-lock-pins.py" in msg
+    assert "PRECIS_LOCK_SKEW_ALLOW" in msg
+
+
+def test_missing_lock_refuses(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    conftest = _conftest()
+    monkeypatch.setattr(conftest, "_UV_LOCK_PATH", tmp_path / "uv.lock")
+    monkeypatch.delenv("PRECIS_LOCK_SKEW_ALLOW", raising=False)
+    with pytest.raises(Exit) as excinfo:
+        conftest._refuse_skewed_engine_image(lambda name: None)
+    assert excinfo.value.returncode == int(pytest.ExitCode.USAGE_ERROR)
+    assert "lockfile missing" in excinfo.value.msg
+    assert "PRECIS_LOCK_SKEW_ALLOW" in excinfo.value.msg
+
+
+def test_malformed_installed_metadata_refuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    conftest = _conftest()
+    _locked_tree(conftest, monkeypatch, tmp_path)
+
+    (tmp_path / "direct_url.json").write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(
+        metadata, "distribution", lambda name: metadata.PathDistribution(tmp_path)
+    )
+
+    with pytest.raises(Exit) as excinfo:
+        conftest._refuse_skewed_engine_image()
+    assert "autocatpath" in excinfo.value.msg
+    assert "direct_url.json" in excinfo.value.msg
+    assert excinfo.value.returncode == int(pytest.ExitCode.USAGE_ERROR)
+    assert "PRECIS_LOCK_SKEW_ALLOW" in excinfo.value.msg
+
+
+def test_conftest_refusal_passes_clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    conftest = _conftest()
+    monkeypatch.delenv("PRECIS_LOCK_SKEW_ALLOW", raising=False)
+    monkeypatch.setattr(conftest, "_lock_pin_stale", lambda installed=None: [])
+    conftest._refuse_skewed_engine_image()
+
+
+def test_override_lets_a_diagnostic_run_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conftest = _conftest()
+    monkeypatch.setenv("PRECIS_LOCK_SKEW_ALLOW", "1")
+    monkeypatch.setattr(
+        conftest,
+        "_lock_pin_stale",
+        lambda *a, **k: pytest.fail("must not check"),
+    )
+    conftest._refuse_skewed_engine_image()
+
+
+def test_pytest_configure_wires_the_refusal() -> None:
+    conftest = _conftest()
+    import inspect
+
+    src = inspect.getsource(conftest.pytest_configure)
+    assert "_check_canonical_test_image()" in src
+
+
+@pytest.mark.parametrize("autobridge", [None, "0", "1"])
+def test_lock_refusal_is_scoped_to_scripts_test(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, autobridge: str | None
+) -> None:
+    conftest = _conftest()
+    _locked_tree(conftest, monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "installed_state", lambda name: ("0.30.0", COMMIT))
+    # The hook imports a fresh module, so inject the checker's test lookup
+    # through the same module-loading seam.
+    monkeypatch.setattr(conftest, "_load_lock_pin_checker", lambda: mod)
+    if autobridge is None:
+        monkeypatch.delenv("PRECIS_TEST_AUTOBRIDGE", raising=False)
+        conftest._check_canonical_test_image()
+    else:
+        monkeypatch.setenv("PRECIS_TEST_AUTOBRIDGE", autobridge)
+        with pytest.raises(Exit, match="autocatpath.*version skew"):
+            conftest._check_canonical_test_image()
+
+
+def test_guard_and_preflight_share_one_check() -> None:
+    # conftest imports the SAME scripts/lib module the preflight runs — the
+    # refusal cannot disagree with the warning it replaces.
+    conftest = _conftest()
+    assert conftest._CHECK_LOCK_PINS_PATH.name == "check-lock-pins.py"

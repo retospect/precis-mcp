@@ -438,6 +438,53 @@ the longest board's timeout mark. Locally:
 `PRECIS_TEST_ENV="PRECIS_PCB_LONG_BOARDS=1" scripts/test
 tests/test_pcb_examples_route.py`.
 
+## Stale image: lock-pin skew refuses the run (gr564507)
+
+`scripts/test` runs pytest against the venv **baked into** the precis-dev
+image — fast, but stale the moment `uv.lock` moves past the last
+`scripts/build-image precis-dev`. The in-container preflight
+(`scripts/lib/check-lock-pins.py`) compares every installed runtime dist's
+version — and git commit, for git-sourced deps — against the lock. It only
+*warns*: in the gr564507 incident an image carrying autocatpath 0.43.0
+against a 0.48.0 pin warned, then ran a 31-minute full suite that failed
+on an engine-versioned fixture — the environment, not the change.
+
+For `scripts/test`, `tests/conftest.py`'s `pytest_configure` imports the
+**same** `check-lock-pins.py` and exits with a usage error
+naming each skewed package — marked as a *version* skew or a *revision*
+skew at the locked version — plus the repair. The refusal lands before
+collection and before any fixture touches the database; note that
+`scripts/test` has already started the throwaway `precis-test-db`
+container by then — that step belongs to the runner, not to pytest, so
+the refusal saves the suite, not the DB start. A check that cannot run
+(missing lock, malformed metadata, a checker error) refuses too: an
+unverified environment is not a clean one. A skewed image can therefore
+warn at preflight and then stop before producing a test verdict. The hook
+identifies `scripts/test` by the runner's always-exported
+`PRECIS_TEST_AUTOBRIDGE` setting, including when bridging is disabled.
+Direct pytest invocations use their own environment setup. This lets
+pre-qland run its source-only lint checks before the next test image is built.
+
+**The repair is `scripts/build-image precis-dev`.** For a git-pinned dep
+the check accepts only an install that records the locked commit in
+`direct_url.json`; a rebuild bakes exactly that, running with the
+credential the setup already has — the private catpath fetch reads the
+host's `GH_TOKEN` (`gh auth token`) as a BuildKit build secret, which
+never lands in an image layer or the test container's env. If the
+credential is missing (`gh auth token` empty), run `gh auth login` — or
+export `GH_TOKEN` directly — and rebuild. The dev rebuild requires a full
+autocatpath Git commit from `uv.lock` before starting Docker. If it refuses,
+restore the lockfile from the revision being tested and retry.
+
+The **local-wheel UV_WITH overlay** from the gr564507 postmortem stays a
+diagnostic only: a wheel's `direct_url.json` records no git commit, so
+the check still reads the env as skewed and the suite refuses. It runs
+solely under the explicit override — `PRECIS_TEST_ENV="PRECIS_LOCK_SKEW_ALLOW=1"
+scripts/test …` — and any verdict it produces is **not authoritative**.
+
+Never repin an expected fixture hash to the image: the fixture pins the
+locked engine, and skew is an environment fault.
+
 ## macOS-only paths the container can't reach (gr514906)
 
 `scripts/test` runs everything in a Linux container: bash ≥4, GNU

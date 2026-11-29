@@ -115,6 +115,7 @@ def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
     docker = fakebin / "docker"
     docker.write_text(_FAKE_DOCKER, encoding="utf-8")
     docker.chmod(0o755)
+    _shim(fakebin, "gh", "exit 1")
     if shutil.which("shasum") is None:
         _shim(fakebin, "shasum", 'exec sha256sum "$@"')
     if shutil.which("hostname") is None:
@@ -123,9 +124,14 @@ def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _run_build(
-    tmp_path: Path, extra_env: dict[str, str] | None = None
+    tmp_path: Path,
+    extra_env: dict[str, str] | None = None,
+    *,
+    lock_text: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     tree, compose, fakebin = _stage(tmp_path)
+    if lock_text is not None:
+        (tree / "uv.lock").write_text(lock_text, encoding="utf-8")
     log = tmp_path / "docker.log"
     log.write_text("", encoding="utf-8")
     env = dict(os.environ)
@@ -154,11 +160,17 @@ def _calls(log: list[str], verb: str) -> list[str]:
 
 
 def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
-    proc, log = _run_build(tmp_path)
+    commit = "a" * 40
+    lock_text = (
+        '[[package]]\nname = "autocatpath"\n'
+        f'source = {{ git = "https://example.invalid/engine#{commit}" }}\n'
+    )
+    proc, log = _run_build(tmp_path, lock_text=lock_text)
     assert proc.returncode == 0, proc.stderr
     builds = _calls(log, "compose")
     build = next(line for line in builds if " build " in line)
     assert "override.yaml" in build
+    assert f"--build-arg AUTOCATPATH_REV={commit} " in build
     override = [line for line in log if line.startswith("override: ")]
     temp = next(
         line.split('image: "')[1].rstrip('"') for line in override if "image:" in line
@@ -170,6 +182,16 @@ def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
     assert smoke[0].endswith("-c import autocatpath")
     assert f"docker tag {temp} precis-dev" in log
     assert log.index(f"docker tag {temp} precis-dev") > log.index(smoke[0])
+
+
+def test_dev_build_without_locked_commit_stops_before_docker(tmp_path: Path) -> None:
+    proc, log = _run_build(
+        tmp_path,
+        lock_text='[[package]]\nname = "autocatpath"\nversion = "0.51.1"\n',
+    )
+    assert proc.returncode == 1
+    assert "Restore uv.lock" in proc.stderr
+    assert log == []
 
 
 def test_failed_smoke_leaves_latest_alone_and_exits_nonzero(tmp_path: Path) -> None:
@@ -186,6 +208,13 @@ def test_failed_build_never_smokes_or_retags(tmp_path: Path) -> None:
     assert proc.returncode == 7
     assert _calls(log, "tag") == []
     assert not [line for line in _calls(log, "run") if "--entrypoint python" in line]
+
+
+def test_failed_build_with_missing_auth_names_repair(tmp_path: Path) -> None:
+    proc, log = _run_build(tmp_path, {"FAKE_BUILD_RC": "7", "GH_TOKEN": ""})
+    assert proc.returncode == 7
+    assert "gh auth login or set GH_TOKEN" in proc.stderr
+    assert _calls(log, "tag") == []
 
 
 def test_disk_floor_refuses_before_any_build(tmp_path: Path) -> None:

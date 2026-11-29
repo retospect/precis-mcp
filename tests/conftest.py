@@ -96,6 +96,7 @@ offender; it's disabled session-wide via ``PRECIS_ORACLE_AUTO_REINGEST``.
 from __future__ import annotations
 
 import faulthandler
+import importlib.util
 import json
 import logging
 import os
@@ -783,6 +784,165 @@ def _refuse_bare_suite_on_a_slice(config: pytest.Config) -> None:
     pytest.exit(_SLICE_SUITE_REFUSAL, returncode=int(pytest.ExitCode.USAGE_ERROR))
 
 
+# --- lock-pin skew refusal (gr564507) -----------------------------------------
+# pytest-inner.sh's preflight runs check-lock-pins.py, but that check only
+# WARNS: a stale precis-dev image (autocatpath 0.43.0 baked while uv.lock
+# pinned 0.48.0) printed the warning and then ran a 31-minute full suite that
+# failed against the wrong engine — the environment, not the change, at
+# fault. A warning nobody can act on mid-run is not a gate, so the suite
+# itself refuses here for scripts/test, at pytest_configure — before collection
+# and before any fixture touches the database (scripts/test has already started the
+# throwaway precis-test-db container by then; that step belongs to the
+# runner, not to pytest). The same check governs: the module the preflight
+# runs is imported and its `stale_packages` decides, so this refusal can
+# never disagree with the warning it replaces. Only an install the checker
+# itself accepts repairs it: for a git-pinned dep the installed dist must
+# record the locked commit in direct_url.json — a rebuild
+# (scripts/build-image) records that commit. A local wheel is diagnostic
+# only. The ship gate and direct pytest invocations own their environment
+# setup separately. In particular, pre-qland's source-only lint must be
+# able to land engine-pin bumps before the next test image is built.
+# Opt-out PRECIS_LOCK_SKEW_ALLOW=1 exists for diagnosing the environment
+# itself; a verdict it lets through is not authoritative.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_CHECK_LOCK_PINS_PATH = _REPO_ROOT / "scripts" / "lib" / "check-lock-pins.py"
+_UV_LOCK_PATH = _REPO_ROOT / "uv.lock"
+
+_InstalledState = tuple[str, str | None]
+
+
+class _LockSkewCheckError(RuntimeError):
+    """The skew check could not produce a verdict."""
+
+
+_LOCK_SKEW_REFUSAL = """refused: installed package(s) differ from uv.lock:
+  {stale}
+This environment predates the lockfile, so a test verdict under it is not
+authoritative (gr564507: a warned-but-continuing run burned 31 minutes and
+failed against the stale engine, not the change under test).
+repair:  scripts/build-image precis-dev — the durable fix. For a git-pinned
+         dep the check accepts only an install that records the locked
+         commit in direct_url.json; a rebuild bakes exactly that, a local
+         wheel never does. The private catpath fetch reads the host's
+         `gh auth token` (GH_TOKEN -> BuildKit secret; never an image layer
+         or the container env). Credential missing -> `gh auth login` (or
+         export GH_TOKEN) and rebuild; without it the fetch fails.
+diagnose only:  PRECIS_LOCK_SKEW_ALLOW=1 skips this refusal — under
+         scripts/test forward it with
+         PRECIS_TEST_ENV="PRECIS_LOCK_SKEW_ALLOW=1" scripts/test ... —
+         e.g. for the local-wheel UV_WITH overlay. A verdict under the
+         override is not authoritative."""
+
+_LOCK_SKEW_UNVERIFIED = """refused: the uv.lock skew check could not run — {why}.
+An unverified environment cannot produce an authoritative test verdict, so
+the run stops here rather than trust a check that failed silently.
+repair:  fix the cause named above and rerun. To diagnose the environment
+         itself: PRECIS_LOCK_SKEW_ALLOW=1 — under scripts/test forward it
+         with PRECIS_TEST_ENV="PRECIS_LOCK_SKEW_ALLOW=1" scripts/test ... —
+         a verdict under the override is not authoritative."""
+
+
+def _load_lock_pin_checker() -> Any:
+    """Import scripts/lib/check-lock-pins.py (outside ``src`` — no package)."""
+    spec = importlib.util.spec_from_file_location(
+        "precis_check_lock_pins", _CHECK_LOCK_PINS_PATH
+    )
+    if spec is None or spec.loader is None:
+        raise _LockSkewCheckError(f"cannot load {_CHECK_LOCK_PINS_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        raise _LockSkewCheckError(f"{_CHECK_LOCK_PINS_PATH}: {exc}") from exc
+    return mod
+
+
+def _lock_pin_stale(
+    installed: Callable[[str], _InstalledState | None] | None = None,
+) -> list[str]:
+    """Installed runtime dists whose version/commit disagrees with uv.lock.
+
+    Detection delegates to the checker's own ``stale_packages`` — the list
+    is the preflight warning's, bit for bit — then each entry is classified
+    from ``locked_pins`` + the installed state: a *version* skew (installed
+    version absent from the lock) versus a *revision* skew at the locked
+    version (wrong git commit — a wheel records none and can never pass).
+    ``installed`` injects the per-name ``(version, commit)`` lookup for
+    tests; ``None`` reads this process's real distributions. Any failure to
+    verify raises ``_LockSkewCheckError``: an unchecked environment is not
+    a clean one.
+    """
+    if not _CHECK_LOCK_PINS_PATH.is_file():
+        raise _LockSkewCheckError(f"checker missing: {_CHECK_LOCK_PINS_PATH}")
+    if not _UV_LOCK_PATH.is_file():
+        raise _LockSkewCheckError(f"lockfile missing: {_UV_LOCK_PATH}")
+    mod = _load_lock_pin_checker()
+    read_state = installed or mod.installed_state
+
+    def lookup(name: str) -> _InstalledState | None:
+        try:
+            return read_state(name)
+        except Exception as exc:
+            raise _LockSkewCheckError(
+                f"cannot read installed metadata (including direct_url.json) for {name}"
+            ) from exc
+
+    try:
+        lock_text = _UV_LOCK_PATH.read_text(encoding="utf-8")
+        pins = mod.locked_pins(lock_text)
+        stale = mod.stale_packages(lock_text, lookup)
+        enriched = []
+        for line in stale:
+            name = line.split(" (", 1)[0]
+            state = lookup(name)
+            if state is None:  # stale_packages only lists installed dists
+                enriched.append(line + " — version skew")
+                continue
+            version = mod._public(state[0])
+            commits = [c for v, c in pins.get(name, []) if v == version]
+            if commits:
+                locked = next((c for c in commits if c), "?")
+                line += (
+                    f" — revision skew at locked version {version}: installed "
+                    f"commit {state[1] or 'none recorded'}, uv.lock pins {locked}"
+                )
+            else:
+                line += " — version skew"
+            enriched.append(line)
+        return enriched
+    except _LockSkewCheckError:
+        raise
+    except Exception as exc:
+        raise _LockSkewCheckError(f"checker failed: {exc!r}") from exc
+
+
+def _refuse_skewed_engine_image(
+    installed: Callable[[str], _InstalledState | None] | None = None,
+) -> None:
+    """Exit the run when the env's runtime pins disagree with uv.lock."""
+    if os.environ.get("PRECIS_LOCK_SKEW_ALLOW") == "1":
+        return
+    try:
+        stale = _lock_pin_stale(installed)
+    except _LockSkewCheckError as exc:
+        pytest.exit(
+            _LOCK_SKEW_UNVERIFIED.format(why=exc),
+            returncode=int(pytest.ExitCode.USAGE_ERROR),
+        )
+    if stale:
+        pytest.exit(
+            _LOCK_SKEW_REFUSAL.format(stale="\n  ".join(stale)),
+            returncode=int(pytest.ExitCode.USAGE_ERROR),
+        )
+
+
+def _check_canonical_test_image() -> None:
+    # scripts/test always exports this setting, including when bridging is
+    # disabled. The cache key may be empty, so it cannot identify the runner.
+    if "PRECIS_TEST_AUTOBRIDGE" in os.environ:
+        _refuse_skewed_engine_image()
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_cmdline_main(config: pytest.Config) -> Iterator[None]:
     # xdist builds its worker specs in this hook, before pytest_configure.
@@ -799,6 +959,7 @@ def pytest_cmdline_main(config: pytest.Config) -> Iterator[None]:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    _check_canonical_test_image()
     _refuse_bare_suite_on_a_slice(config)
     config.addinivalue_line(
         "markers",
