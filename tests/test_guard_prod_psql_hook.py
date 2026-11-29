@@ -83,7 +83,7 @@ def test_write_in_a_compound_invocation_asks() -> None:
 
 
 def test_env_prefixed_call_is_never_allowed() -> None:
-    cmd = 'PRECIS_PROD_PSQL_OPTS="-At" scripts/prod-psql "SELECT 1"'
+    cmd = 'FOO="-At" scripts/prod-psql "SELECT 1"'
     result = _hook().evaluate(cmd)
     assert result is None or result["decision"] != "allow"
 
@@ -364,6 +364,7 @@ def test_compound_ro_asks_only_for_node_acting_meta_commands() -> None:
 def test_env_prefix_blocks_every_allow() -> None:
     for cmd in (
         'PRECIS_PROD_PSQL_OPTS=-cDELETE/**/FROM/**/t scripts/prod-psql "SELECT 1"',
+        'FOO=-At scripts/prod-psql "SELECT 1"',
         'PRECIS_PROD_SSH_HOST=evil scripts/prod-psql "SELECT 1"',
         'PRECIS_PROD_SSH_HOST=evil scripts/prod-psql --ro "SELECT 1"',
         'FOO=1 scripts/prod-psql "INSERT INTO t VALUES (1)"',
@@ -561,3 +562,274 @@ def test_help_is_allowed() -> None:
     for flag in ("--help", "-h"):
         out = evaluate(f"scripts/prod-psql {flag}")
         assert out is not None and out["decision"] == "allow", flag
+
+
+# --- gr676939: the PRECIS_PROD_PSQL_OPTS display-flag prefix ----------------
+
+_RO = 'scripts/prod-psql --ro "SELECT 1"'
+
+
+def _allowed(cmd: str) -> bool:
+    return _verdict(cmd) == "allow"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        'PRECIS_PROD_PSQL_OPTS="-At"',
+        "PRECIS_PROD_PSQL_OPTS='-At'",
+        "PRECIS_PROD_PSQL_OPTS=-At",
+        'PRECIS_PROD_PSQL_OPTS="-A -t"',
+        "PRECIS_PROD_PSQL_OPTS='-Atq'",
+        'PRECIS_PROD_PSQL_OPTS="-A --csv"',
+        'PRECIS_PROD_PSQL_OPTS="--no-align --tuples-only"',
+        "  PRECIS_PROD_PSQL_OPTS=-q",
+    ],
+)
+def test_safe_opts_prefix_is_allowed(prefix: str) -> None:
+    assert _allowed(f"{prefix} {_RO}")
+    # the explain spelling is the same lone read-only call
+    assert _allowed(f'{prefix} scripts/prod-psql --explain "SELECT 1"')
+
+
+def test_opts_prefix_result_equals_unprefixed_result() -> None:
+    evaluate = _hook().evaluate
+    body = "scripts/prod-psql --ro 'SELECT * FROM refs WHERE ref_id = 1'"
+    plain = evaluate(body)
+    assert plain is not None and plain["decision"] == "allow"
+    assert evaluate(f"PRECIS_PROD_PSQL_OPTS='-At' {body}") == plain
+
+
+_REFUSED_PREFIXES = {
+    "other variable": 'FOO="-At"',
+    "ssh host": "PRECIS_PROD_SSH_HOST=evil",
+    "lookalike name": "PRECIS_PROD_PSQL_OPTSX=-At",
+    "lowercase name": "precis_prod_psql_opts=-At",
+    "other variable first": 'FOO=1 PRECIS_PROD_PSQL_OPTS="-At"',
+    "second assignment": 'PRECIS_PROD_PSQL_OPTS="-At" FOO=1',
+    "ssh host after": 'PRECIS_PROD_PSQL_OPTS="-At" PRECIS_PROD_SSH_HOST=evil',
+    "two opts": 'PRECIS_PROD_PSQL_OPTS="-A" PRECIS_PROD_PSQL_OPTS="-t"',
+    "empty": 'PRECIS_PROD_PSQL_OPTS=""',
+    "empty unquoted": "PRECIS_PROD_PSQL_OPTS=",
+    "empty single": "PRECIS_PROD_PSQL_OPTS=''",
+    "space only": 'PRECIS_PROD_PSQL_OPTS=" "',
+    "-c": 'PRECIS_PROD_PSQL_OPTS="-c"',
+    "-c fused": "PRECIS_PROD_PSQL_OPTS=-cDELETE/**/FROM/**/t",
+    "-c with sql": 'PRECIS_PROD_PSQL_OPTS="-c DROP TABLE refs"',
+    "-f": 'PRECIS_PROD_PSQL_OPTS="-f /x"',
+    "-o": 'PRECIS_PROD_PSQL_OPTS="-o /tmp/x"',
+    "-o bundled": 'PRECIS_PROD_PSQL_OPTS="-Ato"',
+    "-v": 'PRECIS_PROD_PSQL_OPTS="-v X=1"',
+    "--set": 'PRECIS_PROD_PSQL_OPTS="--set X=1"',
+    "-L": 'PRECIS_PROD_PSQL_OPTS="-L /tmp/log"',
+    "-P": 'PRECIS_PROD_PSQL_OPTS="-P pager=on"',
+    "-x": 'PRECIS_PROD_PSQL_OPTS="-x"',
+    "-Atx": 'PRECIS_PROD_PSQL_OPTS="-Atx"',
+    "--expanded": 'PRECIS_PROD_PSQL_OPTS="--expanded"',
+    "--file": 'PRECIS_PROD_PSQL_OPTS="--file=/x"',
+    "--output": 'PRECIS_PROD_PSQL_OPTS="--output=/x"',
+    "--command": 'PRECIS_PROD_PSQL_OPTS="--command=x"',
+    "--csv=": 'PRECIS_PROD_PSQL_OPTS="--csv=x"',
+    "-H": 'PRECIS_PROD_PSQL_OPTS="-H"',
+    "flag then -c": 'PRECIS_PROD_PSQL_OPTS="-At -c x"',
+    "flag then -f": 'PRECIS_PROD_PSQL_OPTS="-A -f /x"',
+    "backslash": 'PRECIS_PROD_PSQL_OPTS="-A\\t"',
+    "dollar": 'PRECIS_PROD_PSQL_OPTS="$(id)"',
+    "dollar var": 'PRECIS_PROD_PSQL_OPTS="-A$X"',
+    "backtick": 'PRECIS_PROD_PSQL_OPTS="`id`"',
+    "backtick unquoted": "PRECIS_PROD_PSQL_OPTS=`id`",
+    "semicolon": 'PRECIS_PROD_PSQL_OPTS="-A;id"',
+    "semicolon unquoted": "PRECIS_PROD_PSQL_OPTS=-A;id",
+    "pipe": 'PRECIS_PROD_PSQL_OPTS="-A|id"',
+    "ampersand": 'PRECIS_PROD_PSQL_OPTS="-A&id"',
+    "redirect": 'PRECIS_PROD_PSQL_OPTS="-A>/tmp/x"',
+    "redirect unquoted": "PRECIS_PROD_PSQL_OPTS=-A>/tmp/x",
+    "newline in value": 'PRECIS_PROD_PSQL_OPTS="-A\n-c x"',
+    "tab separator": 'PRECIS_PROD_PSQL_OPTS="-A\t-t"',
+    "double space": 'PRECIS_PROD_PSQL_OPTS="-A  -t"',
+    "leading space in value": 'PRECIS_PROD_PSQL_OPTS=" -A"',
+    "trailing space in value": 'PRECIS_PROD_PSQL_OPTS="-A "',
+    "CR": 'PRECIS_PROD_PSQL_OPTS="-A\r"',
+    "VT": 'PRECIS_PROD_PSQL_OPTS="-A\x0b-t"',
+    "en dash": 'PRECIS_PROD_PSQL_OPTS="–At"',
+    "minus sign": 'PRECIS_PROD_PSQL_OPTS="−At"',
+    "non-breaking hyphen": 'PRECIS_PROD_PSQL_OPTS="‑At"',
+    "fullwidth hyphen": 'PRECIS_PROD_PSQL_OPTS="－At"',
+    "fullwidth letter": 'PRECIS_PROD_PSQL_OPTS="-Ａ"',
+    "no dash": 'PRECIS_PROD_PSQL_OPTS="At"',
+    "bare dash": 'PRECIS_PROD_PSQL_OPTS="-"',
+    "double dash": 'PRECIS_PROD_PSQL_OPTS="--"',
+    "long dash bundle": 'PRECIS_PROD_PSQL_OPTS="--At"',
+    "unbalanced double": 'PRECIS_PROD_PSQL_OPTS="-At',
+    "unbalanced single": "PRECIS_PROD_PSQL_OPTS='-At",
+    "unbalanced trailing": 'PRECIS_PROD_PSQL_OPTS=-At"',
+    "mismatched quotes": "PRECIS_PROD_PSQL_OPTS=\"-At'",
+    "nested single in double": "PRECIS_PROD_PSQL_OPTS=\"'-At'\"",
+    "nested double in single": "PRECIS_PROD_PSQL_OPTS='\"-At\"'",
+    "doubled quotes": 'PRECIS_PROD_PSQL_OPTS=""-At""',
+    "quote then concat": 'PRECIS_PROD_PSQL_OPTS="-A"-t',
+    "quote concat flag": 'PRECIS_PROD_PSQL_OPTS="-A"" -t"',
+    "quote concat -c": 'PRECIS_PROD_PSQL_OPTS="-A"" -c x"',
+    "ansi-c quote": "PRECIS_PROD_PSQL_OPTS=$'-At'",
+    "export": 'export PRECIS_PROD_PSQL_OPTS="-At" &&',
+    "env builtin": 'env PRECIS_PROD_PSQL_OPTS="-At"',
+    "env -i": 'env -i PRECIS_PROD_PSQL_OPTS="-At"',
+    "assignment then semicolon": 'PRECIS_PROD_PSQL_OPTS="-At";',
+    "assignment then and": 'PRECIS_PROD_PSQL_OPTS="-At" &&',
+}
+
+
+@pytest.mark.parametrize(
+    "prefix", list(_REFUSED_PREFIXES.values()), ids=list(_REFUSED_PREFIXES)
+)
+def test_unsafe_opts_prefix_is_never_allowed(prefix: str) -> None:
+    # Behind the prefix: the lone --ro call, and a non-ro read (which the
+    # plain rules allow, so the prefix must not be what lets it through).
+    assert not _allowed(f"{prefix} {_RO}"), prefix
+    assert not _allowed(f'{prefix} scripts/prod-psql "SELECT 1"'), prefix
+
+
+def test_glued_prefix_is_not_a_prefix() -> None:
+    assert not _allowed('PRECIS_PROD_PSQL_OPTS="-At"scripts/prod-psql --ro "SELECT 1"')
+    assert not _allowed("PRECIS_PROD_PSQL_OPTS=-At\nscripts/prod-psql --ro 'SELECT 1'")
+    assert not _allowed("PRECIS_PROD_PSQL_OPTS=-At\rscripts/prod-psql --ro 'SELECT 1'")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"cd x && PRECIS_PROD_PSQL_OPTS=-At {_RO}",
+        f"echo hi; PRECIS_PROD_PSQL_OPTS=-At {_RO}",
+        f"PRECIS_PROD_PSQL_OPTS=-At {_RO} && rm -rf x",
+        f"PRECIS_PROD_PSQL_OPTS=-At {_RO} ; id",
+        f"PRECIS_PROD_PSQL_OPTS=-At {_RO} | cat",
+        f"PRECIS_PROD_PSQL_OPTS=-At {_RO}\nid",
+        f"echo x | PRECIS_PROD_PSQL_OPTS=-At {_RO}",
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --ro "SELECT $X"',
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --ro "SELECT `id`"',
+        "PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --ro '\\! id'",
+        "PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --ro '\\copy t to /tmp/x'",
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --ro"x"',
+        "PRECIS_PROD_PSQL_OPTS=-At bash -c 'scripts/prod-psql --ro x'",
+        'PRECIS_PROD_PSQL_OPTS=-At echo "scripts/prod-psql --ro x"',
+        'PRECIS_PROD_PSQL_OPTS=-At FOO=1 scripts/prod-psql --ro "SELECT 1"',
+        "PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --ro",
+        # not a lone --ro call: the prefix must not turn these into allows
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql "INSERT INTO t VALUES (1)"',
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql "UPDATE t SET a = 1 WHERE id = 2"',
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql "SELECT 1"',
+        "PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql --help",
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql "DROP TABLE refs"',
+        'PRECIS_PROD_PSQL_OPTS=-At scripts/prod-psql "DELETE FROM refs"',
+    ],
+)
+def test_opts_prefix_does_not_allow_what_is_not_a_lone_ro_call(cmd: str) -> None:
+    assert not _allowed(cmd), repr(cmd)
+
+
+def test_opts_prefix_keeps_ask_for_destructive_sql() -> None:
+    evaluate = _hook().evaluate
+    for body in (
+        'scripts/prod-psql "DROP TABLE refs"',
+        'scripts/prod-psql "DELETE FROM refs"',
+        "scripts/prod-psql --ro '\\! id'",
+        "scripts/prod-psql --ro '\\copy t to /tmp/x'",
+    ):
+        assert evaluate(body)["decision"] == "ask", body
+        assert evaluate(f"PRECIS_PROD_PSQL_OPTS=-At {body}")["decision"] == "ask", body
+
+
+def test_opts_prefix_only_ever_adds_the_unprefixed_ro_allow() -> None:
+    """Property: for any prefixed command, the verdict is the old one
+    (``_judge``, which treats the prefix as an opaque env word) unless it is
+    the allow the same body gets without the prefix, on a ``--ro`` call."""
+    hook = _hook()
+    bodies = [
+        _RO,
+        'scripts/prod-psql --explain "SELECT 1"',
+        "scripts/prod-psql --ro 'SELECT * FROM refs WHERE ref_id = 1'",
+        'scripts/prod-psql "SELECT 1"',
+        'scripts/prod-psql "INSERT INTO t VALUES (1)"',
+        'scripts/prod-psql "DELETE FROM refs"',
+        'scripts/prod-psql "DROP TABLE refs"',
+        "scripts/prod-psql --help",
+        "scripts/prod-psql --ro '\\! id'",
+        'scripts/prod-psql --ro "SELECT $X"',
+        'scripts/prod-psql --ro "SELECT 1" && id',
+        'scripts/prod-psql --ro "SELECT 1" | cat',
+        "echo x | scripts/prod-psql --ro",
+        "scripts/prod-psql --ro --file /tmp/x.sql",
+        "FOO=1 scripts/prod-psql --ro 'SELECT 1'",
+        "PRECIS_PROD_PSQL_OPTS=-t scripts/prod-psql --ro 'SELECT 1'",
+        "grep 'scripts/prod-psql --ro' notes.md",
+    ]
+    for body in bodies:
+        prefixed = f"PRECIS_PROD_PSQL_OPTS=-At {body}"
+        new, old = hook.evaluate(prefixed), hook._judge(prefixed)
+        if new != old:
+            assert new == hook.evaluate(body), body
+            assert new is not None and new["decision"] == "allow", body
+            assert hook._invocation(body)[0] is True, body
+
+
+def _vet_opts_exit(opts: str) -> int:
+    """Run scripts/prod-psql's own ``vet_opts`` (a bash function that the
+    script calls after argument parsing and before any ssh) on ``opts``."""
+    import subprocess
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "prod-psql"
+    fn = re.search(
+        r"^vet_opts\(\) \{\n.*?^\}\n", script.read_text(encoding="utf-8"), re.S | re.M
+    )
+    assert fn is not None
+    return subprocess.run(
+        ["bash", "-c", f'OPTS="$1"\n{fn.group(0)}\nvet_opts', "bash", opts],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    ).returncode
+
+
+def _hook_accepted_opts_values() -> list[str]:
+    import itertools
+
+    hook = _hook()
+    flags = [
+        "-A",
+        "-t",
+        "-q",
+        "-x",
+        "--csv",
+        "--no-align",
+        "--tuples-only",
+        "--expanded",
+    ]
+    candidates = list(flags)
+    for n in (1, 2, 3):
+        candidates += ["-" + "".join(p) for p in itertools.product("Atqx", repeat=n)]
+    candidates += [f"{a} {b}" for a in flags for b in flags]
+    candidates += ["-At --csv --no-align", "-Atq -tA", "--csv --no-align --tuples-only"]
+    return [
+        v
+        for v in candidates
+        if hook._peel_opts_prefix(f'PRECIS_PROD_PSQL_OPTS="{v}" x') == "x"
+    ]
+
+
+def test_every_hook_accepted_opts_value_passes_the_scripts_vet_opts() -> None:
+    """The hook's closed set must stay a subset of prod-psql's vet_opts."""
+    values = _hook_accepted_opts_values()
+    # candidates include -x/--expanded (vet_opts refuses them): a widened hook
+    # set would put them in `values` and fail below; >50 = not vacuous
+    assert len(values) > 50
+    for v in values:
+        assert _vet_opts_exit(v) == 0, v
+
+
+@pytest.mark.parametrize("value", ["-x", "--expanded", "-Atx", "-c x", "-o /x"])
+def test_vet_opts_probe_refuses_what_the_hook_refuses(value: str) -> None:
+    # Control for the parity test: vet_opts really exits non-zero on a bad
+    # value, so "== 0" above is not an artifact of the harness.
+    assert _vet_opts_exit(value) == 2
+    assert _hook()._peel_opts_prefix(f'PRECIS_PROD_PSQL_OPTS="{value}" x') is None

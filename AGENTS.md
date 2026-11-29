@@ -261,8 +261,8 @@ point: the `se-design` skill. Missing one → gripe.
   land in production and need no ask unless destructive, outward-facing or
   over $25 (`docs/conventions/thresholds.md`, Reto 2026-10-01); do
   write-path *testing* on the dev DB (`scripts/dev`) — never this MCP.
-  Ad-hoc SQL: `scripts/prod-psql "SELECT …"` (prefer read-only);
-  `scripts/db` is local-only.
+  Ad-hoc SQL: `scripts/prod-psql --ro "SELECT …"` (reads; drop `--ro` only
+  for a deliberate write); `scripts/db` is local-only.
 - **Agent-supplied-URL fetches → `safe_get`/`safe_stream`.** →
   `docs/conventions/invariants.md`
 - **No cluster addresses anywhere — the repo is PUBLIC.** Tailnet/LAN IPs

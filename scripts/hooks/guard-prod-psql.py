@@ -41,7 +41,15 @@ single decision point, keyed off the SQL:
   runs it in a shell). Everything else passes.
 - A ``VAR=`` env prefix (``PRECIS_PROD_PSQL_OPTS`` injects psql flags,
   ``PRECIS_PROD_SSH_HOST`` redirects the host) is never auto-allowed, for any
-  kind including ``--ro`` and reads.
+  kind including reads, with ONE exception: a single leading
+  ``PRECIS_PROD_PSQL_OPTS=<flags>`` in front of a lone ``--ro``/``--explain``
+  call that is allowed without it (gr676939). ``<flags>`` is bare or wrapped
+  in one layer of matching quotes and is one or more of ``-A -t -q`` (any
+  single-dash bundle of those letters, e.g. ``-At``), ``--csv``,
+  ``--no-align``, ``--tuples-only``, separated by single spaces; nothing else
+  (no ``-x``, which ``prod-psql`` itself refuses). Any other variable, a second
+  assignment, an empty value, a value with anything else in it, or a prefix on
+  a call that is not a lone ``--ro`` one is not auto-allowed.
 - Compound / piped / interpolated commands never auto-allow. They **ask** only
   if the SQL they feed prod-psql is destructive, else no opinion (normal
   prompt). Their text is judged raw (quotes not stripped), so a literal
@@ -537,6 +545,19 @@ _PROD_PSQL_WORD = re.compile(r"^(?:\S*/)?scripts/prod-psql$")
 #: An env assignment prefix (``FOO=bar``) before the command word.
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 
+#: gr676939: the one env prefix that may precede an auto-allowed ``--ro`` call.
+#: A subset of what ``scripts/prod-psql``'s ``vet_opts`` accepts (its bundle
+#: ``-[HqtAXz0]+`` and the long forms ``--no-align``/``--tuples-only``/
+#: ``--csv``); ``-x``/``--expanded`` are deliberately absent, vet_opts refuses
+#: them. One layer of matching quotes around the value, then single-space
+#: separated flags and nothing else, so no ``$``, backtick, ``\``, ``;``,
+#: newline, ``-c``/``-f``/``-o``/``-v`` or look-alike hyphen can pass.
+_OPTS_FLAG = r"(?:-[Atq]+|--csv|--no-align|--tuples-only)"
+_OPTS_VALUE = re.compile(rf"{_OPTS_FLAG}(?: {_OPTS_FLAG})*")
+_OPTS_PREFIX = re.compile(
+    r"[ \t]*PRECIS_PROD_PSQL_OPTS=(?:\"([^\"]*)\"|'([^']*)'|(\S+))[ \t]+(?=\S)"
+)
+
 
 def _strip_heredocs(command: str) -> str:
     """Drop every heredoc BODY (the opener line stays). A heredoc is data —
@@ -646,7 +667,34 @@ def _ask(why: str) -> dict[str, str]:
     }
 
 
+def _peel_opts_prefix(command: str) -> str | None:
+    """``command`` minus ONE leading ``PRECIS_PROD_PSQL_OPTS=<safe flags>``
+    assignment, or ``None`` when it does not start with exactly that."""
+    m = _OPTS_PREFIX.match(command)
+    if m is None:
+        return None
+    value = next(g for g in m.groups() if g is not None)
+    if _OPTS_VALUE.fullmatch(value) is None:
+        return None
+    return command[m.end() :]
+
+
 def evaluate(command: str) -> dict[str, str] | None:
+    """``_judge`` plus the one allowed env prefix (gr676939): a safe
+    ``PRECIS_PROD_PSQL_OPTS=`` is peeled and the rest is judged by the
+    unchanged rules, but only a lone ``--ro``/``--explain`` allow carries
+    over. Everything else is judged exactly as written, prefix included."""
+    rest = _peel_opts_prefix(command)
+    if rest is not None:
+        inv = _invocation(rest)
+        if inv is not None and inv[0]:
+            peeled = _judge(rest)
+            if peeled is not None and peeled["decision"] == "allow":
+                return peeled
+    return _judge(command)
+
+
+def _judge(command: str) -> dict[str, str] | None:
     """Return a ``{decision, reason}`` dict, or ``None`` for no opinion.
 
     Pure & testable — no I/O, no env reads (the ALLOW_PROD_WRITE escape hatch is
@@ -671,7 +719,9 @@ def evaluate(command: str) -> dict[str, str] | None:
 
     # An env prefix (PRECIS_PROD_PSQL_OPTS, PRECIS_PROD_SSH_HOST) injects
     # psql flags / redirects the host: more than the SQL we judge, so it is
-    # never auto-allowed -- not even --ro or a read.
+    # never auto-allowed -- not even --ro or a read. The one exception, a
+    # safe-flag PRECIS_PROD_PSQL_OPTS before a lone --ro call, is peeled off
+    # by evaluate() before we get here, so ``bare`` still means "no prefix".
     bare = bool(_PROD_PSQL_WORD.match(segs[0][0].split(None, 1)[0]))
     if len(segs) == 1 and bare and calls[0][1][0]:
         sql_ro = _bash_quoted_arg(calls[0][1][1])
