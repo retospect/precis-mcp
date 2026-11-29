@@ -6,6 +6,7 @@ ahead of every other land, and asks after three failed tries."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,7 +18,7 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.utils import dispatch_score as _dscore
 from precis.workers.job_types import land_slice, run_slice
 from precis.workers.job_types import plan_dispatch as pd
-from tests._lane_rows import SEED_LANES, use_lanes
+from tests._lane_rows import SEED_LANES, seed_lane, use_lanes
 from tests.test_plan_dispatch import (
     _answer_ask,
     _backdate,
@@ -1225,3 +1226,229 @@ def test_a_pin_to_a_host_held_at_cap_zero_asks_and_heals(store: Store) -> None:
         conn.commit()
     pd.run_pass(store)
     assert _status(store, ask) == "done"
+
+
+# ── the .git-writable lane (gr813194) ────────────────────────────────
+
+
+def _codex_code_lane(models: tuple[str, ...] = ()) -> lanes.Lane:
+    """The seed codex lane grown a ``code`` fit — the shape prod's codex
+    row took when rebuilds were dispatched to it."""
+    return replace(
+        seed_lane("codex"),
+        task_classes=frozenset({"code", "review", "validate"}),
+        models=models,
+        default_model=models[0] if models else None,
+    )
+
+
+def _codex_conflicted(store: Store, task: int) -> int:
+    """``task`` after a land red on a conflict, its build having run on
+    codex — the gripe's shape."""
+    store.stamp_ref_meta(task, {"build_ref": _build_ref(task)})
+    _slice_job(store, task, "run_slice", "succeeded", meta={"lane": "codex"})
+    land = _slice_job(store, task, "land_slice", "failed", params={"todo_id": task})
+    _event(store, land, f"✖ {_CONFLICT_LINE}")
+    store.stamp_ref_meta(task, {"conflict": _conflict(task, job=land)})
+    return land
+
+
+def test_a_conflict_try_is_offered_only_to_git_writable_lanes(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813194 item 1: a build that ran on codex — whose sandbox keeps
+    ``.git`` read-only — leaves a conflict its resolution cannot run
+    there: the try mints with ``params.lane_capability "pushes"`` (the
+    capability is the contract, the pin a preference) and is not
+    re-pinned to codex."""
+    use_lanes(
+        monkeypatch,
+        seed_lane("devin"),
+        _codex_code_lane(),
+        seed_lane("claude-sub"),
+    )
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _codex_conflicted(store, task)
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    ((_job, meta),) = _conflict_jobs(store, task)
+    assert meta["params"]["conflict"]["try"] == 1
+    assert meta["params"]["lane_capability"] == "pushes"
+    assert meta["params"].get("lane") is None
+
+
+def test_conflict_try_three_takes_the_top_writable_rung(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813194 item 3: the third try goes to the strongest resolver the
+    .git-writable ladder offers — codex sits at the ladder's top here
+    and is skipped, not asked about."""
+    use_lanes(
+        monkeypatch,
+        seed_lane("devin"),
+        seed_lane("claude-sub"),
+        _codex_code_lane(("m1", "m2", "m3", "m4")),
+    )
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _codex_conflicted(store, task)
+    job = _slice_job(
+        store,
+        task,
+        "run_slice",
+        "failed",
+        params={"todo_id": task, "conflict": {"try": 2}},
+        meta={"push": {"state": "empty", "host": _HOST, "at": _ts(0)}},
+    )
+    store.stamp_ref_meta(task, {"conflict_tries": {"n": 2, "job": job}})
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    ((_jid, meta),) = _conflict_jobs(store, task)[-1:]
+    assert meta["params"]["conflict"]["try"] == 3
+    assert meta["params"]["lane_capability"] == "pushes"
+    # The ladder's top rung is codex-m4; the writable ladder's top is
+    # claude-sub's opus.
+    assert (meta["params"]["lane"], meta["params"]["model"]) == (
+        "claude-sub",
+        "claude-opus-5-5",
+    )
+
+
+def test_a_git_readonly_refusal_mints_the_same_try_again(store: Store) -> None:
+    """gr813194's submit-side refusal: an attempt-free ``git-readonly``
+    failure burns no conflict try — the same try mints again (this time
+    restricted to writable lanes)."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _conflicted(store, task)
+    pd.run_pass(store)
+    ((job, _),) = _conflict_jobs(store, task)
+    store.stamp_ref_meta(job, {"attempt_free": "git-readonly"})
+    _set_job_status(store, job, "failed")
+    pd.run_pass(store, now=datetime.now(UTC) + timedelta(hours=1))
+    tries = [m["params"]["conflict"]["try"] for _j, m in _conflict_jobs(store, task)]
+    assert tries == [1, 1]
+    assert _conflict_jobs(store, task)[-1][1]["params"]["lane_capability"] == ("pushes")
+
+
+def test_a_rebuild_after_an_aborted_worker_rebase_is_pushes_only(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813194's second shape: no ``meta.conflict`` — the worker's own
+    pre-launch rebase aborted (the newest attempt's
+    ``meta.start.conflicts``), so the session must do it; the mint
+    restricts the ladder to lanes that can write ``.git``."""
+    use_lanes(
+        monkeypatch,
+        seed_lane("devin"),
+        _codex_code_lane(),
+        seed_lane("claude-sub"),
+    )
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(
+        store,
+        task,
+        "run_slice",
+        "failed",
+        meta={
+            "lane": "codex",
+            "push": {"state": "empty", "host": _HOST, "at": _ts(-5)},
+            "start": {
+                "sha": "c" * 40,
+                "ref": _REF.format(task),
+                "wip": False,
+                "onto": "b" * 40,
+                "rebased": None,
+                "conflicts": ["src/a.py"],
+            },
+        },
+    )
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    meta = _jobs_under(store, task)[-1][1]
+    assert meta["params"]["lane_capability"] == "pushes"
+    # The failed codex attempt counts, so the climb walks the writable
+    # ladder past it — rung 2, claude-sub's sonnet — never codex again.
+    assert (meta["params"]["lane"], meta["params"]["model"]) == (
+        "claude-sub",
+        "claude-sonnet-5-5",
+    )
+
+
+def test_an_ordinary_rebuild_keeps_the_unrestricted_ladder(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No conflict, no aborted rebase: ``lane_capability`` stays unstamped
+    and the codex rung is a normal rung again."""
+    use_lanes(
+        monkeypatch,
+        seed_lane("devin"),
+        _codex_code_lane(),
+        seed_lane("claude-sub"),
+    )
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    meta = _jobs_under(store, task)[-1][1]
+    assert "lane_capability" not in meta["params"]
+
+
+def test_try_two_climbs_after_a_reported_git_failure(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_lanes(monkeypatch, seed_lane("devin"), seed_lane("claude-sub"))
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _conflicted(store, task)
+    job = _slice_job(
+        store,
+        task,
+        "run_slice",
+        "failed",
+        params={"todo_id": task, "conflict": {"try": 1}},
+        meta={
+            "lane": "claude-sub",
+            "model": "claude-sonnet-5-5",
+            "git_blocked": True,
+            "push": {"state": "empty", "host": _HOST, "at": _ts(0)},
+        },
+    )
+    store.stamp_ref_meta(task, {"conflict_tries": {"n": 1, "job": job}})
+
+    assert pd.run_pass(store).dispatched == 1
+
+    params = _conflict_jobs(store, task)[-1][1]["params"]
+    assert params["conflict"]["try"] == 2
+    assert (params["lane"], params["model"]) == ("claude-sub", "claude-opus-5-5")
+
+
+def test_a_conflict_try_preserves_an_existing_lane_capability(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_lanes(
+        monkeypatch, seed_lane("devin"), _codex_code_lane(), seed_lane("claude-sub")
+    )
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    store.stamp_ref_meta(
+        task,
+        {
+            "op": {
+                "type": "run_slice",
+                "params": {
+                    "lane_capability": "read_mcp",
+                },
+            }
+        },
+    )
+    _codex_conflicted(store, task)
+
+    assert pd.run_pass(store).dispatched == 1
+
+    params = _conflict_jobs(store, task)[-1][1]["params"]
+    assert params["lane_capability"] == "read_mcp"
+    assert params["needs_git_write"] is True
+    assert params.get("lane") != "codex"

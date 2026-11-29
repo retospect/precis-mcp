@@ -3410,6 +3410,152 @@ def test_unknown_lane_capability_fails_without_a_wait(
     assert "STATUS:open" in store.tag_strings(42)
 
 
+_CONFLICT_PARAMS: dict[str, Any] = {
+    "head": "0" * 40,
+    "ref": "refs/factory/build/42/7",
+    "base_tip": "b" * 40,
+    "files": ["src/a.py"],
+    "try": 1,
+}
+
+
+def _codex_code_lane(models: tuple[str, ...] = ()) -> Lane:
+    """The seed codex lane grown a ``code`` fit — prod's shape in
+    gr813194, where rebuilds were dispatched to it."""
+    return replace(
+        seed_lane("codex"),
+        task_classes=frozenset({"code"}),
+        models=models,
+        default_model=models[0] if models else None,
+    )
+
+
+def test_a_conflict_attempt_on_a_read_only_git_lane_is_attempt_free(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813194: a conflict-only rebase attempt pinned to a lane whose
+    sandbox cannot write ``.git`` refuses before launch — attempt-free,
+    no session burned — so the tick re-offers it to a pushing lane."""
+    use_lanes(monkeypatch, _codex_code_lane(), seed_lane("claude-sub"))
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams, lane="codex", conflict=dict(_CONFLICT_PARAMS))
+    assert handle is None and ctx.status == "failed"
+    assert ctx.meta_set.get("attempt_free") == "git-readonly"
+    assert ctx.failure is not None and "cannot write .git" in ctx.failure
+    assert seams["launch"] == []
+
+
+def test_a_pushes_capability_repicks_a_read_only_git_pin(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``lane_capability "pushes"`` is the contract: a conflict try still
+    pinned to codex (a mint from before the stamp, or an op pin) re-picks
+    a lane that can write ``.git``."""
+    use_lanes(monkeypatch, _codex_code_lane(), seed_lane("claude-sub"))
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams, lane="codex", lane_capability="pushes")
+    assert handle is not None and ctx.meta_set["lane"] == "claude-sub"
+    assert any("offers no 'pushes'" in text for _kind, text in ctx.chunks)
+
+
+def test_an_aborted_worker_rebase_on_a_read_only_git_lane_is_attempt_free(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813194: the worker's own pre-launch rebase aborted on the branch
+    and the lane cannot write ``.git`` — the session could only report
+    it could not fetch or rebase. The launch refuses attempt-free and
+    ``meta.start.conflicts`` still records why for the tick."""
+    use_lanes(monkeypatch, _codex_code_lane(), seed_lane("claude-sub"))
+    seams["start"] = _slice_ws.Start(sha="a" * 40, ref=PUSHED_REF, wip=True)
+    monkeypatch.setattr(
+        _slice_ws,
+        "rebase_start",
+        lambda tree, *, base, notes=None: _slice_ws.Rebase(
+            onto="b" * 40, conflicts=("src/a.py",)
+        ),
+    )
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams, lane="codex")
+    assert handle is None and ctx.status == "failed"
+    assert ctx.meta_set.get("attempt_free") == "git-readonly"
+    assert ctx.meta_set["start"]["conflicts"] == ["src/a.py"]
+    assert ctx.failure is not None and "cannot write .git" in ctx.failure
+    assert seams["launch"] == []
+    tags = store.tag_strings(42)
+    assert "STATUS:open" in tags
+    assert "claimed-by:lane-codex" not in tags
+    assert "attempt:1" not in tags
+
+
+def test_git_blocked_reads_the_read_only_sandbox_report() -> None:
+    """gr813194 item 2: a clean exit reporting it could not fetch or
+    rebase — the read-only ``.git`` sandbox's shape — is a failed
+    attempt on the ladder, not a clean one."""
+    assert run_slice._git_blocked(
+        "handoff: could not do the rebase — git fetch origin main could "
+        "not write FETCH_HEAD, and git rebase origin/main could not "
+        "create .git/rebase-merge\ntests: ran"
+    )
+    # A commit-blocked report is the salvageable shape (gr702644): the
+    # worker commits that tree itself and the job succeeds.
+    assert not run_slice._git_blocked("Commit blocked by read-only `.git`")
+    assert not run_slice._git_blocked(
+        "handoff: rebased onto origin/main and resolved `src/a.py`\ntests: ran"
+    )
+    assert not run_slice._git_blocked("Rebased and pushed. Tests could not run")
+    assert not run_slice._git_blocked(None)
+
+
+@pytest.mark.parametrize("pushed", [False, True])
+def test_poll_counts_reported_git_failure_only_with_an_empty_push(
+    seams: dict[str, Any], pushed: bool
+) -> None:
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams)
+    assert handle is not None
+    if pushed:
+        seams["ahead"] = "abc1234 fix(slice): resolve conflict (td42)\n"
+        report = "Git fetch failed initially. Rebased and pushed after retry."
+    else:
+        seams["pushed"] = _pushed(state=_slice_ws.EMPTY)
+        report = "Git fetch origin main could not write FETCH_HEAD."
+    _finish(
+        handle,
+        0,
+        json.dumps({"is_error": False, "result": f"{report}\ntests: ran"}) + "\n",
+    )
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.meta_set["git_blocked"] is not pushed
+    if pushed:
+        assert pctx.status == "succeeded"
+        assert seams["lands"]
+    else:
+        assert pctx.status == "failed"
+        assert pctx.failure is not None and "fetch or rebase failure" in pctx.failure
+        assert {"STATUS:open", "attempt:1"} <= store.tag_strings(42)
+        assert seams["lands"] == []
+
+
+def test_git_writability_preserves_an_existing_lane_requirement(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_lanes(
+        monkeypatch, _codex_code_lane(), seed_lane("devin"), seed_lane("claude-sub")
+    )
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(
+        store, seams, lane="codex", lane_capability="read_mcp", needs_git_write=True
+    )
+    assert handle is not None
+    assert ctx.meta_set["lane"] == "devin"
+
+
 def test_submit_runs_a_reviewer_on_a_lane_without_mcp(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

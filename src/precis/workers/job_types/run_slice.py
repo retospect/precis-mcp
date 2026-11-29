@@ -588,8 +588,11 @@ LANE_WAIT_PARK_CAP = 36
 #: can require of its lane (:func:`factory_rescue._resolve_lane_pin`
 #: stamps ``"mcp"`` when it cannot hold its pin, so a wait never relaxes
 #: the requirement onto a lane with no write MCP; td610544).
+#: ``"pushes"`` is gr813194's: a job that must itself fetch, rebase and
+#: push (a land-conflict try, or a rebuild whose pre-launch rebase
+#: aborted) is offered only to lanes whose sandbox can write ``.git``.
 _LANE_CAPABILITIES: frozenset[str] = frozenset(
-    {"mcp", "read_mcp", "budget_capable", "budget_watch"}
+    {"mcp", "read_mcp", "budget_capable", "budget_watch", "pushes"}
 )
 
 #: Cap on the handoff comment and the failure tail.
@@ -660,6 +663,7 @@ PARAMS_SCHEMA: dict[str, Any] = {
         # becomes a preference: a dead or incapable params.lane re-picks,
         # an unpinned pick sees offering lanes only and waits on one.
         "lane_capability": {"type": "string"},
+        "needs_git_write": {"type": "boolean"},
         # The slice must launch with a live precis bearer (gr793277): a
         # plan/slice declares it via meta.needs_mcp or meta.op.params —
         # placement then requires the host's precis_mcp token (a mintable
@@ -5093,7 +5097,12 @@ def validate_submit(
     # With a capability stamped the pin is a preference — submit
     # re-picks a dead or incapable one — so only a capability-free pin
     # is refused for naming a lane that cannot serve.
-    if lane_name is not None and store is not None and cap is None:
+    if (
+        lane_name is not None
+        and store is not None
+        and cap is None
+        and not params.get("needs_git_write")
+    ):
         lane_table = _lanes.load_lanes(store)
         lane = next((ln for ln in lane_table if ln.name == str(lane_name)), None)
         known = [ln.name for ln in lane_table if ln.enabled]
@@ -7926,6 +7935,17 @@ def submit(ctx: Any, spec: Any) -> Any:
     from precis.workers.executors._common import needs_precis_mcp
 
     needs_mcp = needs_precis_mcp(params)
+    required = tuple(
+        flag
+        for flag in dict.fromkeys(
+            (
+                cap,
+                "mcp" if needs_mcp else None,
+                "pushes" if params.get("needs_git_write") else None,
+            )
+        )
+        if flag is not None
+    )
     pinned = (
         next((ln for ln in lane_table if ln.name == str(params["lane"])), None)
         if params.get("lane")
@@ -7955,32 +7975,24 @@ def submit(ctx: Any, spec: Any) -> Any:
     paid_ok = True
     if params.get("lane") and not left_pin:
         dead = lane is None or not lane.enabled or lane.parked
-        if dead and ((cap is None and not needs_mcp) or vendor_retry_lane):
+        if dead and (not required or vendor_retry_lane):
             ctx.record_failure(
                 f"run_slice: lane {params['lane']!r} unknown or disabled"
             )
             return None
-        if dead or (
-            lane is not None
-            and (
-                (cap is not None and not _lane_offers(lane, cap))
-                or (needs_mcp and not _lane_offers(lane, "mcp"))
-            )
-        ):
-            # The pin went dead between mint and submit, or a retry
-            # climb pinned a lane that never offered the capability —
-            # re-pick instead of the 0-second failure a hard pin died
-            # with (gr604579).
-            missing = (
-                cap
-                if lane is not None and cap is not None and not _lane_offers(lane, cap)
-                else "mcp"
-            )
-            req = (
-                f"params.lane_capability {cap!r}"
-                if cap is not None and (dead or missing == cap)
-                else "params.needs_mcp"
-            )
+        missing = (
+            next((flag for flag in required if not _lane_offers(lane, flag)), None)
+            if lane is not None
+            else None
+        )
+        if dead or missing is not None:
+            # A capability is mandatory even if the original pin has gone stale.
+            if cap is not None and (dead or missing == cap):
+                req = f"params.lane_capability {cap!r}"
+            elif missing == "pushes" or (dead and params.get("needs_git_write")):
+                req = "params.needs_git_write"
+            else:
+                req = "params.needs_mcp"
             ctx.append_chunk(
                 "job_event",
                 f"run_slice: params.lane {params['lane']!r} "
@@ -8057,15 +8069,9 @@ def submit(ctx: Any, spec: Any) -> Any:
             # ask. A live pin above bypasses class fit, so it is not gated.
             ctx.record_failure(f"run_slice: {gap}")
             return None
-        capable = (
-            tuple(ln for ln in lane_table if _lane_offers(ln, cap))
-            if cap is not None
-            else lane_table
+        capable = tuple(
+            ln for ln in lane_table if all(_lane_offers(ln, flag) for flag in required)
         )
-        if needs_mcp:
-            # A live-bearer slice can only run on an adapter whose
-            # session carries the write precis MCP (gr793277).
-            capable = tuple(ln for ln in capable if _lane_offers(ln, "mcp"))
         table = tuple(ln for ln in capable if not exclude or ln.vendor != exclude)
         # Only lanes this host can exec (gr676054): a builder fleet host
         # may carry a subset of the lane binaries — the ``builder``
@@ -8170,7 +8176,7 @@ def submit(ctx: Any, spec: Any) -> Any:
                 why = f"lanes {', '.join(backed)} backed off after a host refusal"
                 if len(backed) < len(fit_names):
                     why += "; the rest at their caps"
-            cap_label = cap if cap is not None else ("mcp" if needs_mcp else None)
+            cap_label = " and ".join(required)
             _park_lane_full(
                 ctx,
                 f"run_slice: no {f'{cap_label} ' if cap_label else ''}lane free for "
@@ -8231,8 +8237,7 @@ def submit(ctx: Any, spec: Any) -> Any:
         reachable = tuple(
             ln
             for ln in lane_table
-            if (cap is None or _lane_offers(ln, cap))
-            and (not needs_mcp or _lane_offers(ln, "mcp"))
+            if all(_lane_offers(ln, flag) for flag in required)
             and (not exclude or ln.vendor != exclude)
             and (not retry_lane or ln.name == retry_lane or not lane_pinned)
             and ("model" not in op_params or not lane_pinned or ln is lane)
@@ -8283,6 +8288,22 @@ def submit(ctx: Any, spec: Any) -> Any:
         # so no release and no attempt:<n> burned on it.
         ctx.record_failure(
             f"run_slice: lane {lane.name!r} has unknown adapter {lane.adapter!r}"
+        )
+        return None
+    conflict_param = params.get("conflict")
+    if not adapter.pushes and isinstance(conflict_param, dict) and conflict_param:
+        # gr813194: a conflict-only attempt's whole job is git — fetch,
+        # rebase onto origin/<base>, resolve, push — which a lane whose
+        # sandbox keeps ``.git`` read-only can never do; it can only exit
+        # empty and park the build on an ask. Give the lease back
+        # attempt-free (no session burned): the tick re-offers the same
+        # try to lanes that can write ``.git`` (``lane_capability``
+        # ``"pushes"``).
+        ctx.set_meta(**{ATTEMPT_FREE_KEY: "git-readonly"})
+        ctx.record_failure(
+            f"run_slice: td{todo_id} is a conflict-only rebase attempt but "
+            f"lane {lane.name!r} cannot write .git (adapter {adapter.name}); "
+            "the tick re-offers it to a pushing lane"
         )
         return None
     mints = _mints_children(store, todo_id)
@@ -8587,6 +8608,25 @@ def submit(ctx: Any, spec: Any) -> Any:
                     }
                     brief_kwargs["start"] = started
                     ctx.set_meta(start=started)
+                    if rebased.conflicts and not adapter.pushes:
+                        # gr813194: the worker's own rebase stopped on
+                        # these paths and resolving them takes a ``.git``
+                        # this lane cannot write — the session could only
+                        # exit reporting it could not fetch or rebase.
+                        # ``meta.start`` records the abort; give the lease
+                        # back attempt-free so the tick re-offers the
+                        # rebuild to a lane that pushes.
+                        ctx.set_meta(**{ATTEMPT_FREE_KEY: "git-readonly"})
+                        _drop_unlaunched(tree)
+                        _drop_submit_key(ctx)
+                        unclaim_todo(store, todo_id, lane.name)
+                        ctx.record_failure(
+                            f"run_slice: td{todo_id} must resolve a rebase "
+                            f"conflict ({', '.join(map(str, list(rebased.conflicts)[:6]))}) "
+                            f"but lane {lane.name!r} cannot write .git; the "
+                            "tick re-offers it to a pushing lane"
+                        )
+                        return None
         governed: tuple[str, ...] | None = ()
         if profile is None:
             # gr657066: governs:factory skills join the lane's deny set —
@@ -9363,6 +9403,23 @@ def _commit_blocked(result: str | None) -> bool:
         if "index.lock" in low or "read-only `.git`" in low:
             return True
     return False
+
+
+_GIT_FAILURE = re.compile(
+    r"(?:could not|couldn't|cannot|can't|unable to|failed to)\s+(?:run\s+)?"
+    r"(?:git\s+)?(?:fetch|rebase)\b"
+    r"|\b(?:fetch|rebase)\b[^.!?;\n]*?\s+"
+    r"(?:failed|blocked|refused|(?:could not|couldn't|cannot|can't)\s+"
+    r"(?:run|write|create|complete|start))\b"
+    r"|(?:could not|cannot)\s+(?:open|write|create)\s+[^\n]*"
+    r"(?:FETCH_HEAD|rebase-merge|rebase-apply)\b",
+    re.IGNORECASE,
+)
+
+
+def _git_blocked(result: str | None) -> bool:
+    """Match a reported fetch or rebase failure, including Git's own errors."""
+    return bool(result and _GIT_FAILURE.search(result))
 
 
 def _commit_for_session(
@@ -12141,12 +12198,29 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         # a code run's checked mint, a validate verdict's close, or a
         # verdict-less validate's failed gate.
         summary.append("Tests: session declared `tests: NOT RUN` (gr674798).")
+    # gr813194: an exit-0 session that reports its fetch or rebase could
+    # not run (the read-only ``.git`` sandbox's shape) resolved nothing —
+    # it is a failed attempt on the ladder, not a clean one, so the retry
+    # climbs to a lane that can write instead of repeating this one.
+    git_blocked = (
+        exit_code == 0
+        and push_record is not None
+        and push_record.get("state") == "empty"
+        and _git_blocked(result)
+    )
+    ctx.set_meta(git_blocked=git_blocked)
+    if git_blocked:
+        summary.append(
+            "Git: the session reported its fetch/rebase could not run "
+            "(gr813194) — a failed attempt."
+        )
     clean = (
         exit_code == 0
         and not is_error
         and not denied
         and budget_note is None
         and test_failure is None
+        and not git_blocked
     )
     if clean:
         # gr603945 (td603429 follow-up): a clean exit is the minter done
@@ -12872,6 +12946,11 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         budget_note
         or denied
         or test_failure
+        or (
+            "reported a fetch or rebase failure with an empty push"
+            if git_blocked
+            else None
+        )
         or nothing
         or gone
         or f"failed (exit {exit_code})"

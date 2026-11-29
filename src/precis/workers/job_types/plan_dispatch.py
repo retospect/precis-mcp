@@ -579,7 +579,16 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    path minted it, and its own ask wins over the conflict ask. A
    try 3 that cannot use the strongest rung for good (no enabled rung, its
    ``rung_caps`` cap spent) spends the tries and the ask names why; a
-   backed-off lane only waits.
+   backed-off lane only waits. The conflict try — and any rebuild whose
+   worker-side pre-launch rebase aborted (the newest ended build's
+   ``meta.start.conflicts``) — mints with ``params.lane_capability =
+   "pushes"`` (gr813194): a lane whose sandbox keeps ``.git`` read-only
+   can never do the fetch/rebase/push the work needs. When a job already
+   requires another capability, ``params.needs_git_write`` adds that
+   constraint without replacing the existing one. The capability,
+   not the pin, is the contract — ``_task_rungs`` stops offering its
+   rungs and submit re-picks a stale pin instead of launching a session
+   that exits 0 having resolved nothing.
 
 Plan roots: the ids named by ``plan:<id>`` tags on live todos, plus every
 live todo whose meta makes it a gate / loop / generator / phase; a root
@@ -6462,6 +6471,42 @@ def _no_commit(plan: _Plan, n: _Node) -> bool:
     )
 
 
+def _needs_git_lane(plan: _Plan, n: _Node) -> str | None:
+    """Why the next ``run_slice`` for ``n`` can only run on a lane whose
+    sandbox writes ``.git`` — stamped on the mint as
+    ``params.lane_capability = "pushes"`` (gr813194) — else ``None``:
+
+    * ``meta.conflict`` stands — a conflict try rebases the branch and
+      pushes the resolution itself (:func:`_conflict_pin`).
+    * The newest ended build job's ``meta.start.conflicts`` is non-empty
+      — the worker's own pre-launch rebase aborted on this branch
+      (:func:`_slice_ws.rebase_start`), so the session must do it.
+
+    A lane that cannot write ``.git`` (codex's read-only sandbox has no
+    network either) can only exit empty and report it could not fetch or
+    rebase — forever, since an exit-0 empty push was not a failed
+    attempt the ladder would climb.
+    """
+    if isinstance(n.meta.get(CONFLICT_KEY), dict):
+        return "meta.conflict stands — the resolution rebases and pushes"
+    for j in reversed(plan.jobs(n)):
+        if (
+            j.status not in _JOB_ENDED
+            or str(j.meta.get("job_type") or DEFAULT_OP) != DEFAULT_OP
+        ):
+            continue
+        if j.meta.get("git_blocked") is True:
+            return f"job:{j.id} reported a fetch or rebase failure with an empty push"
+        start = j.meta.get("start")
+        if isinstance(start, dict) and start.get("conflicts"):
+            return (
+                f"job:{j.id}'s pre-launch rebase aborted on this branch "
+                "(meta.start.conflicts)"
+            )
+        return None
+    return None
+
+
 def _coordinator_hit(plan: _Plan, n: _Node) -> str | None:
     """The ``ci_red_digest.COORDINATOR_ASK_KEY`` stamp's reason on the
     newest attempt job — a persistent infra red or a refused rerun,
@@ -7352,7 +7397,8 @@ def _conflict_pin(
     (:func:`_mech_pin`); that pin cannot be made (the op pins a lane or
     model already, the rung left the ladder, its lane is backed off) and
     the attempt mints unpinned: a conflict try never climbs the ladder on
-    its own. Try :data:`CONFLICT_STRONG_TRY` takes the ladder's top rung.
+    its own unless the previous try reported a fetch or rebase failure.
+    Try :data:`CONFLICT_STRONG_TRY` takes the ladder's top rung.
     It waits (``go=False``) while that lane is backed off — that clears —
     but when the strongest rung cannot be used for a reason waiting does
     not clear (the ladder has no enabled rung, its ``rung_caps`` cap is
@@ -7367,6 +7413,28 @@ def _conflict_pin(
     unpinned."""
     rungs = _task_rungs(lane_table, n, params)
     if k < CONFLICT_STRONG_TRY:
+        previous_try, _, _ = _conflict_tries(n)
+        # The previous resolution's Git failure spends its try and climbs.
+        # Other conflict retries keep the build rung under gr741695.
+        state, _, job = _conflict_view(plan, n)
+        if (
+            state == "try"
+            and previous_try == k - 1
+            and job is not None
+            and job.status == "failed"
+            and job.meta.get("git_blocked") is True
+        ):
+            go, note, _ = _escalate(
+                w,
+                plan,
+                n,
+                params,
+                lane_table,
+                rules,
+                host_lanes=host_lanes,
+                conflict_attempt=job,
+            )
+            return go, note, None
         if _mech_pin(plan, w, n, rungs, params, rules):
             return True, None, None
         return (
@@ -7624,17 +7692,47 @@ def _spend_hit(
     return spend, min(c for c in caps if c is not None)
 
 
+def _capable_rungs(
+    rungs: tuple[_lanes.Rung, ...],
+    lane_table: tuple[_lanes.Lane, ...],
+    capability: str,
+) -> tuple[_lanes.Rung, ...]:
+    """The rungs whose lane's adapter declares ``capability`` — the same
+    read ``run_slice``'s pick makes of ``params.lane_capability``
+    (:func:`run_slice._lane_offers`), so the dispatch ladder stops
+    offering rungs the minted job could never take (gr813194: a rebuild
+    that must write ``.git`` never counts a rung whose sandbox keeps it
+    read-only)."""
+    from precis.workers.job_types import run_slice as _rs
+
+    offers = {ln.name for ln in lane_table if _rs._lane_offers(ln, capability)}
+    return tuple(r for r in rungs if r.lane in offers)
+
+
 def _task_rungs(
     lane_table: tuple[_lanes.Lane, ...], n: _Node, params: dict[str, Any]
 ) -> tuple[_lanes.Rung, ...]:
     """The ladder ``n`` climbs: every enabled fit rung for its task
     class, narrowed to the lane its ``meta.op`` pins — the same
-    narrowing :func:`_escalate` applies (td584381 S1a)."""
+    narrowing :func:`_escalate` applies (td584381 S1a). A stamped
+    ``params.lane_capability`` is the contract and the pin only a
+    preference (gr813194): the climb offers the capable lanes' rungs and
+    a pin that cannot carry the capability narrows nothing, exactly the
+    re-pick submit makes."""
     task_class = str(n.meta.get("task_class") or _DEFAULT_TASK_CLASS)
     rungs = _lanes.ladder(task_class, lanes=lane_table)
+    capability = params.get("lane_capability")
+    cap = capability if isinstance(capability, str) and capability else None
+    if cap is not None:
+        rungs = _capable_rungs(rungs, lane_table, cap)
+    needs_git_write = params.get("needs_git_write")
+    if needs_git_write:
+        rungs = _capable_rungs(rungs, lane_table, "pushes")
     pinned = str(params["lane"]) if params.get("lane") else None
     if pinned:
-        rungs = tuple(r for r in rungs if r.lane == pinned)
+        narrowed = tuple(r for r in rungs if r.lane == pinned)
+        if narrowed or (cap is None and not needs_git_write):
+            rungs = narrowed
     return rungs
 
 
@@ -8090,6 +8188,7 @@ def _escalate(
     *,
     from_builder: bool = False,
     host_lanes: tuple[str, frozenset[str]] | None = None,
+    conflict_attempt: _Node | None = None,
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
     """Pin a retried ``run_slice`` one rung up the cross-lane ladder.
 
@@ -8149,7 +8248,9 @@ def _escalate(
         and seen.get("job") == jobs[-1].id
     ):
         return True, None, None
-    attempts = _attempts(plan, n)
+    attempts = (
+        _conflict_tries(n)[0] if conflict_attempt is not None else _attempts(plan, n)
+    )
     floor = _chain_floor(n)
     if attempts <= 0 and floor <= 0:
         return True, None, None
@@ -8159,8 +8260,18 @@ def _escalate(
     # A lint retry ran on the same rung, which the failed land job does
     # not record. Climb from its builder's rung when it is known.
     previous_rung = _latest_builder_rung(plan, n, rungs) if from_builder else None
+    if conflict_attempt is not None:
+        pick = conflict_attempt.meta
+        previous_rung = _lanes.rung_index(rungs, pick.get("lane"), pick.get("model"))
+        retry_start = min(
+            previous_rung + 1 if previous_rung is not None else attempts, len(rungs) - 1
+        )
+    else:
+        retry_start = _climb_start(
+            plan, n, rungs, attempts, previous_rung=previous_rung
+        )
     start = max(
-        _climb_start(plan, n, rungs, attempts, previous_rung=previous_rung),
+        retry_start,
         min(floor, len(rungs) - 1),
     )
     backed = set(_lanes.lane_backoffs(w.store))
@@ -10699,6 +10810,36 @@ def _step_dispatch(
                         lead="pre-land hand-back's",
                     )
                     continue
+        # gr813194: a rebuild that must itself rebase — the lander left
+        # ``meta.conflict`` (its try mints below), or the worker's
+        # pre-launch rebase aborted on this branch (the newest ended
+        # build's ``meta.start.conflicts``) — is only runnable on a lane
+        # whose sandbox can write ``.git``. The capability, not the pin,
+        # is the contract: submit re-picks a stale codex pin instead of
+        # launching a session that can only report it could not fetch or
+        # rebase.
+        if (
+            job_type == DEFAULT_OP
+            and reland is None
+            and not _is_reviewer(n)
+            and (git_why := _needs_git_lane(plan, n)) is not None
+        ):
+            if params.get("lane_capability") is None:
+                params["lane_capability"] = "pushes"
+            elif params["lane_capability"] != "pushes":
+                params["needs_git_write"] = True
+            from precis.workers.job_types import run_slice as _rs
+
+            pick_table = tuple(
+                ln for ln in pick_table if _rs._lane_offers(ln, "pushes")
+            )
+            if params.get("lane") and not any(
+                ln.name == params["lane"] for ln in pick_table
+            ):
+                params.pop("lane")
+            res.notes.append(
+                f"td{n.id}: {git_why} — offered only to lanes that can write .git"
+            )
         # ``pick_table`` is already the needs_mcp subset, so the ladder
         # the cap counts and the climb walks has only rungs the session
         # could take (gr793277).
