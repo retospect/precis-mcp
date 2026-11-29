@@ -47,6 +47,6 @@ rebuilds: [`dev-image-rebuild`](./dev-image-rebuild.md); a wedged test DB:
   `^[A-Z][A-Z0-9_]*$`; `PATH`/`HOME`/`PYTHON*`/`DATABASE*`/`PG*` refused).
 - **Connection-pool trap.** `addopts=-n auto` spawns one xdist worker per core
   (15 on the dev container), each cloning `precis_test_<uuid>` plus a pool; with
-  the local precis-infra stack also connected that blows `max_connections=100`
+  the local precis-infra stack also connected that blows the test DB's `max_connections` (150)
   → `PoolTimeout` on thousands of tests. Re-run with `-n 4`. `-p no:xdist`
   breaks the `-n` in `addopts` — use `-n 0` for serial, `-n N` for bounded.

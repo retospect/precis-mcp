@@ -52,6 +52,13 @@ services:
       - full_page_writes=off
       - -c
       - synchronous_commit=off
+      # Default 100 saturates under a full -n6 gate on a loaded host: excess
+      # connections are RST'd and surface as psycopg "server closed the
+      # connection unexpectedly" with nothing logged server-side (gr690557).
+      # 150 is headroom without the ~300 backends' OOM risk on a RAM-pressured
+      # host; PRECIS_GATE_N=3 remains the lever if memory is the limit.
+      - -c
+      - max_connections=150
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "precis_test"]
       interval: 2s
