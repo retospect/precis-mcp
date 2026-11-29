@@ -1,12 +1,13 @@
-"""gr761752: asa's synced specialist agents must declare their real tool set.
+"""gr761752: asa's shadowed built-in agents must declare their real tool set.
 
-The asa_bot role prepends YAML frontmatter onto every grimoire
-``agents/*.md`` it syncs into ``~/.claude/agents/``. With no ``tools``
-field, Claude Code's Agent-tool catalog reports each profile as
-"Tools: *" / "All tools" — a dispatching agent then believes a coder or
-general-purpose subagent can run ``Bash``/``Edit``/``Write`` and burns
-turns on dispatches the session-level deny list silently drops (no TTY
-to approve, no error surfaced). Three such dispatches were the report.
+Claude Code's built-in agent manifests report the bare catch-alls —
+``general-purpose`` (the Agent-tool default fallback) and ``claude`` —
+as "Tools: *" / "All tools". A dispatching agent then believes a
+subagent can run ``Bash``/``Edit``/``Write`` and burns turns on
+dispatches the session-level deny list silently drops (no TTY to
+approve, no error surfaced). Three such dispatches were the report.
+The asa_bot role shadows each built-in with a same-named file in
+``~/.claude/agents/`` carrying YAML frontmatter.
 
 The declared list must equal the deployed ``claude_settings.json.j2``
 ``permissions.allow`` ceiling so the catalog advertises exactly the
@@ -61,17 +62,10 @@ def _deployed_ceiling() -> set[str]:
     )
 
 
-def test_synced_agent_frontmatter_declares_the_deployed_tool_ceiling() -> None:
-    content = _find_task("Copy specialist subagent definition")["ansible.builtin.copy"][
-        "content"
-    ]
-    assert _declared_tools(content) == _deployed_ceiling()
-
-
 def test_shadowed_builtin_agents_declare_the_deployed_tool_ceiling() -> None:
-    # Built-ins keep their own manifests — the grimoire sync cannot
-    # relabel them — so the two bare "Tools: *" catch-alls are shadowed
-    # by same-named files. general-purpose is the Agent-tool default
+    # Built-ins keep their own manifests — a role task cannot relabel
+    # them — so the two bare "Tools: *" catch-alls are shadowed by
+    # same-named files. general-purpose is the Agent-tool default
     # fallback and one of the two types the gripe named.
     task = _find_task("Shadow built-in agents that still over-advertise tools")
     copy = task["ansible.builtin.copy"]

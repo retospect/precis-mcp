@@ -4,9 +4,9 @@ Used by :class:`SkillHandler` to give ``search(kind='skill', q=...)``
 genuine semantic recall instead of substring-only matching. The
 underlying machinery (chunker, sha256-keyed disk cache, in-memory
 cosine search) is **kind-agnostic** so the same class can later
-power discovery over ``grimoire/`` prompts, curated wisdom corpora,
-or any other ships-with-the-wheel markdown the agent should be able
-to reach by topic.
+power discovery over curated wisdom corpora or any other
+ships-with-the-wheel markdown the agent should be able to reach by
+topic.
 
 Four pieces:
 

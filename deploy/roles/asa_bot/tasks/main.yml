@@ -35,6 +35,26 @@
     # patent kind raw-XML cache; precis writes here when downloading EPO docs
     - { path: "/Users/hermes/claudebot/patents-raw", owner: "hermes", mode: "0750" }
 
+- name: Find specialist agent files written by the retired sync
+  # The sync stamped this header with the name derived from the source filename.
+  ansible.builtin.find:
+    paths: /Users/hermes/.claude/agents
+    patterns: '*.md'
+    excludes: [asa.md, mcp-critic.md]
+    file_type: file
+    read_whole_file: true
+    contains: >-
+      \A---\nname: (?P<name>[^\n]+)\ndescription: Specialist agent for (?P=name) tasks \(synced from grimoire/agents/\)\.\n(?:tools: Read, Glob, Grep, Agent, mcp__precis\n)?---\n
+  register: asa_bot_retired_agents
+  become: true
+
+- name: Remove retired specialist agent files
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ asa_bot_retired_agents.files }}"
+  become: true
+
 - name: Remove the pre-merge editable source tree (asa now installs from the wheel)
   ansible.builtin.file:
     path: /opt/asa/src
@@ -108,34 +128,22 @@
     or 'Updated' in (asa_pip.stdout + asa_pip.stderr)
   notify: restart asa-bot
 
-# SOUL.md and the specialist subagent sync both source from the grimoire
-# checkout, which is resolved on the CONTROLLER (copy `src:` / lookup('file')
-# both read the controller filesystem, not the remote host). Not every
-# controller/checkout has a grimoire clone at asa_bot_grimoire_dir's default
-# ($HOME/work/grimoire) — stat it first so a missing dir skips just these two
-# tasks with a visible warning instead of failing the whole role.
-- name: Check for grimoire dir on controller
+- name: Check the SOUL.md source on the controller
   delegate_to: localhost
   become: false
   ansible.builtin.stat:
-    path: "{{ asa_bot_grimoire_dir }}"
-  register: asa_bot_grimoire_stat
+    path: "{{ asa_bot_soul_source }}"
+    follow: true
+  register: asa_bot_soul_stat
 
-- name: Warn when grimoire dir is missing on controller
-  when: not asa_bot_grimoire_stat.stat.exists
-  delegate_to: localhost
-  become: false
-  ansible.builtin.debug:
-    msg: >-
-      asa_bot_grimoire_dir ({{ asa_bot_grimoire_dir }}) not found on the
-      controller — skipping 'Deploy SOUL.md' and 'Sync specialist subagent
-      definitions'. Set asa_bot_grimoire_dir to the grimoire checkout path
-      if this host is expected to ship SOUL.md / specialist agents.
+- name: Require a SOUL.md source file before replacing the deployed persona
+  when: not (asa_bot_soul_stat.stat.isreg | default(false))
+  ansible.builtin.fail:
+    msg: "Set asa_bot_soul_source to a persona file on the Ansible controller (checked {{ asa_bot_soul_source }})."
 
 - name: Deploy SOUL.md
-  when: asa_bot_grimoire_stat.stat.exists
   ansible.builtin.copy:
-    src: "{{ asa_bot_grimoire_dir }}/agents/asa.md"
+    src: "{{ asa_bot_soul_source }}"
     dest: /Users/hermes/.asa/SOUL.md
     owner: hermes
     group: staff
@@ -193,48 +201,9 @@
   become: true
   notify: restart asa-bot
 
-- name: Sync specialist subagent definitions
-  # Block-level `when` (not a per-item one) so a missing grimoire dir skips
-  # the whole block BEFORE the with_fileglob lookup runs at all — a per-item
-  # `when` still evaluates the loop's fileglob first.
-  when: asa_bot_grimoire_stat.stat.exists
-  block:
-    - name: Copy specialist subagent definition
-      # Drops every grimoire/agents/*.md (except asa.md, which is the
-      # main SOUL, and mcp-critic.md which is a reviewer tool not a
-      # runtime profile) into ~/.claude/agents/ with a YAML
-      # frontmatter header prepended so Claude Code's Agent tool
-      # registers it.
-      #
-      # `tools` is declared deliberately (gr761752): without it the
-      # Agent-tool catalog reports every synced profile as
-      # "Tools: *" / "All tools", so a dispatching agent believes a
-      # coder subagent can run Bash/Edit/Write and burns turns on
-      # dispatches the session-level deny list silently drops. The
-      # list mirrors the deployed ceiling — claude_settings.json.j2's
-      # permissions.allow and config.yaml.j2's --tools/deny boundary —
-      # so the catalog advertises exactly what a subagent can call.
-      ansible.builtin.copy:
-        content: |
-          ---
-          name: {{ item | basename | regex_replace('\.md$', '') }}
-          description: Specialist agent for {{ item | basename | regex_replace('\.md$', '') }} tasks (synced from grimoire/agents/).
-          tools: Read, Glob, Grep, Agent, mcp__precis
-          ---
-
-          {{ lookup('file', item) }}
-        dest: "/Users/hermes/.claude/agents/{{ item | basename }}"
-        owner: hermes
-        group: staff
-        mode: "0600"
-      with_fileglob:
-        - "{{ asa_bot_grimoire_dir }}/agents/*.md"
-      when: (item | basename) not in ['asa.md', 'mcp-critic.md']
-      become: true
-
 - name: Shadow built-in agents that still over-advertise tools
-  # The sync above only reaches grimoire profiles. Built-ins carry their
-  # own manifests, and the two bare catch-alls — general-purpose (the
+  # Built-ins carry their own manifests, and the two bare
+  # catch-alls — general-purpose (the
   # Agent-tool default fallback, named in gr761752) and claude — still
   # report "Tools: *" while the session denies Bash/Edit/Write. A
   # same-named file in ~/.claude/agents shadows the built-in: the
