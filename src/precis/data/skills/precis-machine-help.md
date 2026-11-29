@@ -8,6 +8,7 @@ answers:
   - which hosts are live, stale, or have no heartbeat?
   - how do I list machines by platform or role?
   - how do I see the code SHA each live worker daemon is actually booted on?
+  - where does this host's memory go — reserve, use, peak and headroom per lane?
   - how do I create or refresh the machine refs?
   - where do load and temperature come from, and why does a host show 'no heartbeat'?
   - how do I record a host's platform, role or GPU?
@@ -39,6 +40,31 @@ Body shows the stable facts, then the overlay:
   reads `no heartbeat`, never `down`.
 - `load (1/5/15m)`, `temp_c` (`n/a (no sensor)` where unreadable), and the
   last-seen timestamp UTC + age.
+
+## Memory — where a host's RAM goes
+
+The same `get` joins the beat's memory sample (gr813107): a host line,
+then one row per service cgroup and container, biggest consumer first.
+
+```
+memory: 48.0 / 128.0 GiB used (38%) — peak 112.6 GiB (14d log) — admitted 12.0 GiB — headroom 64.0 GiB (after 10.0 GiB OS reserve)
+```
+
+- `reserve_gib` — the deployed cap: cgroup `MemoryMax` for a unit, the
+  container limit for a container; `—` = uncapped. This is the memory
+  budget's per-lane reserve as actually applied on the host.
+- `used_gib` / `peak_gib` — `MemoryCurrent` / `MemoryPeak` since unit
+  start (docker stats for containers; `—` where the platform can't say).
+- `headroom_gib` — reserve − used; uncapped rows show `—`, never a
+  fictional number.
+- Host line: used/total now, peak over the retained 14-day
+  `host_heartbeat_log`, the admission ledger's `admitted` holds, and
+  live `headroom` (MemAvailable minus the OS reserve — what a new
+  admission may actually spend).
+
+The sample is collected per beat on Linux (services) and wherever a
+container runtime answers; a beat from an older heartbeat renders no
+memory section, and every missing figure reads `—`, never 0.
 
 ## List / filter
 

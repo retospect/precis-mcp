@@ -516,10 +516,12 @@ def _parse_etime_seconds(text: str) -> float | None:
     return days * 86400.0 + secs
 
 
-def _parse_container_mem_mb(text: str) -> float | None:
-    """``docker stats`` ``MemUsage``'s used half (``"123.4MiB / 8GiB"``) → MiB."""
-    used = text.split("/", 1)[0].strip()
-    m = re.match(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]i?B)", used, re.IGNORECASE)
+_DOCKER_SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]i?B)", re.IGNORECASE)
+
+
+def _docker_size_mb(text: str) -> float | None:
+    """One docker human size (``123.4MiB``, ``8GiB``) → MiB."""
+    m = _DOCKER_SIZE_RE.match(text.strip())
     if m is None:
         return None
     val = float(m.group(1))
@@ -531,6 +533,24 @@ def _parse_container_mem_mb(text: str) -> float | None:
     if unit.startswith("T"):
         return val * 1024.0 * 1024.0
     return val
+
+
+def _parse_container_mem_mb(text: str) -> float | None:
+    """``docker stats`` ``MemUsage``'s used half (``"123.4MiB / 8GiB"``) → MiB."""
+    return _docker_size_mb(text.split("/", 1)[0])
+
+
+def _parse_container_mem_limit_mb(text: str) -> float | None:
+    """``docker stats`` ``MemUsage``'s limit half → MiB, ``None`` when absent.
+
+    Docker reports the host total as the limit when no cap is set —
+    :func:`_container_mem_snapshot` nets that against the measured total
+    so an uncapped container reads as no reserve, not a host-sized one.
+    """
+    parts = text.split("/", 1)
+    if len(parts) < 2:
+        return None
+    return _docker_size_mb(parts[1])
 
 
 #: Shared kwargs for the census probes. Every ``subprocess.run`` keeps a
@@ -770,8 +790,10 @@ _CONTAINER_STATS_FMT = "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"
 
 def _collect_containers() -> list[dict[str, Any]]:
     """Running docker/podman containers: ``{name, project, oneoff, rss_mb,
-    cpu, comm}`` — the Docker-VM half of the census (macOS ``ps`` can't see
-    them). ``[]`` when no container runtime answers."""
+    cpu, comm, limit_mb}`` — the Docker-VM half of the census (macOS ``ps``
+    can't see them). ``limit_mb`` is the stats ``MemUsage`` limit half (the
+    host total when uncapped — see :func:`_container_mem_snapshot`).
+    ``[]`` when no container runtime answers."""
     try:
         if shutil.which("docker"):
             res = subprocess.run(
@@ -802,7 +824,7 @@ def _collect_containers() -> list[dict[str, Any]]:
     if res.returncode != 0:
         return []
     out = res.stdout
-    stats: dict[str, tuple[float, float]] = {}
+    stats: dict[str, tuple[float, float, float | None]] = {}
     if st.returncode == 0:
         for line in st.stdout.splitlines():
             fields = line.split("\t")
@@ -810,7 +832,8 @@ def _collect_containers() -> list[dict[str, Any]]:
                 continue
             cpu = _parse_first_float(fields[1]) or 0.0
             mem = _parse_container_mem_mb(fields[2])
-            stats[fields[0].strip()] = (cpu, mem if mem is not None else 0.0)
+            limit = _parse_container_mem_limit_mb(fields[2])
+            stats[fields[0].strip()] = (cpu, mem if mem is not None else 0.0, limit)
     containers: list[dict[str, Any]] = []
     for line in out.splitlines():
         fields = line.split("\t")
@@ -820,7 +843,7 @@ def _collect_containers() -> list[dict[str, Any]]:
         project = fields[2].strip() if len(fields) > 2 else ""
         oneoff = len(fields) > 3 and fields[3].strip().lower() == "true"
         image = fields[4].strip() if len(fields) > 4 else name
-        cpu, rss_mb = stats.get(name, (0.0, 0.0))
+        cpu, rss_mb, limit_mb = stats.get(name, (0.0, 0.0, None))
         containers.append(
             {
                 "name": name,
@@ -829,6 +852,7 @@ def _collect_containers() -> list[dict[str, Any]]:
                 "rss_mb": rss_mb,
                 "cpu": cpu,
                 "comm": image,
+                "limit_mb": limit_mb,
             }
         )
     return containers
@@ -1091,13 +1115,18 @@ def _prev_unadmitted(store: Any, host: str) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _admission_census(store: Any, host: str) -> dict[str, Any]:
+def _admission_census(
+    store: Any, host: str, containers: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """One beat's running-vs-admitted reconciliation → ``meta`` keys.
 
     ``{}`` when the ``ps`` half fails (a partial census must not flag).
     Container/ps failures degrade their own half; the DB reads degrade
     to "nothing admitted" only never — a failed read returns ``{}`` so a
-    DB hiccup can't flag every daemon.
+    DB hiccup can't flag every daemon. ``containers`` is the beat's
+    already-collected :func:`_collect_containers` list when the caller
+    has one (the memory snapshot shares it, gr813107); ``None``
+    collects here.
     """
     rows = _collect_process_rows()
     if rows is None:
@@ -1108,6 +1137,8 @@ def _admission_census(store: Any, host: str) -> dict[str, Any]:
     except Exception:
         log.warning("heartbeat: admission ledger read failed", exc_info=True)
         return {}
+    if containers is None:
+        containers = _collect_containers()
     own = _own_group_chain(rows)
     launchd = _launchd_service_pids() if platform.system() == "Darwin" else None
     container_pids = _collect_container_pids()
@@ -1164,7 +1195,7 @@ def _admission_census(store: Any, host: str) -> dict[str, Any]:
         unadmitted[key] = _entry(key, str(g["comm"]), g["rss_mb"], g["cpu"])
         unadmitted[key]["pgid"] = pgid
 
-    for c in _collect_containers():
+    for c in containers:
         name = str(c["name"])
         if name in admitted["job_containers"]:
             continue
@@ -1429,6 +1460,150 @@ def collect_worker_units() -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError, UnicodeError):
         log.warning("heartbeat: worker-unit probe failed", exc_info=True)
         return {}
+
+
+#: Bounds for the per-service memory sample (gr813107): ``precis-*`` units
+#: and units carrying a memory cap always survive; every other running
+#: service competes for the top slots by current use.
+_UNIT_MEM_TOP_N = 10
+_UNIT_MEM_KEEP_PREFIX = "precis-"
+
+
+def _systemd_mem_mb(value: str) -> float | None:
+    """One ``systemctl show`` memory property (bytes) → MiB.
+
+    ``infinity`` (uncapped), ``[not set]``, empty and non-numeric all
+    read ``None`` — the view shows '—', never a fabricated 0.
+    """
+    value = value.strip()
+    if not value.isdigit():
+        return None
+    return round(int(value) / 1048576, 1)
+
+
+def collect_unit_memory() -> dict[str, dict[str, Any]]:
+    """Per-service cgroup memory sample — the machine memory view's
+    per-lane reserve/use/peak (gr813107).
+
+    ``{unit: {used_mb, peak_mb, max_mb, high_mb}}`` over running systemd
+    services: ``max_mb``/``high_mb`` are the deployed caps (the reserve
+    the memory budget placed), ``used_mb`` the cgroup's
+    ``MemoryCurrent``, ``peak_mb`` its ``MemoryPeak`` (since unit start;
+    absent on a systemd too old for the property). Bounded:
+    ``precis-*`` and capped units always, other running services the
+    top :data:`_UNIT_MEM_TOP_N` by use — enough to answer "where did
+    the RAM go" without mirroring the whole unit table into ``meta``.
+    ``{}`` off Linux, in a container, or on any systemctl failure —
+    consumers read a missing key as unknown, never as zero.
+    """
+    if platform.system() != "Linux" or _in_container():
+        return {}
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return {}
+    try:
+        listed = subprocess.run(
+            [
+                systemctl,
+                "list-units",
+                "--type=service",
+                "--state=running",
+                "--no-legend",
+                "--no-pager",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=False,
+        )
+        if listed.returncode != 0:
+            return {}
+        names: list[str] = []
+        for line in listed.stdout.splitlines():
+            name = next((f for f in line.split() if f.endswith(".service")), "")
+            if name:
+                names.append(name)
+        if not names:
+            return {}
+        shown = subprocess.run(
+            [
+                systemctl,
+                "show",
+                *names,
+                "--property=Id,MemoryCurrent,MemoryPeak,MemoryMax,MemoryHigh",
+                "--no-pager",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=False,
+        )
+        if shown.returncode != 0:
+            return {}
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        log.warning("heartbeat: unit-memory probe failed", exc_info=True)
+        return {}
+    entries: dict[str, dict[str, Any]] = {}
+    current: dict[str, str] = {}
+    for line in shown.stdout.splitlines() + [""]:
+        if not line.strip():
+            if current.get("Id"):
+                unit = current["Id"].removesuffix(".service")
+                entries[unit] = {
+                    "used_mb": _systemd_mem_mb(current.get("MemoryCurrent", "")),
+                    "peak_mb": _systemd_mem_mb(current.get("MemoryPeak", "")),
+                    "max_mb": _systemd_mem_mb(current.get("MemoryMax", "")),
+                    "high_mb": _systemd_mem_mb(current.get("MemoryHigh", "")),
+                }
+            current = {}
+            continue
+        key, sep, value = line.partition("=")
+        if sep:
+            current[key] = value
+    kept = {
+        unit
+        for unit, e in entries.items()
+        if unit.startswith(_UNIT_MEM_KEEP_PREFIX)
+        or e["max_mb"] is not None
+        or e["high_mb"] is not None
+    }
+    rest = sorted(
+        (unit for unit in entries if unit not in kept),
+        key=lambda unit: -(entries[unit]["used_mb"] or 0.0),
+    )[:_UNIT_MEM_TOP_N]
+    return {unit: entries[unit] for unit in sorted(kept | set(rest))}
+
+
+#: Container rows the machine memory view keeps per beat (gr813107).
+_CONTAINER_MEM_TOP_N = 12
+
+
+def _container_mem_snapshot(
+    containers: list[dict[str, Any]], total_mb: int | None
+) -> list[dict[str, Any]]:
+    """The container arm of the machine memory view: every running
+    container's use and cap, top :data:`_CONTAINER_MEM_TOP_N` by use.
+
+    ``limit_mb`` ``None`` means uncapped: docker reports the host total
+    as the limit when no cap is set, so a limit at (just under) the
+    measured total is no reserve.
+    """
+    rows: list[dict[str, Any]] = []
+    for c in containers:
+        limit = c.get("limit_mb")
+        if limit is not None and total_mb is not None and limit >= total_mb - 512:
+            limit = None
+        rows.append(
+            {
+                "name": str(c["name"]),
+                "used_mb": round(float(c["rss_mb"]), 1),
+                "limit_mb": round(float(limit), 1) if limit is not None else None,
+            }
+        )
+    rows.sort(key=lambda r: -r["used_mb"])
+    return rows[:_CONTAINER_MEM_TOP_N]
 
 
 def _responsible_process() -> tuple[int, str] | None:
@@ -1982,6 +2157,25 @@ def _collect_and_upsert(
     if mem_used_pct is not None:
         meta["mem_used_pct"] = mem_used_pct
 
+    # gr813107: the machine memory view's raw material — the host total /
+    # OS-reserve stamps, the per-service cgroup sample and the container
+    # caps, so get(kind='machine') can join reserve / use-now / peak /
+    # live headroom per lane and standing service. Each arm degrades to
+    # absent (unknown), never to a fabricated 0.
+    from precis.workers.capability_probe import _total_mem_mb, mem_reserve_mb
+
+    total_mb = _total_mem_mb()
+    if total_mb is not None:
+        meta["mem_total_mb"] = total_mb
+    meta["mem_reserve_mb"] = mem_reserve_mb()
+    unit_mem = collect_unit_memory()
+    if unit_mem:
+        meta["unit_mem"] = unit_mem
+    containers = _collect_containers()
+    container_mem = _container_mem_snapshot(containers, total_mb)
+    if container_mem:
+        meta["container_mem"] = container_mem
+
     # Footprint admission's live headroom (td655172): the measured
     # admittable free numbers the claim cross-checks footprint
     # reservations against — available minus the host's reserve, the same
@@ -2022,9 +2216,10 @@ def _collect_and_upsert(
     # gr647996 S7b: the running-vs-admitted census — ``meta.unadmitted``
     # (what burns without a hold/job/daemon match), ``admitted_mem_mb`` /
     # ``used_mem_mb``, ``meta.footprint_drift``. Best-effort: the census
-    # is a report, never a liveness dependency.
+    # is a report, never a liveness dependency. Reuses the beat's
+    # container collection (gr813107).
     try:
-        meta.update(_admission_census(store, host))
+        meta.update(_admission_census(store, host, containers))
     except Exception:
         log.warning("heartbeat: admission census failed", exc_info=True)
 

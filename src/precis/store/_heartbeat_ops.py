@@ -20,6 +20,9 @@ Helpers:
   0113): one narrow row per beat, pruned to a retention window in the
   same transaction, read back as hourly per-host rollups by
   ``precis stats --utilization``.
+- :meth:`heartbeat_mem_peak_pct` — one host's peak ``mem_used_pct``
+  over the retained window, the machine memory view's host-level
+  "at peak" (gr813107).
 """
 
 from __future__ import annotations
@@ -277,6 +280,24 @@ class HeartbeatMixin:
             with conn.transaction():
                 cur = conn.execute(sql, (host,))
                 return bool(cur.rowcount)
+
+    def heartbeat_mem_peak_pct(
+        self, host: str, *, hours: float = 336.0
+    ) -> float | None:
+        """Peak ``mem_used_pct`` for one host over the trailing window.
+
+        The machine memory view's host-level "at peak" (gr813107): the
+        max of the retained ``host_heartbeat_log`` series (default
+        window = the 14-day retention). ``None`` when the window holds
+        no memory sample for the host.
+        """
+        sql = (
+            "SELECT max(mem_used_pct) FROM host_heartbeat_log "
+            "WHERE host = %s AND ts > now() - (%s || ' hours')::interval"
+        )
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, (host, str(hours))).fetchone()
+        return float(row[0]) if row is not None and row[0] is not None else None
 
     def heartbeat_history(self, *, hours: float = 24.0) -> list[dict[str, Any]]:
         """Hourly per-host rollup of ``host_heartbeat_log``.

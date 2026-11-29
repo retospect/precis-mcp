@@ -40,6 +40,15 @@ _needs_posix_dlopen_none = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_memory_sample_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gr813107 memory-sample arms (docker stats, systemctl) shell out
+    on a real host; the collect_and_report tests here exercise other meta
+    keys, so keep the probes stubbed and hermetic."""
+    monkeypatch.setattr(heartbeat, "collect_unit_memory", lambda: {})
+    monkeypatch.setattr(heartbeat, "_collect_containers", lambda: [])
+
+
 def test_parse_first_float() -> None:
     assert heartbeat._parse_first_float("52.3") == 52.3
     assert heartbeat._parse_first_float("temp: 61.0C\n") == 61.0

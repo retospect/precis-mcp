@@ -213,6 +213,8 @@ def test_collect_and_upsert_publishes_even_empty_worker_unit_snapshot(
     monkeypatch.setattr(heartbeat, "read_temp_c", lambda: None)
     monkeypatch.setattr(heartbeat, "collect_top_cpu", lambda: [])
     monkeypatch.setattr(heartbeat, "collect_worker_units", lambda: {})
+    monkeypatch.setattr(heartbeat, "collect_unit_memory", lambda: {})
+    monkeypatch.setattr(heartbeat, "_collect_containers", lambda: [])
     monkeypatch.setattr(heartbeat, "_probe_nas", lambda: {})
     monkeypatch.setattr(heartbeat, "nas_attestation_entry", lambda nas: None)
     monkeypatch.setattr(heartbeat, "_own_boot_ids_meta", lambda: {})

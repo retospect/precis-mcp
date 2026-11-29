@@ -26,9 +26,13 @@ from precis.workers.nursery import _detect_nas_denied, _nas_denied_remedy
 @pytest.fixture(autouse=True)
 def _not_in_container(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite itself runs in a container; pin the host case so entries
-    are built (the container case has its own test)."""
+    are built (the container case has its own test). The memory-sample
+    probes (gr813107) stay stubbed — these tests exercise attestation,
+    not the docker/systemctl arms."""
     monkeypatch.setattr(hb, "_in_container", lambda: False)
     monkeypatch.setattr(hb, "_launch_class", None)
+    monkeypatch.setattr(hb, "collect_unit_memory", lambda: {})
+    monkeypatch.setattr(hb, "_collect_containers", lambda: [])
 
 
 # ── who macOS holds responsible (launched_by) ───────────────────────

@@ -33,6 +33,15 @@ def _reset_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hb, "_last_beat_monotonic", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_memory_sample_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beats run for real in these loop tests; keep the gr813107
+    docker/systemctl memory probes stubbed so a docker-equipped host
+    doesn't pay ``docker stats`` per 0.05s tick."""
+    monkeypatch.setattr(hb, "collect_unit_memory", lambda: {})
+    monkeypatch.setattr(hb, "_collect_containers", lambda: [])
+
+
 class _FakeStore:
     """A minimal stand-in for ``Store`` — only ``record_heartbeat`` is
     exercised meaningfully; everything ``_report_resource_slots`` touches

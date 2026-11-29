@@ -16,6 +16,12 @@ Slice 1 shape (the ruling's spec):
   chunks or embeddings — the graph doesn't churn on a one-minute
   collector. A host with no heartbeat row shows ``no heartbeat``,
   **never** "down" (a daemon-free host is a real state, not a failure).
+* ``get`` also joins the beat's memory sample (gr813107): per-service
+  cgroup and per-container **reserve** (``MemoryMax`` / container
+  limit), **use now** and **at peak** (``MemoryCurrent`` /
+  ``MemoryPeak``, docker stats), and the host-level
+  used/peak/admitted/headroom line — the "where does this host's RAM
+  go" read. Live like the rest of the overlay, never stored on the ref.
 * ``search`` filters by ``platform`` / ``role`` (case-insensitive
   substring on the meta fact) and ``status`` (``live`` / ``stale`` /
   ``no heartbeat``, derived from heartbeat age against the same 600 s
@@ -187,6 +193,25 @@ def _units_label(worker_units: dict[str, Any] | None) -> str:
     )
 
 
+#: Window the host-level memory peak reads back over (gr813107) — the
+#: default ``host_heartbeat_log`` retention.
+_MEM_PEAK_HOURS = 14 * 24.0
+
+
+def _num(value: Any) -> float | None:
+    """A numeric meta value as float; anything else (incl. bool) → None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _gib(mb: float | None) -> str:
+    """MiB → one-decimal GiB for the memory view; ``None`` → '—'."""
+    return "—" if mb is None else f"{mb / 1024:.1f}"
+
+
 def _ts_z(ts: datetime) -> str:
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=UTC)
@@ -228,7 +253,9 @@ class MachineHandler(Handler):
             "get(kind='machine', id='ma_<host>') overlays live load, CPU "
             "temperature and last-seen read at request time from "
             "host_heartbeat — 'no heartbeat' (never 'down') when the host "
-            "has no row. search(kind='machine') filters by platform=, "
+            "has no row — plus the beat's memory sample: per-service/"
+            "container reserve, use now, peak and live headroom "
+            "(gr813107). search(kind='machine') filters by platform=, "
             "role= and status= ('live'|'stale'|'no heartbeat'); "
             "unfiltered lists all. Refs are created/refreshed by "
             "put(kind='machine', mode='sync'), run by hand, or "
@@ -850,10 +877,135 @@ class MachineHandler(Handler):
             units = wu.get("units") if isinstance(wu, dict) else None
             if isinstance(units, dict) and units:
                 lines.append(f"worker units (installed): {_units_label(wu)}")
+            lines.extend(self._memory_lines(host, hb))
         section = render_links_section(self.store, ref, limit=12)
         if section:
             lines.append(section)
         return "\n".join(lines)
+
+    # ── memory view (gr813107) ───────────────────────────────────────
+
+    def _memory_lines(self, host: str, hb: HostHeartbeat) -> list[str]:
+        """Reserve / use-now / peak / live headroom per lane and standing
+        service, joined from the beat's ``unit_mem`` + ``container_mem``
+        samples and the host-level used/admitted/headroom stamps.
+
+        Every figure is the host's own measurement overlaid at request
+        time; a missing sample renders '—', never 0. ``reserve`` is the
+        deployed cap (cgroup ``MemoryMax`` / container limit) — the
+        memory budget's per-lane reserve as actually applied — and
+        headroom is reserve − use; an uncapped row shows no headroom
+        rather than a fictional one.
+        """
+        meta = hb.meta or {}
+        raw_units = meta.get("unit_mem")
+        raw_containers = meta.get("container_mem")
+        unit_mem = raw_units if isinstance(raw_units, dict) else {}
+        container_mem = raw_containers if isinstance(raw_containers, list) else []
+        total = _num(meta.get("mem_total_mb"))
+        used = _num(meta.get("used_mem_mb"))
+        pct = _num(meta.get("mem_used_pct"))
+        free = _num(meta.get("mem_free_mb"))
+        os_reserve = _num(meta.get("mem_reserve_mb"))
+        admitted = _num(meta.get("admitted_mem_mb"))
+        if (
+            total is None
+            and used is None
+            and pct is None
+            and free is None
+            and not unit_mem
+            and not container_mem
+        ):
+            return []  # a beat from before the memory sample carries nothing
+        head: list[str] = []
+        if used is not None and total:
+            line = f"{_gib(used)} / {_gib(total)} GiB used"
+            if pct is not None:
+                line += f" ({pct:.0f}%)"
+            head.append(line)
+        elif pct is not None:
+            head.append(f"{pct:.0f}% used")
+        peak_pct = self.store.heartbeat_mem_peak_pct(host, hours=_MEM_PEAK_HOURS)
+        if peak_pct is not None:
+            if total:
+                head.append(f"peak {_gib(total * peak_pct / 100.0)} GiB (14d log)")
+            else:
+                head.append(f"peak {peak_pct:.0f}% (14d log)")
+        if admitted is not None:
+            head.append(f"admitted {_gib(admitted)} GiB")
+        if free is not None:
+            headroom = f"headroom {_gib(free)} GiB"
+            if os_reserve is not None:
+                headroom += f" (after {_gib(os_reserve)} GiB OS reserve)"
+            head.append(headroom)
+        lines: list[str] = []
+        if head:
+            lines.append("memory: " + " — ".join(head))
+        rows: list[tuple[float, dict[str, str]]] = []
+
+        def _row(
+            name: str,
+            kind: str,
+            cap: float | None,
+            use: float | None,
+            peak: float | None,
+        ) -> None:
+            headroom = cap - use if cap is not None and use is not None else None
+            rows.append(
+                (
+                    use or 0.0,
+                    {
+                        "name": name,
+                        "kind": kind,
+                        "reserve_gib": _gib(cap),
+                        "used_gib": _gib(use),
+                        "peak_gib": _gib(peak),
+                        "headroom_gib": _gib(headroom),
+                    },
+                )
+            )
+
+        for unit, entry in unit_mem.items():
+            if not isinstance(entry, dict):
+                continue
+            _row(
+                str(unit),
+                "unit",
+                _num(entry.get("max_mb")),
+                _num(entry.get("used_mb")),
+                _num(entry.get("peak_mb")),
+            )
+        for c in container_mem:
+            if not isinstance(c, dict):
+                continue
+            _row(
+                str(c.get("name") or "?"),
+                "container",
+                _num(c.get("limit_mb")),
+                _num(c.get("used_mb")),
+                None,
+            )
+        if rows:
+            rows.sort(key=lambda r: -r[0])
+            lines.append(
+                render_agent_table(
+                    [row for _, row in rows],
+                    schema=[
+                        "name",
+                        "kind",
+                        "reserve_gib",
+                        "used_gib",
+                        "peak_gib",
+                        "headroom_gib",
+                    ],
+                )
+            )
+            lines.append(
+                "reserve = deployed cap (cgroup MemoryMax / container limit; "
+                "'—' = uncapped); used/peak = MemoryCurrent / MemoryPeak since "
+                "unit start (docker stats for containers); headroom = reserve − used"
+            )
+        return lines
 
     @staticmethod
     def _fact_match(stored: Any, want: str) -> bool:

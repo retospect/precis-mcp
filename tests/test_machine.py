@@ -409,3 +409,93 @@ def test_args_hosts_reach_sync_over_mcp_put(mounted_runtime, store: Store) -> No
     assert "sync" in out
     assert store.get_ref(kind="machine", id="ma_alpha") is not None
     assert store.get_ref(kind="machine", id="ma_gamma") is not None
+
+
+# ── memory view — reserve / use / peak / headroom per lane (gr813107) ────
+
+
+def _mem_meta(**over: Any) -> dict[str, Any]:
+    """A beat carrying the gr813107 memory sample: host stamps, one capped
+    worker lane, one uncapped service and one capped container."""
+    meta: dict[str, Any] = {
+        "platform": "Linux",
+        "mem_total_mb": 128 * 1024,
+        "mem_reserve_mb": 10240,
+        "mem_used_pct": 37.5,
+        "used_mem_mb": 48 * 1024,
+        "mem_free_mb": 64 * 1024,
+        "admitted_mem_mb": 12 * 1024,
+        "unit_mem": {
+            "precis-worker-compute": {
+                "used_mb": 4 * 1024.0,
+                "peak_mb": 20 * 1024.0,
+                "max_mb": 48 * 1024.0,
+                "high_mb": 40 * 1024.0,
+            },
+            "sglang": {
+                "used_mb": 85 * 1024.0,
+                "peak_mb": None,
+                "max_mb": None,
+                "high_mb": None,
+            },
+        },
+        "container_mem": [
+            {"name": "sandbox-7", "used_mb": 1024.0, "limit_mb": 8192.0},
+        ],
+    }
+    meta.update(over)
+    return meta
+
+
+def test_get_renders_memory_view(h: MachineHandler, store: Store) -> None:
+    store.record_heartbeat("alpha", meta=_mem_meta())
+    h.put(mode="sync")
+    body = h.get(id="ma_alpha").body
+    assert "memory: 48.0 / 128.0 GiB used (38%)" in body
+    assert "admitted 12.0 GiB" in body
+    assert "headroom 64.0 GiB (after 10.0 GiB OS reserve)" in body
+    # per-lane rows: reserve / use / peak / headroom, biggest consumer first
+    assert body.index("sglang") < body.index("precis-worker-compute")
+    assert "48.0" in body and "20.0" in body  # compute reserve + peak
+    assert "44.0" in body  # compute headroom = 48 - 4
+    assert "sandbox-7" in body and "8.0" in body  # container cap
+    assert "reserve = deployed cap" in body
+
+
+def test_get_memory_view_marks_uncapped_and_unknown(
+    h: MachineHandler, store: Store
+) -> None:
+    store.record_heartbeat("alpha", meta=_mem_meta())
+    h.put(mode="sync")
+    body = h.get(id="ma_alpha").body
+    sglang_row = next(ln for ln in body.splitlines() if "sglang" in ln)
+    assert "—" in sglang_row  # uncapped: no reserve, no headroom, no peak
+
+
+def test_get_memory_view_host_peak_from_log(h: MachineHandler, store: Store) -> None:
+    store.record_heartbeat("alpha", meta=_mem_meta())
+    store.record_heartbeat_history("alpha", mem_used_pct=88.0)
+    h.put(mode="sync")
+    body = h.get(id="ma_alpha").body
+    # 88% of 128 GiB = 112.6 GiB peak over the retained log
+    assert "peak 112.6 GiB (14d log)" in body
+
+
+def test_get_without_memory_sample_stays_quiet(h: MachineHandler, store: Store) -> None:
+    """A beat from before the memory sample renders no memory section."""
+    store.record_heartbeat("alpha", meta={"platform": "Linux"}, load1=0.5)
+    h.put(mode="sync")
+    body = h.get(id="ma_alpha").body
+    assert "memory:" not in body
+
+
+def test_memory_view_live_state_never_in_body(h: MachineHandler, store: Store) -> None:
+    """The memory sample is a request-time overlay like load/temp — it
+    must never reach the stored card chunks."""
+    store.record_heartbeat("alpha", meta=_mem_meta())
+    h.put(mode="sync")
+    ref = store.get_ref(kind="machine", id="ma_alpha")
+    assert ref is not None
+    for text in _chunk_texts(store, ref.id):
+        assert "sglang" not in text
+        assert "GiB" not in text
