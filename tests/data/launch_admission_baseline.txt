@@ -10,6 +10,8 @@ scripts/_neb_seed_trust_drylist.py::_psql 1
 scripts/_seed_prod_shaped.py::prod_psql 1
 scripts/_title_body_sweep.py::_psql 1
 scripts/agent-cli-update::main 1
+scripts/aider-local::main 1
+scripts/aider-local::serving_addr 1
 scripts/backlog-handles::_live_rows 1
 scripts/codex-fleet-session::main 1
 scripts/db-own/smoke.py::_cli 1

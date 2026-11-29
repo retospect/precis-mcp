@@ -1,0 +1,277 @@
+#!/usr/bin/env -S uv run --no-project --python >=3.12 python
+"""scripts/aider-local — run aider against the serving node's SGLang (gpt-oss-120b).
+
+    scripts/aider-local "delete one docstring sentence in src/x.py" src/x.py
+
+The chat-wire harness for the local model (gr573338): Claude Code and
+Codex both stall on the model's harmony-format tool calls, so this
+drives aider — plain ``/v1/chat/completions`` plus client-side diff
+parsing, no tool calls at all. Smoke-tested on 2026-11-06 (aider
+v0.86.2, three mechanical tasks; every result verified from git diff and
+ruff, not from aider's output): the ``diff`` edit format landed correct
+edits, ``whole`` rewrote whole files for no benefit. The launcher pins
+that aider version and disables its automatic .gitignore updates.
+
+aider auto-commits; this harness then verifies the commit mechanically —
+HEAD moved, at least one named file changed, every changed path is
+named, and the tree is clean. That
+verification is the same discipline the smoke test applied by hand, and
+what the local-model builder lane (gr573338 done-when) requires of every
+claimed commit.
+
+The serving node is the first host of the overlay's ``sglang_serving``
+group — the same resolution ``scripts/claude-local`` makes. SGLang runs
+without an API key; a placeholder bearer value is sent because aider
+wants one.
+
+Env: ``AIDER_LOCAL_MODEL`` (default ``openai/gpt-oss-120b``, the served
+     model name), ``AIDER_LOCAL_PORT`` (default 8000),
+     ``AIDER_LOCAL_PACKAGE`` (default ``aider-chat==0.86.2``, the
+     smoke-tested pin), ``AIDER_LOCAL_BASE`` (full API-base override,
+     e.g. ``http://host:8000/v1``; skips the overlay lookup),
+     ``NODE_HOST_<NODE>`` / ``CLUSTER_INVENTORY`` (the node-host.sh
+     overrides).
+
+Exit: 0 — aider made a commit and it verified; 1 — aider failed or its
+commit failed verification; 2 — the serving node cannot be resolved or
+is unhealthy, the tree is not a clean git repo, or a named file does
+not exist.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+#: The aider model name aider maps to the OpenAI chat-completions path
+#: (``openai/`` prefix) with the served model name after it.
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+
+#: The SGLang serving port (``sglang_service_port``; no auth).
+DEFAULT_PORT = 8000
+
+#: The smoke-tested aider (gr573338, 2026-11-06); override with
+#: ``AIDER_LOCAL_PACKAGE`` only after a new version is smoke-tested.
+DEFAULT_PACKAGE = "aider-chat==0.86.2"
+
+#: Serving-node probe budget.
+HEALTH_TIMEOUT_S = 5.0
+
+
+class _UsageError(Exception):
+    """Exit 2 — configuration or environment, not a task failure."""
+
+
+def serving_addr(script_dir: Path) -> str:
+    """The ``sglang_serving`` node's address via lib/node-host.sh (the
+    same lookup scripts/claude-local makes), or raise :class:`_UsageError`.
+    ``CLUSTER_INVENTORY`` / ``NODE_HOST_<NODE>`` overrides ride through
+    the lib, so tests point it at a fixture overlay."""
+    cmd = (
+        f'. "{script_dir}/lib/node-host.sh"; '
+        "h=$(inventory_group_hosts sglang_serving | head -n 1); "
+        '[ -n "$h" ] && resolve_node_host "$h"'
+    )
+    proc = subprocess.run(
+        ["bash", "-c", cmd],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    out = proc.stdout.strip()
+    if proc.returncode != 0 or not out:
+        raise _UsageError(
+            "no sglang_serving host resolvable "
+            "(set AIDER_LOCAL_BASE, or NODE_HOST_<NODE> / CLUSTER_INVENTORY)"
+        )
+    return out.splitlines()[0]
+
+
+def server_healthy(base: str, timeout: float = HEALTH_TIMEOUT_S) -> bool:
+    """Whether the SGLang ``/health`` endpoint answers under ``base``
+    (``/v1`` suffix tolerated)."""
+    root = base.removesuffix("/v1").removesuffix("/")
+    try:
+        with urllib.request.urlopen(f"{root}/health", timeout=timeout) as resp:
+            return resp.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def build_argv(
+    *,
+    base: str,
+    model: str,
+    package: str,
+    tree: Path,
+    task: str,
+    files: list[str],
+) -> list[str]:
+    """The smoke-tested aider invocation (gr573338): chat completions
+    against the local server, diff edit format, no repo map, no release
+    notes, history files under the gitignored ``scratch/`` so the tree
+    stays clean. ``--yes-always`` auto-accepts edit applications but
+    still declines anything needing an explicit yes (aider's shell
+    command prompts), so the run applies diffs and nothing else."""
+    scratch = tree / "scratch"
+    scratch.mkdir(exist_ok=True)
+    return [
+        "uvx",
+        "--python",
+        "3.12",
+        "--from",
+        package,
+        "aider",
+        "--openai-api-base",
+        base,
+        "--openai-api-key",
+        "local",
+        "--model",
+        model,
+        "--edit-format",
+        "diff",
+        "--map-tokens",
+        "0",
+        "--no-show-release-notes",
+        "--no-gitignore",
+        "--yes-always",
+        "--chat-history-file",
+        str(scratch / ".aider.chat.history.md"),
+        "--input-history-file",
+        str(scratch / ".aider.input.history"),
+        "--message",
+        task,
+        *files,
+    ]
+
+
+def _git(tree: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise _UsageError(f"git {' '.join(args)}: {proc.stderr.strip()}")
+    return proc.stdout.rstrip("\n")
+
+
+def verify_commit(tree: Path, before: str, files: list[str]) -> list[str]:
+    """Mechanical checks on the commit aider just made, as problems:
+    HEAD moved, at least one named file changed, every changed path is
+    named, and the tree is clean.
+    An empty list means the claimed fix is real."""
+    after = _git(tree, "rev-parse", "HEAD")
+    if after == before:
+        return ["aider exited cleanly but made no commit"]
+    changed_paths = _git(
+        tree, "diff", "--no-renames", "--name-only", "-z", f"{before}..{after}"
+    )
+    changed = set(changed_paths.split("\0")) - {""}
+    named = set(files)
+    stray = sorted(changed - named)
+    problems = []
+    if not changed & named:
+        problems.append("commit range has no changes to named files")
+    if stray:
+        problems.append(f"commit touches unnamed files: {stray}")
+    dirty = _git(tree, "status", "--porcelain")
+    if dirty:
+        problems.append("tree not clean after the commit: " + dirty.replace("\n", "; "))
+    return problems
+
+
+def _repo_relative(repo: Path, name: str) -> str:
+    """``name`` as a repo-root-relative path, or raise when it does not
+    name a file inside ``repo`` — aider and the verification both work
+    in repo-relative paths."""
+    path = Path(name)
+    try:
+        rel = path.resolve().relative_to(repo)
+    except ValueError:
+        raise _UsageError(f"{name} is outside the repository {repo}") from None
+    if not path.is_file():
+        raise _UsageError(f"{name} is not a file")
+    return rel.as_posix()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run one aider task against the local gpt-oss-120b and "
+        "verify the commit it makes.",
+    )
+    parser.add_argument("task", help="the one message aider sends the model")
+    parser.add_argument(
+        "files",
+        nargs="+",
+        metavar="FILE",
+        help="the only files aider may edit (read-only context files included)",
+    )
+    args = parser.parse_args(argv)
+
+    tree = Path.cwd()
+    try:
+        if _git(tree, "rev-parse", "--is-inside-work-tree") != "true":
+            raise _UsageError(f"{tree} is not a git work tree")
+        repo = Path(_git(tree, "rev-parse", "--show-toplevel"))
+        rel_files = [_repo_relative(repo, name) for name in args.files]
+        if _git(tree, "status", "--porcelain"):
+            raise _UsageError("work tree is not clean; commit or stash first")
+
+        base = os.environ.get("AIDER_LOCAL_BASE")
+        if not base:
+            addr = serving_addr(Path(__file__).resolve().parent)
+            if ":" in addr:
+                addr = f"[{addr}]"
+            try:
+                port = int(os.environ.get("AIDER_LOCAL_PORT", DEFAULT_PORT))
+            except ValueError:
+                raise _UsageError(
+                    "AIDER_LOCAL_PORT is not an integer: "
+                    f"{os.environ['AIDER_LOCAL_PORT']!r}"
+                ) from None
+            base = f"http://{addr}:{port}/v1"
+        if not server_healthy(base):
+            raise _UsageError(f"serving node not healthy at {base}")
+        if shutil.which("uvx") is None:
+            raise _UsageError("uvx not on PATH (uv is required to run aider)")
+
+        # Everything from here runs at the repo root: aider and every git
+        # call take repo-relative paths, and `git status` then reports
+        # repo-root-relative paths for the clean-tree check.
+        before = _git(repo, "rev-parse", "HEAD")
+        cmd = build_argv(
+            base=base,
+            model=os.environ.get("AIDER_LOCAL_MODEL", DEFAULT_MODEL),
+            package=os.environ.get("AIDER_LOCAL_PACKAGE", DEFAULT_PACKAGE),
+            tree=repo,
+            task=args.task,
+            files=rel_files,
+        )
+        proc = subprocess.run(cmd, cwd=repo, check=False)
+        if proc.returncode != 0:
+            print(f"aider-local: aider exited {proc.returncode}", file=sys.stderr)
+            return 1
+        problems = verify_commit(repo, before, rel_files)
+        if problems:
+            for problem in problems:
+                print(f"aider-local: {problem}", file=sys.stderr)
+            return 1
+        print(f"aider-local: verified commit {_git(repo, 'rev-parse', 'HEAD')}")
+        return 0
+    except _UsageError as e:
+        print(f"aider-local: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
