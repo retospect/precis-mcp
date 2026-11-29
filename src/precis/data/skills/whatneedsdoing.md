@@ -83,7 +83,7 @@ Live state at invocation:
    (active with no session, dormant with one). Then, for every `gr<id>` a
    thread file names, check live status (`get(kind='gripe', id=N)`): a
    closed gripe still ranked is a stale pointer to delete in the owner's
-   file (keep "soft-deleted, do not reopen" tombstones) — half the thread
+   file (keep "resolved, do not reopen" tombstones) — half the thread
    files were stale this way at the 2026-09-30 pillar review. Open gripes
    that no thread and no spec names are orphans; list them by pillar for
    [[pillar-review]] rather than placing them here.
@@ -312,8 +312,8 @@ Live state at invocation:
      (`git merge-base --is-ancestor <fix_sha> <deployed_sha>`; deployed sha via
      `direct_url.json`, see the deploy-sha memory). If **every** real occurrence
      predates the fix's deploy, it is **already fixed** — a stale-transcript
-     artifact, not new work. Resolve it per step 2 (comment naming the sha →
-     soft-delete); do **not** file a gripe or write code. This is the mining
+     artifact, not new work. Resolve it per step 2 (`resolved: <sha>` comment
+     + `STATUS:done`); do **not** file a gripe or write code. This is the mining
      analogue of the "spin-loop spike usually means redeploy, not new bug" rule.
 
    Only after both gates: file each distinct, *confirmed-live* root cause as a

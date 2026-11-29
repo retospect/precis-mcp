@@ -146,8 +146,8 @@ live pass starts from `search(kind='memory', view='smells', args={'under':
 - **Gripe-GC cadence** (`scripts/gripe-gc-review`) — on **DUE** (last pass
   >7 days ago) run the weekly gripe-GC backstop: list shipped-marked open
   gripes (the script prints a best-effort count if prod is reachable), and
-  close the genuinely-fully-shipped ones — a one-line resolution comment
-  naming the sha, then soft-delete (same convention as
+  close the genuinely-fully-shipped ones — a `resolved: <sha>` comment
+  + `STATUS:done`, never delete (same convention as
   [[whatneedsdoing]]'s gripe step). **Leave open** any gripe that shipped
   *with* open follow-ups — that's still real work, just mislabeled. Then
   `scripts/gripe-gc-review --stamp "<note>"`. Inside the 7-day window it's

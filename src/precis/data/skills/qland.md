@@ -23,21 +23,21 @@ for the same Docker VM turns each ship into a queue. `qland` defers the
 suite: qland the burst one by one, then run **one** `go` (release cut
 from the integrated `main`, CI-gated, deployed).
 
-`scripts/ship --quick`: ruff + secret scan + fast DB-free guards; mypy,
-import contracts and all
+`scripts/ship --quick`: ruff + secret scan + fast DB-free guards + mypy on
+changed files; full mypy, import contracts and all
 pytest run at the release gate (Reto 2026-10-30: "Don't even bother with
 python checks, we'll do it all as a batch in the release branch"). The
 **pre-qland lint** (ruff autofix · the secret-tree scan, kept because the
 repo is public · the fast guards — skill vocabulary, render, type-ignore
 ratchet, next-literal ratchet, ruff scripts-excludes, scripts-use-uv, the posix-only guard and the other catch-ranked pins — about 2 min on an idle VM, longer under load, no test DB) runs before the squash-merge and no fleet gate slot, so it never queues behind a sibling's suite.
 Do NOT run ruff, mypy or tests yourself beforehand: the ship does ruff for
-you, mypy, import contracts and pytest run at the release gate, and running the suite is the congestion this command exists to
+you; full mypy, import contracts and pytest run at the release gate, and running the suite is the congestion this command exists to
 avoid. If the pre-qland lint goes red, fix it — it does not get deferred,
 because a lint failure that lands reddens the *next* tree's gate for a
 reason its author did not write.
 
 **The trade you are making, say it out loud in the confirm block:** after a
-`qland`, `main` may be red *at the test, type and import-contract level* — no pytest, mypy or lint-imports ran. That is
+`qland`, `main` may be red *at the test, type and import-contract level* — no pytest, full mypy or lint-imports ran. That is
 accepted and temporary; the debt is settled by the next full gate.
 
 Live state at invocation:
@@ -99,8 +99,9 @@ directly, and check the same selection beforehand with
    still print, and the pre-qland lint (ruff autofix · secret scan · fast
    DB-free guards · mypy on the changed `src/`/`tests/` files only —
    the `PRECIS_SHIP_QUICK_MYPY` env opts out of just that leg) runs and is
-   blocking; full mypy, import contracts, the other hygiene tests, pytest and the
-   diff-coverage gate do not (the release gate runs them).
+   blocking; full mypy, import contracts, the other hygiene tests and pytest do
+   not run. Diff-coverage is not run on `--quick` landings or by release CI;
+   changed `src/` lines still need tests.
 
 ## Handle failures
 
@@ -119,8 +120,9 @@ directly, and check the same selection beforehand with
      exists for the case where a `go` is already running or the staleness is
      known-benign; reaching for it because the refusal is inconvenient is how
      main got 20-odd ungated commits in the first place.
-   - **Merge conflict during sync** — resolve, `git add -A && git commit`,
-     re-run `scripts/ship --quick`.
+   - **Sync conflict** (rebase stops) — resolve, `git add -A &&
+     GIT_EDITOR=true git rebase --continue` (or `git rebase --abort`),
+     re-run `scripts/ship --quick`; ship refuses to start mid-rebase.
    - **CAS push rejected** — ship retries inside the lock itself (fetch ·
      forward merge · push, ≤5 tries, no re-lint); only the named die after
      those tries needs a re-run.
@@ -133,7 +135,7 @@ directly, and check the same selection beforehand with
    `git rev-parse origin/main`, don't assume):
    ```
    Merged to main:  ✓ <sha> on origin/main   (or ✗ — ship failed above)
-   Gated:           ~ ruff + secret scan + fast guards passed; mypy, import contracts and pytest deferred to the release gate — main is untested
+   Gated:           ~ ruff + secret scan + fast guards + changed-file mypy passed; full mypy, import contracts and pytest deferred to the release gate — main is untested
    Deployed:        — not deployed (run /go after the burst: gated release + deploy)
    ```
    Then one line summarizing what shipped.

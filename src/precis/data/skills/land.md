@@ -121,8 +121,9 @@ when no subagent runtime exists.
 
 5. **Handle failures.** The script exits non-zero and prints a `✖` line only
    on something it can't do mechanically:
-   - **Merge conflict during sync** — resolve the conflict, then
-     `git add -A && git commit`, then re-run `scripts/ship`.
+   - **Sync conflict** (rebase stops) — resolve it, then `git add -A &&
+     GIT_EDITOR=true git rebase --continue` (or `git rebase --abort`), then
+     re-run `scripts/ship`; ship refuses to start mid-rebase.
    - **Red remote gate** (`--remote`) — ship prints the failing jobs and the
      `scripts/ci-failed <id>` pointer. Diagnose from the run log,
      fix, re-run `scripts/ship --remote`. Reproduce locally with

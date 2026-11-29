@@ -411,8 +411,9 @@ def evaluate(command: str, cwd: str) -> str | None:
                 f"Refusing `git commit` on `{branch}` (at {target}). That lands "
                 "work directly on the primary branch, bypassing the worktree "
                 "and the scripts/ship gate. Commit inside a `claude -w` "
-                "worktree on a feature branch and let /land (scripts/ship) "
-                "merge it. If this really is intended, set ALLOW_COMMIT_ON_MAIN=1."
+                "worktree on a feature branch and land it with /qland then /go "
+                "(or /go alone; /land is for harness diffs). If this really is "
+                "intended, set ALLOW_COMMIT_ON_MAIN=1."
             )
         # gr515109: the repo convention puts a Co-Authored-By trailer on
         # every commit; nothing caught its absence until a manual amend.

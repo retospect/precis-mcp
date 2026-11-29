@@ -57,8 +57,8 @@ is far lower than the cost of shipping a masking patch.
 4. **Fix.** Hand the dossier's recommended strategy to `coder` (a decided,
    well-scoped change) — or keep it on Opus if the dossier surfaced a genuine
    architecture/API/domain call the agent escalated back.
-5. **Ship.** `[[land]]` or `[[go]]`, per [[flow-stages]]'s last stage — nothing new
-   here.
+5. **Ship.** `[[qland]]` then `[[go]]`, or `[[go]]` alone (`[[land]]` is for harness
+   diffs only), per [[flow-stages]]'s last stage — nothing new here.
 
 ## Where durable findings go
 

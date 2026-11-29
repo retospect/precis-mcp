@@ -75,11 +75,11 @@ runtime's equivalent watcher.
    ```
    scripts/ship --quick "<message>"
    ```
-   Refuse a dirty tree (outside `.claude/`) → sync → pre-qland lint (ruff autofix · mypy ·
-   import contracts · DB-free hygiene tests; no test DB, no gate slot) → ship-lock (seconds) → squash-merge → CAS push. No
+   Refuse a dirty tree (outside `.claude/`) → sync → pre-qland lint (ruff autofix · secret scan ·
+   fast DB-free guards · mypy on changed files; no test DB, no gate slot) → ship-lock (seconds) → squash-merge → CAS push. No
    pytest. Failures: the pre-qland lint is blocking — fix what it prints and
-   re-run. The rest is merge machinery only: conflict → resolve, add + commit,
-   re-run; a lost CAS is retried by ship itself, inside the lock
+   re-run. The rest is merge machinery only: sync conflict → resolve, `git add -A &&
+   GIT_EDITOR=true git rebase --continue` (or `git rebase --abort`), re-run; a lost CAS is retried by ship itself, inside the lock
    (fetch · forward merge · push, ≤5 tries, no re-lint), so only the named
    die after those tries needs a re-run.
 

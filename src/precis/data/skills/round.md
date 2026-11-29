@@ -70,8 +70,8 @@ peer messaging), use your runtime's equivalent or `fleet say`.
    scripts/round gate
    ```
    The candidate is the newest main sha whose GitHub CI verdict is fully
-   green (lint + every `test-linux` shard; main's CI samples the newest
-   sha about once per run; a pending run is replaced by the next push). When
+   green (lint + every `test-linux` shard). Main pushes run lint + docs only,
+   so that verdict comes from a release cut, the nightly or a `full` dispatch. When
    busy main yields no green sha, `scripts/round cut --sha S` at the last green
    one and gate the release instead (its CI is never replaced). It prints the candidate, its verdict age,
    `origin/gated` / `origin/prod`, and how many docs-only and code commits
@@ -124,8 +124,8 @@ peer messaging), use your runtime's equivalent or `fleet say`.
    round mutations during rollout; main lands keep moving. A partial failure
    retains the pin: rerun the same command after resolving it, never abandon a
    deployment journal or substitute newer main. A changed release head or
-   conflicting deployed tag needs coordinator investigation. Not between
-   03:00 and 04:20 UTC.
+   conflicting deployed tag needs coordinator investigation. Not in
+   03:00–04:20 or 21:30–23:30 UTC (ends exclusive) with a pending migration.
    If the preflight reports a host unreachable, probe it once and retry
    once; a second failure is a report, not a loop.
 

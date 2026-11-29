@@ -72,8 +72,8 @@ when no subagent runtime exists.
 ## Land to main
 
 5. **Land to main.** `scripts/ship --quick` is idempotent: refuse a dirty tree →
-   sync onto main → lint (ruff · mypy · import contracts · DB-free hygiene
-   tests) → squash-merge. No pytest here: the authoritative gate is CI on the
+   sync onto main → lint (ruff · secret scan · fast DB-free guards · mypy on
+   changed files) → squash-merge. No pytest here: the authoritative gate is CI on the
    release cut in step 7, which tests main at a frozen sha, so later main
    pushes cannot change what you deploy.
    ```
@@ -88,7 +88,9 @@ when no subagent runtime exists.
    is also the settle-up after a `qland` burst.
 
 6. **Handle a red land.** Lint red: fix what is printed above the `✖`,
-   re-run. Merge conflict: resolve, `git add -A && git commit`, re-run. CAS
+   re-run. Sync conflict (rebase stops): resolve, `git add -A && GIT_EDITOR=true git
+   rebase --continue` (or `git rebase --abort`), re-run; ship refuses to start
+   mid-rebase. CAS
    push rejected: ship forward-merges and retries itself. A `WARNING:` about
    the primary main not fast-forwarding is best-effort — relay it and
    continue. **Do not release if the land failed.**
@@ -151,8 +153,8 @@ when no subagent runtime exists.
    ownership; say so. The marker binds `scripts/release` only — a hand-run
    `scripts/round deploy`/`--confirm-runtime` ignores it, so don't run those
    on a release another tree owns. Main pushes after the cut never touch the
-   open release. Between 03:00 and 04:20 UTC, deploy refuses a release that
-   adds a migration beyond prod; re-run after the window.
+   open release. In 03:00–04:20 and 21:30–23:30 UTC (ends exclusive), deploy
+   refuses a release that adds a migration beyond prod; re-run after the window.
 
 ## Verify, confirm, close
 
@@ -212,8 +214,8 @@ when no subagent runtime exists.
       false-positive traps). Before persisting *or* investigating one,
       `git log -S'<callsite>'` for a fix and confirm the real occurrences
       postdate its deploy; if every occurrence predates the fix, it's already
-      fixed — resolve per the gripe convention (comment naming the sha →
-      soft-delete), don't file or chase it. (Skipping this once sent an
+      fixed — resolve per the gripe convention (`resolved: <sha>`
+      comment + `STATUS:done`), don't file or chase it. (Skipping this once sent an
       already-fixed `edit()`-° incident to a full root-cause pass — `gr175738`.)
     - **Persist first — it must survive compaction.** Before anything else,
       record every harvested residual durably: `kind='todo'` / `gripe` rows.
