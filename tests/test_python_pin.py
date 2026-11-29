@@ -375,6 +375,27 @@ def test_handler_search_carries_pin_fragment(
     assert "r::pkg.m.main_func" in body
 
 
+def test_first_handler_read_pins_local_main_when_fetch_fails(
+    remote_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, clone = remote_and_clone
+    _git(clone, "checkout", "-b", "slice-feature")
+    _write(clone, "pkg/m.py", "def feature_func():\n    return 'feature'\n")
+    _commit(clone, "feature state")
+    _git(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    monkeypatch.setenv(PIN_ROOTS_ENV, "r")
+    handler = _handler(clone, _pinner(tmp_path))
+
+    body = handler.get(id="r/pkg/m.py", view="source").body
+
+    assert "pinned to origin/main@" in body
+    assert "fetch failed or timed out" in body
+    assert "main_func" in body
+    assert "feature_func" not in body
+
+
 def test_handler_unpinned_alias_unchanged(
     remote_and_clone: tuple[Path, Path], tmp_path: Path, monkeypatch
 ) -> None:

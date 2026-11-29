@@ -13,7 +13,9 @@ fetches (TTL-bounded), resolves the remote-tracking sha, and — when the
 sha moved or no copy exists yet — archives the tree into the pin cache,
 where the ordinary :class:`precis.python_index.RepoCache` indexes it
 (content-addressed trees stat-check warm on later reads).  Every git
-step is subprocess-bounded; a step that overruns — or a clone without
+step is subprocess-bounded. A failed fetch still allows materializing
+the local remote-tracking ref, with its freshness marked unknown. A
+failed archive — or a clone without
 ``origin/main`` — degrades to the newest pinned tree already on disk, or
 finally to the working tree, and the note carried on the read says which.
 
@@ -259,7 +261,7 @@ class RootPinner:
                 state.last_good[1], sha, _fetched_fragment(sha, fetch_note), True
             )
 
-        reason = fetch_note or self._materialize(root, sha)
+        reason = self._materialize(root, sha)
         if reason is None:
             tree = self._tree_dir(root, sha)
             state.last_good = (sha, tree)
