@@ -66,6 +66,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import psycopg
+
 from precis import settings
 from precis.utils.deadline import DeadlineExceeded, call_with_deadline
 from precis.utils.env import env_float
@@ -2329,8 +2331,8 @@ def _scheduler_thread_body(
             if store is not None:
                 try:
                     store.close()
-                except Exception:
-                    pass
+                except psycopg.Error:
+                    log.debug("scheduler thread: store close failed", exc_info=True)
                 store = None
 
         _sleep_with_stop_check(_SCHEDULER_TICK_SECONDS, should_stop)
@@ -2338,8 +2340,8 @@ def _scheduler_thread_body(
     if store is not None:
         try:
             store.close()
-        except Exception:
-            pass
+        except psycopg.Error:
+            log.debug("scheduler thread: final store close failed", exc_info=True)
 
 
 def start_scheduler_thread(

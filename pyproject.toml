@@ -1128,7 +1128,7 @@ ignore = [
     "RUF001",  # ambiguous-unicode-character-string
     "RUF002",  # ambiguous-unicode-character-docstring
     "RUF003",  # ambiguous-unicode-character-comment
-    "RUF012",  # mutable-class-default (SQLAlchemy/Pydantic models)
+    "RUF012",  # mutable-class-default (SQLAlchemy/Pydantic models); 165 hits with B905 at gr692049 — re-evaluate per package, not in the BLE001 slices
     "SIM102",  # collapsible-if
     "SIM103",  # needless-bool
     "SIM105",  # suppressible-exception
@@ -1136,7 +1136,7 @@ ignore = [
     "SIM110",  # reimplemented-builtin
     "SIM117",  # multiple-with-statements
     "B007",    # unused-loop-control-variable
-    "B905",    # zip-without-explicit-strict
+    "B905",    # zip-without-explicit-strict (see RUF012 note; strict= can raise at runtime, so each fix needs its own test)
     # B010's autofix rewrites `setattr(module, "attr", v)` — the standard
     # mypy-quiet way to monkeypatch module attributes missing from stubs —
     # back into `module.attr = v`, which needs a type-ignore (gr541674).
@@ -1147,6 +1147,11 @@ ignore = [
     "RUF043",  # match-metacharacter-unescaped
     "UP036",   # outdated-version-block
 ]
+# BLE001 (blind-except) is enforced by the tests/test_blind_except_ratchet.py
+# AST ratchet while the ~1200-site inventory (classified loop/swallow/handled: `python tests/test_blind_except_ratchet.py --inventory`) burns down (gr692049); naming it
+# here keeps RUF100 from stripping the `# noqa: BLE001 — <why>` annotations
+# accepted sites carry. Move BLE001 into `select` when the ratchet reaches 0.
+external = ["BLE001"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B007", "E402", "E731", "E741", "F841", "RUF012", "RUF015", "RUF059", "S113", "UP036"]

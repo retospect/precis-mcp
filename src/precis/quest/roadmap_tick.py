@@ -78,6 +78,8 @@ import re
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+import psycopg
+
 from precis.quest import needs as needs_mod
 from precis.quest import roadmap_ledger as ledger
 from precis.quest.dossier import (
@@ -522,7 +524,9 @@ def _served_se_parts(store: Store, root_id: int, choice: RoleChoice) -> list[Ref
         named: Ref | None
         try:
             named = store.get_ref(kind="se", id=slug)
-        except Exception:
+        except psycopg.Error as exc:
+            # A store hiccup drops the optional named part, not the prompt.
+            log.warning("roadmap_tick: named se part %r lookup failed: %s", slug, exc)
             named = None
         if named is not None and named.id not in seen:
             seen.add(named.id)

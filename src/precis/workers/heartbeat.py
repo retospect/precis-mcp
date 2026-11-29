@@ -77,6 +77,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+import psycopg
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -2182,8 +2184,8 @@ def _heartbeat_thread_body(
                 if result.failed > 0:
                     try:
                         store.close()
-                    except Exception:
-                        pass
+                    except psycopg.Error:
+                        log.debug("heartbeat thread: store close failed", exc_info=True)
                     store = None
         except Exception:
             # Belt-and-suspenders: a probe bug in this loop must never
@@ -2195,8 +2197,8 @@ def _heartbeat_thread_body(
     if store is not None:
         try:
             store.close()
-        except Exception:
-            pass
+        except psycopg.Error:
+            log.debug("heartbeat thread: final store close failed", exc_info=True)
 
 
 def start_heartbeat_thread(

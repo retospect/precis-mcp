@@ -139,7 +139,7 @@ def _discover_live_kinds() -> frozenset[str]:
         kinds.add(ep.name)  # slug without import; a broken plugin stays listed
         try:
             cls = ep.load()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — entry-point load runs arbitrary plugin code
             log.warning(
                 "asa_slack.kind_policy: plugin %r failed to load "
                 "(kind stays in the disabled enumeration): %s",

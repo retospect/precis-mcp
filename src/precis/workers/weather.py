@@ -110,6 +110,7 @@ def _spoken_reports(reports: list[str], *, kind: str) -> dict[str, tuple[str, st
     station code so a METAR pairs with its TAF. Unparseable reports are
     dropped with a log — raw telegram text must not reach the narrator."""
     from avwx import Metar, Taf
+    from avwx.exceptions import BadStation, InvalidRequest, SourceError
     from avwx.parsing import speech
     from avwx.structs import MetarData, TafData
 
@@ -131,8 +132,15 @@ def _spoken_reports(reports: list[str], *, kind: str) -> dict[str, tuple[str, st
             code = _station_of(parsed, report)
             name = getattr(getattr(parsed, "station", None), "name", None) or code
             out[code] = (f"{name} ({code})" if name != code else code, spoken)
-        except Exception:
-            log.warning("weather: %s parse failed: %r", kind, report[:80])
+        except (
+            BadStation,
+            InvalidRequest,
+            SourceError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            log.warning("weather: %s parse failed: %r (%s)", kind, report[:80], exc)
     return out
 
 

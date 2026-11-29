@@ -544,7 +544,7 @@ def _description_object(text: str) -> dict[str, Any] | None:
         for strict in (True, False):
             try:
                 obj = json.loads(candidate, strict=strict)
-            except Exception:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(obj, dict) and isinstance(obj.get("description"), str):
                 return obj
@@ -566,7 +566,7 @@ def _decode_json_string(src: str) -> str | None:
         for strict in (True, False):
             try:
                 obj = json.loads(f'"{candidate}"', strict=strict)
-            except Exception:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(obj, str):
                 return obj

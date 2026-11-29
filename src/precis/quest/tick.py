@@ -495,7 +495,10 @@ def _finding_measure_lines(store: Store, ref: Ref) -> list[str]:
             continue
         try:
             out.append(result_line(row, money=money))
-        except Exception:
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # A malformed measure row (``[null]``, wrong shape) drops its
+            # own line only; the rest of the snippet survives.
+            log.warning("quest tick: malformed measure row skipped: %s", exc)
             continue
     return out[:3]
 

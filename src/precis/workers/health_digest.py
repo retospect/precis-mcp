@@ -2143,7 +2143,7 @@ def _garden_check(store: Store) -> CheckResult:
     for _rid, created_at, spec, _status, spawn in live:
         try:
             sched = parse_schedule(dict(spec or {}))
-        except Exception:
+        except (TypeError, ValueError):
             return CheckResult(
                 "cadence",
                 "graph_garden",

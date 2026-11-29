@@ -280,7 +280,7 @@ def run_news_pass(
             feed = parse(
                 src["url"], etag=src.get("etag"), modified=src.get("last_modified")
             )
-        except Exception as exc:  # feedparser is permissive, but be safe
+        except Exception as exc:  # noqa: BLE001 — injected parse callable; logged + counted
             log.warning("news_poll: feed %s parse failed: %s", src["title"], exc)
             _record_status(store, src["source_id"], f"error: {exc}"[:200])
             failed += 1
@@ -308,7 +308,7 @@ def run_news_pass(
             if link:
                 try:
                     key = canonical_url(link)
-                except Exception:
+                except ValueError:
                     key = None
             if key is None and guid_id is None:
                 continue  # nothing identifies this item — skip
@@ -333,7 +333,7 @@ def run_news_pass(
                 # Opt-in full-page extraction.
                 try:
                     fr = fetch(key)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — injected fetch boundary
                     log.info("news_poll: full fetch failed for %s: %s", key, exc)
                     continue
                 title = (fr.title or title).strip()

@@ -29,7 +29,7 @@ from asa_bot import identity
 from asa_bot import preamble as preamble_mod
 from asa_bot.config import Config
 from asa_bot.conv_slug import compute_slug
-from asa_bot.precis_client import PrecisClient
+from asa_bot.precis_client import PrecisClient, PrecisToolError
 from precis.utils.llm.router import PLANNER_TIER_BY_ALIAS, resolve_model
 from precis.utils.secret_scan import mask_secrets
 
@@ -346,7 +346,10 @@ async def cmd_status(ctx: SlashContext) -> None:
                 "search", {"kind": k, "view": "count"}
             )
             latest_blob = await ctx.precis.call_tool("get", {"kind": k})
-        except Exception as e:
+        except (PrecisToolError, RuntimeError, OSError, ValueError) as e:
+            # ``call_tool``'s surface: tool refusals, MCP/stdio faults,
+            # transport errors, an oversized reply (ValueError). The error lands on the user's `error —`
+            # line, never "(empty)".
             parts.append(f"`{k}`: error — {e}")
             continue
         parts.append(

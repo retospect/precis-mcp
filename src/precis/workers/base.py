@@ -321,7 +321,7 @@ class WorkerHandler(ABC):
         for row in rows:
             try:
                 out.append(self.process(row))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — poison-pill boundary: any per-row failure becomes its failed marker
                 out.append(exc)
         return out
 

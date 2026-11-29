@@ -31,7 +31,7 @@ from typing import Any
 from aiohttp import web
 
 from asa_bot.config import CaptureConfig
-from asa_bot.precis_client import PrecisClient
+from asa_bot.precis_client import PrecisClient, PrecisToolError
 
 log = logging.getLogger(__name__)
 
@@ -129,7 +129,16 @@ class CaptureShim:
             try:
                 await self._write_to_precis(slug, rec)
                 replayed += 1
-            except Exception:
+            except (
+                KeyError,
+                PrecisToolError,
+                RuntimeError,
+                OSError,
+                ValueError,
+            ) as exc:
+                # A failed line stays for the next replay: tool refusals,
+                # MCP/stdio faults, transport errors, an oversized reply (ValueError), a malformed record.
+                log.warning("capture-shim: replay failed for %s: %s", slug, exc)
                 remaining.append(line)
         with self._fallback_path.open("w", encoding="utf-8") as fh:
             fh.writelines(remaining)

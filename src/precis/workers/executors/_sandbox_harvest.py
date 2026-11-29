@@ -75,6 +75,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.errors import BadInput, NotFound
 from precis.utils.md_parse import file_slug_from_path, is_valid_file_slug
 
 if TYPE_CHECKING:
@@ -534,7 +535,9 @@ def _reconstruct_from_plaintext_refs(
             continue
         try:
             src = handler._resolve_path(str(slug), must_exist=True)
-        except Exception:  # any resolve failure just skips this file
+        except (BadInput, NotFound, OSError) as exc:
+            # best-effort: a bad/missing/unresolvable file record skips this file
+            log.warning("sandbox harvest: cannot resolve %r: %s", slug, exc)
             continue
         if not src.is_file():
             continue

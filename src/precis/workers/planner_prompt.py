@@ -1949,7 +1949,7 @@ def _render_reader_working_set(store: Store, ref_id: int) -> str:
     for e in eyes:
         try:
             ws.focus(str(e["handle"]), e.get("extent", "fisheye+1hop"))
-        except Exception:
+        except (KeyError, TypeError, ValueError):
             continue  # skip a malformed eye, keep the rest
     if not ws.eyes:
         return ""

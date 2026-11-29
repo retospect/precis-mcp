@@ -318,7 +318,7 @@ def run_anki_sync(
             if local_error is None:
                 local_error = exc
             lines.append(f"anki-sync[{user_login}]: sync failed: {exc}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — unknown anki-pylib errors fold into AnkiSyncError below
             # A bare AnkiWeb / ``anki``-pylib error escaping ``sync_tick``'s
             # guard (a 429, a network abort, ``anki.errors.SyncError``) —
             # fold it into the per-user failure set so one user's crash can

@@ -176,7 +176,7 @@ def discover_our_claim_handles(
             continue  # the section heading itself is not a claim
         try:
             style = store.drafts.section_style_for(c.dc)
-        except Exception:  # pragma: no cover — style resolve hiccup
+        except ValueError:  # pragma: no cover — malformed chunk handle
             style = None
         if style == "patent-claim":
             out.append(c.dc)

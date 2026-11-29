@@ -309,7 +309,7 @@ def _fetch_one_parent(
         staged = staging / target.name
         try:
             fetch_oa._download_pdf(cand.url, staged)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — any download failure becomes a recorded miss reason
             misses.append(
                 {
                     "url": cand.url,

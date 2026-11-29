@@ -146,7 +146,11 @@ def discover_axis_ids() -> list[str]:
     for path in sorted(_AXES_DIR.glob("*.yaml")):
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except Exception:
+        except (yaml.YAMLError, OSError, ValueError) as exc:
+            # A broken axis file un-registers its categorizer — say so.
+            log.warning(
+                "axis_pass: skipping unreadable axis file %s: %s", path.name, exc
+            )
             continue
         if isinstance(data, dict) and data.get("id"):
             axis_id = str(data["id"])
