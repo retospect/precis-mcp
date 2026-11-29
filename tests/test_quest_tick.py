@@ -62,6 +62,7 @@ def _fake_dispatch(
     timed_out: bool = False,
     quota_exhausted: bool = False,
     argv_too_long: bool = False,
+    model: str | None = None,
 ) -> Any:
     """A stand-in for router.route returning a canned LlmResult-shaped obj."""
 
@@ -75,6 +76,7 @@ def _fake_dispatch(
             timed_out=timed_out,
             quota_exhausted=quota_exhausted,
             argv_too_long=argv_too_long,
+            model=model,
         )
 
     return _d
@@ -1081,6 +1083,57 @@ class TestQuestTick:
         assert out.status == "succeeded"
         assert alloc.weekly_chars(store, qid) > 0
 
+    def _cost_entries(self, store: Any, qid: int) -> list[Any]:
+        return [
+            b
+            for b in store.chunks.list_chunks_for_ref(qid)
+            if b.chunk_kind == "quest_log" and b.meta.get("entry_type") == "cost"
+        ]
+
+    def test_cost_deed_names_the_model_that_ran(self, store: Any) -> None:
+        # gr813424: "(local)" alone could not answer "what model is running
+        # this quest's ticks" — the deed names the dispatched model id.
+        qid = _mk_quest(store, "A striving with a named runner")
+        out = run_quest_tick(
+            store,
+            qid,
+            dispatch_fn=_fake_dispatch({"logbook": []}, model="glm-5.2"),
+            compute=False,
+        )
+        assert out.status == "succeeded"
+        deeds = self._cost_entries(store, qid)
+        assert deeds and "glm-5.2" in deeds[-1].text
+        assert "local" in deeds[-1].text
+
+    def test_cost_deed_falls_back_to_tier_when_model_unreported(
+        self, store: Any
+    ) -> None:
+        # A transport that reports no model id still names the requested tier.
+        qid = _mk_quest(store, "A striving on an anonymous transport")
+        out = run_quest_tick(
+            store,
+            qid,
+            dispatch_fn=_fake_dispatch({"logbook": []}, model=None),
+            compute=False,
+            review=True,
+        )
+        assert out.status == "succeeded"
+        deeds = self._cost_entries(store, qid)
+        assert deeds and "(frontier, review)" in deeds[-1].text
+
+    def test_cost_deed_marks_the_review_lane(self, store: Any) -> None:
+        qid = _mk_quest(store, "A striving under frontier review")
+        out = run_quest_tick(
+            store,
+            qid,
+            dispatch_fn=_fake_dispatch({"logbook": []}, model="claude-opus-4"),
+            compute=False,
+            review=True,
+        )
+        assert out.status == "succeeded"
+        deeds = self._cost_entries(store, qid)
+        assert deeds and "(claude-opus-4, review)" in deeds[-1].text
+
     def test_applies_logbook_and_rewrites_dossier(self, store: Any) -> None:
         qid = _mk_quest(store, "A NO→NH₃ catalyst")
         payload = {
@@ -1916,6 +1969,7 @@ class TestTickSlicing:
             "is_review",
             "reason",
             "tier",
+            "model_actual",
             "prompt_chars",
             "resp_chars",
             "cost",

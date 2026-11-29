@@ -4150,6 +4150,13 @@ class _TickRun:
 
         raw_text = getattr(res, "raw_text", None)
         attribution = agentlog.run_result_meta(res)
+        # gr813424: the finish stage's `cost` deed names what actually ran —
+        # the agentlog stamps the same attribution, but nothing on the quest
+        # itself answered "what model is running this".
+        ran_models = attribution.get("models_used") or [
+            attribution.get("model_actual") or model_str
+        ]
+        self.st["model_actual"] = str(ran_models[0])
         self.st["resp_chars"] = len(getattr(res, "text", "") or "")
         self._park(
             payload=payload,
@@ -5024,17 +5031,20 @@ class _TickRun:
         # dated ledger. ``cost`` is still recorded when a transport happens to
         # report one (future priced lanes), but it no longer gates whether the
         # deed is written — a paused/errored tick returns early at `llm`, so this
-        # only runs on success.
+        # only runs on success. The line also names the model that ran the tick
+        # (gr813424) — `model_actual` is the dispatched model id captured at the
+        # LLM stage, falling back to the requested tier alias.
         cost = st.get("cost")
         chars = int(st.get("prompt_chars") or 0) + int(st.get("resp_chars") or 0)
         cost_val = float(cost) if isinstance(cost, (int, float)) and cost > 0 else None
         cost_note = f" (${cost_val:.4f})" if cost_val is not None else ""
+        model_ran = str(st.get("model_actual") or st.get("tier") or "unknown")
         append_entry(
             store,
             quest_id,
             text=(
                 f"tick spend {chars:,} chars{cost_note} "
-                f"({'review' if is_review else 'local'})"
+                f"({model_ran}, {'review' if is_review else 'local'})"
             ),
             entry_type="cost",
             by=by,
