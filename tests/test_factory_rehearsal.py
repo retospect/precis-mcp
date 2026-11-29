@@ -454,15 +454,17 @@ def test_worker_argv_names_only_the_wanted_passes(tmp_path: Path) -> None:
         w, {"PRECIS_DATABASE_URL": GOOD_DSN}, passes=("heartbeat", "job_ssh_node")
     )
     argv = worker.argv()
-    # The run tag leads through ``env`` (gr773025): an orphan's command
-    # line holds the run directory even when its interpreter was not the
-    # run's own.
-    assert argv[:2] == ["env", f"PRECIS_REHEARSAL_RUN={w.run_dir}"]
-    rest = argv[2:]
-    assert rest[1:4] == ["-m", "precis", "worker"]
-    only = [rest[i + 1] for i, a in enumerate(rest) if a == "--only"]
+    assert argv[:6] == [
+        str(w.python),
+        "-X",
+        f"PRECIS_REHEARSAL_RUN={w.run_dir}",
+        "-m",
+        "precis",
+        "worker",
+    ]
+    only = [argv[i + 1] for i, a in enumerate(argv) if a == "--only"]
     assert only == ["heartbeat", "job_ssh_node"]
-    assert rest[rest.index("--database-url") + 1] == GOOD_DSN
+    assert argv[argv.index("--database-url") + 1] == GOOD_DSN
 
 
 # ── registry ───────────────────────────────────────────────────────
@@ -1430,11 +1432,8 @@ def test_clean_match_finds_orphans_and_watchers(
     scratch = tmp_path / "co-a" / "scratch" / "rehearsal"
     monkeypatch.setattr(runner, "SCRATCH", scratch)
     match = runner._clean_match(foreign_ports={44444})
-    # The run tag an ``env``-launched worker keeps on its command line.
-    assert match(
-        f"env PRECIS_REHEARSAL_RUN={scratch}/run-1 "
-        f"{scratch}/run-1/host/.venv/bin/python -m precis worker"
-    )
+    # The interpreter is shared, leaving only the run tag.
+    assert match(f"python -X PRECIS_REHEARSAL_RUN={scratch}/run-1 -m precis worker")
     # A deleted run directory's path, still on the command line.
     assert match(f"{scratch}/run-2/host/.venv/bin/python -m precis worker")
     # A worker started without the run's interpreter holds only the DSN.
@@ -1461,6 +1460,12 @@ def test_clean_match_finds_orphans_and_watchers(
     )
     assert not match("pgrep -f precis_rehearsal")
     assert not match("grep precis_rehearsal notes.txt")
+    assert not match(f"psql {GOOD_DSN}")
+    assert not match("bash -c while pgrep -f unrelated-rehearsal; do sleep 10; done")
+    assert not match(
+        f"{tmp_path}/co-b/scratch/rehearsal/run-9/host/.venv/bin/python"
+        f" -m precis worker --database-url {GOOD_DSN}"
+    )
 
 
 def test_end_matching_processes_ends_tagged_orphans(
@@ -1468,23 +1473,48 @@ def test_end_matching_processes_ends_tagged_orphans(
 ) -> None:
     from rehearsal import procguard
 
-    monkeypatch.setattr(runner, "SCRATCH", tmp_path)
-    orphan = _sleeper(f"env PRECIS_REHEARSAL_RUN={tmp_path}/run-9")
-    watcher = _sleeper('zsh -c "while pgrep -f factory-rehearsal ; do sleep 10; done"')
+    scratch = tmp_path / "scratch" / "rehearsal"
+    monkeypatch.setattr(runner, "SCRATCH", scratch)
+    monkeypatch.setattr(rworld.World, "python", Path(sys.executable))
+    world = rworld.World(run_dir=scratch / "run-9", repo_root=tmp_path)
+    argv = rworker.Worker(world, {"PRECIS_DATABASE_URL": GOOD_DSN}).argv()
+    # Keep the real launcher prefix and use a sleeper in place of the worker.
+    orphan = subprocess.Popen(
+        [*argv[: argv.index("-m")], "-c", "import time; time.sleep(300)"],
+        start_new_session=True,
+    )
+    watcher = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            'while pgrep -f "factory-rehearsal -s host-lost"; do sleep 10; done',
+        ],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+    )
     stranger = _sleeper(str(tmp_path / "unrelated"))
     try:
-        time.sleep(0.5)
-        signalled = procguard.end_matching_processes(
-            runner._clean_match(set()), grace=0.5
+        process_table = procguard.process_table
+        test_groups = {orphan.pid, watcher.pid, stranger.pid}
+        monkeypatch.setattr(
+            procguard,
+            "process_table",
+            lambda: [row for row in process_table() if row[1] in test_groups],
         )
-        assert {orphan.pid, watcher.pid} <= set(signalled)
+        time.sleep(0.5)
+        assert watcher.poll() is None, "the legacy watcher must match itself"
+        match = runner._clean_match(set())
+        assert procguard.group_matches(orphan.pid, match)
+        assert procguard.group_matches(watcher.pid, match)
+        signalled = procguard.end_matching_processes(match, grace=0.5)
+        assert set(signalled) == {orphan.pid, watcher.pid}
         orphan.wait(timeout=20)
         watcher.wait(timeout=20)
         assert stranger.poll() is None, "the unmatched process was signalled"
     finally:
         for p in (orphan, watcher, stranger):
             if p.poll() is None:
-                p.kill()
+                os.killpg(p.pid, signal.SIGKILL)
                 p.wait(timeout=20)
 
 
@@ -2160,7 +2190,12 @@ def test_the_worker_env_has_the_second_fences(tmp_path: Path) -> None:
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["PRECIS_LAND_NOTIFY_CLI"] == env["PRECIS_GRIPE_NOTE_CLI"]
     assert env["PRECIS_LAND_NOTIFY_CLI"] == str(w.bin / "notify-stub")
-    assert env[rworker.RUN_TAG] == str(w.run_dir)
+    # The run tag is an argv marker, not an env var (gr773025): an
+    # environment entry is invisible to ps, so the tag rides on the Python
+    # command line as a ``-X`` option instead.
+    assert rworker.RUN_TAG not in env
+    argv = rworker.Worker(w, env).argv()
+    assert argv[argv.index("-X") + 1] == f"{rworker.RUN_TAG}={w.run_dir}"
 
 
 def test_notify_stub_records_calls_and_posts_nothing(tmp_path: Path) -> None:

@@ -187,23 +187,34 @@ def _clean_match(foreign_ports: set[int]) -> Callable[[str], bool]:
       stays on the command line after the directory is removed, and the
       worker's ``PRECIS_REHEARSAL_RUN`` marker carries it even when the
       orphan's interpreter was not the run's own;
-    * a DSN naming the scratch database — a worker started without the
-      run's interpreter holds only that — unless its port is a live
-      project of another checkout;
-    * a watcher loop (``while`` or ``until`` … ``pgrep`` … ``rehearsal``)
-      that never exits because its own command line matches the pattern
-      it polls for.
+    * an untagged worker using the harness's loopback DSN, unless its port
+      is a live project of another checkout;
+    * the legacy host-lost shell watcher that matches its own pgrep pattern.
     """
     run_dir = re.compile(re.escape(str(SCRATCH)) + r"/run-")
-    dsn = re.compile(r"(?:/|dbname=)" + re.escape(dbmod.DB_NAME) + r"\b")
-    watcher = re.compile(r"(?:while|until).*pgrep.*rehearsal")
+    worker = re.compile(
+        r"^(?:\S*/)?python[\d.]* -m precis worker\s.*?--database-url "
+        r"postgresql://postgres@127\.0\.0\.1:(\d+)/"
+        + re.escape(dbmod.DB_NAME)
+        + r"(?=\s|$)"
+    )
+    watcher = re.compile(
+        r"""^(?:\S*/)?(?:zsh|bash|sh) -c ['"]?while pgrep -f ['"]"""
+        r"""(?:[^\s'"]*/)?factory-rehearsal -s host-lost['"]"""
+    )
+
+    # A run path belonging to another checkout is stronger evidence than its DSN.
+    any_run_dir = re.compile(r"/scratch/rehearsal/run-")
 
     def match(cmd: str) -> bool:
         if run_dir.search(cmd) or watcher.search(cmd):
             return True
-        if dsn.search(cmd):
-            return not any(f":{port}/{dbmod.DB_NAME}" in cmd for port in foreign_ports)
-        return False
+        legacy = worker.match(cmd)
+        return (
+            legacy is not None
+            and not any_run_dir.search(cmd)
+            and int(legacy[1]) not in foreign_ports
+        )
 
     return match
 

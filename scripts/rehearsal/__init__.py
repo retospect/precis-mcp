@@ -24,6 +24,9 @@ and sessions. Each world links that cache to the caller's uv cache, with a
 persistent checkout-local fallback, so run cleanup leaves cached wheels
 available to the next rehearsal.
 
+The worker's Python command line carries its run path so process cleanup
+can identify it after exec and after the run directory is removed.
+
 Nothing here is imported by ``src/precis``; the harness never touches
 production (see :func:`.safety.assert_scratch_dsn`).
 """
