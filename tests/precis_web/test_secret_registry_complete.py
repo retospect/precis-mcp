@@ -16,6 +16,8 @@ invisible to it by design; per-user credentials are managed on ``/account``.
 from __future__ import annotations
 
 import ast
+import unicodedata
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -31,8 +33,8 @@ _READERS = frozenset({"get_secret", "require_secret", "reveal_unbound"})
 _NOT_LISTED: dict[str, str] = {}
 
 
-def _py_files() -> list[Path]:
-    return sorted(_SRC.rglob("*.py"))
+def _py_files(src: Path) -> list[Path]:
+    return sorted(src.rglob("*.py"))
 
 
 def _strs(value: ast.expr) -> set[str]:
@@ -68,24 +70,43 @@ def _callee(call: ast.Call) -> str:
     return f.id if isinstance(f, ast.Name) else getattr(f, "attr", "")
 
 
-def read_secret_names() -> dict[str, set[str]]:
-    """secret name -> ``{path:line}`` sites, for every statically visible read."""
-    trees = {p: ast.parse(p.read_text(encoding="utf-8")) for p in _py_files()}
-    local = {p: _module_constants(t) for p, t in trees.items()}
+@cache
+def _scan(src: Path) -> dict[str, frozenset[str]]:
+    trees: dict[Path, ast.Module] = {}
+    local: dict[Path, dict[str, set[str]]] = {}
     # A name imported from another module resolves against every module's
     # constant of that name; a name the module defines itself never does
     # (``ENV_VAR`` is a different string in each of several modules).
     imported: dict[str, set[str]] = {}
-    for consts in local.values():
+    for path in _py_files(src):
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        consts = _module_constants(tree)
+        local[path] = consts
         for name, values in consts.items():
             imported.setdefault(name, set()).update(values)
+        # Walking ~6M AST nodes per file set cost ~40 s a pass and held ~1 GB
+        # per xdist worker — a scan in each of five tests pushed the macOS
+        # nightly leg over the pytest-timeout kill (gr804717). Python applies
+        # NFKC to identifiers before exposing them in the AST, so the text
+        # filter must also accept normalized spellings. Parse the original
+        # text to preserve literals and source positions.
+        normalized = unicodedata.normalize("NFKC", text)
+        if any(reader in normalized for reader in _READERS):
+            trees[path] = tree
     found: dict[str, set[str]] = {}
     for path, tree in trees.items():
-        loop_values: dict[str, set[str]] = {}
+        fors: list[ast.For] = []
+        calls: list[ast.Call] = []
         for node in ast.walk(tree):
+            if isinstance(node, ast.For):
+                fors.append(node)
+            elif isinstance(node, ast.Call):
+                calls.append(node)
+        loop_values: dict[str, set[str]] = {}
+        for node in fors:
             if not (
-                isinstance(node, ast.For)
-                and isinstance(node.iter, ast.Call)
+                isinstance(node.iter, ast.Call)
                 and isinstance(node.iter.func, ast.Attribute)
                 and isinstance(node.iter.func.value, ast.Name)
             ):
@@ -105,10 +126,8 @@ def read_secret_names() -> dict[str, set[str]]:
                 constant = node.iter.func.value.id
                 values = local[path].get(constant) or imported.get(constant, set())
                 loop_values.setdefault(target.id, set()).update(values)
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call) and _callee(node) in _READERS and node.args
-            ):
+        for node in calls:
+            if _callee(node) not in _READERS or not node.args:
                 continue
             arg = node.args[0]
             if isinstance(arg, ast.Subscript):  # VAULT_SECRET[role]
@@ -123,15 +142,26 @@ def read_secret_names() -> dict[str, set[str]]:
                 )
             else:
                 continue
-            site = f"{path.relative_to(_SRC)}:{node.lineno}"
+            site = f"{path.relative_to(src)}:{node.lineno}"
             for name in names:
                 found.setdefault(name, set()).add(site)
-    return found
+    return {name: frozenset(sites) for name, sites in found.items()}
+
+
+def read_secret_names() -> dict[str, set[str]]:
+    """secret name -> ``{path:line}`` sites, for every statically visible read."""
+    return {name: set(sites) for name, sites in _scan(_SRC).items()}
 
 
 def test_scan_sees_the_known_readers() -> None:
     names = read_secret_names()
     assert {"ANTHROPIC_API_KEY", "PRECIS_MP_API_KEY", "ORCID_CLIENT_ID"} <= set(names)
+
+
+@pytest.mark.parametrize("callee", ["ｇet_secret", "vault.ｇet_secret"])
+def test_scan_sees_normalized_reader_identifiers(tmp_path: Path, callee: str) -> None:
+    (tmp_path / "reader.py").write_text(f'{callee}("TEST_KEY")\n', encoding="utf-8")
+    assert _scan(tmp_path) == {"TEST_KEY": frozenset({"reader.py:1"})}
 
 
 @pytest.mark.parametrize("name", ["OPENROUTER_API_KEY", "DEEPINFRA_API_KEY"])
