@@ -100,9 +100,9 @@ def test_frame_focus_no_atom_list(se: SeHandler) -> None:
     assert "Down:" in body
     assert "shell:" in body
     # the boundary shell carries refocusable handles…
-    assert re.search(rf"{SLUG}~[\w:#.()/=-]*aC\d+", body)
-    # …never a bare atom list: aC appears only inside ~ handles
-    for m in re.finditer(r"aC\d+", body):
+    assert re.search(rf"{SLUG}~[\w:#.()/=-]*C\d+", body)
+    # …never a bare atom list: atom names appear only inside ~ handles
+    for m in re.finditer(r"\bC\d+", body):
         assert "~" in body[: m.start()].rsplit(" ", 1)[-1]
 
 
@@ -183,7 +183,7 @@ def test_linkify_covers_neighbour_handles(se: SeHandler) -> None:
 
     body = se.eye(id=f"{SLUG}~p#aC12", extent="fisheye").body
     html = linkify_handles(body)
-    handles = set(re.findall(rf"{SLUG}~\S+?aC\d+", body))
+    handles = set(re.findall(rf"{SLUG}~\S+?C\d+", body))
     assert handles
     for h in handles:
         assert f"/eye/{h}" in html or f"/eye/{h.replace('#', '%23')}" in html
@@ -272,9 +272,9 @@ def test_structure_eye(store: Store, se: SeHandler) -> None:
     assert sref is not None
     st = handle_registry.format_handle("structure", sref.id)
     body = sh.eye(id=f"{st}~aC12", extent="kwd").body
-    assert "aC12" in body and "bonds" in body
+    assert "C12" in body and "bonds" in body
     alias = sh.eye(id=f"{st}#aC12", extent="kwd").body
-    assert "aC12" in alias
+    assert "C12" in alias
     bare = sh.eye(id=st, extent="kwd").body
     assert "[structure]" in bare or st in bare
 
