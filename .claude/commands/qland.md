@@ -1,5 +1,5 @@
 ---
-description: "Quick-land: commit your work, sync, ruff + secret scan + fast DB-free guards (mypy, import contracts and all pytest run at the release gate), squash-merge without pytest. For burst-landing many worktrees; finish with one /go."
+description: "Quick-land: commit your work, sync, ruff + secret scan + fast DB-free guards + mypy on the changed files (full mypy, import contracts and all pytest run at the release gate), squash-merge without pytest. For burst-landing many worktrees; finish with one /go."
 argument-hint: "[optional commit/ship message]"
 allowed-tools: Bash(scripts/ship:*), Bash(git:*), Agent
 ---

@@ -1,5 +1,5 @@
 ---
-description: "End-of-session wrap-up: commit WIP, sync onto main, gate on GitHub CI (scripts/ship --remote), squash-merge. Run from a feature worktree."
+description: "Land a harness diff (scripts/ship, scripts/test, scripts/lib/*, .github/*): with your work committed, sync onto main, gate on GitHub CI (scripts/ship --remote), squash-merge. Ordinary work ends with /qland then /go (or /go alone). Run from a feature worktree."
 argument-hint: "[optional commit/ship message]"
 allowed-tools: Bash(scripts/ship:*), Bash(git:*), Bash(docker:*), Bash(uv:*), Agent
 ---

@@ -2,7 +2,7 @@
 id: land
 family: work
 title: precis — land the worktree branch on main
-summary: end-of-session worktree wrap-up — commit WIP, sync onto main, gate via scripts/ship --quick (--remote for harness diffs), squash-merge, then close what the ship resolved
+summary: land a harness diff — with the work committed, sync onto main, gate via scripts/ship --remote, squash-merge, then close what the ship resolved; ordinary work ends with qland then go
 answers:
   - how do I ship my worktree branch to main at the end of a session?
   - what do I do when scripts/ship reports a red gate or a merge conflict?
