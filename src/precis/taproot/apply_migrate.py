@@ -97,6 +97,7 @@ from precis.taproot.canon import (
     Verdict,
     block,
     dedup_judge,
+    judge_candidate,
     merge_confirm,
     place,
 )
@@ -629,7 +630,9 @@ def _run_cascade(
     low-confidence ``same``) — this must run before the caller ever opens
     a transaction (module docstring)."""
     candidates = block_fn(claim, store, embedder)
-    judged = [(cand, judge_fn(claim.sentence, cand.claim)) for cand in candidates]
+    judged = [
+        (cand, judge_candidate(claim.sentence, cand, judge_fn)) for cand in candidates
+    ]
     return place(claim, judged, merge_confirm_fn=merge_confirm_fn)
 
 

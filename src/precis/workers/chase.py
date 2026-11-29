@@ -54,6 +54,7 @@ from precis.taproot.canon import (
     block,
     claim_sha,
     dedup_judge,
+    judge_candidate,
     place,
 )
 from precis.taproot.hub import (
@@ -2073,7 +2074,8 @@ def _taproot_bridge(
     try:
         candidates = block(claim, store, embedder)
         judged = [
-            (cand, dedup_judge(claim.sentence, cand.claim)) for cand in candidates
+            (cand, judge_candidate(claim.sentence, cand, dedup_judge))
+            for cand in candidates
         ]
         placement = place(claim, judged)
     except Exception:

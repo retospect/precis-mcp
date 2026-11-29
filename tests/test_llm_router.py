@@ -328,6 +328,7 @@ def _on_harness(
     monkeypatch: pytest.MonkeyPatch,
     *,
     offerings: tuple[Any, ...] = (),
+    accounts: dict[str, Any] | None = None,
     pools: dict[str, Any] | None = None,
     mode: str = "on",
 ) -> list[Any]:
@@ -338,7 +339,9 @@ def _on_harness(
     from precis.budget import meter
     from precis.utils.llm import decide, recipes
 
-    ledger = decide.Ledger(offerings, {}, pools or {}, frozenset(), datetime.now(UTC))
+    ledger = decide.Ledger(
+        offerings, accounts or {}, pools or {}, frozenset(), datetime.now(UTC)
+    )
     monkeypatch.setattr(meter, "active_store", lambda: object())
     monkeypatch.setattr(decide, "ledger_from_store", lambda *a, **kw: ledger)
     monkeypatch.setattr(decide, "mode_for", lambda task: mode)
@@ -396,9 +399,13 @@ def _wire_providers(monkeypatch: pytest.MonkeyPatch, chosen: Any, legacy: Any) -
     )
 
 
-def test_on_mode_runs_the_chosen_offering(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`on` dispatches the chooser's pick once — the ladder never runs."""
-    recorded = _on_harness(monkeypatch, offerings=(_free_pick(),), pools=_behind_pool())
+@pytest.mark.parametrize("mode", ["on", "embedding"])
+def test_active_decide_mode_runs_the_chosen_offering(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    recorded = _on_harness(
+        monkeypatch, offerings=(_free_pick(),), pools=_behind_pool(), mode=mode
+    )
     monkeypatch.setenv("PRECIS_LLM_BASE_URL", "https://hosted.example/v1")
     monkeypatch.setattr(
         router,
@@ -415,6 +422,141 @@ def test_on_mode_runs_the_chosen_offering(monkeypatch: pytest.MonkeyPatch) -> No
     rec = recorded[0]
     assert rec.model == "chosen-model" and rec.transport == "openai_compat"
     assert rec.features["decision"]["executed"] == "decision"
+
+
+@pytest.mark.parametrize("chosen_available", [True, False])
+def test_embedding_tries_chooser_when_legacy_rungs_are_unavailable(
+    monkeypatch: pytest.MonkeyPatch, chosen_available: bool
+) -> None:
+    recorded = _on_harness(
+        monkeypatch, offerings=(_free_pick(),), pools=_behind_pool(), mode="embedding"
+    )
+    monkeypatch.setenv("PRECIS_LLM_BASE_URL", "https://hosted.example/v1")
+    unavailable = router.Rung(Transport.OPENAI_COMPAT, profile="missing-profile")
+    monkeypatch.setattr(router, "resolve_chain", lambda *a, **kw: [unavailable])
+    monkeypatch.setattr(
+        router,
+        "_drop_unavailable_rungs",
+        lambda ladder, model: ([], [(unavailable, "missing profile")]),
+    )
+    if not chosen_available:
+        monkeypatch.delenv("PRECIS_LLM_BASE_URL")
+    chosen = _FakeProv(_ok("chosen answer", model="chosen-model"))
+    legacy = _FakeProv(_ok("legacy answer", model="legacy-model"))
+    _wire_providers(monkeypatch, chosen, legacy)
+
+    out = route(LlmRequest(Tier.SMALL, prompt="x", task_kind="claim.dedup"))
+
+    assert legacy.calls == 0
+    assert len(recorded) == 1
+    if chosen_available:
+        assert out.error is None and out.text == "chosen answer"
+        assert chosen.calls == 1
+        assert recorded[0].features["decision"]["executed"] == "decision"
+    else:
+        assert out.paused and out.reason_class == "transport"
+        assert out.error is not None and "no usable rung" in out.error
+        assert chosen.calls == 0
+        assert recorded[0].features["decision"]["executed"] == "legacy-fallback"
+
+
+@pytest.mark.parametrize("mode", ["on", "embedding"])
+def test_chooser_filters_offerings_per_profile_not_per_adapter(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """One legacy openai_compat rung fails its host check (its profile does
+    not resolve) beside a healthy local rung. The probe must exclude only
+    the offerings whose own dispatch rung fails the same check — the
+    ledger's well-profiled openai_compat offering still dispatches, even
+    though the dead-profile one outranks it."""
+    from precis.utils.llm import accounts, decide
+
+    good_profile = router.ProviderProfile(
+        "good-profile",
+        "https://hosted.example/v1",
+        None,
+        "metered",
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    monkeypatch.setattr(
+        router,
+        "resolve_profile",
+        lambda name: good_profile if name == "good-profile" else None,
+    )
+
+    def _account(name: str, profile: str) -> accounts.Account:
+        return accounts.Account(
+            name=name,
+            vendor="v",
+            plan="subscription",
+            adapter="openai_compat",
+            profile=profile,
+            api_key_ref=None,
+            concurrency=1,
+            task_classes=(),
+            models=(),
+            default_model=None,
+            enabled=True,
+            entitlement={},
+            privacy={},
+            promo_expiry=None,
+            pools=("p",),
+            updated_at=datetime.now(UTC),
+        )
+
+    def _offering(key: str, model: str, account: str) -> Any:
+        return decide.Offering(
+            key,
+            model,
+            adapter="openai_compat",
+            account=account,
+            billing="free",
+            capacity_class="free",
+            price_in=0.0,
+            price_out=0.0,
+            pool_keys=("p",),
+        )
+
+    offerings = (
+        # Ranks first on the key tie-break — kept, it would be the pick.
+        _offering("a-dead@openai_compat/acct-bad", "dead-model", "acct-bad"),
+        _offering("b-good@openai_compat/acct-good", "chosen-model", "acct-good"),
+    )
+    recorded = _on_harness(
+        monkeypatch,
+        offerings=offerings,
+        accounts={
+            "acct-bad": _account("acct-bad", "missing-profile"),
+            "acct-good": _account("acct-good", "good-profile"),
+        },
+        pools=_behind_pool(),
+        mode=mode,
+    )
+    local_rung = router.Rung(Transport.LOCAL, model="legacy-model")
+    dead_rung = router.Rung(Transport.OPENAI_COMPAT, profile="missing-profile")
+    monkeypatch.setattr(
+        router, "resolve_chain", lambda *a, **kw: [dead_rung, local_rung]
+    )
+    monkeypatch.setattr(
+        router,
+        "_drop_unavailable_rungs",
+        lambda ladder, model: ([local_rung], [(dead_rung, "profile missing")]),
+    )
+    chosen = _FakeProv(_ok("chosen answer", model="chosen-model"))
+    legacy = _FakeProv(_ok("legacy answer", model="legacy-model"))
+    _wire_providers(monkeypatch, chosen, legacy)
+
+    out = route(LlmRequest(Tier.SMALL, prompt="x", task_kind="claim.dedup"))
+
+    assert out.error is None and out.text == "chosen answer"
+    assert chosen.calls == 1 and legacy.calls == 0
+    assert len(recorded) == 1
+    assert recorded[0].model == "chosen-model"
+    assert recorded[0].features["decision"]["executed"] == "decision"
 
 
 def test_on_mode_failing_choice_falls_back_to_the_ladder(

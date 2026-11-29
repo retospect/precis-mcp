@@ -13,7 +13,10 @@ seed_claim_hub`) converged only on an **identical** ``(sentence, scope)`` —
 a reworded near-duplicate minted a second hub. :func:`put_hub` runs the
 SAME cascade :func:`precis.taproot.directed.directed_mint` runs before
 minting — :func:`~precis.taproot.canon.block` (ANN over existing hubs) ->
-:func:`~precis.taproot.canon.dedup_judge` per candidate ->
+:func:`~precis.taproot.canon.judge_candidates` per candidate (the
+:func:`~precis.taproot.canon.dedup_judge` LLM call, except that a *measured*
+ANN distance above ``DEDUP_MAX_DISTANCE`` is ``different`` from the embedding
+alone, gr698985; same-passage and unembedded siblings are always judged) ->
 :func:`~precis.taproot.canon.place` — and branches on the verdict:
 
 * ``attach`` — the claim already exists under different wording: the
@@ -148,6 +151,7 @@ from precis.taproot.canon import (
     dedup_judge,
     judge_candidates,
     judge_containment,
+    merge_candidates,
     merge_confirm,
     nearest_hubs,
     place,
@@ -382,10 +386,7 @@ def _put_hub_cascade(
         return converged
     with timer.phase("block"):
         passage_hubs = _same_passage_neighbours(store, supporters)
-        by_id = {c.hub_ref_id: c for c in candidates}
-        merged = list(candidates) + [
-            c for c in passage_hubs if c.hub_ref_id not in by_id
-        ]
+        merged = merge_candidates(candidates, passage_hubs)
     timer.candidates = len(merged)
     try:
         with timer.phase("judge"):
@@ -574,7 +575,10 @@ def _same_passage_neighbours(
                 found.setdefault(
                     int(ref_id),
                     MergeCandidate(
-                        hub_ref_id=int(ref_id), claim=str(title), distance=1.0
+                        hub_ref_id=int(ref_id),
+                        claim=str(title),
+                        distance=1.0,
+                        measured=False,
                     ),
                 )
         passage = list(found.values())[:_SAME_PASSAGE_MAX]
@@ -612,7 +616,10 @@ def _same_passage_neighbours(
                     seen.add(int(ref_id))
                     passage.append(
                         MergeCandidate(
-                            hub_ref_id=int(ref_id), claim=str(title), distance=1.0
+                            hub_ref_id=int(ref_id),
+                            claim=str(title),
+                            distance=1.0,
+                            measured=False,
                         )
                     )
     return passage

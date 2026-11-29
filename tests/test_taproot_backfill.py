@@ -3156,6 +3156,84 @@ def test_campaign_search_converges_where_ann_missed(
     assert plain.plans[0].action == "new"
 
 
+def test_campaign_overlap_preserves_fresh_or_fallback(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    # Regression (gr698985 review): the ANN returns the campaign's own hub
+    # at a measured distance past DEDUP_MAX_DISTANCE. The lexical overlap
+    # must turn the candidate unmeasured so the judge still sees it —
+    # otherwise ``place`` mints the in-campaign duplicate the campaign
+    # recall exists to prevent.
+    from precis.store.types import Tag
+    from precis.taproot.authoring import seed_claim_hub
+
+    paper = seed_ref(hub.live_store, title="paper A", kind="paper")
+    existing = seed_claim_hub(
+        hub.live_store,
+        sentence="Graphene nanoribbons exhibit semiconducting behavior.",
+        scope={},
+        supporters=[{"paper": paper}],
+    )
+    hub.live_store.add_tag(
+        int(existing["hub_ref_id"]),
+        Tag.open("campaign:test-camp"),
+        set_by="system",
+    )
+    fresh_sentence = "Graphene nanoribbons have a bandgap."
+    fresh = seed_claim_hub(
+        hub.live_store,
+        sentence=fresh_sentence,
+        scope={},
+        supporters=[{"paper": paper}],
+    )
+    hub.live_store.add_tag(
+        int(fresh["hub_ref_id"]), Tag.open("campaign:test-camp"), set_by="system"
+    )
+    _paper2, pc = _pc_of(hub.live_store, paper_title="paper B")
+    dc = _seed_draft_para(
+        draft, hub, f"Graphene nanoribbons exhibit semiconducting behavior [{pc}]."
+    )
+
+    def _block_far(
+        claim: CanonicalClaim, store: Any, embedder: Any
+    ) -> list[MergeCandidate]:
+        return [
+            MergeCandidate(
+                hub_ref_id=int(existing["hub_ref_id"]),
+                claim="Graphene nanoribbons exhibit semiconducting behavior.",
+                distance=0.6,
+            )
+        ]
+
+    judged: list[str] = []
+
+    def _judge(a: str, b: str) -> Verdict:
+        judged.append(b)
+        return _verdict("same" if b == fresh_sentence else "different", 0.99)
+
+    planned = plan_chunk(
+        hub.live_store,
+        embedder=None,
+        chunk_id=dc,
+        extract_fn=_extract_const(
+            "Graphene nanoribbons exhibit semiconducting behavior."
+        ),
+        block_fn=_block_far,
+        judge_fn=_judge,
+        merge_confirm_fn=_never_called,
+        campaign="test-camp",
+        verify_batch_fn=_verify_all,
+        qualify_fn=_qualify_echo,
+    )
+
+    assert planned.plans[0].action == "attach"
+    assert planned.plans[0].hub_ref_id == int(fresh["hub_ref_id"])
+    assert judged == [
+        "Graphene nanoribbons exhibit semiconducting behavior.",
+        fresh_sentence,
+    ]
+
+
 # ── fragment-claim refusal (_bad_claim_shape) ───────────────────────────
 
 

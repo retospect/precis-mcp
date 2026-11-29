@@ -262,7 +262,11 @@ hub (`fi<N>`) and its sentence, with three options:
 Same-passage neighbours (up to 3), and hubs of the same paper whose body
 has no embedding yet (up to 3 more; a restatement from another passage
 minted seconds ago), also go through the ordinary dedup judge, so a `same`
-verdict attaches automatically instead of refusing. An identical re-put
+verdict attaches automatically instead of refusing. In the default
+`embedding` mode, an ANN neighbour farther than cosine distance 0.35
+gets a `different` verdict before LLM dispatch. Same-passage hits are
+always judged, including ANN overlaps. Containment and merge confirmation
+still use the LLM router. An identical re-put
 (same sentence and scope) converges onto its own hub first and is never
 refused. Cost per put: up to 6 extra MEDIUM dedup calls and up to 9
 containment calls, typically 0–3.

@@ -131,14 +131,19 @@ keyword rules and the gates a real call meets are not modelled.
 ran by executed path (`legacy` when no decision was stamped), model and
 transport: calls, error share and p95 latency; default 7 days, at most 30,
 top 30 rows. `get(kind='llm', id='/decide-modes')` shows the decide mode in
-force (`legacy`, `shadow`, `on`) for each recently logged task kind and the
-default. Both are read-only.
+force for each recently logged task kind and the global default. The modes
+are `legacy`, `shadow`, and `on`, plus `embedding` for `claim.dedup`.
+That kind defaults to `embedding`: Taproot skips distant ANN pairs and
+the chooser routes remaining LLM calls with legacy fallback. The exact
+`llm.decide.kind.claim.dedup` setting controls this policy. Both views are read-only.
 
 ## What would the new router have chosen? /decisions
 
 `get(kind='llm', id='/decisions')` groups calls by task kind —
 agreement between the new chooser and the legacy ladder, legacy and
-shadow Claude-window counts, actual and projected USD.
+shadow Claude-window counts, actual and projected USD. Agreement compares
+model, adapter family and account. It measures routing choices. Comparing
+claim verdict quality requires judging outputs on the same pairs.
 
 ## Which offerings suit which task kinds? /suitability
 

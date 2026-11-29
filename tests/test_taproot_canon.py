@@ -1302,7 +1302,7 @@ def test_judge_candidates_preserves_order_and_runs_concurrently() -> None:
     import threading
 
     cands = [
-        MergeCandidate(hub_ref_id=i, claim=f"claim {i}", distance=0.1 * i)
+        MergeCandidate(hub_ref_id=i, claim=f"claim {i}", distance=0.05 * i)
         for i in range(5)
     ]
     barrier = threading.Barrier(len(cands), timeout=5)
@@ -1316,6 +1316,29 @@ def test_judge_candidates_preserves_order_and_runs_concurrently() -> None:
 
     assert [c.hub_ref_id for c, _ in judged] == [0, 1, 2, 3, 4]
     assert [v["rationale"] for _, v in judged] == [f"claim {i}" for i in range(5)]
+
+
+def test_judge_candidates_skips_llm_for_far_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    near = MergeCandidate(hub_ref_id=1, claim="near", distance=0.1)
+    far = MergeCandidate(hub_ref_id=2, claim="far", distance=0.6)
+    seen: list[str] = []
+
+    def judge(a: str, b: str) -> Verdict:
+        seen.append(b)
+        return Verdict(verdict="same", confidence=0.9, rationale="r")
+
+    judged = canon.judge_candidates("q", [near, far], judge)
+
+    assert seen == ["near"]
+    assert judged[1][1]["verdict"] == "different"
+    assert judged[1][1]["judge"] == "embedding"
+    canon.judge_candidates("q", [far], judge, max_distance=None)
+    assert seen == ["near", "far"]
+    monkeypatch.setattr(canon.decide, "mode_for", lambda kind: "legacy")
+    assert canon.judge_candidate("q", far, judge)["verdict"] == "same"
+    assert seen == ["near", "far", "far"]
 
 
 def test_judge_candidates_carries_caller_contextvars() -> None:
@@ -1696,3 +1719,36 @@ def test_dedup_judge_sends_condition_and_method_rubric(
 
     monkeypatch.setattr(canon, "route", check_prompt)
     assert dedup_judge("claim A", "claim B")["verdict"] == "different"
+
+
+def test_judge_candidates_judges_unmeasured_placeholder_distance() -> None:
+    sibling = MergeCandidate(hub_ref_id=1, claim="sib", distance=1.0, measured=False)
+    seen: list[str] = []
+
+    def judge(a: str, b: str) -> Verdict:
+        seen.append(b)
+        return Verdict(verdict="same", confidence=0.9, rationale="r")
+
+    judged = canon.judge_candidates("q", [sibling], judge)
+
+    assert seen == ["sib"]
+    assert judged[0][1]["verdict"] == "same"
+
+
+def test_merge_candidates_marks_ann_same_passage_hub_unmeasured() -> None:
+    ann = [
+        MergeCandidate(hub_ref_id=1, claim="a", distance=0.6),
+        MergeCandidate(hub_ref_id=2, claim="b", distance=0.6),
+    ]
+    passage = [
+        MergeCandidate(hub_ref_id=2, claim="b", distance=1.0, measured=False),
+        MergeCandidate(hub_ref_id=3, claim="c", distance=1.0, measured=False),
+    ]
+
+    merged = canon.merge_candidates(ann, passage)
+
+    assert [(c.hub_ref_id, c.measured) for c in merged] == [
+        (1, True),
+        (2, False),
+        (3, False),
+    ]

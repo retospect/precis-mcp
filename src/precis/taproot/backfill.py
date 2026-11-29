@@ -122,6 +122,8 @@ from precis.taproot.canon import (
     block,
     dedup_judge,
     extract_claim_strict,
+    judge_candidate,
+    merge_candidates,
     merge_confirm,
     place,
 )
@@ -794,22 +796,40 @@ def _campaign_candidates(
     already carries under different wording, so a tag-scoped lexical
     pass catches what the ANN misses. ``distance`` is not meaningful for
     a lexical hit — ``inf`` keeps it honest (``place`` picks the first
-    confirmed candidate by input order, never by distance).
-    ``seen``/``exclude_ref_ids`` keeps an already-ANN-returned hub from
-    being judged twice."""
+    confirmed candidate by input order, never by distance) — and
+    ``measured=False`` keeps the dedup cost cutoff from skipping the
+    judge on it.
+
+    Search fresh hubs and ANN overlaps independently. A strict lexical
+    match among overlaps must not suppress the OR fallback for fresh hubs.
+    Overlaps only mark existing candidates for judging.
+    """
+    ann_ids = sorted(seen)
+    tags = [f"campaign:{campaign}", "TAPROOT:claim", "STATUS:canonical"]
     rows = store.chunks.search_chunks_lexical(
         q=claim.sentence,
         kind="finding",
-        tags=[f"campaign:{campaign}", "TAPROOT:claim", "STATUS:canonical"],
+        tags=tags,
         chunk_kinds=["finding_body"],
-        exclude_ref_ids=sorted(seen),
+        exclude_ref_ids=ann_ids,
         limit=k,
     )
+    if ann_ids:
+        rows += store.chunks.search_chunks_lexical(
+            q=claim.sentence,
+            kind="finding",
+            tags=tags,
+            chunk_kinds=["finding_body"],
+            include_ref_ids=ann_ids,
+            limit=len(ann_ids),
+            prioritize_refs=True,
+        )
     return [
         MergeCandidate(
             hub_ref_id=ref.id,
             claim=str(chunk.text or ref.title or ""),
             distance=float("inf"),
+            measured=False,
         )
         for chunk, ref, _rank in rows
     ]
@@ -1018,10 +1038,19 @@ def _run_cascade(
     def _place_one(claim: CanonicalClaim) -> tuple[CanonicalClaim, Placement]:
         candidates = block_fn(claim, store, embedder)
         if campaign is not None:
-            candidates = candidates + _campaign_candidates(
-                store, claim, campaign, seen={c.hub_ref_id for c in candidates}
+            candidates = merge_candidates(
+                candidates,
+                _campaign_candidates(
+                    store,
+                    claim,
+                    campaign,
+                    seen={c.hub_ref_id for c in candidates},
+                ),
             )
-        judged = [(cand, judge_fn(claim.sentence, cand.claim)) for cand in candidates]
+        judged = [
+            (cand, judge_candidate(claim.sentence, cand, judge_fn))
+            for cand in candidates
+        ]
         return claim, place(claim, judged, merge_confirm_fn=merge_confirm_fn)
 
     atom_plans = [_place_one(atom) for atom in qualified]

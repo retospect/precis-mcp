@@ -13,7 +13,7 @@
         {% if n.verdict == 'same' %}bg-danger-muted text-danger-strong
         {% elif n.verdict == 'contradicts' %}bg-warning-muted text-warning-strong
         {% else %}bg-surface-muted text-fg-muted{% endif %}"
-        title="dedup_judge: {{ n.verdict }} (confidence {{ '%.2f' | format(n.confidence) }})">{{ n.verdict }}</span>
+        title="{{ n.judge or 'dedup_judge' }}: {{ n.verdict }} (confidence {{ '%.2f' | format(n.confidence) }})">{{ n.verdict }}</span>
       <a class="text-success-strong hover:underline" href="/claim/{{ n.handle }}">{{ n.handle }}</a>
       {{ n.claim[:100] }}{% if n.claim|length > 100 %}…{% endif %}
       <span class="text-fg-faint font-mono">d={{ '%.3f' | format(n.distance) }}</span>

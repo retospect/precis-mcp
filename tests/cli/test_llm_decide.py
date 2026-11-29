@@ -167,11 +167,21 @@ def test_decide_mode_kind_cli_parses_trailing_mode_token(
     decide.reset_mode_cache()
     parser = argparse.ArgumentParser()
     llm_cli.add_parser(parser.add_subparsers(dest="command"))
-    args = parser.parse_args(["llm", "decide-mode", "--kind", "chunk.summarize", "on"])
-    try:
+
+    def set_mode(kind: str, mode: str) -> None:
+        args = parser.parse_args(["llm", "decide-mode", "--kind", kind, mode])
         llm_cli._cmd_decide_mode(store, args)
-        assert rows["llm.decide.kind.chunk.summarize"] == "on"
-        assert decide.mode_for("chunk.summarize") == "on"
+
+    try:
+        assert decide.mode_for("claim.dedup") == "embedding"
+        set_mode("claim.dedup", "legacy")
+        assert decide.mode_for("claim.dedup") == "legacy"
+        set_mode("claim.dedup", "embedding")
+        assert rows["llm.decide.kind.claim.dedup"] == "embedding"
+        assert decide.mode_for("claim.dedup") == "embedding"
+        with pytest.raises(SystemExit, match="invalid mode"):
+            set_mode("claim.other", "embedding")
+        assert decide.mode_for("claim.other") == "legacy"
     finally:
         live_config.bust_cache()
         decide.reset_mode_cache()

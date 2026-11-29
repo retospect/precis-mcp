@@ -4346,18 +4346,37 @@ def _decision_probe(
             req.source, req.task_kind, req.consequence, req.privacy_class
         )
         mode = decide.mode_for(demand.task_kind)
-        if mode == "legacy":
+        if mode == "legacy" or (
+            not ladder and unavailable and mode != decide.EMBEDDING_MODE
+        ):
             return None, None, None
         store = meter.active_store()
         if store is None:
             return None, None, None
-        ledger = decide.ledger_from_store(
-            store,
-            now=datetime.now(UTC),
-            unavailable_transports=frozenset(r.transport.value for r, _ in unavailable),
-        )
+        ledger = decide.ledger_from_store(store, now=datetime.now(UTC))
         if ledger is None:
             return None, None, None
+        if unavailable:
+            # Host checks are per profile: a dropped legacy rung rules
+            # out only the offerings whose own wire/account fails the
+            # same check, never the whole adapter — a bare claude rung
+            # dropped for a missing API key says nothing about the OAuth
+            # lane's offering. A surviving rung vouches for its adapter's
+            # offerings; the rest are checked on the rung their dispatch
+            # would build (decide.rung_for).
+            dead = frozenset(r.transport.value for r, _ in unavailable)
+            ledger = _replace(
+                ledger,
+                offerings=tuple(
+                    offering
+                    for offering in ledger.offerings
+                    if (ladder and offering.adapter not in dead)
+                    or (
+                        (rung := decide.rung_for(offering, ledger.accounts)) is not None
+                        and _rung_unavailable(rung, offering.model) is None
+                    )
+                ),
+            )
         rung0 = ladder[0] if ladder else None
         # Dispatch remaps a local-only alias (summarizer et al.) onto the
         # hosted small model at call time; the shadow must judge the model
@@ -4700,7 +4719,7 @@ def _apply_chosen(
     ledger: Any,
     local_first: bool,
 ) -> tuple[LlmResult | None, dict[str, Any] | None]:
-    """Mode ``on`` (td568209): the chooser's pick runs once before the
+    """Modes ``on`` and ``embedding``: the chooser's pick runs once before the
     legacy ladder, which serves the call on ANY failure.
 
     Returns ``(result, stamp)`` — a result surfaces; otherwise the
@@ -4712,7 +4731,7 @@ def _apply_chosen(
     if (
         stamp is None
         or dec is None
-        or stamp.get("mode") != "on"
+        or stamp.get("mode") not in {"on", "embedding"}
         or dec.pinned
         or local_first
         or req.keyword_rule
@@ -5005,35 +5024,19 @@ def _route_inner(req: LlmRequest) -> LlmResult:
     # failing each row, and cli_unavailable keeps the fail-fast readers
     # (quest tick's loop rest) able to tell "this host can't run claude"
     # from a transient pause.
-    if ladder:
-        ladder, _unavail = _drop_unavailable_rungs(ladder, model)
-        if not ladder:
-            # A durably oversized call is refused on size before the
-            # availability verdict: "max input" names the real problem,
-            # where "no usable rung" would send the caller debugging the
-            # host (td771804 routes a pinned non-Claude model to
-            # openai_compat, which a base-url-less host always drops).
-            from precis.utils.llm import admit as _admit
+    ladder, _unavail = _drop_unavailable_rungs(ladder, model)
+    if not ladder:
+        # A durably oversized call is refused on size before the
+        # availability verdict: "max input" names the real problem,
+        # where "no usable rung" would send the caller debugging the
+        # host (td771804 routes a pinned non-Claude model to
+        # openai_compat, which a base-url-less host always drops).
+        from precis.utils.llm import admit as _admit
 
-            refusal = _admit.check_dispatch(
-                req, model=model, transport=_unavail[0][0].transport
-            )
-            if refusal is not None:
-                return _gate_result(
-                    req,
-                    LlmResult(
-                        text="",
-                        cost_usd=None,
-                        turns_used=None,
-                        model=model,
-                        tier=req.tier,
-                        error=refusal,
-                    ),
-                    entered=entered,
-                    transport=_unavail[0][0].transport,
-                    routed=_routed_placement(routed_rung, None),
-                    account=request_account(req, _unavail[0][0]),
-                )
+        refusal = _admit.check_dispatch(
+            req, model=model, transport=_unavail[0][0].transport
+        )
+        if refusal is not None:
             return _gate_result(
                 req,
                 LlmResult(
@@ -5042,30 +5045,16 @@ def _route_inner(req: LlmRequest) -> LlmResult:
                     turns_used=None,
                     model=model,
                     tier=req.tier,
-                    error=(
-                        f"no usable rung on this host ({_chain_name}): "
-                        + "; ".join(reason for _, reason in _unavail)
-                    ),
-                    paused=True,
-                    cli_unavailable=any(
-                        r.transport in _CLI_TRANSPORTS for r, _ in _unavail
-                    ),
-                    # The wire this rung would have needed doesn't exist here.
-                    reason_class="transport",
-                    retry_at=datetime.now(UTC) + _failure.DEFAULT_HORIZON["transport"],
+                    error=refusal,
                 ),
                 entered=entered,
                 transport=_unavail[0][0].transport,
                 routed=_routed_placement(routed_rung, None),
                 account=request_account(req, _unavail[0][0]),
             )
-    decision, _dec_obj, _dec_ledger = _decision_probe(
-        req, ladder, model, _unavail if ladder else []
-    )
-    # Mode `on` apply (td568209): the chooser's pick runs once ahead of
-    # the legacy ladder; a returned result surfaces, otherwise the path
-    # below is byte-for-byte today's dispatch (the stamp just says which
-    # lane actually ran).
+    decision, _dec_obj, _dec_ledger = _decision_probe(req, ladder, model, _unavail)
+    # Active modes try the chooser before falling back to the legacy
+    # ladder. Embedding mode can do so even when host pruning emptied it.
     _applied, decision = _apply_chosen(
         req,
         model=model,
@@ -5077,6 +5066,33 @@ def _route_inner(req: LlmRequest) -> LlmResult:
     )
     if _applied is not None:
         return _applied
+    if not ladder:
+        return _gate_result(
+            req,
+            LlmResult(
+                text="",
+                cost_usd=None,
+                turns_used=None,
+                model=model,
+                tier=req.tier,
+                error=(
+                    f"no usable rung on this host ({_chain_name}): "
+                    + "; ".join(reason for _, reason in _unavail)
+                ),
+                paused=True,
+                cli_unavailable=any(
+                    r.transport in _CLI_TRANSPORTS for r, _ in _unavail
+                ),
+                # The wire this rung would have needed doesn't exist here.
+                reason_class="transport",
+                retry_at=datetime.now(UTC) + _failure.DEFAULT_HORIZON["transport"],
+            ),
+            entered=entered,
+            transport=_unavail[0][0].transport,
+            routed=_routed_placement(routed_rung, None),
+            decision=decision,
+            account=request_account(req, _unavail[0][0]),
+        )
     transport = ladder[0].transport
     provider: LlmProvider = _dispatch_provider(ladder, req)
     # Global circuit breaker: refuse a *new paid* call once its resource is

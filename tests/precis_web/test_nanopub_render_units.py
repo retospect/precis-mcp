@@ -659,19 +659,25 @@ def test_nearest_claims_excludes_self_and_shapes_rows() -> None:
     assert row["distance"] == 0.12
     assert row["verdict"] == "different"
     assert row["confidence"] == 0.4
+    assert row["judge"] is None
     assert row["can_merge"] is True
 
 
-def test_nearest_claims_judges_neighbours_concurrently() -> None:
+def test_nearest_claims_judges_near_neighbours_concurrently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """gr473425: k serial ~10 s judge calls made the claim pane take ~40 s.
     A 3-party barrier only releases when all three judges run at once (a
     serial loop times out → BrokenBarrierError), and row order must still
     follow candidate order."""
-    from precis.taproot.canon import MergeCandidate
+    from precis.taproot.canon import MergeCandidate, Verdict
+    from precis.utils.llm import decide
 
+    monkeypatch.setattr(decide, "mode_for", lambda kind: "embedding")
     barrier = threading.Barrier(3, timeout=5)
 
-    def _judge(a, b):
+    def _judge(a: str, b: str) -> Verdict:
+        assert b != "far"
         barrier.wait()
         return {"verdict": "different", "confidence": 0.1, "rationale": b}
 
@@ -682,14 +688,20 @@ def test_nearest_claims_judges_neighbours_concurrently() -> None:
         None,
         embedder=object(),
         nearest_fn=lambda *a, **k: [
-            MergeCandidate(hub_ref_id=i, claim=f"c{i}", distance=0.1 * i)
-            for i in (2, 3, 4)
+            MergeCandidate(hub_ref_id=2, claim="near 1", distance=0.1),
+            MergeCandidate(hub_ref_id=3, claim="far", distance=0.36),
+            MergeCandidate(hub_ref_id=4, claim="near 2", distance=0.2),
+            MergeCandidate(hub_ref_id=5, claim="at cutoff", distance=0.35),
         ],
         judge_fn=_judge,
         own_mergeable=True,
     )
     assert note is None
-    assert [r["hub_ref_id"] for r in rows] == [2, 3, 4]
+    assert [r["hub_ref_id"] for r in rows] == [2, 3, 4, 5]
+    assert [r["confidence"] for r in rows] == [0.1, 1.0, 0.1, 0.1]
+    # The synthetic cutoff verdict names "embedding" as its judge; the
+    # stub's LLM verdicts carry no judge stamp (dedup_judge sets one).
+    assert [r["judge"] for r in rows] == [None, "embedding", None, None]
 
 
 def test_nearest_claims_can_merge_follows_own_mergeable() -> None:

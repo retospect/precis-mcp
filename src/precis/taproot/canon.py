@@ -13,11 +13,17 @@ claim dedup". Acceptance bar: the fixture eval scores **zero over-merges**
 2. :func:`block` — no model; ANN over ``TAPROOT:claim`` hub
    ``finding_body`` embeddings -> the ``k`` nearest :class:`MergeCandidate`
    hubs.
-3. :func:`dedup_judge` (MEDIUM) — THE crux call: ``same``/``different``/
+3. the :data:`DEDUP_MAX_DISTANCE` cost cutoff — under the ``embedding``
+   decide mode (the ``claim.dedup`` default) a *measured* ANN distance
+   beyond it is ``different`` on the embedding alone, no judge call
+   (:func:`judge_candidate`); unmeasured candidates
+   (``MergeCandidate.measured`` False — same-passage, unembedded or
+   campaign-lexical recall) always reach the judge.
+4. :func:`dedup_judge` (MEDIUM) — THE crux call: ``same``/``different``/
    ``contradicts``, one bounded pairwise judgment, **biased hard toward
    "different"** (over-merge is the dangerous error, under-merge is
    recoverable).
-4. :func:`place` — deterministic branching; a low-confidence ``same`` is
+5. :func:`place` — deterministic branching; a low-confidence ``same`` is
    re-checked by :func:`merge_confirm` (BIG); still-unconfirmed ->
    ``needs_review``, never auto-applied.
 
@@ -41,6 +47,7 @@ from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 from precis.embedder import EmbedderUnavailable
 from precis.errors import BadInput, Upstream
 from precis.store._chunks_ops import _prepare_filtered_ann
+from precis.utils.llm import decide
 from precis.utils.llm.router import LlmRequest, LlmResult, Tier, route
 
 if TYPE_CHECKING:
@@ -436,6 +443,10 @@ class MergeCandidate:
     hub_ref_id: int
     claim: str
     distance: float
+    #: ``False`` when ``distance`` is a placeholder (a same-passage or
+    #: unembedded sibling that no ANN query measured): the dedup cutoff must
+    #: not read it as "far", so the judge still sees the candidate.
+    measured: bool = True
 
 
 @dataclass(frozen=True)
@@ -1625,6 +1636,48 @@ def dedup_judge(a: str, b: str) -> Verdict:
 # :func:`place` refuses the mint (``Upstream``).
 JUDGE_MAX_WORKERS = 4
 
+#: Candidates with a *measured* cosine distance (bge-m3) farther than this
+#: from the query claim are "different" on the embedding alone — no
+#: ``taproot:dedup`` LLM call (gr698985: claim.dedup was the week's top LLM
+#: cost, ~$283 of $335, with ``block`` offering all k=10 neighbours to the
+#: judge however far). Looser than :data:`CONTAINMENT_MAX_DISTANCE` (0.30,
+#: a related-not-same pair sat at 0.294); it is a cost policy, not a proof
+#: that no true match lies beyond it. Candidates without a measured distance
+#: (``MergeCandidate.measured`` False) are always judged. This cutoff covers
+#: only ``taproot:dedup``; ``taproot:containment`` and ``taproot:merge-confirm``
+#: (all task ``claim.dedup``) still go through the router. The default
+#: ``embedding`` mode enables this cutoff. The exact-kind setting
+#: ``llm.decide.kind.claim.dedup`` can restore LLM judging for every pair.
+DEDUP_MAX_DISTANCE = 0.35
+
+
+def judge_candidate(
+    sentence: str,
+    cand: MergeCandidate,
+    judge_fn: Callable[[str, str], Verdict],
+    *,
+    max_distance: float | None = DEDUP_MAX_DISTANCE,
+) -> Verdict:
+    """One candidate's verdict: ``"different"`` from the embedding distance
+    alone in embedding mode when measured distance exceeds ``max_distance``
+    (``None`` disables), else ``judge_fn(sentence, cand.claim)``."""
+    if (
+        max_distance is not None
+        and cand.measured
+        and cand.distance > max_distance
+        and decide.mode_for(decide.CLAIM_DEDUP_KIND) == decide.EMBEDDING_MODE
+    ):
+        return Verdict(
+            verdict="different",
+            confidence=1.0,
+            rationale=(
+                f"embedding distance {cand.distance:.3f} > {max_distance:g}"
+                " [judge: embedding]"
+            ),
+            judge="embedding",
+        )
+    return judge_fn(sentence, cand.claim)
+
 
 def judge_candidates(
     sentence: str,
@@ -1633,9 +1686,10 @@ def judge_candidates(
     *,
     max_workers: int = JUDGE_MAX_WORKERS,
     on_retry: Callable[[], None] | None = None,
+    max_distance: float | None = DEDUP_MAX_DISTANCE,
 ) -> list[tuple[MergeCandidate, Verdict]]:
-    """Run ``judge_fn(sentence, cand.claim)`` for every candidate
-    concurrently and return ``(candidate, verdict)`` pairs in candidate
+    """Judge every candidate (:func:`judge_candidate`) concurrently and
+    return ``(candidate, verdict)`` pairs in candidate
     order — the input :func:`place` takes.
 
     Each judgment is an independent MEDIUM-tier call, so running the k
@@ -1646,32 +1700,56 @@ def judge_candidates(
     the router still sees the caller's session / tick attribution. An
     exception from any judgment propagates, as the serial loop did.
     ``on_retry`` observes each scheduled retry, including concurrent calls.
+
+    In embedding mode, a measured distance farther than ``max_distance``
+    (``None`` disables) gets a ``"different"`` verdict from the embedding
+    alone, with no ``judge_fn`` call; unmeasured candidates and the near
+    band are judged by ``judge_fn``.
     """
 
-    def judge_once(claim: str) -> Verdict:
-        v = judge_fn(sentence, claim)
+    def judge_once(cand: MergeCandidate) -> Verdict:
+        v = judge_candidate(sentence, cand, judge_fn, max_distance=max_distance)
         if v["verdict"] == "error":
             if on_retry is not None:
                 on_retry()
             log.warning(
                 "taproot: dedup judgment errored, retrying once: %s", v["rationale"]
             )
-            v = judge_fn(sentence, claim)
+            v = judge_fn(sentence, cand.claim)
         return v
 
     if len(candidates) <= 1:
-        return [(cand, judge_once(cand.claim)) for cand in candidates]
+        return [(cand, judge_once(cand)) for cand in candidates]
     workers = min(max_workers, len(candidates))
     with ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="dedup-judge"
     ) as pool:
         futures = [
-            pool.submit(contextvars.copy_context().run, judge_once, cand.claim)
+            pool.submit(contextvars.copy_context().run, judge_once, cand)
             for cand in candidates
         ]
         return [
             (cand, fut.result()) for cand, fut in zip(candidates, futures, strict=True)
         ]
+
+
+def merge_candidates(
+    candidates: list[MergeCandidate], extra: list[MergeCandidate]
+) -> list[MergeCandidate]:
+    """ANN candidates plus a supplementary recall list whose distances are
+    placeholders (same-passage neighbours, campaign-lexical hits — anything
+    ``block`` did not measure). An overlap — a hub in BOTH lists — keeps its
+    ANN distance but turns ``measured=False``, so the ``DEDUP_MAX_DISTANCE``
+    cost cutoff never skips the judge for it: a supplementary list exists to
+    catch matches the ANN missed, so letting an overlap hub fall through to a
+    mint re-opens the duplicate the recall was added to prevent (gr698985
+    review). Non-overlapping extras append in order."""
+    extra_ids = {c.hub_ref_id for c in extra}
+    seen = {c.hub_ref_id for c in candidates}
+    return [
+        replace(c, measured=False) if c.hub_ref_id in extra_ids else c
+        for c in candidates
+    ] + [c for c in extra if c.hub_ref_id not in seen]
 
 
 # ── containment_judge — MEDIUM, the agent put door's second look ────────
@@ -2064,8 +2142,10 @@ __all__ = [
     "extract_claim_strict",
     "extract_claim_strict_big",
     "is_proxy_deferral",
+    "judge_candidate",
     "judge_candidates",
     "judge_containment",
+    "merge_candidates",
     "merge_confirm",
     "nearest_hubs",
     "not_hypothesis_predicate_sql",

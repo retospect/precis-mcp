@@ -81,6 +81,7 @@ from precis.taproot.canon import (
     block,
     claim_sha,
     dedup_judge,
+    judge_candidate,
     merge_confirm,
     place,
 )
@@ -632,7 +633,10 @@ def directed_mint(
         )
 
     candidates = block_fn(qr.claim, store, embedder)
-    judged = [(cand, judge_fn(qr.claim.sentence, cand.claim)) for cand in candidates]
+    judged = [
+        (cand, judge_candidate(qr.claim.sentence, cand, judge_fn))
+        for cand in candidates
+    ]
     placement = place(qr.claim, judged, merge_confirm_fn=merge_confirm_fn)
 
     if not apply:

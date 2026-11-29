@@ -1229,7 +1229,8 @@ def test_claim_page_makes_no_judge_calls_fragment_does(
         store, CanonicalClaim(sentence="Lazy panel claim alpha two.", scope={})
     )
     _embed_hub_body(store, embedder, a, "Lazy panel claim alpha.")
-    _embed_hub_body(store, embedder, b, "Lazy panel claim alpha two.")
+    # Give the neighbour the query vector so it reaches the LLM in embedding mode.
+    _embed_hub_body(store, embedder, b, "Lazy panel claim alpha.")
 
     page = client.get(f"/claim/fi{a}", headers={"HX-Request": "true"})
     assert page.status_code == 200

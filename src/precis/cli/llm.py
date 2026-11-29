@@ -189,7 +189,11 @@ def add_parser(subparsers: Any) -> None:
         help="'default' or a task-kind prefix (e.g. code — the segment "
         "before the first dot or colon). Omit with --kind or --show.",
     )
-    dm.add_argument("mode", nargs="?", help="legacy | shadow | on | clear")
+    dm.add_argument(
+        "mode",
+        nargs="?",
+        help="legacy | shadow | on | clear | embedding (claim.dedup only)",
+    )
     dm.add_argument(
         "--kind",
         default=None,
@@ -630,7 +634,7 @@ def _lane_model_lines(store: Store, *, window_days: int) -> list[str]:
 
 _DECIDE_MODE_USAGE = (
     "usage: llm decide-mode (<prefix|default> | --kind <task_kind>) "
-    "<legacy|shadow|on|clear>, or --show"
+    "<legacy|shadow|on|clear>, or --kind claim.dedup embedding, or --show"
 )
 
 
@@ -685,9 +689,9 @@ def _cmd_decide_mode(store: Store, args: argparse.Namespace) -> None:
         budget_settings.clear_setting(store, key)
         print(f"cleared {key}")
     else:
-        if mode not in {"legacy", "shadow", "on"}:
+        if not decide.valid_mode(mode, exact_kind=kind):
             raise SystemExit(
-                f"llm decide-mode: invalid mode {mode!r} (legacy|shadow|on|clear)"
+                f"llm decide-mode: invalid mode {mode!r}. {_DECIDE_MODE_USAGE}"
             )
         budget_settings.set_setting(store, key, mode)
         print(f"set {key} = {mode}")

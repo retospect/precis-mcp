@@ -721,6 +721,17 @@ def compare(shadow: Decision, legacy: Decision) -> dict[str, Any]:
     }
 
 
+CLAIM_DEDUP_KIND = "claim.dedup"
+EMBEDDING_MODE = "embedding"
+
+
+def valid_mode(mode: str, *, exact_kind: str | None = None) -> bool:
+    """Whether a mode is supported at the given configuration layer."""
+    return mode in {"legacy", "shadow", "on"} or (
+        mode == EMBEDDING_MODE and exact_kind == CLAIM_DEDUP_KIND
+    )
+
+
 _bad_modes: set[str] = set()
 
 #: ``task kind -> (expiry_monotonic, mode)``. The memo stores the final
@@ -740,7 +751,8 @@ def mode_for(task_kind: str | None) -> str:
     """The decide mode for one task kind.
 
     Layered switches, first set value wins: the exact-kind row
-    ``llm.decide.kind.<task_kind>``, then the prefix row
+    ``llm.decide.kind.<task_kind>``. Without an exact override,
+    ``claim.dedup`` defaults to ``embedding``. Other kinds read the prefix row
     ``llm.decide.<prefix>`` (the segment before the first ``.``/``:``),
     then the global ``llm.decide.mode``, then ``PRECIS_LLM_DECIDE``, else
     ``legacy``. An invalid value at the winning layer fails safe to
@@ -753,6 +765,10 @@ def mode_for(task_kind: str | None) -> str:
     if hit is not None and hit[0] > stamp:
         return hit[1]
     mode = live_config.decide_kind_override(kind)
+    exact_kind = kind if mode is not None else None
+    if mode is None and kind == CLAIM_DEDUP_KIND:
+        mode = EMBEDDING_MODE
+        exact_kind = kind
     if mode is None:
         prefix = re.split(r"[.:]", kind, maxsplit=1)[0]
         mode = live_config.decide_override(prefix)
@@ -762,7 +778,7 @@ def mode_for(task_kind: str | None) -> str:
         mode = (os.environ.get("PRECIS_LLM_DECIDE") or "").strip() or None
     if mode is None:
         mode = "legacy"
-    if mode not in {"legacy", "shadow", "on"}:
+    if not valid_mode(mode, exact_kind=exact_kind):
         if mode not in _bad_modes:
             _bad_modes.add(mode)
             log.warning("invalid llm.decide mode %r; using legacy", mode)

@@ -34,6 +34,11 @@ instead of raising. ``llm_catalog.seed_default_cards`` seeds one
 guards, asa's ``/model``, and the web model pickers key on;
 ``planner_model_choices`` renders it through the LIVE ``resolve_chain``.
 
+The ``claim.dedup`` task defaults to ``embedding``: Taproot skips distant
+embedding pairs before dispatch. The chooser routes remaining LLM requests
+with the legacy ladder as fallback. An exact-kind setting overrides this
+default.
+
 Resolution, per dispatch (in order)
 -----------------------------------
 1. **Operation** — a ``req.source`` registered in

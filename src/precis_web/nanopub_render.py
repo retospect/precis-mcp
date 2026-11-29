@@ -31,7 +31,13 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from precis.errors import Upstream
-from precis.taproot.canon import MergeCandidate, Verdict, dedup_judge, nearest_hubs
+from precis.taproot.canon import (
+    MergeCandidate,
+    Verdict,
+    dedup_judge,
+    judge_candidate,
+    nearest_hubs,
+)
 from precis.utils import handle_registry
 from precis_web.timefmt import abs_ts, utc_date
 
@@ -292,9 +298,9 @@ def _nearest_claims(
     same ANN retrieval the mint-door cascade and ``view='similar'`` use —
     :func:`~precis.handlers._finding_hub_mint.render_similar_view`
     excludes self the same way), each carrying the
-    :func:`~precis.taproot.canon.dedup_judge` verdict against this hub's
-    sentence, computed fresh on every render (no cache — this is one
-    hub's page at a time, never a batch scan).
+    :func:`~precis.taproot.canon.judge_candidate` verdict against this hub's
+    sentence, computed fresh on each render. The shared embedding cutoff
+    avoids an LLM call for distant pairs while keeping each row in ANN order.
 
     ``can_merge`` on every row is this hub's OWN eligibility to be a merge
     winner (``own_mergeable``, the same 'pre-candidate' test the mint-gate
@@ -315,19 +321,25 @@ def _nearest_claims(
     except Upstream:
         return [], "nearest claims unavailable (embedder unavailable; retry shortly)"
     others = [c for c in candidates if c.hub_ref_id != hub_ref_id][:k]
-    # Judge the neighbours concurrently: each verdict is one ~10 s cloud
+    # Judge the neighbours concurrently: each LLM verdict can take one ~10 s cloud
     # `claude -p` round trip, and k of them one after another made the
     # claim pane (and, via the blocked event loop, the whole /nanopub
     # page) take ~40-50 s (gr473425). Each task gets its own contextvars
     # copy so the router keeps the session attribution, as in
     # ``canon.judge_candidates``.
-    verdicts: list[Any] = []
+    verdicts: list[Verdict] = []
     if others:
         with ThreadPoolExecutor(
             max_workers=len(others), thread_name_prefix="nearest-judge"
         ) as pool:
             futures = [
-                pool.submit(contextvars.copy_context().run, judge_fn, sentence, c.claim)
+                pool.submit(
+                    contextvars.copy_context().run,
+                    judge_candidate,
+                    sentence,
+                    c,
+                    judge_fn,
+                )
                 for c in others
             ]
             verdicts = [f.result() for f in futures]
@@ -339,6 +351,7 @@ def _nearest_claims(
             "distance": c.distance,
             "verdict": v["verdict"],
             "confidence": v["confidence"],
+            "judge": v.get("judge"),
             "can_merge": own_mergeable,
         }
         for c, v in zip(others, verdicts, strict=True)

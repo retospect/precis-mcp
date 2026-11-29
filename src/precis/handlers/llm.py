@@ -1748,6 +1748,8 @@ class LlmHandler(NumericRefHandler):
         below = len(result.rejected) - len(listed)
         effect = {
             "on": "this choice executes; the legacy ladder is its fallback",
+            "embedding": "distant dedup pairs skip the LLM; remaining calls use "
+            "this choice with legacy fallback",
             "shadow": "the legacy ladder executes; this choice is only logged",
         }.get(mode, "the legacy ladder executes; this choice is not consulted")
         lines = [
