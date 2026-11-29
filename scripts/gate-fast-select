@@ -20,6 +20,27 @@ process exits 3 (0 otherwise) so `plan` can flag ``gate_fast_full`` and
 skip the soak. An impacted-tests failure is an honest answer of "we
 cannot select": FULL as well — under-gating is the wrong failure.
 
+Before the selection runs, ``--fetch-db`` downloads the latest nightly
+coverage DB (``scripts/impacted-tests --fetch-db``) so the selector can
+add its measured tier. It does NOT bypass the CPU-bound static scan:
+``scripts/impacted-tests::_select`` builds the corpus map and runs the
+static tiers (call graph, import scan, name and text matches) for every
+changed file whether or not a valid DB loads, and the measured evidence
+is offered in addition. The static scan is what blew the 300 s selector
+timeout and turned release run 43959025768's gate-fast into a FULL on
+every shard (gr704395); a fetched DB adds measured evidence but does not
+shorten that scan, so skipping the scan when the DB is valid is still
+open work. The fetch defaults to on under ``GITHUB_ACTIONS``
+(there is no coverage DB on a fresh runner) and off elsewhere;
+``--no-fetch-db`` disables it. It is bounded and never fatal: a failed
+fetch just leaves the selection without its measured tier.
+
+A ``full`` selection with no ``full_because`` came from a selector
+failure (timeout/crash), not a harness diff — the honest fallback is
+right, but it silently 10x's the gate, so the script prints a distinct
+``gate-fast: ALERT`` line and, under Actions, a ``::warning``
+annotation.
+
 The selection, budget and shard-cap rules live in
 scripts/lib/gate_fast.py (loaded via runpy, as scripts/ci-shard-plan
 loads shard_partition.py); the committed inputs are
@@ -31,12 +52,48 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _GF = runpy.run_path(str(Path(__file__).resolve().parent / "lib" / "gate_fast.py"))
+
+#: gh list + download is seconds against a working API; the bound keeps a
+#: wedged fetch from eating the plan job's budget.
+FETCH_DB_TIMEOUT = 120
+
+
+def _fetch_db(root: Path) -> str:
+    """``scripts/impacted-tests --fetch-db`` under the frozen project
+    runtime — best effort, never fatal. Returns the stderr note."""
+    try:
+        cp = subprocess.run(
+            [
+                "uv",
+                "run",
+                "--frozen",
+                "--project",
+                str(root),
+                "python",
+                "scripts/impacted-tests",
+                "--fetch-db",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FETCH_DB_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"coverage DB fetch skipped ({str(exc)[-300:]})"
+    detail = (cp.stdout + cp.stderr).strip().replace("\n", " | ")[-500:]
+    if cp.returncode != 0:
+        return f"coverage DB fetch failed (exit {cp.returncode}): {detail}"
+    return f"coverage DB fetch: {detail or 'done'}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,7 +111,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--budget", type=float, default=_GF["FAST_BUDGET_SECONDS"])
     ap.add_argument("--cap", type=float, default=_GF["FAST_SHARD_CAP_SECONDS"])
     ap.add_argument("--shards", type=int, default=_GF["SHARDS"])
+    ap.add_argument(
+        "--fetch-db",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="download the nightly coverage DB before selecting "
+        "(default: on under GITHUB_ACTIONS, off otherwise)",
+    )
     args = ap.parse_args(argv)
+
+    fetch = (
+        args.fetch_db
+        if args.fetch_db is not None
+        else os.environ.get("GITHUB_ACTIONS") == "true"
+    )
+    if fetch:
+        print(f"gate-fast: {_fetch_db(ROOT)}", file=sys.stderr)
 
     res = _GF["select"](
         ROOT, args.base, args.head, floor=args.floor, budget=args.budget, cap=args.cap
@@ -82,8 +154,30 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
     if res["full"]:
-        print(f"gate-fast: FULL ({res['why'] or 'impacted-tests answered FULL'})",
-              file=sys.stderr)
+        if res["why"]:
+            print(f"gate-fast: FULL ({res['why']})", file=sys.stderr)
+        else:
+            # FULL from a selector failure (timeout/crash), not a harness
+            # diff — the fallback is honest but silently runs the whole
+            # suite on every shard: say so loudly (gr704395).
+            cause = (
+                "timed out"
+                if any("timed out" in n or "timeout" in n.lower() for n in res["notes"])
+                else "failed"
+            )
+            detail = "; ".join(res["notes"]) or "no selector detail"
+            print(
+                f"gate-fast: ALERT — FULL because impacted-tests {cause}, "
+                f"not a harness diff: {detail}",
+                file=sys.stderr,
+            )
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(
+                    "::warning title=gate-fast FULL::the impacted-tests "
+                    f"selector {cause} — this FULL is a fallback, every "
+                    "shard is running the whole suite (gr704395)",
+                    file=sys.stderr,
+                )
     for n in res["notes"]:
         print(f"gate-fast: {n}", file=sys.stderr)
     print(

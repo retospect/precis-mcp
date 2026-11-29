@@ -166,11 +166,14 @@ jobs:
     # (scripts/lib/gate_fast.py); a slow selector must fall back to FULL,
     # never kill `plan`.
     timeout-minutes: 14
-    # checks: read for scripts/last-gated-main-sha's GraphQL checkSuites walk.
+    # checks: read for scripts/last-gated-main-sha's GraphQL checkSuites walk;
+    # actions: read for scripts/gate-fast-select's `gh run list` + artifact
+    # download of the nightly coverage DB (gr704395).
     # Job-level permissions replace the workflow's, so contents is restated.
     permissions:
       contents: read
       checks: read
+      actions: read
     outputs:
       full: ${{ steps.shape.outputs.full }}
       docs_only: ${{ steps.shape.outputs.docs_only }}
@@ -299,6 +302,10 @@ jobs:
       # (not a failure); anything else is.
       - id: gatefast
         if: steps.shape.outputs.full != 'true'
+        env:
+          # `scripts/gate-fast-select` fetches the nightly coverage DB with
+          # `gh run list` / `gh run download` (gr704395).
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$GITHUB_REF" in
             refs/heads/release/*)

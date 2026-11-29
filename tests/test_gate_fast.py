@@ -1015,6 +1015,178 @@ def test_select_dropped_and_over_cap_warn_on_stderr(
     assert "over the shard cap" in err and "tests/fat.py" in err
 
 
+def test_full_from_selector_failure_alerts(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """gr704395: a FULL with no ``full_because`` came from a selector
+    failure (the 300 s timeout on run 43959025768), not a harness diff —
+    silent then, it read like a deliberate FULL. The script names the
+    cause on a distinct ALERT line."""
+    res = _res(
+        ["tests/a.py"],
+        full=True,
+        why="",
+        notes=["Command '['uv', 'run', ...]' timed out after 300 seconds"],
+    )
+    monkeypatch.setitem(staged.sel._GF, "select", _fake_select(res))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert staged.sel.main(["b", "h"]) == 3
+    err = capsys.readouterr().err
+    assert "gate-fast: ALERT" in err and "timed out" in err
+    assert "not a harness diff" in err
+    assert "::warning" not in err
+
+
+def test_full_from_selector_error_alerts_without_timeout(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    res = _res(
+        ["tests/a.py"],
+        full=True,
+        why="",
+        notes=["impacted-tests exit 2: boom"],
+    )
+    monkeypatch.setitem(staged.sel._GF, "select", _fake_select(res))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert staged.sel.main(["b", "h"]) == 3
+    err = capsys.readouterr().err
+    assert "gate-fast: ALERT" in err and "impacted-tests failed" in err
+    assert "timed out" not in err
+
+
+def test_full_from_harness_diff_stays_quiet(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A harness-diff FULL is the designed path — the plain ``FULL (why)``
+    line, no ALERT, no workflow warning."""
+    res = _res(["tests/a.py"], full=True, why="harness diff: uv.lock")
+    monkeypatch.setitem(staged.sel._GF, "select", _fake_select(res))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(staged.sel, "_fetch_db", lambda root: "fetched")
+    assert staged.sel.main(["b", "h"]) == 3
+    err = capsys.readouterr().err
+    assert "gate-fast: FULL (harness diff: uv.lock)" in err
+    assert "ALERT" not in err and "::warning" not in err
+
+
+def test_full_alert_annotates_under_actions(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under GITHUB_ACTIONS the timeout-FULL also raises a workflow
+    warning so it surfaces on the run page, not only inside the log."""
+    res = _res(
+        ["tests/a.py"],
+        full=True,
+        why="",
+        notes=["Command '[...]' timed out after 300 seconds"],
+    )
+    monkeypatch.setitem(staged.sel._GF, "select", _fake_select(res))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(staged.sel, "_fetch_db", lambda root: "fetched")
+    assert staged.sel.main(["b", "h"]) == 3
+    err = capsys.readouterr().err
+    assert "gate-fast: ALERT" in err
+    assert "::warning title=gate-fast FULL::" in err and "timed out" in err
+
+
+def test_fetch_db_flag_fetches_before_selecting(
+    staged: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """gr704395: ``--fetch-db`` downloads the nightly coverage DB first so
+    the selector takes its measured path — the fetch note reaches stderr
+    and ``select`` runs after it."""
+    calls: list[Any] = []
+
+    def _fetch(root: Any) -> str:
+        calls.append(root)
+        return "fetched"
+
+    monkeypatch.setattr(staged.sel, "_fetch_db", _fetch)
+    monkeypatch.setitem(staged.sel._GF, "select", _fake_select(_res(["tests/a.py"])))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert staged.sel.main(["b", "h", "--fetch-db"]) == 0
+    assert calls == [staged.root]
+    assert "gate-fast: fetched" in capsys.readouterr().err
+
+
+def test_fetch_db_defaults_off_and_auto_on_actions(
+    staged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off outside Actions (a local run keeps its .coverage or the static
+    path), on under GITHUB_ACTIONS (a fresh runner has no DB), and
+    ``--no-fetch-db`` wins over the env."""
+    calls: list[Any] = []
+
+    def _fetch(root: Any) -> str:
+        calls.append(root)
+        return "fetched"
+
+    monkeypatch.setattr(staged.sel, "_fetch_db", _fetch)
+    monkeypatch.setitem(staged.sel._GF, "select", _fake_select(_res(["tests/a.py"])))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert staged.sel.main(["b", "h"]) == 0 and not calls
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert staged.sel.main(["b", "h"]) == 0 and len(calls) == 1
+    assert staged.sel.main(["b", "h", "--no-fetch-db"]) == 0
+    assert len(calls) == 1
+
+
+def test_fetch_db_invokes_impacted_tests_frozen(
+    staged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fetch is the selector's own ``--fetch-db`` under the frozen
+    project runtime, bounded and check=False — never a raise."""
+    seen: dict[str, Any] = {}
+
+    def fake_run(argv: list[str], **kw: Any) -> Any:
+        seen["argv"] = argv
+        seen["timeout"] = kw.get("timeout")
+        return type(
+            "CP", (), {"returncode": 0, "stdout": "db -> /cache", "stderr": ""}
+        )()
+
+    monkeypatch.setattr(
+        staged.sel,
+        "subprocess",
+        type(
+            "Sub",
+            (),
+            {
+                "run": staticmethod(fake_run),
+                "SubprocessError": subprocess.SubprocessError,
+            },
+        ),
+    )
+    note = staged.sel._fetch_db(staged.root)
+    assert "coverage DB fetch" in note
+    argv = seen["argv"]
+    assert argv[:2] == ["uv", "run"] and "--frozen" in argv
+    assert argv[-2:] == ["scripts/impacted-tests", "--fetch-db"]
+    assert seen["timeout"] == staged.sel.FETCH_DB_TIMEOUT
+
+
+def test_fetch_db_failure_is_a_note_never_a_raise(
+    staged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wedged fetch must not kill `plan`: the note says what happened,
+    the selection still runs."""
+
+    def boom(argv: list[str], **kw: Any) -> Any:
+        raise OSError("no uv on PATH")
+
+    monkeypatch.setattr(
+        staged.sel,
+        "subprocess",
+        type(
+            "Sub",
+            (),
+            {"run": staticmethod(boom), "SubprocessError": subprocess.SubprocessError},
+        ),
+    )
+    note = staged.sel._fetch_db(staged.root)
+    assert "coverage DB fetch skipped" in note and "no uv" in note
+
+
 # ── the refit script ─────────────────────────────────────────────────
 
 
