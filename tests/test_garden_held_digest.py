@@ -26,7 +26,11 @@ from precis.graph.garden.digest import (
     maybe_mint_digest,
 )
 from precis.graph.garden.proposals import (
+    DEFAULT_PENDING_PROPOSAL_LIMIT,
+    GARDEN_ACTOR,
+    GARDEN_VERSION,
     GardenProposal,
+    pending_proposal,
     pending_proposals,
     proposal_holds,
 )
@@ -268,6 +272,51 @@ def test_garden_accept_rules_and_applies_held_human_origin_rewrite(
         store, f"garden-rewrite:{prop.target}:{prop.review_id}", actor="reto"
     )
     assert _body(store, prop.target) == prop.body
+
+
+def test_garden_accept_reaches_a_held_proposal_older_than_the_listing_window(
+    store: Store, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """gr815107: accept looked the proposal up in the default listing,
+    which scans the newest ledger rows only, so an old held proposal got
+    "no pending garden proposal" while a wide listing still showed it."""
+    monkeypatch.setenv("PRECIS_GARDEN_MEMORY_APPLY", "1")
+    prop = _hold_one(store)
+    newer = store.insert_ref(kind="memory", slug=None, title="Newer proposals")
+    for i in range(DEFAULT_PENDING_PROPOSAL_LIMIT):
+        store.record_target_review(
+            "ref",
+            newer.id,
+            actor=GARDEN_ACTOR,
+            verdict="proposed",
+            version=GARDEN_VERSION,
+            note=json.dumps(
+                {"garden": {"v": 1, "key": f"filler:{i}", "action": "merge"}}
+            ),
+        )
+    assert prop.review_id not in {p.review_id for p in pending_proposals(store)}
+    found = pending_proposal(store, prop.review_id)
+    assert found is not None and found.review_id == prop.review_id
+
+    garden._accept(
+        argparse.Namespace(
+            review_id=str(prop.review_id), by="reto", why="checked the source"
+        ),
+        store,
+    )
+    assert "applied rewrite" in capsys.readouterr().out
+    # Decided now: the verdict row on the same target carries the key.
+    assert pending_proposal(store, prop.review_id) is None
+    assert _body(store, prop.target) != prop.body
+
+
+def test_pending_proposal_is_none_for_a_row_that_is_no_proposal(store: Store) -> None:
+    ref = store.insert_ref(kind="memory", slug=None, title="Not a proposal")
+    plain = store.record_target_review(
+        "ref", ref.id, actor="reto", verdict="approved", note="looks right"
+    )
+    assert pending_proposal(store, plain.review_id) is None
+    assert pending_proposal(store, 2_000_000_000) is None
 
 
 def test_garden_accept_refuses_non_decision_holds(

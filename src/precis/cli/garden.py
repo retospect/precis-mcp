@@ -190,13 +190,10 @@ def _proposals(args: argparse.Namespace, store: Store) -> None:
 
 def _apply(args: argparse.Namespace, store: Store) -> None:
     from precis.graph.garden.apply import apply_merge
-    from precis.graph.garden.proposals import pending_proposals
+    from precis.graph.garden.proposals import pending_proposal
 
     review_id = int(args.review_id)
-    prop = next(
-        (p for p in pending_proposals(store) if p.review_id == review_id),
-        None,
-    )
+    prop = pending_proposal(store, review_id)
     if prop is None:
         print(
             f"no pending garden proposal review_id={review_id}",
@@ -246,16 +243,13 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
     from precis.graph.garden.consumer import decision_record
     from precis.graph.garden.digest import DECISION_HOLDS
     from precis.graph.garden.proposals import (
-        pending_proposals,
+        pending_proposal,
         proposal_holds,
         record_human_ruling,
     )
 
     review_id = int(args.review_id)
-    prop = next(
-        (p for p in pending_proposals(store) if p.review_id == review_id),
-        None,
-    )
+    prop = pending_proposal(store, review_id)
     if prop is None:
         print(
             f"no pending garden proposal review_id={review_id}",

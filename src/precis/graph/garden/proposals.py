@@ -662,29 +662,89 @@ def pending_proposals(
         seen_keys.add(key)
         if verdict != "proposed":
             continue
-        stored_action = str(g.get("action") or "")
-        if action is not None and stored_action != action:
+        if action is not None and str(g.get("action") or "") != action:
             continue
-        out.append(
-            GardenProposal(
-                review_id=int(rid),
-                target_kind=str(tkind),
-                target_id=int(tid),
-                action=stored_action,
-                key=key,
-                detector=str(g.get("detector") or ""),
-                title=str(g.get("title") or ""),
-                payload=g.get("payload") or {},
-                evidence=g.get("evidence") or {},
-                rationale=str(g.get("rationale") or ""),
-                model=None if model is None else str(model),
-                at=at,
-                current=bool(current),
-            )
-        )
+        out.append(_proposal_of(rid, tkind, tid, model, at, current, g))
         if len(out) >= limit:
             break
     return _annotate_tombstones(store, out)
+
+
+def _proposal_of(
+    rid: Any, tkind: Any, tid: Any, model: Any, at: Any, current: Any, g: dict[str, Any]
+) -> GardenProposal:
+    """The :class:`GardenProposal` of one ``proposed`` ledger row and its
+    parsed ``note.garden`` payload ``g``."""
+    return GardenProposal(
+        review_id=int(rid),
+        target_kind=str(tkind),
+        target_id=int(tid),
+        action=str(g.get("action") or ""),
+        key=str(g.get("key") or ""),
+        detector=str(g.get("detector") or ""),
+        title=str(g.get("title") or ""),
+        payload=g.get("payload") or {},
+        evidence=g.get("evidence") or {},
+        rationale=str(g.get("rationale") or ""),
+        model=None if model is None else str(model),
+        at=at,
+        current=bool(current),
+    )
+
+
+def pending_proposal(store: Store, review_id: int) -> GardenProposal | None:
+    """One pending proposal by its ``review_id``, else ``None`` (gr815107).
+
+    The reading of :func:`pending_proposals` for a single row, with no
+    window. That listing scans the newest ledger rows only, so a held
+    proposal older than the window was listed under a wide ``limit`` and
+    still could not be found by the accept and apply commands, which
+    looked for it in the default listing.
+
+    Pending means: the row is a ``proposed`` garden row, and no later
+    garden row on its target carries its key. A proposal's key names its
+    target, and every door writes its verdict on the proposal's own
+    target (:func:`resolve_proposal`), so the target's rows are the
+    whole fold for this key. Proposer rejections are left out as in the
+    listing."""
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT review_id, target_kind, target_id, model, note, at, "
+            "       coalesce(content_sha = precis_target_sha(target_kind, "
+            "                target_id), false) AS current "
+            "  FROM reviews WHERE review_id = %s AND verdict = 'proposed' "
+            "   AND note LIKE %s",
+            (int(review_id), '%"garden"%'),
+        ).fetchone()
+        if row is None:
+            return None
+        rid, tkind, tid, model, note, at, current = row
+        g = _parse_note(note)
+        if g is None:
+            return None
+        later = conn.execute(
+            "SELECT note FROM reviews "
+            " WHERE target_kind = %s AND target_id = %s AND note LIKE %s "
+            "   AND NOT (actor = %s AND verdict = 'rejected' AND note LIKE %s) "
+            "   AND (at, review_id) > (%s, %s)",
+            (
+                tkind,
+                tid,
+                '%"garden"%',
+                GARDEN_ACTOR,
+                '%"proposer_reject": true%',
+                at,
+                rid,
+            ),
+        ).fetchall()
+    key = str(g.get("key") or "")
+    for (later_note,) in later:
+        later_g = _parse_note(later_note)
+        if later_g is not None and str(later_g.get("key") or "") == key:
+            return None  # a newer row decided, or re-proposed, this key
+    return _annotate_tombstones(
+        store, [_proposal_of(rid, tkind, tid, model, at, current, g)]
+    )[0]
 
 
 def _annotate_tombstones(
@@ -973,6 +1033,7 @@ __all__ = [
     "memory_retirement_drift",
     "memory_successor_refusal",
     "merge_ledger",
+    "pending_proposal",
     "pending_proposals",
     "proposal_holds",
     "proposal_key_pending",
