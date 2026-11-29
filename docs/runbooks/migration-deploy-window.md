@@ -23,14 +23,23 @@ So the correct procedure for a feature with a migration is just a deploy (it
 migrates, then bounces every `com.precis.*` daemon —
 [`cluster-deploy`](./cluster-deploy.md)); no separate manual step.
 
-**Manual fallback** (migrate without a full redeploy): run on the database host as the
-`deploy` role over the local socket, which has DDL rights (`agent_rw` does not):
+**Manual fallback** (migrate without a full redeploy): run the migrate-only
+play from the pinned prod checkout ([`host-ops`](./host-ops.md), the `play`
+wrapper):
 
-    ssh <db-host> '/opt/precis/venv/bin/precis migrate \
-      --database-url "postgresql://deploy@/precis_prod?host=/tmp"'
+    play playbooks/07-precis-migrate.yml
 
-Add `--dry-run` to preview. Verify after: `precis migrate --dry-run` →
-"nothing to apply". Raw `psql` against prod: [`prod-db-access`](./prod-db-access.md).
+It installs the pinned code in the gateway's venv and runs `precis migrate`
+as `precis_owner`, the same tasks a deploy runs first. Run alone, it restarts
+precis-web at its end if the install changed the venv. Preview with
+`-e precis_migrate_dry_run=true` (the task then runs `precis migrate
+--dry-run`); after the real run the preview reports "nothing to apply". The
+database host has no `precis` command, so no migrate can run there
+(gr814536).
+
+Other owner-only CLI steps (`precis backfill-embedding-kinds --apply`) run on
+the gateway as the deploy user with the owner DSN; raw `psql` against prod
+likewise: [`prod-db-access`](./prod-db-access.md).
 
 ## ⚠ No-deploy window: 03:00–~04:20 UTC
 

@@ -13,6 +13,8 @@ Real-PG only (needs the trigger + constraints). Skips without a DB.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from psycopg import Connection
 
 from precis.dispatch import Hub
@@ -587,10 +589,59 @@ class TestDoiTrailingPunctGuard:
 
         reconcile_by_doi_case(store, dry_run=False)
 
-        with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT convalidated FROM pg_constraint "
-                "WHERE conname = 'ref_identifiers_doi_clean'"
-            ).fetchone()
-        assert row is not None
-        assert row[0] is True
+        assert _doi_clean_validated(store) is True
+
+
+_VALIDATE_MIGRATION = (
+    Path(__file__).resolve().parents[2]
+    / "src"
+    / "precis"
+    / "migrations"
+    / "0372_doi_clean_validate.sql"
+)
+
+
+def _doi_clean_validated(store: Store) -> bool:
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT convalidated FROM pg_constraint "
+            "WHERE conname = 'ref_identifiers_doi_clean'"
+        ).fetchone()
+    assert row is not None
+    return bool(row[0])
+
+
+def _run_validate_migration(store: Store) -> None:
+    """Run 0372's DO block. The file's BEGIN/COMMIT and its lock timeout
+    stay out: the store's transaction wraps the block here."""
+    sql = _VALIDATE_MIGRATION.read_text(encoding="utf-8")
+    block = sql[sql.index("DO $$") : sql.index("$$;") + len("$$;")]
+    with store.tx() as conn:
+        conn.execute(block)
+
+
+class TestDoiCleanValidateMigration:
+    """0372 validates the 0359 CHECK as the owner, and only on clean data:
+    a migration that fails on a stored row fails the deploy."""
+
+    def test_leaves_the_check_not_valid_while_a_dirty_doi_remains(
+        self, store: Store
+    ) -> None:
+        _mk_stub(store, slug="tail", doi="10.1149/2.1221816jes]", verbatim=True)
+        assert _doi_clean_validated(store) is False
+
+        _run_validate_migration(store)
+
+        assert _doi_clean_validated(store) is False
+
+    def test_validates_on_clean_data_and_reruns_quietly(self, store: Store) -> None:
+        # verbatim=True only for its side effect here: the helper re-adds
+        # the CHECK NOT VALID, the state 0359 left on prod.
+        _mk_stub(store, slug="clean", doi="10.1149/2.1221816jes", verbatim=True)
+        assert _doi_clean_validated(store) is False
+
+        _run_validate_migration(store)
+        assert _doi_clean_validated(store) is True
+
+        _run_validate_migration(store)
+        assert _doi_clean_validated(store) is True
