@@ -2395,10 +2395,8 @@ class DraftHandler(Handler):
                 next="put(kind='draft', id='nanotrans', title='…', project=<todo-id>)",
             )
         project_ref_id = self._resolve_project(project)
-        owned = self.store.links_for(
-            project_ref_id, direction="in", relation="draft-of"
-        )
-        if owned:
+        owned = self.store.functional_conflict("draft-of", project_ref_id)
+        if owned is not None:
             raise BadInput(
                 f"project {project_ref_id} already has a draft — "
                 "a project owns at most one",
@@ -2408,12 +2406,24 @@ class DraftHandler(Handler):
                     "project=<a fresh project todo>)"
                 ),
             )
-        ref, title_chunk = self.store.drafts.create_draft(
-            name=slug,
-            title=(title or slug).strip() or slug,
-            project_ref_id=project_ref_id,
-            meta=meta,
-        )
+        try:
+            ref, title_chunk = self.store.drafts.create_draft(
+                name=slug,
+                title=(title or slug).strip() or slug,
+                project_ref_id=project_ref_id,
+                meta=meta,
+            )
+        except ValueError as exc:
+            if self.store.functional_conflict("draft-of", project_ref_id) is not None:
+                raise BadInput(
+                    f"project {project_ref_id} already has a draft — "
+                    "a project owns at most one",
+                    next=(
+                        f"get(kind='draft', project={project_ref_id}) to see "
+                        "it and add chunks there"
+                    ),
+                ) from exc
+            raise
         # Slice 6 (poster profiles): a draft created by an identified user
         # belongs to them — ``refs.owner_login`` is what export reads to pick
         # the owning author's default ``kind='profile'``. Unidentified
@@ -2852,7 +2862,7 @@ class DraftHandler(Handler):
                 next=f"put(kind='draft', copy_of='{src_slug}', project=<todo-id>)",
             )
         project_ref_id = self._resolve_or_create_project(project)
-        if self.store.links_for(project_ref_id, direction="in", relation="draft-of"):
+        if self.store.functional_conflict("draft-of", project_ref_id) is not None:
             raise BadInput(
                 f"project {project_ref_id} already has a draft — "
                 "a project owns at most one",

@@ -651,3 +651,28 @@ def test_handler_create_second_draft_in_project_is_refused(
 
     with pytest.raises(BadInput, match="already has a draft"):
         draft.put(id="second-draft", title="Reto's list", project=proj)
+
+
+def test_handler_create_draft_in_project_whose_draft_was_retired(
+    draft: DraftHandler, store: Store
+) -> None:
+    """A retired draft frees the 1:1 slot: its stale ``draft-of`` link row
+    stays in ``links`` (``retire_draft`` touches only ``retired_at``), and
+    ``functional_conflict`` — the store's own "already has one" definition —
+    ignores retired holders."""
+    proj = _project(store, "Handler dest 6")
+    draft.put(id="first-draft", title="First", project=proj)
+    draft.delete(id="first-draft", confirm="delete-draft-first-draft")
+
+    draft.put(id="second-draft", title="Replacement", project=proj)
+
+
+def test_handler_fork_into_project_whose_draft_was_retired(
+    draft: DraftHandler, store: Store
+) -> None:
+    _make_source_draft(store)
+    proj = _project(store, "Handler dest 7")
+    draft.put(id="first-draft", title="First", project=proj)
+    draft.delete(id="first-draft", confirm="delete-draft-first-draft")
+
+    draft.put(copy_of="src", project=proj)
