@@ -2383,7 +2383,136 @@ def test_alert_backlog_rot_still_fires_for_a_real_stale_alert(store) -> None:
         result = _check_alert_backlog_rot(conn)
 
     assert result.status == "stale"
-    assert "1 open alert(s)" in result.detail
+    assert "1 untracked, unacked open alert(s)" in result.detail
+
+
+def test_alert_backlog_rot_ignores_by_design_hold_rules(store) -> None:
+    """gr805156: alerts whose registered rule stays open by design —
+    review-holds (``nursery:stale-halt``) and one-shot historical notices
+    (``plan_dispatch/plan-moot``) — are dispositioned work, not rot."""
+    for source, fingerprint in (
+        ("nursery:stale-halt", f"stale-halt:{uuid4().hex[:8]}"),
+        ("plan_dispatch", f"plan-moot:{uuid4().hex[:8]}"),
+    ):
+        raise_alert(
+            store,
+            source=source,
+            fingerprint=fingerprint,
+            title=f"[{source}] seeded",
+            detail="seeded for the backlog-rot check",
+            severity="info",
+        )
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE refs SET created_at = now() - interval '30 days' "
+                "WHERE kind = 'alert' AND alert_source = %s",
+                (source,),
+            )
+            conn.commit()
+
+    with store.pool.connection() as conn:
+        result = _check_alert_backlog_rot(conn)
+
+    assert result.status == "ok"
+    assert "2 on a by-design hold" in result.detail
+
+
+def test_alert_backlog_rot_hold_fallback_resolves_the_rule(store) -> None:
+    """Alerts minted before ``meta.rule_id`` stamping still classify: the
+    check resolves ``(alert_source, fingerprint)`` through the registry,
+    the same lookup ``raise_alert`` stamps with."""
+    raise_alert(
+        store,
+        source="nursery:stale-halt",
+        fingerprint=f"stale-halt:{uuid4().hex[:8]}",
+        title="[nursery:stale-halt] seeded",
+        detail="seeded for the backlog-rot check",
+        severity="info",
+    )
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE refs SET created_at = now() - interval '30 days', "
+            "meta = meta - 'rule_id' WHERE kind = 'alert'"
+        )
+        conn.commit()
+
+    with store.pool.connection() as conn:
+        result = _check_alert_backlog_rot(conn)
+
+    assert result.status == "ok"
+
+
+def test_alert_backlog_rot_ignores_alerts_tracked_by_a_live_gripe(store) -> None:
+    """gr805156: an open alert bound to a live (non-terminal) gripe is in
+    someone's queue — its age is not rot."""
+    alert_id = _seed_old_open_alert(store, "nursery:long-wait")
+    gripe = insert_gripe(store, "tracker for the long-wait alert")
+    store.add_link(
+        src_ref_id=alert_id,
+        dst_ref_id=gripe.id,
+        relation="related-to",
+        set_by="agent",
+    )
+
+    with store.pool.connection() as conn:
+        result = _check_alert_backlog_rot(conn)
+
+    assert result.status == "ok"
+    assert "1 tracked by a live gripe" in result.detail
+
+
+def test_alert_backlog_rot_ignores_alerts_tracked_by_router_marker(store) -> None:
+    """The router binds its gripes by ``watchdog-condition:`` body marker
+    and writes no link: per-alert, ``source/backlog`` and ``quest_tick/all`` markers
+    all own the alert."""
+    one = _seed_old_open_alert(store, "nursery:long-wait")
+    agg = _seed_old_open_alert(store, "nursery:orphan")
+    quest = _seed_old_open_alert(store, "quest_tick")
+    with store.pool.connection() as conn:
+        fp = conn.execute(
+            "SELECT fingerprint FROM refs WHERE ref_id = %s", (one,)
+        ).fetchone()[0]
+    for source, fingerprint in (
+        ("nursery:long-wait", fp),
+        ("nursery:orphan", "backlog"),
+        ("quest_tick", "all"),
+    ):
+        health_digest._file_router_gripe(
+            store,
+            source=source,
+            fingerprint=fingerprint,
+            group="coherence",
+            title="t",
+            detail="d",
+            created_at=datetime.now(UTC),
+            budget_hours=24.0,
+        )
+
+    with store.pool.connection() as conn:
+        result = _check_alert_backlog_rot(conn)
+
+    assert agg and quest
+    assert result.status == "ok"
+    assert "3 tracked by a live gripe" in result.detail
+
+
+def test_alert_backlog_rot_counts_alert_tracked_only_by_a_done_gripe(store) -> None:
+    """A terminal tracker has released the binding — the alert is unowned
+    again and its age counts."""
+    alert_id = _seed_old_open_alert(store, "nursery:long-wait")
+    gripe = insert_gripe(store, "closed tracker", status="done")
+    store.add_link(
+        src_ref_id=alert_id,
+        dst_ref_id=gripe.id,
+        relation="related-to",
+        set_by="agent",
+    )
+
+    with store.pool.connection() as conn:
+        result = _check_alert_backlog_rot(conn)
+
+    assert result.status == "stale"
+    assert "1 untracked, unacked open alert(s)" in result.detail
 
 
 # ── end-to-end smoke ──────────────────────────────────────────────────────

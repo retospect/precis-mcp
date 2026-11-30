@@ -133,7 +133,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from precis.workers.doctor_report import DoctorReport
 
-from precis import health_checks, migration_postchecks
+from precis import alert_ids, health_checks, migration_postchecks
 from precis.alerts import (
     ACKED_SQL,
     STATE_OPEN,
@@ -1520,17 +1520,41 @@ def _check_hosts_alive(conn: Any) -> CheckResult:
 
 
 def _check_alert_backlog_rot(conn: Any) -> CheckResult:
-    """Open alerts nobody has closed in a week — "the response loop is
-    rotting".
+    """Untracked, unacked open alerts nobody has closed in a week — "the
+    response loop is rotting".
 
-    Excludes ``watchdog:meta``, which is this check's own alert source. Once
-    it fires, its alert ages past seven days and then counts itself, so the
-    condition can never clear no matter what an operator does: ``al187588``
-    sat open from 2026-08-02 with ``seen_count`` 1053 for exactly that
-    reason. A watchdog must not be its own subject.
+    Rot is *unowned* age, not raw age (gr805156): most of a big backlog's
+    named age is already in someone's queue — tracked by a live gripe,
+    acked by an operator, or held open by design — and counting it reads
+    as a growing P0-shaped number while the genuinely neglected slice
+    stays invisible. So this check subtracts three owned-by-definition
+    slices from the age-based backlog, all read live:
+
+    * ``watchdog:meta`` — this check's own alert source. Once it fires,
+      its alert ages past seven days and then counts itself, so the
+      condition can never clear no matter what an operator does:
+      ``al187588`` sat open from 2026-08-02 with ``seen_count`` 1053 for
+      exactly that reason. A watchdog must not be its own subject.
+    * Acked alerts (:data:`~precis.alerts.ACKED_SQL`) — an ack is an
+      operator saying "seen, handling on my clock".
+    * Alerts bound to a live (non-terminal) gripe — the same
+      :func:`_tracked_alert_ids` binding the nursery-backlog aggregate
+      uses — or by a live router gripe's ``watchdog-condition:`` body
+      marker (:func:`_open_marker_gripes_on`; the router writes no link,
+      and the source-wide ``source/backlog`` (nursery backlogs) or
+      ``source/all`` (aggregate-mode tracked sources such as
+      ``quest_tick``) marker covers every alert of its source) — and alerts whose registered rule is a by-design hold
+      (:data:`~precis.alert_ids.HOLD_RULE_IDS`: one-shot historical
+      notices like ``plan_dispatch/plan-moot``, alerts kept open for a
+      human review like ``nursery:stale-halt``).
+
+    Only what survives all three exclusions is rot.
     """
     sql = f"""
-        SELECT count(*)::int
+        SELECT r.ref_id,
+               COALESCE(r.alert_source, r.meta->>'alert_source') AS source,
+               COALESCE(r.fingerprint, r.meta->>'fingerprint') AS fingerprint,
+               r.meta->>'rule_id' AS rule_id
           FROM refs r
           JOIN ref_tags rt ON rt.ref_id = r.ref_id
           JOIN tags t ON t.tag_id = rt.tag_id
@@ -1541,8 +1565,9 @@ def _check_alert_backlog_rot(conn: Any) -> CheckResult:
            AND NOT {ACKED_SQL}
     """
     try:
-        row = conn.execute(sql, (STATE_OPEN,)).fetchone()
-        n = int(row[0] or 0) if row else 0
+        rows = conn.execute(sql, (STATE_OPEN,)).fetchall()
+        tracked = _tracked_among(conn, [int(r[0]) for r in rows])
+        markers = set(_open_marker_gripes_on(conn))
     except Exception:
         log.exception("health_digest: alert_backlog_rot probe failed")
         try:
@@ -1554,15 +1579,58 @@ def _check_alert_backlog_rot(conn: Any) -> CheckResult:
         return CheckResult(
             "meta", "alert_backlog_rot", "unknown", "alert backlog: probe failed", _INFO
         )
-    if n == 0:
+    rot = 0
+    held = 0
+    marked = 0
+    for ref_id, source, fingerprint, rule in rows:
+        if int(ref_id) in tracked:
+            continue
+        # The router's own gripes bind by body marker, not by a link: the
+        # per-alert ``source/fingerprint`` one, or a source-wide aggregate
+        # the router files per source (same source-mode rules as
+        # ``_route_findings``): ``source/backlog`` for the capped nursery
+        # backlogs, ``source/all`` for aggregate-mode tracked sources.
+        src = str(source)
+        if (
+            (src, str(fingerprint)) in markers
+            or (
+                src in _NURSERY_BACKLOG_SOURCES
+                and (src, _NURSERY_BACKLOG_FP) in markers
+            )
+            or (
+                _TRACKED_SOURCES.get(src, (0.0, ""))[1] == "aggregate"
+                and (src, _TRACKED_AGG_FP) in markers
+            )
+        ):
+            marked += 1
+            continue
+        # Alerts minted before ``meta.rule_id`` stamping resolve from the
+        # registry the same way ``raise_alert`` stamps it.
+        rule = rule or alert_ids.rule_id(str(source), str(fingerprint))
+        if rule in alert_ids.HOLD_RULE_IDS:
+            held += 1
+            continue
+        rot += 1
+    if rot == 0:
+        note = ""
+        if tracked or marked or held:
+            note = (
+                f" ({len(tracked) + marked} tracked by a live gripe, "
+                f"{held} on a by-design hold)"
+            )
         return CheckResult(
-            "meta", "alert_backlog_rot", "ok", "alert backlog: none open >7d", _INFO
+            "meta",
+            "alert_backlog_rot",
+            "ok",
+            f"alert backlog: no untracked, unacked open alert(s) >7d{note}",
+            _INFO,
         )
     return CheckResult(
         "meta",
         "alert_backlog_rot",
         "stale",
-        f"alert backlog: {n} open alert(s) older than 7 days — the response loop is rotting",
+        f"alert backlog: {rot} untracked, unacked open alert(s) older "
+        "than 7 days — the response loop is rotting",
         _INFO,
     )
 
@@ -2991,21 +3059,26 @@ def _open_marker_gripes(store: Store) -> dict[tuple[str, str], int]:
     resolution) drop out, so a legitimate re-file is still possible if
     the condition recurs after one of those."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, c.text
-              FROM refs r
-              JOIN chunks c
-                     ON c.ref_id = r.ref_id
-                    AND c.chunk_kind = 'gripe_body' AND c.ord = 0
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-               AND c.text LIKE %s
-            """,
-            (list(_MARKER_GRIPE_LIVE_STATUSES), f"{_ROUTER_MARKER_PREFIX}%"),
-        ).fetchall()
+        return _open_marker_gripes_on(conn)
+
+
+def _open_marker_gripes_on(conn: Any) -> dict[tuple[str, str], int]:
+    """:func:`_open_marker_gripes` on an open ``conn``."""
+    rows = conn.execute(
+        """
+        SELECT r.ref_id, c.text
+          FROM refs r
+          JOIN chunks c
+                 ON c.ref_id = r.ref_id
+                AND c.chunk_kind = 'gripe_body' AND c.ord = 0
+          JOIN ref_tags rt ON rt.ref_id = r.ref_id
+          JOIN tags t ON t.tag_id = rt.tag_id
+         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+           AND t.namespace = 'STATUS' AND t.value = ANY(%s)
+           AND c.text LIKE %s
+        """,
+        (list(_MARKER_GRIPE_LIVE_STATUSES), f"{_ROUTER_MARKER_PREFIX}%"),
+    ).fetchall()
     out: dict[tuple[str, str], int] = {}
     for gripe_ref_id, text in rows:
         first_line = (text or "").splitlines()[0] if text else ""
@@ -3016,19 +3089,13 @@ def _open_marker_gripes(store: Store) -> dict[tuple[str, str], int]:
     return out
 
 
-def _tracked_alert_ids(store: Store, alert_ids: list[int]) -> set[int]:
-    """Alert ref ids already bound to a live gripe — any link in either
-    direction to a non-retired, non-terminal (not ``done``/``wontfix``)
-    gripe. A dispositioned condition is owned work, not unhandled backlog:
-    it must not feed the nursery-backlog aggregate's "not draining"
-    verdict (gr488682 — a parked leaf with a live tracker kept the
-    category's marker gripe open forever). A dead tracker releases the
-    binding, exactly like the marker scan's live-status rule."""
+def _tracked_among(conn: Any, alert_ids: list[int]) -> set[int]:
+    """``alert_ids`` bound to a live gripe, via ``conn`` — see
+    :func:`_tracked_alert_ids` for the predicate's meaning."""
     if not alert_ids:
         return set()
-    with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
+    rows = conn.execute(
+        """
             SELECT DISTINCT a.ref_id
               FROM refs a
               JOIN links l
@@ -3046,9 +3113,23 @@ def _tracked_alert_ids(store: Store, alert_ids: list[int]) -> set[int]:
                        AND t.namespace = 'STATUS'
                        AND t.value = ANY(%s))
             """,
-            (list(alert_ids), ["done", "wontfix"]),
-        ).fetchall()
+        (list(alert_ids), ["done", "wontfix"]),
+    ).fetchall()
     return {int(r[0]) for r in rows}
+
+
+def _tracked_alert_ids(store: Store, alert_ids: list[int]) -> set[int]:
+    """Alert ref ids already bound to a live gripe — any link in either
+    direction to a non-retired, non-terminal (not ``done``/``wontfix``)
+    gripe. A dispositioned condition is owned work, not unhandled backlog:
+    it must not feed the nursery-backlog aggregate's "not draining"
+    verdict (gr488682 — a parked leaf with a live tracker kept the
+    category's marker gripe open forever). A dead tracker releases the
+    binding, exactly like the marker scan's live-status rule."""
+    if not alert_ids:
+        return set()
+    with store.pool.connection() as conn:
+        return _tracked_among(conn, alert_ids)
 
 
 def _auto_close_marker_gripe(

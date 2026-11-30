@@ -26,6 +26,12 @@ PCB DRC's stable rule id + located subject):
 * ``budget`` is the window the condition is judged against (``"2h"``,
   ``"7d"``, ``"interval+margin"``), free text, because the producers'
   budgets are not all hours.
+* ``hold`` marks a rule whose alerts stay open *by design* —
+  informational one-shot notices (``plan_dispatch/plan-moot``) or alerts
+  held open until a human reviews (``nursery:stale-halt``).
+  ``health_digest``'s ``alert_backlog_rot`` check excludes their age from
+  rot scoring (gr805156): their backlog is not an unowned response loop,
+  it is dispositioned-by-design work.
 
 Producers bind their ``source=`` to the registry rather than re-typing
 the literal: ``RULES_BY_ID["<rule id>"].rule`` — a rename is a ``KeyError``
@@ -60,6 +66,7 @@ class AlertRule:
     service: str | None
     triage: str = ""
     budget: str = ""
+    hold: bool = False
 
     @property
     def id(self) -> str:
@@ -96,9 +103,17 @@ def _nursery(
     service: str | None = "nursery",
     budget: str = "",
     triage: str = "",
+    hold: bool = False,
 ) -> AlertRule:
     return AlertRule(
-        f"nursery:{category}", subject, one_line, severity, service, triage, budget
+        f"nursery:{category}",
+        subject,
+        one_line,
+        severity,
+        service,
+        triage,
+        budget,
+        hold,
     )
 
 
@@ -282,7 +297,8 @@ ALERT_RULES: tuple[AlertRule, ...] = (
     _watchdog(
         "meta",
         "alert_backlog_rot",
-        "Open alerts older than 7 days — the response loop itself is rotting.",
+        "Untracked, unacked open alerts older than 7 days — the response "
+        "loop itself is rotting.",
         budget="7d",
         service="health_digest",
         severity="info",
@@ -635,6 +651,9 @@ ALERT_RULES: tuple[AlertRule, ...] = (
             "a triage: comment newer than the halt records the review and "
             "clears the alert."
         ),
+        # Held open for a human triage pass by design (gr775646) — the
+        # backlog-rot check must not read its age as rot (gr805156).
+        hold=True,
     ),
     # ── other producers ────────────────────────────────────────────────
     AlertRule(
@@ -925,6 +944,9 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "plan_dispatch",
         triage="get(kind='todo', id=<root>): the alert detail names why the "
         "plan was moot; reopen the root if that call was wrong.",
+        # One-shot historical notices, not meant to auto-resolve — the
+        # backlog-rot check must not read their age as rot (gr805156).
+        hold=True,
     ),
     AlertRule(
         "run_slice:kept:{host}",
@@ -1023,6 +1045,11 @@ ALERT_RULES: tuple[AlertRule, ...] = (
 RULES_BY_ID: dict[str, AlertRule] = {r.id: r for r in ALERT_RULES}
 assert len(RULES_BY_ID) == len(ALERT_RULES), "duplicate alert rule id"
 
+#: Ids of rules whose open alerts are a by-design hold, not rot
+#: (:data:`AlertRule.hold`) — the set ``health_digest``'s
+#: ``alert_backlog_rot`` check subtracts from its age-based backlog.
+HOLD_RULE_IDS: frozenset[str] = frozenset(r.id for r in ALERT_RULES if r.hold)
+
 
 def pattern_regex(pattern: str) -> re.Pattern[str]:
     """Compile an id pattern: literal text escaped, every ``{var}`` a
@@ -1084,6 +1111,7 @@ def split_id(id_str: str) -> tuple[str, str]:
 
 __all__ = [
     "ALERT_RULES",
+    "HOLD_RULE_IDS",
     "RULES_BY_ID",
     "AlertRule",
     "matches_source",

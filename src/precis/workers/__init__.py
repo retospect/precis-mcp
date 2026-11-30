@@ -122,6 +122,7 @@ SQL watchdogs, reviewers and disk monitoring:
   ``docs/runbooks/alert-ops.md``.
 * ``health_digest`` — hourly SQL watchdog. Ops guide:
   ``docs/runbooks/health-digest-ops.md``.
+  ``alert_backlog_rot`` skips gripe-tracked alerts.
   Taproot edge silence is unhealthy only with chase-eligible work overdue
   beyond 6h: the check mirrors tracing/acquiring eligibility, canonical-hub
   exclusion and waiting backoff. Eligibility age starts at queue entry,
