@@ -54,12 +54,11 @@ only keywords; find a missing chunk with
 meta={'executor': 'claude_inproc', 'job_type': 'taproot_backfill',
 'params': {'scope': <slug-or-dc>}})` — converts `[pc<id>]`/`[pa<id>]`
 cites to `[fi<id>]` claim-hub cites on the cluster worker. The put acks
-`created todo td<id>` — the `jo<id>` job arrives later, minted under the
+`created todo td<todo-id>` — the `jo<job-id>` job arrives later, minted under the
 todo on the minter's next pass (`job-minted` event;
-`get(kind='todo', id='td<id>', view='tree')` shows it with a `⚙` marker).
-Poll that child handle with `get(kind='job', id='jo<id>')`; its number is
-a job id, not a todo id, so `get(kind='todo', id=<that number>)` is
-NotFound. See `precis-taproot-backfill-help`.
+`get(kind='todo', id='td<todo-id>', view='tree')` shows it with a `⚙` marker).
+Poll that child with `get(kind='job', id='jo<job-id>')`. Copy each handle
+with its prefix intact. See `precis-taproot-backfill-help`.
 
 **A retitled hub drifts every cite of it.** A `[fi<id>]` cite pins the
 hub's wording at write time; a later hub reword marks each citing chunk
@@ -136,13 +135,14 @@ text. Verify the passage in the held publication before changing its anchor.
 
    ```python
    put(kind="paper", doi="10.1038/nature10352")  # idempotent request
-   wait = put(
+   put(
        kind="todo",
        text="[auto] wait for 10.1038/nature10352 ingested+indexed",
        meta={"auto_check": {"type": "paper_ingested", "doi": "10.1038/nature10352",
                              "timeout_at": "<ISO-8601, e.g. +7d>"}},
    )
-   link(kind="todo", id="<your citing todo>", target=f"todo:{wait.id}", rel="blocked-by")
+   # Copy the new wait todo's td handle from the put acknowledgment.
+   link(kind="todo", id="td<citing-todo-id>", target="td<wait-todo-id>", rel="blocked-by")
    ```
 
 4. **No resolvable id, only a fuzzy claim?** `put(kind='finding',
