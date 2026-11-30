@@ -43,25 +43,32 @@ PGDG, in a throwaway container. Two clients shared one server connection
   its next transaction on.
 - **Costs a round trip** on every release.
 
-### Not yet: `server_reset_query = DISCARD ALL` with `server_reset_query_always = 1`
-This would clear every kind of leaked session state. It is safe for
-prepared statements and TimeZone:
+### Stage B: `server_reset_query = DISCARD ALL` with `server_reset_query_always = 1` (td478919)
+This clears every kind of leaked session state when a server connection
+goes back to the pool. In transaction mode pgbouncer skips
+`server_reset_query` unless `server_reset_query_always = 1`. It is safe
+for prepared statements and TimeZone:
 - pgbouncer 1.22 and later drops its record of the server's prepared
   statements on `DISCARD ALL`, and prepares them again when next used;
 - tracked parameters are re-applied on the next link.
 
-Two pieces of precis code rely on session state through the pool today,
-and `DISCARD ALL` would break them outright:
-- **gr463966:** `ingest/claim.py` and `workers/chunk_keywords.py` take
-  session advisory locks (`pg_try_advisory_lock`) on autocommit
-  connections. The lock and the unlock already land on different backends.
-- **gr463967:** asa_bot's `LISTEN` runs through pgbouncer, which does not
-  support LISTEN in transaction mode.
+The two blockers are gone (checked 2026-11-30):
+- **gr463966:** `ingest/claim.py`, `workers/chunk_keywords.py` and
+  `workers/anki_sync.py` take `pg_try_advisory_xact_lock` via
+  `store/advisory.py` (514091d4). The one session lock left in `src/`,
+  `store/schema_dump.py`, runs on a scratch database, not the pool.
+- **gr463967:** asa_bot's `LISTEN` uses the direct DSN
+  `PRECIS_NOTIFY_DATABASE_URL`.
 
-Revisit `DISCARD ALL` once both move to transaction-scoped locks or a
-direct Postgres DSN. Keep `track_extra_parameters` alongside it. Without
-tracking, a client that set itself read-only becomes writable again after
-every transaction.
+Keep `track_extra_parameters` alongside it. Without tracking, a client
+that set itself read-only becomes writable again after every transaction.
+
+**Watch after the flip:** `cl_waiting`, `maxwait` and `avg_wait_time` via
+`scripts/pgb-pools`. Baseline before the flip (2026-10-11, Stage A):
+55–82 active `agent_rw` clients, `cl_waiting` 0, `maxwait` 0. The reset
+holds the server connection for one more round trip after each
+transaction. If clients start to queue, remove both lines and rerun the
+play (Reto, 2026-11-29).
 
 ### What else reaches the pool (pg_stat_statements, 2026-09-28 → 10-03, role `agent_rw`)
 

@@ -16,6 +16,13 @@ pool_mode = transaction
 ; value put back. pgbouncer 1.26.0 tracks it by default; drop this line after
 ; upgrading. No extra round trip — see README.md.
 track_extra_parameters = default_transaction_read_only
+; Stage B (td478919): clear every other kind of leaked session state (untracked
+; SETs, session advisory locks, temp tables) when a server connection goes back
+; to the pool. Transaction mode skips server_reset_query unless _always = 1.
+; Keep track_extra_parameters above: DISCARD ALL resets the server side, the
+; tracking puts each client's own read-only flag back. See README.md.
+server_reset_query = DISCARD ALL
+server_reset_query_always = 1
 ; Explicit: equals the 1.24+ default that psycopg's prepared statements rely on.
 max_prepared_statements = 200
 max_client_conn = {{ pgbouncer_max_client_conn | default(200) }}
