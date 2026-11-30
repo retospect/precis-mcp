@@ -1185,7 +1185,11 @@ def _remove_tasks(unit: str, flag: str, home: str, executable: str) -> None:
     assert plist_exists in read_home["when"]
     assert plist_exists in previous_delete["when"]
     env = _env()
-    ctx = {previous_home: {"stdout": "/Users/previous"}, home[3:-3]: "/Users/current"}
+    ctx = {
+        previous_home: {"stdout": "/Users/previous"},
+        inspect["register"]: {"stat": {"exists": True}},
+        home[3:-3]: "/Users/current",
+    }
     assert all(
         env.compile_expression(condition)(**ctx)
         for condition in previous_delete["when"]
