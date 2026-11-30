@@ -546,8 +546,9 @@ def _run_gripe_dispatch(store: Store, batch_size: int) -> None:
 
 
 #: ``anki_sync`` failure backoff (§A). A failed tick holds the *cadence* back
-#: ``min(fail_count, _ANKI_MAX_BACKOFF_STEPS) * _ANKI_BACKOFF_STEP_HOURS``
-#: before the next attempt — the whole-account analogue of
+#: ``min(_ANKI_BACKOFF_BASE_HOURS * 2**(fail_count - 1), _ANKI_MAX_BACKOFF_HOURS)``
+#: before the next attempt (12h, 24h, 48h, then flat — exponential, and the
+#: first step skips a 6h03m tick). This is the account-level analogue of
 #: ``orcid_enrich``'s per-node ``meta.fetch_fail_count`` idiom. There is no
 #: per-ref row to stamp here (one sync covers an entire AnkiWeb account), so
 #: the state lives in two ``app_state`` settings.
@@ -556,9 +557,9 @@ def _run_gripe_dispatch(store: Store, batch_size: int) -> None:
 #: expired password, an AnkiWeb outage or a throttle we cannot even observe
 #: previously re-ran at full cadence indefinitely. Backoff is a *cadence*
 #: concern on purpose: a human running ``precis anki-sync`` by hand is
-#: debugging and must never be told to come back in 30 hours.
-_ANKI_BACKOFF_STEP_HOURS = 6
-_ANKI_MAX_BACKOFF_STEPS = 5
+#: debugging and may bypass the backoff.
+_ANKI_BACKOFF_BASE_HOURS = 12
+_ANKI_MAX_BACKOFF_HOURS = 48
 _ANKI_FAIL_COUNT_KEY = "anki_sync:fail_count"
 _ANKI_NEXT_ATTEMPT_KEY = "anki_sync:next_attempt_at"
 
@@ -613,7 +614,10 @@ def _anki_record_failure(store: Store) -> None:
                 (_ANKI_FAIL_COUNT_KEY,),
             ).fetchone()
             count = _parse_anki_fail_count(row[0] if row else None) + 1
-            hours = min(count, _ANKI_MAX_BACKOFF_STEPS) * _ANKI_BACKOFF_STEP_HOURS
+            hours = min(
+                _ANKI_BACKOFF_BASE_HOURS * 2 ** min(count - 1, 16),
+                _ANKI_MAX_BACKOFF_HOURS,
+            )
             deadline = (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
             conn.execute(_ANKI_BACKOFF_UPSERT, (_ANKI_FAIL_COUNT_KEY, str(count)))
             conn.execute(_ANKI_BACKOFF_UPSERT, (_ANKI_NEXT_ATTEMPT_KEY, deadline))
@@ -1621,15 +1625,14 @@ CADENCES: tuple[Cadence, ...] = (
         resolve_interval=_dream_resolve_interval,
         spends=True,
     ),
-    # Once a day (Reto's call 2026-09-26), not the old 30 minutes. AnkiWeb is
-    # someone else's server and the old cadence bought nothing: 48 fires/day
-    # per account, each one a fresh ``sync_login`` with the password plus two
-    # ``sync_collection`` round-trips, against a card set that changes a
-    # handful of times a week. Off the exact day (24h29m) so it doesn't pile
-    # onto the same tick as the other daily cadences below.
+    # Every 6h03m (Reto's call 2026-11-30, gr820869; was daily since
+    # 2026-09-26, 30 minutes before that). AnkiWeb is someone else's server:
+    # each fire logs in and pulls each account, pushing only when the mirror
+    # changed. The extra 3 minutes shift the clock times each day. Failures
+    # back off exponentially.
     Cadence(
         name="anki_sync",
-        interval_s=24 * 3600 + 29 * 60,
+        interval_s=6 * 3600 + 3 * 60,
         run=_run_anki_sync,
         host_affinity=GATEWAY_AFFINITY,
         eligible=_anki_sync_eligible,

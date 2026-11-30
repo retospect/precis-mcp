@@ -210,7 +210,7 @@ removes it from the corpus.
 
 ## Sync to AnkiWeb
 
-Authoring a card stores it in precis; the **`precis anki-sync`** tick (a daily cadence on
+Authoring a card stores it in precis; the **`precis anki-sync`** tick (every 6 hours and 3 minutes on
 the one designated runner, gated `PRECIS_ANKI_ENABLED`) pushes each web user's
 own precis-authored cloze cards to *their own* AnkiWeb account — the
 credentials you set on `/account` — by a stable per-ref guid (re-sync
@@ -220,7 +220,7 @@ carries `refs.owner_login`, so one sync tick never touches another user's
 account or mirror. The sync is account-safe: it will download to resolve a
 divergence but **refuses any full upload** that would overwrite AnkiWeb.
 
-**Sync now.** After a batch of edits, don't wait for the daily tick:
+**Sync now.** After a batch of edits, don't wait for the next tick:
 `put(kind='job', job_type='anki_sync', parent_id=<todo id>,
 params={'user': '<your login>'})` syncs just your cards. `user` binds to
 your own login (it may be omitted; you cannot sync another user's account,

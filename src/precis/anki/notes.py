@@ -33,6 +33,9 @@ MANAGED_TAG = "precis::managed"
 # Per-login PostgreSQL advisory-lock namespace shared by sync and card retirement.
 ANKI_SYNC_LOCK = 0x616E6B69
 
+# Separate namespace for normalized AnkiWeb accounts shared by multiple logins.
+ANKI_ACCOUNT_SYNC_LOCK = 0x616E6B77
+
 
 def guid_for(ref_id: int) -> str:
     """Deterministic Anki guid for a precis `anki` ref."""

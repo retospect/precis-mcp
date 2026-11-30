@@ -10,7 +10,7 @@ orchestrator `sync_tick`:
 - `read_all_cards(col)` — every note incl. foreign (for accessibility / the
   precis-fix loop); pure read, so it can never corrupt.
 - `sync_tick(...)` — login → guarded sync (bootstrap-download / incremental /
-  abort-on-lossy-upload) → upsert → push → read-back.
+  abort-on-lossy-upload) → upsert → push local changes → read-back.
 
 The guard (design floor: never corrupt the account): a `FULL_DOWNLOAD` only
 risks our *regenerable* local mirror, so it is allowed. A `FULL_UPLOAD` would
@@ -135,11 +135,13 @@ def upsert_notes(
             if changed:
                 col.update_note(note)
             if spec.pending_deck_revision is not None:
-                target_did = col.decks.id(spec.deck or deck)
-                cids = [c.id for c in note.cards() if c.did != target_did]
-                if cids:
-                    col.set_deck(cids, target_did)
-                    changed = True
+                cards = note.cards()
+                if cards:
+                    target_did = col.decks.id(spec.deck or deck)
+                    cids = [c.id for c in cards if c.did != target_did]
+                    if cids:
+                        col.set_deck(cids, target_did)
+                        changed = True
             if changed:
                 updated += 1
         else:
@@ -373,12 +375,15 @@ def sync_tick(
         deleted = set(result.deleted_ref_ids)
         specs = [spec for spec in specs if spec.ref_id not in deleted]
 
+        fix_changed = False
         if fix:
             from precis.anki.fix import run_fix_pass
 
             fix_res = run_fix_pass(col, model=fix_model)
             result.fix_requested = fix_res.requested
             result.fix_applied = fix_res.fixed
+            # A fix can swap the tag without changing any fields.
+            fix_changed = bool(fix_res.fixed or fix_res.unchanged)
 
         if retire_ref_ids:
             result.removed = remove_notes_for_refs(col, retire_ref_ids)
@@ -393,15 +398,26 @@ def sync_tick(
             col, [spec.ref_id for spec in specs if spec.boost]
         )
 
-        out2 = col.sync_collection(auth, False)
-        if out2.required in (CR.FULL_UPLOAD, CR.FULL_SYNC, CR.FULL_DOWNLOAD):
-            # The push didn't complete. Leave the mirror for the next tick's
-            # guarded pull, and keep pending edits eligible to replay.
-            result.aborted = (
-                f"incremental push required {CR.Name(out2.required)}; "
-                "will retry next tick without uploading the mirror"
+        # The pull already offered any pre-existing mirror changes for
+        # incremental sync. Only writes made after it need another exchange.
+        if (
+            result.pushed
+            or result.updated
+            or result.removed
+            or result.boosted_ref_ids
+            or fix_changed
+        ):
+            out2 = col.sync_collection(auth, False)
+            if out2.required in (CR.FULL_UPLOAD, CR.FULL_SYNC, CR.FULL_DOWNLOAD):
+                # Leave the mirror and pending edits eligible to replay.
+                result.aborted = (
+                    f"incremental push required {CR.Name(out2.required)}; "
+                    "will retry next tick without uploading the mirror"
+                )
+                return result, {}
+            auth = sp.SyncAuth(
+                hkey=auth.hkey, endpoint=out2.new_endpoint or auth.endpoint
             )
-            return result, {}
 
         # Include the whole collection, even cards with no précis ref. Manual
         # schedule changes have ease 0. Keep the 90-day activity window plus
@@ -414,9 +430,7 @@ def sync_tick(
         if any(spec.image is not None for spec in specs):
             # Keep the mirror open for the background transfer. A timeout
             # leaves the completed collection push eligible for receipts.
-            col.sync_media(
-                sp.SyncAuth(hkey=auth.hkey, endpoint=out2.new_endpoint or auth.endpoint)
-            )
+            col.sync_media(auth)
             deadline = time.monotonic() + 600
             while col.media_sync_status().active:
                 if time.monotonic() >= deadline:

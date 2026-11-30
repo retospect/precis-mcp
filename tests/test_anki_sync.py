@@ -120,7 +120,7 @@ def test_remote_deletion_is_not_recreated(
         SimpleNamespace(
             required=3 if full_download else 0, new_endpoint=None, server_media_usn=0
         ),
-        SimpleNamespace(required=0),
+        SimpleNamespace(required=0, new_endpoint=None),
     ]
     sp = SimpleNamespace(
         SyncCollectionResponse=SimpleNamespace(ChangesRequired=changes),
@@ -150,6 +150,36 @@ def test_remote_deletion_is_not_recreated(
     assert upsert.call_args.args[1] == specs[1:]
     assert result.bootstrapped == full_download
     col.close.assert_called_once()
+
+
+def test_unchanged_collection_pulls_once_and_reads_reviews(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.anki import sync
+
+    col = MagicMock()
+    col.db.all.return_value = [(guid_for(7),)]
+    col.db.list.return_value = [1_793_748_600_000]
+    col.sync_collection.return_value = SimpleNamespace(required=0, new_endpoint=None)
+    changes = SimpleNamespace(FULL_UPLOAD=1, FULL_SYNC=2, FULL_DOWNLOAD=3)
+    sp = SimpleNamespace(
+        SyncCollectionResponse=SimpleNamespace(ChangesRequired=changes),
+        SyncAuth=lambda **kw: SimpleNamespace(**kw),
+    )
+    monkeypatch.setattr(sync, "_import_anki", lambda: (lambda path: col, sp))
+    monkeypatch.setattr(sync, "upsert_notes", MagicMock(return_value=(0, 0)))
+    stats = {7: {"reps": 1}}
+    monkeypatch.setattr(sync, "read_precis_stats", lambda col: stats)
+
+    spec = AnkiCardSpec(7, {"Text": "{{c1::unchanged}}"}, previously_synced=True)
+    result, returned_stats = sync.sync_tick(
+        mirror_path="unused", user="user", password="pw", specs=[spec]
+    )
+
+    col.sync_collection.assert_called_once()
+    col.sync_media.assert_not_called()
+    assert result.review_ids == [1_793_748_600_000]
+    assert returned_stats == stats
 
 
 @pytest.mark.parametrize("required", ["FULL_UPLOAD", "FULL_SYNC", "FULL_DOWNLOAD"])
@@ -207,7 +237,7 @@ def test_boosted_specs_bring_due_forward_before_the_push(
     changes = SimpleNamespace(FULL_UPLOAD=1, FULL_SYNC=2, FULL_DOWNLOAD=3)
     col.sync_collection.side_effect = [
         SimpleNamespace(required=0, new_endpoint=None, server_media_usn=0),
-        SimpleNamespace(required=0),
+        SimpleNamespace(required=0, new_endpoint=None),
     ]
     sp = SimpleNamespace(
         SyncCollectionResponse=SimpleNamespace(ChangesRequired=changes),
@@ -232,6 +262,7 @@ def test_boosted_specs_bring_due_forward_before_the_push(
     )
     assert brought == [[5]]
     assert result.boosted_ref_ids == [5]
+    assert col.sync_collection.call_count == 2
     assert "1 boosted" in result.summary()
     col.close.assert_called_once()
 
@@ -861,23 +892,29 @@ class TestRunAnkiSyncLock:
         run_anki_sync(store, cfg)
         assert len(called) == 1
 
-    def test_held_lock_skips_that_user_only_when_others_sync(
-        self, store, monkeypatch: pytest.MonkeyPatch, tmp_path
+    @pytest.mark.parametrize("shared_account", [False, True])
+    def test_held_account_lock_skips_that_user_only_when_others_sync(
+        self,
+        store: Store,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        shared_account: bool,
     ) -> None:
-        """A busy login is a summary line, not a raised ``AnkiSyncBusy``,
-        when another requested login did sync — another login's lock is
-        independent (gr463966)."""
+        """Only a login using a different AnkiWeb account can still sync."""
+        from hashlib import sha256
+
         import precis.anki.sync as sync_mod
-        from precis.anki.notes import ANKI_SYNC_LOCK
+        from precis.anki.notes import ANKI_ACCOUNT_SYNC_LOCK
         from precis.anki.sync import SyncResult
         from precis.store.advisory import try_xact_advisory_lock
-        from precis.workers.anki_sync import run_anki_sync
+        from precis.workers.anki_sync import AnkiSyncBusy, run_anki_sync
         from tests.workers._helpers import skip_if_backends_multiplexed
 
         _add_user(store, "reto", "rs")
         _add_user(store, "alice", "al")
         _configure_creds(monkeypatch, "reto", "reto@example.com")
-        _configure_creds(monkeypatch, "alice", "alice@example.com")
+        alice_email = "RETO@example.com" if shared_account else "alice@example.com"
+        _configure_creds(monkeypatch, "alice", alice_email)
         store.insert_ref(
             kind="anki",
             slug=None,
@@ -885,8 +922,6 @@ class TestRunAnkiSyncLock:
             meta={"notetype": "Cloze", "fields": {"Text": "{{c1::x}}"}},
             owner_login="reto",
         )
-        # Alice needs a card too: a card-less leg takes the no-op shortcut
-        # and never reaches sync_tick.
         store.insert_ref(
             kind="anki",
             slug=None,
@@ -894,18 +929,27 @@ class TestRunAnkiSyncLock:
             meta={"notetype": "Cloze", "fields": {"Text": "{{c1::y}}"}},
             owner_login="alice",
         )
-        called: list[dict] = []
+        called: list[dict[str, Any]] = []
 
-        def _fake(**kw):
+        def _fake(**kw: Any) -> tuple[SyncResult, dict[int, dict[str, Any]]]:
             called.append(kw)
             return SyncResult(), {}
 
         monkeypatch.setattr(sync_mod, "sync_tick", _fake)
         assert store.dsn
         skip_if_backends_multiplexed(store.dsn)
-        with try_xact_advisory_lock(store.dsn, ANKI_SYNC_LOCK, text_key="reto") as h:
-            assert h is True
-            summary = run_anki_sync(store, _cfg(mirror_dir=str(tmp_path)))
+        key = sha256(b"reto@example.com").hexdigest()
+        cfg = _cfg(mirror_dir=str(tmp_path))
+        with try_xact_advisory_lock(
+            store.dsn, ANKI_ACCOUNT_SYNC_LOCK, text_key=key
+        ) as held:
+            assert held
+            if shared_account:
+                with pytest.raises(AnkiSyncBusy, match="another sync holds the lock"):
+                    run_anki_sync(store, cfg, login="alice")
+                assert not called
+                return
+            summary = run_anki_sync(store, cfg)
         assert "anki-sync[reto]: another sync holds the lock; skipping." in summary
         # Alice's lock is independent — her leg still ran sync_tick.
         assert len(called) == 1 and called[0]["user"] == "alice@example.com"
@@ -1097,7 +1141,8 @@ class TestDeckRetagReceipt:
             )
             if aborted:
                 return SyncResult(aborted="incremental push required FULL_SYNC"), {}
-            return SyncResult(updated=1), {card.id: {"cards": 1}}
+            # A prior push may have landed before its receipt was written.
+            return SyncResult(), {card.id: {"cards": 1}}
 
         monkeypatch.setattr(sync_mod, "sync_tick", sync_tick)
         cfg = _cfg(mirror_dir=str(tmp_path))
@@ -1190,16 +1235,55 @@ class TestReviewSync:
         assert calls == [[ref.id]]
 
 
+@pytest.mark.parametrize("already_synced", [False, True])
+def test_equal_stats_only_write_when_first_receipt_is_missing(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    already_synced: bool,
+) -> None:
+    from precis.anki import sync
+    from precis.workers.anki_sync import run_anki_sync
+
+    _add_user(store, "reto", "rs")
+    _configure_creds(monkeypatch, "reto", "reto@example.com")
+    stats = {"reps": 1}
+    receipt = "2026-11-16T00:00:00Z"
+    meta: dict[str, Any] = {
+        "notetype": "Cloze",
+        "fields": {"Text": "{{c1::x}}"},
+        "anki_stats": stats,
+    }
+    if already_synced:
+        meta["anki_synced_at"] = receipt
+    card = store.insert_ref(
+        kind="anki", slug=None, title="x", meta=meta, owner_login="reto"
+    )
+    monkeypatch.setattr(
+        sync, "sync_tick", lambda **kw: (sync.SyncResult(), {card.id: stats})
+    )
+    update = MagicMock(wraps=store.update_ref)
+    monkeypatch.setattr(store, "update_ref", update)
+
+    run_anki_sync(store, _cfg(mirror_dir=str(tmp_path)))
+
+    if already_synced:
+        update.assert_not_called()
+    else:
+        update.assert_called_once()
+        assert update.call_args.kwargs["meta_patch"]["anki_synced_at"]
+
+
 class TestAnkiCadenceBackoff:
     """A failed cadence tick backs off instead of re-running at full rate."""
 
-    def test_interval_is_daily_not_half_hourly(self) -> None:
+    def test_interval_is_six_hours_three_minutes(self) -> None:
         from precis.workers.scheduler import CADENCES
 
         (anki,) = [c for c in CADENCES if c.name == "anki_sync"]
-        assert anki.interval_s >= 24 * 3600, (
-            "anki_sync hits someone else's server; it must not go back to a "
-            "sub-daily cadence without a deliberate decision"
+        assert anki.interval_s == 6 * 3600 + 3 * 60, (
+            "anki_sync hits someone else's server; Reto ruled 6h03m (gr820869) — "
+            "the odd minutes keep the drift"
         )
 
     def test_failure_widens_the_window_and_success_clears_it(self, store) -> None:
@@ -1223,15 +1307,18 @@ class TestAnkiCadenceBackoff:
         assert scheduler._anki_fail_count(store) == 0
         assert scheduler._anki_backoff_until(store) is None
 
-    def test_backoff_is_capped(self, store) -> None:
+    def test_backoff_is_exponential_then_capped(self, store) -> None:
         from precis.workers import scheduler
 
-        for _ in range(scheduler._ANKI_MAX_BACKOFF_STEPS + 4):
+        waits = []
+        for _ in range(6):
             scheduler._anki_record_failure(store)
-        until = scheduler._anki_backoff_until(store)
-        assert until is not None
-        cap_h = scheduler._ANKI_MAX_BACKOFF_STEPS * scheduler._ANKI_BACKOFF_STEP_HOURS
-        assert until - datetime.now(UTC) <= timedelta(hours=cap_h)
+            until = scheduler._anki_backoff_until(store)
+            assert until is not None
+            waits.append((until - datetime.now(UTC)).total_seconds() / 3600)
+        for got, want in zip(waits, [12, 24, 48, 48, 48, 48], strict=True):
+            assert want - 0.1 < got <= want
+        assert max(waits) <= scheduler._ANKI_MAX_BACKOFF_HOURS
 
     def test_cadence_skips_while_backing_off(
         self, store, monkeypatch: pytest.MonkeyPatch

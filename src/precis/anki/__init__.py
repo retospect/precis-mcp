@@ -39,7 +39,11 @@ Anki-side deletions retire the authored ref rather than recreating its note.
 The pre-download mirror and ``meta.anki_synced_at`` distinguish missing
 previously synced notes from new adds, including after a mirror rebuild.
 Undoing a web dismissal explicitly queues the original ref for re-push.
-Sync honors that intent until a completed push confirms the note is back.
+Sync honors that intent until a completed sync confirms the note is back.
+Every tick pulls remote reviews and deletions. A second collection sync only
+carries local changes, and unchanged stats with an existing receipt need no
+ref update. Separate account and login locks protect AnkiWeb sync and the
+per-login mirror and retirement writes.
 
 - `creds` — per-user AnkiWeb credentials in the secrets vault; also
   `anki_logins()`, the roster the sync fans out over.

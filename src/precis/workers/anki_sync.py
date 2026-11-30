@@ -13,11 +13,10 @@ Per-user: each web user brings their own AnkiWeb credentials
 ``.anki2`` mirror under ``<anki_mirror_dir>/<login>/``. A default call
 (``login=None``) fans out over :func:`precis.anki.creds.anki_logins` —
 every enabled web user with credentials configured — syncing each one in
-turn; a per-user advisory lock (:data:`precis.anki.notes.ANKI_SYNC_LOCK` + the login's own
-hash) serialises a cadence-fired tick against a concurrent manual
-``precis anki-sync --user <login>`` run for *that* login only, so two
-users' syncs never block each other. A single user's failure doesn't stop
-the others — every user is attempted, and a single :class:`AnkiSyncError`
+turn. Transaction-scoped advisory locks protect both the login's mirror
+and retirement writes and the AnkiWeb account shared by concurrent
+cadence, CLI and job runs. A single user's failure doesn't stop the others.
+Every user is attempted, and a single :class:`AnkiSyncError`
 is raised at the end if any of them aborted.
 """
 
@@ -25,10 +24,11 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from precis.anki.notes import ANKI_SYNC_LOCK
+from precis.anki.notes import ANKI_ACCOUNT_SYNC_LOCK, ANKI_SYNC_LOCK
 from precis.anki.sync import AnkiNotInstalled, AnkiSyncError
 from precis.errors import PrecisError
 from precis.learning import LearningStore
@@ -111,19 +111,31 @@ def _sync_one_user(
             f"mirror{boost_note}."
         )
 
-    # Per-user advisory lock: only one sync per AnkiWeb account at a time,
-    # but two different users' syncs never contend on each other's lock.
-    # Transaction-scoped on a dedicated connection (gr463966): a session
-    # lock is broken behind pgbouncer transaction pooling. The lock
-    # connection only holds the lock; the sync itself uses the store pool.
+    account = store.get_web_user(login)
+    if account is None or not account.enabled:
+        return f"{prefix}: account is no longer active; skipping."
+    creds = get_user_credentials(store, login)
+    if creds is None:  # pragma: no cover - anki_logins() already filtered these out
+        raise AnkiSyncMisconfigured(
+            f"{login!r} has no AnkiWeb credentials configured on /account."
+        )
+    email, password = creds
+
     if store.dsn is None:
         raise AnkiSyncMisconfigured("the store has no DSN to hold the sync lock on.")
-    with try_xact_advisory_lock(store.dsn, ANKI_SYNC_LOCK, text_key=login) as got:
-        if not got:
+    # Keep the login lock shared with retirement. Also lock the normalized
+    # AnkiWeb account, hashing before passing its identity to PostgreSQL.
+    # Both locks are transaction-scoped for pgbouncer (gr463966).
+    account_key = sha256(email.strip().casefold().encode("utf-8")).hexdigest()
+    with (
+        try_xact_advisory_lock(
+            store.dsn, ANKI_ACCOUNT_SYNC_LOCK, text_key=account_key
+        ) as got_account,
+        try_xact_advisory_lock(store.dsn, ANKI_SYNC_LOCK, text_key=login) as got_login,
+    ):
+        if not (got_account and got_login):
             raise AnkiSyncBusy(f"{prefix}: another sync holds the lock; skipping.")
-        # The claim catch-up is a write: it belongs INSIDE the lock (a busy
-        # run leaves every row alone) and below the dry-run return (a
-        # listing pass counts cards but never mutates ownership).
+        # A busy run must leave ownership untouched.
         claimed = store.claim_unowned_refs("anki", login) if claim else 0
         claim_note = (
             f" ({claimed} unowned ref(s) claimed for {login})" if claimed else ""
@@ -131,16 +143,6 @@ def _sync_one_user(
         refs = store.list_refs(kind="anki", owner_login=login, limit=limit)
         specs = [s for s in (spec_from_ref(r) for r in refs) if s is not None]
         retire_ids = [] if no_retire else retired_ref_ids(store, login=login)
-
-        account = store.get_web_user(login)
-        if account is None or not account.enabled:
-            return f"{prefix}: account is no longer active; skipping."
-        creds = get_user_credentials(store, login)
-        if creds is None:  # pragma: no cover - anki_logins() already filtered these out
-            raise AnkiSyncMisconfigured(
-                f"{login!r} has no AnkiWeb credentials configured on /account."
-            )
-        email, password = creds
 
         mirror_dir = root / login
         mirror_dir.mkdir(parents=True, exist_ok=True)
@@ -156,32 +158,33 @@ def _sync_one_user(
             project=project,
             retire_ref_ids=retire_ids,
         )
-        now = datetime.now(UTC).isoformat()
-        # Acknowledge the revision from the pushed snapshot. A retag that
-        # lands mid-tick has a different revision and stays pending.
-        pushed_revisions = (
-            {}
-            if result.aborted
-            else {
-                s.ref_id: s.pending_deck_revision
-                for s in specs
-                if s.pending_deck_revision is not None
-            }
-        )
         for ref_id in result.deleted_ref_ids:
             # Specs are owner-scoped authored refs. Retiring keeps the deletion
             # durable across ticks; a new explicit add gets a new ref/guid.
             store.retire_ref(ref_id)
-        for ref_id, st in stats.items():
-            # FLAT keys — `meta_patch` is a shallow jsonb `||` merge, so a
-            # nested `{"anki": {...}}` would REPLACE the whole meta.anki
-            # object (wiping guid/content_sha the projection dedups on —
-            # the 2026-07 incident). Patch top-level keys only.
-            patch: dict[str, Any] = {"anki_stats": st, "anki_synced_at": now}
-            if ref_id in pushed_revisions:
-                patch["anki_synced_deck_revision"] = pushed_revisions[ref_id]
-            store.update_ref(ref_id, meta_patch=patch)
         if not result.aborted:
+            now = datetime.now(UTC).isoformat()
+            meta_by_ref = {ref.id: ref.meta or {} for ref in refs}
+            for spec in specs:
+                ref_id = spec.ref_id
+                st = stats.get(ref_id)
+                if st is None:
+                    continue
+                meta = meta_by_ref[ref_id]
+                revision = spec.pending_deck_revision
+                if (
+                    meta.get("anki_stats") == st
+                    and spec.previously_synced
+                    and revision is None
+                    and not spec.restore_pending
+                ):
+                    continue
+                # Flat keys preserve the projection's nested meta.anki.
+                patch: dict[str, Any] = {"anki_stats": st, "anki_synced_at": now}
+                if revision is not None:
+                    # A concurrent retag has a different revision and remains pending.
+                    patch["anki_synced_deck_revision"] = revision
+                store.update_ref(ref_id, meta_patch=patch)
             for spec in specs:
                 if spec.restore_pending and spec.ref_id in stats:
                     store.clear_ref_meta_keys(

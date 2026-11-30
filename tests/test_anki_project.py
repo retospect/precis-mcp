@@ -8,6 +8,7 @@ network — so these run in the gate. Uses unique guids per test so the shared
 from __future__ import annotations
 
 import uuid
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -19,6 +20,7 @@ from precis.anki.project import (
     title_for,
 )
 from precis.anki.sync import ForeignCard
+from precis.store import Store
 from precis.users import hash_password
 
 OWNER = "reto"
@@ -92,12 +94,19 @@ class TestProjection:
             ).fetchone()
         assert card is not None and "A!" in card[0]
 
-    def test_reproject_unchanged_is_noop(self, store) -> None:
+    def test_reproject_unchanged_is_noop(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         guid = _uid()
-        card = _card(guid, {"Text": "The {{c1::x}} y."})
+        card = _card(guid, {"Text": "The {{c1::x}} y."}, stats={"lapses_total": 1})
         project_cards(store, [card], owner_login=OWNER)
-        res = project_cards(store, [card], owner_login=OWNER)  # identical content
+        update = MagicMock(wraps=store.update_ref)
+        monkeypatch.setattr(store, "update_ref", update)
+
+        res = project_cards(store, [card], owner_login=OWNER)
+
         assert res.unchanged == 1 and res.updated == 0 and res.inserted == 0
+        update.assert_not_called()
 
     def test_reproject_changed_updates(self, store) -> None:
         guid = _uid()

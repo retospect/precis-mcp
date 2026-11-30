@@ -144,7 +144,7 @@ SQL watchdogs, reviewers and disk monitoring:
 
 Notable pass mechanics
 ----------------------
-* ``anki_sync`` runs as a daily cadence and as an owner-bound on-demand job.
+* ``anki_sync`` runs every 6h03m and as an owner-bound on-demand job.
   Both use the per-account sync lock. The job needs a mirror-configured
   runner sharing the cadence's AnkiWeb failure backoff. A successful cadence
   clears only the deadline it saw at start, preserving newer failures.

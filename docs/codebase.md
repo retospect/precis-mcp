@@ -293,7 +293,7 @@ Anki sync worker adds the snapshot to the mirror's media collection, embeds
 its filename in the cloze note, and waits for incremental media sync.
 An authenticated caller can queue the same sync for their own cards through
 the `anki_sync` job type. The worker claim gate requires a configured Anki
-mirror, and the job shares the daily cadence's failure backoff.
+mirror, and the job shares the 6h03m cadence's exponential failure backoff.
 
 The jobs settings surface reports effective allowlisted flags. Flag updates
 and reverts take a per-key transaction lock before reading the predecessor,

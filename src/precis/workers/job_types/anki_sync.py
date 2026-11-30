@@ -1,6 +1,6 @@
 """``anki_sync`` job_type — an on-demand AnkiWeb sync of ONE user's cards.
 
-The scheduler's ``anki_sync`` cadence (24h29m) and the ``precis anki-sync``
+The scheduler's ``anki_sync`` cadence (6h03m) and the ``precis anki-sync``
 CLI were the only ways to push freshly edited cards (gr747312). This is the
 non-SSH door::
 

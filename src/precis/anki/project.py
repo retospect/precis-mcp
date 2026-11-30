@@ -81,20 +81,20 @@ class ProjectResult:
 
 def _foreign_index(
     store: Any, owner_login: str
-) -> dict[str, tuple[int, str | None, str | None]]:
-    """guid → (ref_id, content_sha, owner_login) for every live projected
+) -> dict[str, tuple[int, str | None, str | None, dict[str, Any] | None]]:
+    """guid → (ref_id, content_sha, owner_login, stats) for every live projected
     foreign ref that's either already ``owner_login``'s or unowned (a legacy
     row projected before per-user ownership existed) — an unowned hit is how
     a legacy card gets claimed on its next content change."""
     with store.pool.connection() as conn:
         rows = conn.execute(
             "select ref_id, meta->'anki'->>'guid', meta->'anki'->>'content_sha', "
-            "owner_login "
+            "owner_login, meta->'anki_stats' "
             "from refs where kind = 'anki' and retired_at is null "
             "and meta->>'source' = %s and (owner_login = %s or owner_login is null)",
             (FOREIGN_SOURCE, owner_login),
         ).fetchall()
-    return {g: (r, sha, owner) for r, g, sha, owner in rows if g}
+    return {g: (r, sha, owner, stats) for r, g, sha, owner, stats in rows if g}
 
 
 def project_cards(store: Any, cards: list[Any], *, owner_login: str) -> ProjectResult:
@@ -115,10 +115,9 @@ def project_cards(store: Any, cards: list[Any], *, owner_login: str) -> ProjectR
         stats = c.stats or {}
         prior = existing.get(c.guid)
         if prior is not None and prior[1] == sha:
-            # Content unchanged → refresh only the recall stats (they move on
-            # every review). A cheap meta-only patch — NO card_combined re-emit,
-            # so no re-embed. Keeps the leech-finder current for free.
-            if stats:
+            # Changed recall stats need only a metadata patch, which preserves
+            # the existing card_combined chunk and embedding.
+            if stats and prior[3] != stats:
                 store.update_ref(prior[0], meta_patch={"anki_stats": stats})
             if prior[2] is None:
                 store.set_ref_owner(prior[0], owner_login)
@@ -157,7 +156,7 @@ def project_cards(store: Any, cards: list[Any], *, owner_login: str) -> ProjectR
                     store.set_ref_owner(prior[0], owner_login, conn=conn)
             res.updated += 1
 
-    for guid, (ref_id, _sha, _owner) in existing.items():
+    for guid, (ref_id, _sha, _owner, _stats) in existing.items():
         if guid not in seen:
             store.retire_ref(ref_id)
             res.deleted += 1
