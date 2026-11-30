@@ -653,6 +653,27 @@ def _dispatch(ctx: Any) -> Any:
 
 
 class TestDispatch:
+    def test_doi_retired_after_queueing_fails_with_restore_hint(
+        self, store: Store, handler: PaperHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handler.put(doi=[DOI])
+        (job,) = _jobs(store)
+        ref_id, _ = store.upsert_stub_paper(
+            identifiers=[("doi", DOI)], title="The Requested Paper"
+        )
+        store.retire_ref(ref_id)
+        monkeypatch.setattr(
+            paper_ingest, "_s2_lookup", lambda doi: {"title": "The Requested Paper"}
+        )
+        out: list[tuple[str, dict[str, Any]]] = []
+        _dispatch(fake_ctx(store, job["meta"], out))
+
+        [(event, failure)] = out
+        assert event == "fail"
+        assert failure["failure_class"] == "input"
+        assert f"held by retired paper pa{ref_id}" in failure["reason"]
+        assert f"edit(kind='paper', id='pa{ref_id}'" in failure["reason"]
+
     def test_s2_hit_mints_pinned_stub(
         self, store: Store, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from precis.errors import Conflict
+from precis.errors import Conflict, Gone
 from precis.store.types import Tag
 from precis.workers.job_types import JobTypeSpec
 
@@ -443,6 +443,7 @@ def _dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> None:
                 authors=authors,
                 set_by="agent",
                 s2_meta=s2_meta,
+                refuse_retired=True,
                 conn=conn,
             )
             if created:
@@ -512,7 +513,7 @@ def _dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> None:
             # the pin always re-arms one immediate fetch retry.
             ctx.store.pin_stub_for_fetch(ref_id, conn=conn, restamp_min_hours=None)
 
-    except Conflict as exc:
+    except (Conflict, Gone) as exc:
         ctx.record_failure(f"paper_ingest {doi}: {exc}", failure_class="input")
         return
 

@@ -1778,7 +1778,9 @@ class PaperHandler(Handler):
                 n_skipped += 1
                 lines.append(
                     f"  {doi}  resolves only to a deleted paper "
-                    f"(pa{tomb}) — not queueing"
+                    f"(pa{tomb}) — restore with "
+                    f"edit(kind='paper', id='pa{tomb}', "
+                    "args={'retire': False, 'reason': '<why>'})"
                 )
                 continue
             outcome = paper_ingest.ensure_queued(self.store, doi, origin="put")
@@ -2712,6 +2714,7 @@ class PaperHandler(Handler):
                 authors=stub_authors,
                 set_by="dream",
                 s2_meta=s2_meta,
+                refuse_retired=True,
                 conn=conn,
             )
             if (

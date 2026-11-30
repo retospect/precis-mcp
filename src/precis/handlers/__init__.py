@@ -123,10 +123,9 @@ runtime reserves suffix bytes so the continuation names the first unseen
 span. Marked excerpts keep oversized sentences from stalling the walk
 (:mod:`precis.handlers._paper_sentences`).
 
-Paper ``view="lookup"`` bypasses acquisition and processing marks. Held
-records can be stubs.
-
-Paper identity warnings exclude misleading issue-page prefixes.
+``view="lookup"`` includes stubs and bypasses acquisition and marks.
+Identity warnings skip issue-page prefixes. Acquisition requires restoring
+retired identifier holders.
 
 Memory body writes lock the ref and anchored writes recheck the snapshot.
 Ruling dates come from explicit metadata because a moved decision can

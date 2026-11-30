@@ -1753,6 +1753,32 @@ class TestPutAcquisitionMode:
     mint mode (acquisition-mode findings): a claim whose supporting
     paper isn't in the corpus yet. AC #1 / #2 / #8 (regression)."""
 
+    def test_retired_want_is_refused_or_skipped(self, store: Store) -> None:
+        doi = "10.1234/retired-evidence"
+        retired_id, _ = store.upsert_stub_paper(identifiers=[("doi", doi)])
+        store.retire_ref(retired_id)
+        provenance = f"memory:{_seed_memory(store)}"
+        h = _make_handler(store)
+        hint = f"edit(kind='paper', id='pa{retired_id}'"
+
+        with pytest.raises(Gone, match=f"retired paper pa{retired_id}") as refusal:
+            h.put(
+                title="claim", body="body", wants=[{"doi": doi}], provenance=provenance
+            )
+        assert hint in str(refusal.value)
+
+        response = h.put(
+            title="claim",
+            body="body",
+            wants=[{"doi": doi}, {"doi": "10.1234/live-evidence"}],
+            provenance=provenance,
+        )
+        assert "awaiting evidence from 1 paper(s)" in response.body
+        assert "skipped:" in response.body and hint in response.body
+        fid = int(_search(r"id=(\d+)", response.body).group(1))
+        (link,) = store.links_for(fid, direction="out", relation="awaits-evidence")
+        assert link.dst_ref_id != retired_id
+
     def test_wants_mints_acquiring_finding_with_linked_stub(self, store) -> None:
         """AC #1: mints STATUS:acquiring, a DREAM:acquire stub linked
         awaits-evidence, and the stub is claimable by fetch_oa (carries

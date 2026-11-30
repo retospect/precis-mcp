@@ -44,7 +44,7 @@ from psycopg import Connection, errors
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from precis.errors import BadInput, Conflict, NotFound
+from precis.errors import BadInput, Conflict, Gone, NotFound
 from precis.hints import Hint, converted_redirect_hint, merged_redirect_hint
 from precis.store._body_predicate import (
     THIN_BODY_MAX_CHUNKS,
@@ -1227,6 +1227,7 @@ class RefsMixin:
         authors: Any = None,
         set_by: ActorSlug = "dream",
         s2_meta: dict[str, Any] | None = None,
+        refuse_retired: bool = False,
         conn: Connection | None = None,
     ) -> tuple[int, bool]:
         """Idempotently find-or-mint a stub paper ref by identifier-collapse.
@@ -1241,6 +1242,8 @@ class RefsMixin:
         no-op. On a miss (or none supplied), mints a ``paper`` ref with a
         fresh ``cite_key`` slug + ``meta.set_by=<set_by>``, registers
         every identifier, returns ``created=True``.
+        With ``refuse_retired=True``, a retired holder raises ``Gone``
+        before title validation or alias registration.
 
         ``s2_meta``: the mint-time S2 metadata patch
         (:func:`~precis.ingest.semantic_scholar.s2_stub_meta`), merged
@@ -1333,12 +1336,19 @@ class RefsMixin:
         def _do(c: Connection) -> tuple[int, bool]:
             for i, (id_kind, id_value) in enumerate(norm):
                 row = c.execute(
-                    "SELECT r.ref_id, r.title FROM ref_identifiers ri "
+                    "SELECT r.ref_id, r.title, r.retired_at FROM ref_identifiers ri "
                     "JOIN refs r ON r.ref_id = ri.ref_id "
                     "WHERE ri.id_kind = %s AND ri.id_value = %s",
                     (id_kind, id_value),
                 ).fetchone()
                 if row is not None:
+                    if refuse_retired and row[2] is not None:
+                        handle = f"pa{row[0]}"
+                        raise Gone(
+                            f"acquire: {id_kind}:{id_value} is held by retired paper {handle}",
+                            next=f"edit(kind='paper', id='{handle}', "
+                            "args={'retire': False, 'reason': '<why>'})",
+                        )
                     check_title(int(row[0]), row[1])
                     if i >= direct_count:
                         # The hit came through a derived (cross-scheme)

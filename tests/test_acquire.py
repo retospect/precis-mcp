@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from precis.dispatch import Hub
-from precis.errors import BadInput
+from precis.errors import BadInput, Gone
 from precis.handlers import paper as paper_mod
 from precis.handlers.paper import (
     PaperHandler,
@@ -221,6 +221,29 @@ def test_acquire_is_idempotent(handler: PaperHandler, store: Store) -> None:
     assert second_ref is not None and second_ref.slug is not None
     assert record_handle(store, second_ref.slug) in second.body
     assert "get(id=" in second.body
+
+
+def test_put_paper_doi_refuses_retired_holder(handler: PaperHandler) -> None:
+    args = {"doi": "10.1/x", "title": "A paper to fetch"}
+    first = handler.put(args=args)
+    handle = f"pa{_ref_id(first.body)}"
+    handler.edit(
+        id=handle,
+        args={"retire": True, "force": True, "reason": "retire test stub"},
+    )
+
+    with pytest.raises(Gone, match=f"retired paper {handle}") as refusal:
+        handler.put(args=args)
+    assert "awaiting fetch" not in str(refusal.value)
+    assert refusal.value.next == (
+        f"edit(kind='paper', id='{handle}', "
+        "args={'retire': False, 'reason': '<why>'})"
+    )
+
+    handler.edit(id=handle, args={"retire": False, "reason": "restore test stub"})
+    retry = handler.put(args=args)
+    assert retry.ref_id == first.ref_id
+    assert "pinned to front of fetch queue" in retry.body
 
 
 def test_acquire_reports_ref_id(handler: PaperHandler) -> None:

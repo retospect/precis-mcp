@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg.errors import UniqueViolation
 
-from precis.errors import BadInput, Conflict
+from precis.errors import BadInput, Conflict, Gone
 from precis.handlers._finding_common import cap_finding_title
 from precis.identity import make_finding_paper_id, make_pub_id
 from precis.response import Response
@@ -327,7 +327,7 @@ def put_acquiring(
                     conn=conn,
                 )
             stub_lines: list[str] = []
-            conflicts: list[Conflict] = []
+            refusals: list[Conflict | Gone] = []
             for w in parsed_wants:
                 identifiers: list[tuple[str, str]] = []
                 if w.doi:
@@ -340,10 +340,11 @@ def put_acquiring(
                         title=w.title,
                         year=w.year,
                         set_by="dream",
+                        refuse_retired=True,
                         conn=conn,
                     )
-                except Conflict as exc:
-                    conflicts.append(exc)
+                except (Conflict, Gone) as exc:
+                    refusals.append(exc)
                     continue
                 if created:
                     store.add_tag(
@@ -375,8 +376,8 @@ def put_acquiring(
                 stub_lines.append(
                     f"  {stub_handle} ({'minted' if created else 'already tracked'})"
                 )
-            if not stub_lines and conflicts:
-                raise conflicts[0]
+            if not stub_lines and refusals:
+                raise refusals[0]
     except UniqueViolation:
         # Collision on pub_id: this finding already exists.
         return collision_response(pub_id)
@@ -388,7 +389,7 @@ def put_acquiring(
             f"provenance: {provenance_target.raw}\n"
             f"status: STATUS:{_STATUS_ACQUIRING}\n"
             f"awaiting evidence from {len(stub_lines)} paper(s):\n"
-            + "\n".join(stub_lines + [f"  skipped: {exc}" for exc in conflicts])
+            + "\n".join(stub_lines + [f"  skipped: {exc}" for exc in refusals])
             + "\n"
             f"placeholder: [{pub_id}] (use in text; precis resolve "
             f"substitutes the primary cite_key once STATUS:established)"
