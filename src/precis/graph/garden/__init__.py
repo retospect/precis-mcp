@@ -159,11 +159,12 @@ judgments consistent without detector interpretation or broader apply
 doors. Sampled reviews read bounded body excerpts; merge repointing
 never synthesizes loser's unique claims into the winner.
 
-**Scheduling.** The ``graph_garden`` in-process job accepts one or more passes
-(:data:`precis.graph.garden.candidates.PASS_CHOICES`). ``limit`` bounds scans
-and ``max_proposals`` bounds writes. Per-detector deadlines skip slow detectors
-(gr503580). Cursors in job ``meta.garden.cursors`` rotate through the corpus.
-Compact ranks only live memory cards because only memories can receive claims.
+**Scheduling.** The ``graph_garden`` job runs
+:data:`precis.graph.garden.candidates.PASS_CHOICES` with ``limit`` for scans,
+``max_proposals`` for writes and per-detector deadlines (gr503580).
+Job ``meta.garden.cursors`` rotates scans.
+Compact ranks live memory cards and checks vector equality independently
+because clustered HNSW can miss identical vectors (gr817940).
 Grab-bag saves its cursor before starting a body that could exhaust the budget.
 An operator seeds a recurring todo in Watches with ``meta.schedule``,
 ``meta.executor='job_inproc'`` and ``meta.job_type='graph_garden'``.

@@ -2883,19 +2883,22 @@ def _compact_related(
                 key = prefix + suffix
                 if value or key in saved:
                     next_cursors[key] = int(value)
-    # Only live memories can receive claims. The recall leg is the same
-    # bounded approximate ANN probe as :func:`_grab_bag_homes` — one
-    # LATERAL per firing ref over live memory card vectors, ordered by
-    # distance alone inside the probe (HNSW supplies only that ordering),
-    # then the ``(d, ref_id)`` tie-break and the distance floor on the
-    # probe's rows. The exact materialized scan it replaced read every
-    # live memory card embedding and ranked the whole set per firing ref
-    # (gr800411, review td800465). A probe can miss a valid neighbour —
-    # the bucket is a hint, never a census.
+    # HNSW can miss even an identical vector in a clustered corpus
+    # (gr817940). Merge an indexed equality lookup with the bounded ANN
+    # probe so exact matches do not depend on HNSW graph traversal.
     vecs = _card_vectors(store, ids)
     if vecs:
         from precis.store._chunks_ops import _ann_route, _prepare_filtered_ann
 
+        live_cards = (
+            "FROM chunk_embeddings ce "
+            "JOIN chunks c ON c.chunk_id = ce.chunk_id "
+            "AND c.retired_at IS NULL AND c.chunk_kind = 'card_combined' "
+            "JOIN refs r ON r.ref_id = c.ref_id "
+            "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
+            "WHERE r.kind = 'memory' AND r.retired_at IS NULL "
+            "AND r.ref_id <> q.rid AND ce.status = 'ok' AND ce.vector IS NOT NULL "
+        )
         with store.pool.connection() as conn:
             # The literal kind predicate lets the planner pick the memory
             # partial HNSW index; it is sound only once the kind fill is
@@ -2906,18 +2909,18 @@ def _compact_related(
                 "SELECT q.rid, n.ref_id, n.d FROM unnest("
                 "%(ids)s::bigint[], %(vs)s::text[]) AS q(rid, v) "
                 "JOIN LATERAL ("
-                "SELECT p.ref_id, p.d FROM ("
-                "SELECT r.ref_id, ce.vector <=> q.v::vector AS d FROM refs r "
-                "JOIN chunks c ON c.ref_id = r.ref_id "
-                "AND c.retired_at IS NULL AND c.chunk_kind = 'card_combined' "
-                "JOIN chunk_embeddings ce ON ce.chunk_id = c.chunk_id "
-                "AND ce.status = 'ok' AND ce.vector IS NOT NULL "
+                "(SELECT DISTINCT r.ref_id, q.v::vector <=> q.v::vector AS d "
+                + live_cards
+                + "AND (ce.kind = 'memory' OR ce.kind IS NULL) "
+                "AND md5(ce.vector::text) = md5(q.v::vector::text) "
+                "AND ce.vector = q.v::vector "
+                "ORDER BY r.ref_id LIMIT %(top_k)s) "
+                "UNION ALL "
+                "(SELECT r.ref_id, ce.vector <=> q.v::vector AS d "
+                + live_cards
                 + ("AND ce.kind = 'memory' " if route == "partial" else "")
-                + "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
-                "WHERE r.kind = 'memory' AND r.retired_at IS NULL "
-                "AND r.ref_id <> q.rid "
-                "ORDER BY ce.vector <=> q.v::vector LIMIT %(probe)s) p "
-                "ORDER BY p.d, p.ref_id) n ON true "
+                + "ORDER BY ce.vector <=> q.v::vector LIMIT %(probe)s)"
+                ") n ON true "
                 "ORDER BY q.rid, n.d, n.ref_id",
                 {
                     "ids": list(vecs),
@@ -2925,6 +2928,7 @@ def _compact_related(
                         "[" + ",".join(map(str, vec)) + "]" for vec in vecs.values()
                     ],
                     "probe": _COMPACT_RECALL_PROBE,
+                    "top_k": PRUNE_TOP_K,
                 },
             ).fetchall()
         found_recall: dict[int, set[int]] = {}

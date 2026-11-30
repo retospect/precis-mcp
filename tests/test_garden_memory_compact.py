@@ -790,9 +790,10 @@ def test_compact_related_includes_recall_and_restated(
         )
         conn.execute(
             "INSERT INTO chunks (ref_id, ord, chunk_kind, text, meta) "
-            "SELECT ref_id, CASE WHEN ref_id % 4 = 0 THEN 0 ELSE -1 END, "
-            "CASE WHEN ref_id % 4 = 0 THEN 'memory_body' ELSE 'card_combined' END, "
-            "title, '{}'::jsonb FROM refs WHERE title LIKE 'compact profile %'",
+            "SELECT ref_id, CASE WHEN g % 4 = 2 THEN 0 ELSE -1 END, "
+            "CASE WHEN g % 4 = 2 THEN 'memory_body' ELSE 'card_combined' END, "
+            "title, '{}'::jsonb FROM generate_series(1, 6000) g "
+            "JOIN refs ON title = 'compact profile ' || g",
         )
         conn.execute(
             "INSERT INTO chunk_embeddings (chunk_id, embedder, vector, status, attempts) "
@@ -802,9 +803,22 @@ def test_compact_related_includes_recall_and_restated(
             "FROM chunks c CROSS JOIN embedders em "
             "WHERE em.is_default AND c.text LIKE 'compact profile %'",
         )
+        # Give the closest ineligible rows the same vector as the target.
+        # The equality lookup must honor the same scope as the ANN leg.
+        conn.execute(
+            "UPDATE chunk_embeddings ce SET vector = ("
+            "SELECT te.vector FROM chunk_embeddings te "
+            "JOIN chunks tc ON tc.chunk_id = te.chunk_id "
+            "WHERE tc.ref_id = %s AND tc.chunk_kind = 'card_combined') "
+            "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
+            "WHERE ce.chunk_id = c.chunk_id "
+            "AND r.title IN ('compact profile 1', 'compact profile 2', "
+            "'compact profile 4')",
+            (target,),
+        )
         conn.execute("ANALYZE refs; ANALYZE chunks; ANALYZE chunk_embeddings")
     candidate = _compact_candidate(store, target)
-    assert neighbour in candidate.evidence["related"]["recall"]
+    assert candidate.evidence["related"]["recall"] == [neighbour]
     assert keeper in candidate.evidence["related"]["restated"]
     ((sql, params),) = issued
     with store.pool.connection() as conn:
@@ -814,6 +828,7 @@ def test_compact_related_includes_recall_and_restated(
             for row in conn.execute("EXPLAIN (ANALYZE, BUFFERS) " + sql, params)
         )
     assert "Index Scan using chunk_embeddings_vec_hnsw" in plan, plan
+    assert "chunk_embeddings_memory_exact_idx" in plan, plan
     assert "Seq Scan on chunk_embeddings" not in plan, plan
     assert _exec_ms(plan) < cand.DETECTOR_DEADLINE_S * 1000
 
