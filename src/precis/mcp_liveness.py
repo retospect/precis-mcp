@@ -22,6 +22,13 @@ without processes or sockets:
   nothing here (``embedder_wedged_warming``: healthz OK, model never warm).
   ``tools/list`` does not enter tool dispatch, so a server busy with a burst
   of slow tool calls still answers it — load is not mistaken for a wedge.
+- :func:`probe_any_answer` — the auth-free shape for deployments that hold
+  no token they can trust to stay accepted (the launchd self-supervision,
+  where a credential-class rotation invalidates the probe token *after*
+  the new child is already healthy — three 401s would SIGKILL it,
+  gr660009). It asks only whether the process still speaks HTTP: the
+  bearer gate's 401 counts as alive, a rotated token can never
+  false-positive, and a wedged event loop still fails every probe.
 - :class:`WedgeDetector` — pure state: consecutive failures, a startup grace
   and a cooldown between kills. Feed it probe outcomes, it says when to act.
 - :func:`run_liveness_loop` — the thread body a supervisor starts.
@@ -59,6 +66,7 @@ calling it; a test pins the two together.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import os
@@ -68,6 +76,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
@@ -153,24 +162,24 @@ async def _probe_async(url: str, token: str) -> None:
 _UNWIND_S = 5.0
 
 
-def probe(url: str, token: str, timeout_s: float) -> str | None:
-    """One MCP round-trip; ``None`` when healthy, else a one-line reason.
+def _deadlined(
+    call: Callable[[], None], timeout_s: float, timeout_msg: str
+) -> str | None:
+    """Run ``call`` on its own daemon thread with a hard deadline.
 
-    Runs on its own daemon thread with a hard deadline. Cancelling a client
-    mid-request against a peer that never answers has to unwind the HTTP
-    stream; if that unwind itself blocked, a probe run inline would freeze
-    the detector on exactly the server it exists to catch.
+    Cancelling a client mid-request against a peer that never answers has
+    to unwind the HTTP stream; if that unwind itself blocked, a probe run
+    inline would freeze the detector on exactly the server it exists to
+    catch — so the join bound, not the call's own timeout, is the wall.
     """
     started = time.monotonic()
     outcome: list[str | None] = []
 
     def _run() -> None:
         try:
-            asyncio.run(asyncio.wait_for(_probe_async(url, token), timeout_s))
+            call()
         except TimeoutError:
-            outcome.append(
-                f"no answer to initialize+tools/list within {timeout_s:.0f}s"
-            )
+            outcome.append(timeout_msg)
         except Exception as exc:
             elapsed = time.monotonic() - started
             outcome.append(f"{type(exc).__name__}: {exc} after {elapsed:.1f}s")
@@ -181,8 +190,75 @@ def probe(url: str, token: str, timeout_s: float) -> str | None:
     worker.start()
     worker.join(timeout_s + _UNWIND_S)
     if not outcome:
-        return f"no answer within {timeout_s:.0f}s and the probe did not unwind"
+        return f"{timeout_msg} and the probe did not unwind"
     return outcome[0]
+
+
+def probe(url: str, token: str, timeout_s: float) -> str | None:
+    """One MCP round-trip; ``None`` when healthy, else a one-line reason."""
+    return _deadlined(
+        lambda: asyncio.run(asyncio.wait_for(_probe_async(url, token), timeout_s)),
+        timeout_s,
+        f"no answer to initialize+tools/list within {timeout_s:.0f}s",
+    )
+
+
+#: A minimal JSON-RPC ``initialize`` POST: enough for the bearer gate to
+#: answer 401 (alive) where a wedged event loop answers nothing.
+_ANY_ANSWER_BODY = json.dumps(
+    {
+        "jsonrpc": "2.0",
+        "id": "precis-liveness",
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "precis-liveness", "version": "0"},
+        },
+    }
+).encode()
+_ANY_ANSWER_HEADERS = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+}
+
+
+def _any_answer_http(url: str, timeout_s: float) -> None:
+    parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError(f"liveness probe URL has no host: {url!r}")
+    conn = http.client.HTTPConnection(
+        parts.hostname, parts.port or 80, timeout=timeout_s
+    )
+    try:
+        conn.request(
+            "POST",
+            parts.path or "/",
+            body=_ANY_ANSWER_BODY,
+            headers=_ANY_ANSWER_HEADERS,
+        )
+        # The status line alone — the gate's 401 included — proves the
+        # process still speaks HTTP. The body is not read: a streamable
+        # POST can legitimately answer an SSE stream that never ends, and
+        # draining it would hand the probe exactly the hang it detects.
+        conn.getresponse()
+    finally:
+        conn.close()
+
+
+def probe_any_answer(url: str, timeout_s: float) -> str | None:
+    """One auth-free round-trip; ``None`` when the server answered at all.
+
+    The token probe proves a *healthy* server; this one only proves the
+    process still speaks HTTP, so it never sends a bearer — a credential
+    rotation that would fail the token probe on a healthy server cannot
+    false-positive here.
+    """
+    return _deadlined(
+        lambda: _any_answer_http(url, timeout_s),
+        timeout_s,
+        f"no HTTP answer within {timeout_s:.0f}s",
+    )
 
 
 def breadcrumb_path() -> Path:

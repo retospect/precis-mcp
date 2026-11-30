@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -45,6 +47,16 @@ CHILD = textwrap.dedent(
     if exit_code < 0:  # die of a signal, the way uvicorn re-raises SIGTERM
         os.kill(os.getpid(), -exit_code)
     sys.exit(exit_code)
+    """
+)
+
+# A stand-in for a child that never comes up — the boot-failure crash loop
+# behind gr814722: every generation exits 3 at once, so the port's only
+# answers are the supervisor's backoff-window 503s.
+CRASH_CHILD = textwrap.dedent(
+    """
+    import sys
+    sys.exit(3)
     """
 )
 
@@ -117,13 +129,12 @@ def _start(
         "127.0.0.1",
         "--port",
         str(port),
+        "--no-liveness",
     ]
     if prepare:
         cmd += ["--prepare", prepare]
     cmd += ["--", sys.executable, str(child), "{fd}", *child_args]
-    env = {
-        k: v for k, v in os.environ.items() if k != "PRECIS_MCP_TOKEN"
-    }  # liveness off
+    env = {k: v for k, v in os.environ.items() if k != "PRECIS_MCP_TOKEN"}
     # Own session, so _stop can kill the supervisor with every generation it
     # left behind (they inherit the process group).
     return subprocess.Popen(
@@ -358,15 +369,84 @@ def test_a_stop_that_lands_during_the_spawn_reaches_the_new_child(
 
 
 def test_a_crashing_child_is_restarted_after_a_backoff(tmp_path: Path) -> None:
+    """The crash backoff is a down window (gr814722): the supervisor itself
+    answers the queue with a named 503, and after it a *distinct* generation
+    must serve — a 503 alone would also pass a supervisor that never
+    respawned."""
     port = _free_port()
     proc = _start(tmp_path, port, "0", "3", "gen")
     try:
-        _connect_and_read(port)
-        _connect_and_read(port)  # served by the respawn after the 1 s backoff
+        first_pid = _connect_and_read(port).split()[1]
+        deadline = time.monotonic() + 30
+        saw_503 = False
+        second_pid = ""
+        while time.monotonic() < deadline and not (saw_503 and second_pid):
+            try:
+                # No request bytes: the stand-in child answers without
+                # reading, so a request would RST its reply; the drain
+                # still sends its 503 after the read deadline.
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+                    c.settimeout(4)
+                    raw = c.makefile("rb").read().decode("utf-8", "replace")
+            except OSError:
+                time.sleep(0.05)  # a spawn-gap connect still just queues
+                continue
+            if raw.startswith("HTTP/1.1 503"):
+                saw_503 = True
+            elif raw.startswith("gen "):
+                second_pid = raw.split()[1]
+        assert saw_503, "the crash backoff never answered the backlog with a 503"
+        assert second_pid and second_pid != first_pid, (
+            "no replacement generation served after the backoff"
+        )
     finally:
         err = _stop(proc)
     assert "crashed (exit 3)" in err
     assert "respawning in 1s" in err
+
+
+def test_a_boot_failure_answers_the_backlog_with_a_named_503(
+    tmp_path: Path,
+) -> None:
+    """gr814722: a child that keeps failing to boot darkens the port — the
+    kernel backlog parks connections and the connector waits out its own
+    timeout to report "unreachable" with no cause. During the restart
+    backoff the supervisor drains the queue itself with a 503 that names
+    the crash."""
+    port = _free_port()
+    proc = _start(tmp_path, port, child_source=CRASH_CHILD)
+    try:
+        deadline = time.monotonic() + 30
+        response = ""
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+                    payload = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+                    c.sendall(
+                        b"POST /mcp HTTP/1.1\r\nHost: x\r\n"
+                        + f"Content-Length: {len(payload)}\r\n\r\n".encode()
+                    )
+                    readable, _, _ = select.select([c], [], [], 0.1)
+                    assert not readable, "the supervisor answered before the POST body"
+                    c.sendall(payload)
+                    with c.makefile("rb") as stream:
+                        raw = stream.read()
+            except OSError:
+                time.sleep(0.05)  # a spawn-gap connect still just queues
+                continue
+            response = raw.decode("utf-8", errors="replace")
+            if "503" in response:
+                break
+            time.sleep(0.05)
+        status, _, rest = response.partition("\r\n")
+        assert "503" in status
+        assert "Retry-After:" in rest
+        body = json.loads(rest.split("\r\n\r\n", 1)[1])
+        assert body["error"] == "backend unavailable"
+        assert "crashed" in body["detail"]
+    finally:
+        err = _stop(proc)
+    assert "crashed (exit 3)" in err
 
 
 @pytest.mark.parametrize(
@@ -402,7 +482,11 @@ def test_supervisor_command_relaunches_serve_on_the_fd() -> None:
     sup, child = cmd[:sep], cmd[sep + 1 :]
     assert sup[0] == "/venv/bin/python"
     assert "precis.mcp_supervisor" in sup
-    assert "--no-liveness" in sup
+    # gr814722: the public daemon gets the auth-free probe — a 401 still
+    # counts as an answer, so a credential rotation can never read as a
+    # wedge and SIGKILL a healthy generation (the gr660009 hazard).
+    assert sup[sup.index("--probe") + 1] == "any"
+    assert "--no-liveness" not in sup
     assert "--host" in sup and "127.0.0.1" in sup
     assert "--port" in sup and "8766" in sup
     assert child[0] == "/venv/bin/python"

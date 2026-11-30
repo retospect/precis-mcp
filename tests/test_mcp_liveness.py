@@ -27,6 +27,7 @@ from precis.mcp_liveness import (
     WedgeDetector,
     breadcrumb_path,
     probe,
+    probe_any_answer,
     record_wedge_kill,
     run_liveness_loop,
 )
@@ -239,5 +240,64 @@ def test_probe_fails_within_timeout_on_a_server_that_never_answers() -> None:
 
 def test_probe_fails_fast_on_a_closed_port() -> None:
     failure = probe(f"http://127.0.0.1:{_free_port()}/mcp", "token", 10.0)
+    assert failure is not None
+    assert "within" not in failure
+
+
+# --- probe_any_answer: the auth-free shape (gr814722) --------------------
+
+
+def test_probe_any_answer_passes_on_a_live_mcp_server(live_mcp: str) -> None:
+    assert probe_any_answer(live_mcp, 10.0) is None
+
+
+def test_probe_any_answer_counts_an_auth_rejection_as_alive() -> None:
+    """The bearer gate's 401 to an unauthenticated POST is still an answer:
+    this probe only asks whether the process speaks HTTP, so a credential
+    rotation can never false-positive a healthy generation into a wedge
+    kill (the gr660009 hazard the token probe carried on this path)."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        port = listener.getsockname()[1]
+        answered = threading.Event()
+
+        def reply_401() -> None:
+            conn, _ = listener.accept()
+            try:
+                conn.recv(4096)
+                conn.sendall(
+                    b"HTTP/1.1 401 Unauthorized\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 25\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b'{"error": "unauthorized"}'
+                )
+                answered.set()
+            finally:
+                conn.close()
+
+        threading.Thread(target=reply_401, daemon=True).start()
+        assert probe_any_answer(f"http://127.0.0.1:{port}/mcp", 5.0) is None
+        assert answered.is_set()
+
+
+def test_probe_any_answer_fails_within_timeout_on_a_silent_socket() -> None:
+    # Accepts the TCP connection and says nothing — what a wedged public
+    # daemon's event loop looks like from the outside.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        port = listener.getsockname()[1]
+        started = time.monotonic()
+        failure = probe_any_answer(f"http://127.0.0.1:{port}/mcp", 2.0)
+        elapsed = time.monotonic() - started
+    assert failure is not None
+    assert "within 2s" in failure
+    assert elapsed < budget(6.0)
+
+
+def test_probe_any_answer_fails_fast_on_a_closed_port() -> None:
+    failure = probe_any_answer(f"http://127.0.0.1:{_free_port()}/mcp", 10.0)
     assert failure is not None
     assert "within" not in failure

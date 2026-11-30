@@ -362,7 +362,9 @@ swaps the typed surface for one `precis(command, text=)` tool over the same
 dispatcher — `tools/command_parser.py`; on this dev machine every Claude Code
 session shares one streamable-http server whose PID 1 is
 `mcp_supervisor.py`, which holds the port across restarts and runs
-`precis serve --fd` as a child, with `mcp_liveness.py` killing a wedged one.
+`precis serve --fd` as a child, with `mcp_liveness.py` killing a wedged one
+and the supervisor itself answering `503 backend unavailable` from the
+backlog during a crash or failed-prepare backoff (gr814722).
 The macOS public MCP daemon also uses that supervisor to retain its socket
 across code deploys. See the [MCP OAuth runbook](runbooks/mcp-oauth.md#public-mcp-deploy-restarts)), the **CLI**
 (`precis …`), the **web UI** (`src/precis_web/`, behind HTTP Basic against

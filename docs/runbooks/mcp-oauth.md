@@ -106,6 +106,16 @@ The full bounce can briefly take the listener down and interrupt active
 calls. Set `PRECIS_SERVE_SUPERVISOR=0` in the daemon environment to opt
 out of socket supervision. Restarts in that mode can interrupt connections.
 
+A SIGHUP reload replaces only the serving child: the supervisor process
+keeps running the code and arguments it was started with. Changes to
+`mcp_supervisor.py`/`mcp_liveness.py` or to the flags
+`supervisor_command` emits — the backlog 503 down-window and the
+auth-free `--probe any` wedge probe (gr814722) — therefore reach the
+public daemon only on a full restart of `com.precis.mcp-public`
+(bootout/bootstrap; what the deploy does when the plist changes). To
+activate a supervisor-only change, schedule that full restart — a
+draining reload never picks it up.
+
 Reconnect or retry reads after a timeout. For a write with no reply,
 look up its expected effect before retrying. The write may have committed
 before the connection closed.

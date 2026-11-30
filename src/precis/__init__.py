@@ -90,6 +90,11 @@ The macOS public MCP daemon disables the install watchdog so its child
 cannot restart during the venv swap. The deploy signals
 ``mcp_supervisor.py`` after installation to drain the serving child while
 keeping the listener bound for its replacement.
+During crash or failed-prepare backoff, the supervisor answers queued HTTP
+requests with a named 503 and Retry-After so clients see the backend failure
+before their connection times out. The public daemon's liveness probe uses
+no credential and counts an HTTP 401 as a response, so credential rotation
+cannot make a responsive child look wedged.
 
 ``__version__`` is read from the installed distribution metadata, so it cannot
 drift from ``pyproject.toml``; the literal is a fallback for a bare source tree.

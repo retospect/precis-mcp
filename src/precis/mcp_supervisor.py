@@ -13,8 +13,20 @@ together strand every idle session until a human reconnects it.
 A wedge detector (:mod:`precis.mcp_liveness`) probes the port from a
 thread; on its verdict the supervisor SIGKILLs the child and starts a new
 one at once — a wedge kill skips the crash backoff, since the detector's
-own kill cooldown already paces kills. It runs only when
-``PRECIS_MCP_TOKEN`` is set (the probe speaks real MCP and needs it).
+own kill cooldown already paces kills. ``--probe`` picks the shape:
+``token`` (real ``initialize`` + ``tools/list`` over the bearer, the
+stronger verdict) when ``PRECIS_MCP_TOKEN`` resolves, else ``any`` — an
+auth-free POST where the gate's 401 already counts as an answer.
+
+While no generation can serve — a crash backoff, a failed ``--prepare`` —
+the port's own virtue becomes the outage: the kernel backlog still parks
+connections, nothing ever answers, and a connector waits out its own
+timeout to report "unreachable" with no cause (gr814722, the third
+same-shape silent outage). During those waits the supervisor drains the
+queue itself: ``503 backend unavailable`` naming the crash and a
+``Retry-After``, so the failure names its cause. Planned turnovers keep
+the queue — a clean-exit respawn answers in seconds, so those connections
+still wait for the next generation rather than being churned.
 
 This supervisor binds the port **once** and keeps it bound for the life
 of the container. Each server generation is a child process that serves
@@ -53,10 +65,11 @@ the socket holder and a deploy's SIGHUP bounce reaches it. The gate is
 :func:`wants_self_supervision`; every other launch shape (``--fd``
 children, ``--uds`` callbacks, stdio sessions, terminals, tests, the
 container fallback) keeps its plain single process. The self-supervised
-run passes ``--no-liveness``: the probe's token can outlive its
+run passes ``--probe any``: the token probe's credential can outlive its
 acceptance (a credential-class rotation deletes the token file only after
 the new child already answers it 401), and three failed probes would
-SIGKILL healthy generations.
+SIGKILL a healthy generation — the auth-free probe cannot false-positive
+that way, so the public daemon gets wedge detection too (gr814722).
 
 Stopping: SIGTERM (``docker stop``) is forwarded to the child as
 :data:`DRAIN_SIGNAL`, so it finishes its in-flight calls before exiting
@@ -79,8 +92,10 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import logging
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -178,6 +193,86 @@ def bind_listener(host: str, port: int) -> socket.socket:
     return sock
 
 
+#: Maximum request bytes drained before the down-answer.
+_DRAIN_READ_CAP = 16384
+
+#: Per-connection cap on the request read, so a slow client cannot stall
+#: the drain through the whole backoff.
+_DRAIN_READ_TIMEOUT_S = 1.5
+
+
+def _drain_request(conn: socket.socket) -> None:
+    """Consume a short HTTP request before close can reset the 503."""
+    deadline = time.monotonic() + _DRAIN_READ_TIMEOUT_S
+    headers: bytearray | None = bytearray()
+    received = 0
+    limit = _DRAIN_READ_CAP
+    while received < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        conn.settimeout(remaining)
+        try:
+            part = conn.recv(min(4096, limit - received))
+        except TimeoutError:
+            return
+        if not part:
+            return
+        received += len(part)
+        if headers is None:
+            continue
+        headers.extend(part)
+        end = headers.find(b"\r\n\r\n")
+        if end == -1:
+            continue
+        limit = end + 4
+        for line in headers[:end].split(b"\r\n")[1:]:
+            name, _, value = line.partition(b":")
+            if name.lower() == b"content-length":
+                value = value.strip()
+                if value.isdigit():
+                    # Saturate before converting an arbitrarily long integer.
+                    significant = value.lstrip(b"0") or b"0"
+                    limit += (
+                        _DRAIN_READ_CAP
+                        if len(significant) > len(str(_DRAIN_READ_CAP))
+                        else int(significant)
+                    )
+                break
+        limit = min(limit, _DRAIN_READ_CAP)
+        headers = None
+
+
+def _send_unavailable(conn: socket.socket, detail: str, retry_after: int) -> None:
+    """Send the named 503 after a bounded attempt to drain the request."""
+    try:
+        _drain_request(conn)
+    except OSError:
+        return
+    body = json.dumps(
+        {
+            "error": "backend unavailable",
+            "detail": detail,
+            "next": "retry the connection; the precis MCP server is being "
+            "restarted by its supervisor",
+        }
+    ).encode()
+    response = (
+        b"HTTP/1.1 503 Service Unavailable\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Cache-Control: no-store\r\n"
+        b"Connection: close\r\n"
+        + f"Retry-After: {retry_after}\r\n".encode()
+        + f"Content-Length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    try:
+        conn.settimeout(_DRAIN_READ_TIMEOUT_S)
+        conn.sendall(response)
+    except OSError:
+        pass
+
+
 def child_argv(command: list[str], fd: int) -> list[str]:
     """Substitute the listening fd into the child command."""
     return [part.replace(FD_PLACEHOLDER, str(fd)) for part in command]
@@ -256,11 +351,14 @@ def supervisor_command(
         python,
         "-m",
         "precis.mcp_supervisor",
-        # Liveness stays off on this path: the probe token can outlive its
-        # acceptance (a credential-class rotation deletes the file only
-        # after the new child already answers it 401), and three failed
-        # probes would SIGKILL healthy generations.
-        "--no-liveness",
+        # The auth-free probe on this path: the token probe's credential
+        # can outlive its acceptance (a credential-class rotation deletes
+        # the token file only after the new child already answers it 401),
+        # and three failed probes would SIGKILL a healthy generation. A
+        # 401 still counts as an answer here, so rotation can never
+        # false-positive (gr660009, gr814722).
+        "--probe",
+        "any",
         "--host",
         host,
         "--port",
@@ -311,6 +409,13 @@ class Supervisor:
         self.stopping: int | None = None  # signal number once asked to stop
         self.wedge_killed = False
         self._bounce_pending = False  # a SIGHUP not yet forwarded to a child
+        # A down window: the drain thread 503s the backlog while it is open.
+        # The condition guards the window state and serializes the window
+        # check, the accept and the socket blocking-mode flip — see
+        # _drain_backlog for why accepts must not cross the handoff.
+        self._down = threading.Condition()
+        self._down_detail: str | None = None  # set: drain backlog with 503s
+        self._down_until = 0.0  # monotonic deadline of the open down window
 
     def on_wedge(self) -> None:
         """Liveness verdict: kill the child; run() respawns it without backoff."""
@@ -395,6 +500,80 @@ class Supervisor:
             _log(f"prepare failed (exit {r.returncode})")
         return r.returncode == 0
 
+    def _child_live(self) -> bool:
+        child = self.child
+        return child is not None and child.returncode is None
+
+    def _drain_backlog(self) -> None:
+        """Thread body: answer queued connections 503 while a down window is open.
+
+        Outside a window the thread parks on the condition — a queued
+        connection stays in the kernel backlog for the serving or next
+        generation (the gr459481 turnover property is untouched, and a
+        backlog that fills during a planned boot gap spins nothing). The
+        window opens only while no child exists, so the listen socket is
+        non-blocking for the window's life: ``accept`` is taken under the
+        same lock as the window check and cannot park across the handoff —
+        a connection it returns was queued during the window and gets the
+        503, a connection queued after the close stays for the child.
+        """
+        while self.stopping is None:
+            with self._down:
+                while self._down_detail is None and self.stopping is None:
+                    self._down.wait(0.5)
+                if self.stopping is not None:
+                    return
+            try:
+                readable, _, _ = select.select([self.sock], [], [], 0.25)
+            except (OSError, ValueError):
+                return
+            if not readable:
+                continue
+            with self._down:
+                detail = self._down_detail
+                if detail is None or self._child_live():
+                    continue
+                try:
+                    conn, _ = self.sock.accept()
+                except OSError:
+                    continue
+                remaining = max(int(self._down_until - time.monotonic()), 1)
+            try:
+                _send_unavailable(conn, detail, retry_after=remaining)
+            finally:
+                conn.close()
+
+    def _answer_while_down(self, seconds: float, detail: str) -> None:
+        """Open a down window for ``seconds``: the drain thread 503s the queue.
+
+        The held port is what saves a planned turnover — connections queue
+        in the kernel backlog for the next generation — but the same queue
+        is a dark window while a crash backoff runs: a connector waits out
+        its own timeout and reports "unreachable" with no cause (gr814722).
+        During the backoff — the stretch where we know nothing will answer
+        for a while — the drain thread answers the queue itself with a 503
+        that names what happened. A stop signal ends the wait at the next
+        tick rather than at the deadline. The socket is non-blocking only
+        inside the window, while no child can be accepting on it anyway;
+        the flip and the window state move under the one lock so the drain
+        never runs a blocking accept against the next generation's queue.
+        """
+        self._down_until = time.monotonic() + seconds
+        with self._down:
+            self.sock.setblocking(False)
+            self._down_detail = detail
+            self._down.notify_all()
+        try:
+            while self.stopping is None:
+                remaining = self._down_until - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.1, remaining))
+        finally:
+            with self._down:
+                self._down_detail = None
+                self.sock.setblocking(True)
+
     def _wait_child(self, child: subprocess.Popen[bytes]) -> int:
         """Wait for our child, reaping any orphan reparented to us (we are PID 1)."""
         while True:
@@ -415,10 +594,17 @@ class Supervisor:
         fd = self.sock.fileno()
         crashes = 0
         generation = 0
+        threading.Thread(
+            target=self._drain_backlog, daemon=True, name="mcp-drain"
+        ).start()
         while self.stopping is None:
             if not self._run_prepare():
                 crashes += 1
-                time.sleep(crash_backoff_s(crashes))
+                delay = crash_backoff_s(crashes)
+                self._answer_while_down(
+                    delay,
+                    "the server prepare step failed; restarting",
+                )
                 continue
             if self.stopping is not None:
                 # Asked to stop while the prepare step ran (gr462133).
@@ -459,7 +645,10 @@ class Supervisor:
                 f"generation {generation} crashed (exit {code}) after {uptime:.0f}s; "
                 f"respawning in {delay:.0f}s"
             )
-            time.sleep(delay)
+            self._answer_while_down(
+                delay,
+                f"server generation {generation} crashed (exit {code}); restarting",
+            )
         return 0
 
 
@@ -476,12 +665,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Shell command run before every child start (e.g. re-copy /src to /app).",
     )
     parser.add_argument(
+        "--probe",
+        choices=["auto", "token", "any"],
+        default="auto",
+        help="Liveness probe shape: 'auto' runs the real-MCP token probe "
+        "when PRECIS_MCP_TOKEN resolves, else the auth-free any-answer "
+        "probe; 'token' runs only the token probe (off without a token); "
+        "'any' runs only the auth-free probe — what the launchd "
+        "self-supervision passes, since a credential rotation cannot "
+        "false-positive it into killing a healthy generation (gr660009).",
+    )
+    parser.add_argument(
         "--no-liveness",
         action="store_true",
-        help="Skip the wedge detector even when a token is resolvable. The "
-        "launchd self-supervision passes this: its probe token can outlive "
-        "its acceptance, and three failed probes would SIGKILL healthy "
-        "generations (gr660009).",
+        help="Skip the wedge detector entirely.",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -499,29 +696,47 @@ def main(argv: list[str] | None = None) -> int:
     )
     sock = bind_listener(args.host, args.port)
     _log(f"listening on {args.host}:{args.port} (fd {sock.fileno()})")
-    token = None if args.no_liveness else _mcp_token()
-    detector = mcp_liveness.WedgeDetector() if token else None
+    token = None if args.no_liveness or args.probe == "any" else _mcp_token()
+    probe_kind = "off"
+    if not args.no_liveness:
+        if args.probe == "any":
+            probe_kind = "any"
+        elif token:
+            probe_kind = "token"
+        elif args.probe == "auto":
+            probe_kind = "any"
+    detector = mcp_liveness.WedgeDetector() if probe_kind != "off" else None
     supervisor = Supervisor(sock, command, args.prepare, detector)
     stop = threading.Event()
-    if token and detector is not None:
+    if probe_kind != "off" and detector is not None:
+        probe_fn = (
+            mcp_liveness.probe
+            if probe_kind == "token"
+            else (
+                lambda url, _token, timeout_s: mcp_liveness.probe_any_answer(
+                    url, timeout_s
+                )
+            )
+        )
         threading.Thread(
             target=mcp_liveness.run_liveness_loop,
             kwargs={
                 "url": f"http://127.0.0.1:{args.port}/mcp",
-                "token": token,
+                "token": token or "",
                 "on_wedge": supervisor.on_wedge,
                 "stop": stop,
                 "detector": detector,
+                "probe_fn": probe_fn,
             },
             daemon=True,
             name="mcp-liveness",
         ).start()
-        _log("liveness probe armed")
+        _log(f"liveness probe armed ({probe_kind})")
     else:
         _log(
             "liveness probe off (--no-liveness)"
             if args.no_liveness
-            else "liveness probe off (no PRECIS_MCP_TOKEN)"
+            else "liveness probe off (--probe token, no PRECIS_MCP_TOKEN)"
         )
     try:
         return supervisor.run()
