@@ -57,14 +57,18 @@ def render_event_log(
     newest_first: bool = False,
     offset: int = 0,
     event_id: int | None = None,
+    kind: str | None = None,
 ) -> Response:
     """Render the last ``limit`` events for ``ref_id``.
 
     ``source`` filter narrows to one subsystem (e.g. ``'chase'``);
     omitted, all events for the ref. Returns a :class:`Response`
     suitable for direct return from a handler's ``view='log'`` arm.
-    Memory opts into ``newest_first`` for counted windows and full-event
-    reads; ``offset`` counts payload characters when ``event_id`` is set.
+    Numeric-ref logs supply ``kind`` for event drilldown links. Memory
+    opts into ``newest_first`` for counted windows. The drilldown reads
+    ``args={'event_id': N}`` and pages with ``'payload_offset': M}`` —
+    not the plain ``offset`` key, which gripe's ``/holds`` walk and
+    quest's considerations already claim (review td821302).
 
     Empty event log → "no events recorded" placeholder so the
     rendered surface stays consistent.
@@ -75,10 +79,17 @@ def render_event_log(
     UndefinedTable`` traceback through the [error:Internal] fallback.
     """
     try:
-        if newest_first:
-            return _render_memory_log(
-                store, ref_id, limit=limit, offset=offset, event_id=event_id
+        if event_id is not None:
+            return _render_full_event(
+                store,
+                ref_id,
+                kind=kind or "memory",
+                source=source,
+                event_id=event_id,
+                offset=offset,
             )
+        if newest_first:
+            return _render_memory_log(store, ref_id, limit=limit, offset=offset)
         events = store.events_for(ref_id, source=source, limit=limit)
     except Exception as e:
         # Detect "ref_events table doesn't exist" without importing
@@ -127,18 +138,25 @@ def render_event_log(
                 "ms": ev.duration_ms if ev.duration_ms is not None else "",
             }
         )
-    lines.append(
-        render_agent_table(rows, schema=["ts", "source", "event", "summary", "ms"])
-    )
+    schema = ["ts", "source", "event", "summary", "ms"]
+    if kind is not None:
+        schema.insert(0, "event_id")
+        for row, ev in zip(rows, events, strict=True):
+            row["event_id"] = ev.event_id
+        example = _log_call(ref_id, kind=kind, event_id=events[-1].event_id)
+        lines.append(f"Full payload (use the row's event_id): {example}")
+    lines.append(render_agent_table(rows, schema=schema))
     return Response(body="\n".join(lines), result_count=len(events))
 
 
-def _log_call(ref_id: int, **args: int) -> str:
+def _log_call(ref_id: int, *, kind: str = "memory", **args: int) -> str:
     extra = f", args={args!r}" if args else ""
-    return f"get(kind='memory', id={ref_id}, view='log'{extra})"
+    return f"get(kind={kind!r}, id={ref_id}, view='log'{extra})"
 
 
-def log_integer(value: Any, name: str, ref_id: int, *, minimum: int) -> int:
+def log_integer(
+    value: Any, name: str, ref_id: int, *, minimum: int, kind: str = "memory"
+) -> int:
     """Reject lossy coercions and supply a working recovery read."""
     try:
         parsed = int(str(value))
@@ -147,51 +165,55 @@ def log_integer(value: Any, name: str, ref_id: int, *, minimum: int) -> int:
     if parsed < minimum:
         raise BadInput(
             f"{name}= must be an integer >= {minimum}, got {value!r}",
-            next=_log_call(ref_id),
+            next=_log_call(ref_id, kind=kind),
         )
     return parsed
 
 
-def _render_memory_log(
-    store: Store, ref_id: int, *, limit: int, offset: int, event_id: int | None
+def _render_full_event(
+    store: Store,
+    ref_id: int,
+    *,
+    kind: str,
+    source: str | None,
+    event_id: int,
+    offset: int,
 ) -> Response:
-    """Fit whole event lines, or an explicitly selected payload, before transport.
+    """Page the stored JSON by character offset within the UTF-8 output budget."""
+    events = store.events_for(ref_id, source=source, event_id=event_id, limit=1)
+    if not events:
+        raise NotFound(
+            f"event_id={event_id} not found for {kind} {ref_id}",
+            next=_log_call(ref_id, kind=kind),
+        )
+    ev = events[0]
+    payload = json.dumps(ev.payload, ensure_ascii=False, indent=2, sort_keys=True)
+    if offset > len(payload):
+        raise BadInput(
+            f"payload_offset={offset} exceeds payload length {len(payload)}",
+            next=_log_call(ref_id, kind=kind, event_id=event_id),
+        )
+    full_budget = max(256, min(12_000, result_context_cap()) - 768)
+    part = (
+        payload[offset:].encode("utf-8")[:full_budget].decode("utf-8", errors="ignore")
+    )
+    end = offset + len(part)
+    header = (
+        f"log: {kind} {ref_id} event_id={event_id} "
+        f"payload characters {offset}:{end} of {len(payload)}\n"
+    )
+    body = header + part
+    next_call = _log_call(ref_id, kind=kind, event_id=event_id, payload_offset=end)
+    if end < len(payload):
+        body += f"\n… payload clipped at character {end}; next: {next_call}"
+    return Response(body=body, result_count=1, result_budget_hint=next_call)
 
-    Counts never load bodies. A full event uses character offsets into its
-    JSON payload so even a single large old_text can be read to completion.
-    """
+
+def _render_memory_log(
+    store: Store, ref_id: int, *, limit: int, offset: int
+) -> Response:
+    """Fit whole event lines before transport without loading bodies for counts."""
     budget = max(1, min(12_000, result_context_cap()) - 768)
-    if event_id is not None:
-        events = store.events_for(ref_id, event_id=event_id, limit=1)
-        if not events:
-            raise NotFound(
-                f"event_id={event_id} not found for memory {ref_id}",
-                next=_log_call(ref_id),
-            )
-        ev = events[0]
-        payload = json.dumps(ev.payload, ensure_ascii=False, indent=2, sort_keys=True)
-        if offset > len(payload):
-            raise BadInput(
-                f"offset={offset} exceeds payload length {len(payload)}",
-                next=_log_call(ref_id, event_id=event_id),
-            )
-        full_budget = max(256, min(12_000, result_context_cap()) - 768)
-        part = (
-            payload[offset:]
-            .encode("utf-8")[:full_budget]
-            .decode("utf-8", errors="ignore")
-        )
-        end = offset + len(part)
-        header = (
-            f"log: memory {ref_id} event_id={event_id} "
-            f"payload characters {offset}:{end} of {len(payload)}\n"
-        )
-        body = header + part
-        next_call = _log_call(ref_id, event_id=event_id, offset=end)
-        if end < len(payload):
-            body += f"\n… payload clipped at character {end}; next: {next_call}"
-        return Response(body=body, result_count=1, result_budget_hint=next_call)
-
     total = store.count_events_for(ref_id)
     events = store.events_for(ref_id, limit=limit, offset=offset)
     lines: list[str] = []

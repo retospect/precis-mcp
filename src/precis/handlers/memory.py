@@ -1346,6 +1346,13 @@ class MemoryHandler(AuditedRetirementHandler):
         depth: int | str | None = None,
         limit: int | str | None = None,
         event_id: int | str | None = None,
+        # ``view='log'``'s payload continuation (gr821012):
+        # ``args={'event_id': N, 'payload_offset': M}`` pages the
+        # selected event's stored JSON by character — the spelling the
+        # drilldown's ``next:`` emits on every numeric-ref kind.
+        # ``offset`` keeps the same reading when ``event_id`` is set
+        # (the older contract); a disagreeing pair refuses.
+        payload_offset: int | str | None = None,
         # ``view='environment'``'s neighbourhood args
         # (``args={'hops': N, 'mermaid': true}``) — declared so the
         # extras gate accepts them (gr570722).
@@ -1434,7 +1441,9 @@ class MemoryHandler(AuditedRetirementHandler):
             else:
                 _kw["page_size"] = page_size
         # Log offsets count events, or payload characters when event_id
-        # selects one event. Keep members' independent cursor contract.
+        # selects one event — the drilldown emits the unambiguous
+        # ``payload_offset`` spelling, which names payload characters
+        # only. Keep members' independent cursor contract.
         if depth is not None and (
             view not in {"members", "toc", "dependants"} or q is not None
         ):
@@ -1486,10 +1495,29 @@ class MemoryHandler(AuditedRetirementHandler):
                 "or 'dependants'",
                 next="get(kind='memory', id=N, view='log')",
             )
+        if payload_offset is not None and (
+            view != "log" or q is not None or event_id is None
+        ):
+            raise BadInput(
+                "payload_offset= pages the JSON of one selected log "
+                "event — it needs view='log' and args={'event_id': N}",
+                next="get(kind='memory', id=N, view='log', args={'event_id': N})",
+            )
         if event_id is not None and (view != "log" or q is not None):
             raise BadInput(
                 "event_id= only applies to memory view='log'",
                 next="get(kind='memory', id=N, view='log')",
+            )
+        if (
+            payload_offset is not None
+            and offset is not None
+            and str(offset) != str(payload_offset)
+        ):
+            raise BadInput(
+                "offset= and payload_offset= disagree — with event_id "
+                "they name the same payload character offset",
+                next="get(kind='memory', id=N, view='log', "
+                "args={'event_id': N, 'payload_offset': M})",
             )
         if any(v is not None for v in (rel, of_kind, direction)) and (
             view != "links" or q is not None
@@ -1501,7 +1529,9 @@ class MemoryHandler(AuditedRetirementHandler):
                     "args={'rel': 'part-of', 'direction': 'out'})"
                 ),
             )
-        if view == "log" and any(v is not None for v in (limit, offset, event_id)):
+        if view == "log" and any(
+            v is not None for v in (limit, offset, event_id, payload_offset)
+        ):
             if (
                 id is None
                 or isinstance(id, list)
@@ -1518,10 +1548,16 @@ class MemoryHandler(AuditedRetirementHandler):
             count = (
                 50 if limit is None else log_integer(limit, "limit", ref.id, minimum=1)
             )
+            raw_off = offset if payload_offset is None else payload_offset
             off = (
                 0
-                if offset is None
-                else log_integer(offset, "offset", ref.id, minimum=0)
+                if raw_off is None
+                else log_integer(
+                    raw_off,
+                    "offset" if payload_offset is None else "payload_offset",
+                    ref.id,
+                    minimum=0,
+                )
             )
             selected = (
                 None
@@ -2074,9 +2110,10 @@ class MemoryHandler(AuditedRetirementHandler):
         """The ``~body`` read — raw body prose, paged by character offset.
 
         Offsets count characters of the displayed body, mirroring the
-        log payload door (``view='log', args={'event_id': N, 'offset':
-        M}``): an over-cap page is cut at a character boundary and its
-        footer names the call continuing at the first unread character,
+        log payload door (``view='log', args={'event_id': N,
+        'payload_offset': M}``): an over-cap page is cut at a character
+        boundary and its footer names the call continuing at the first
+        unread character,
         so following the footers reassembles the whole body. An offset
         at or past the end refuses, naming the body's character count.
         """

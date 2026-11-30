@@ -131,14 +131,16 @@ def test_memory_log_full_event_can_continue_unicode_payload(
     offset = 0
     pages: list[str] = []
     for _ in range(30):
-        response = handler.get(id=ref_id, view="log", event_id=event_id, offset=offset)
+        response = handler.get(
+            id=ref_id, view="log", event_id=event_id, payload_offset=offset
+        )
         assert len(response.body.encode("utf-8")) <= 4096
         pages.append(response.body)
         if "next:" not in response.body:
             break
         footer = response.body.rsplit("next:", 1)[1]
         assert f"'event_id': {event_id}" in footer
-        continuation = re.search(r"'offset': (\d+)", footer)
+        continuation = re.search(r"'payload_offset': (\d+)", footer)
         assert continuation is not None
         next_offset = int(continuation[1])
         assert next_offset > offset
@@ -164,12 +166,15 @@ def test_memory_log_full_event_pages_reach_the_end_under_any_cap(
     offset = 0
     seen = 0
     for _ in range(40):
+        # ``offset`` keeps the payload-character reading with event_id —
+        # the emitted ``'payload_offset'`` continuation is its canonical
+        # spelling (gr821012).
         body = handler.get(id=ref_id, view="log", event_id=event_id, offset=offset).body
         assert len(body.encode("utf-8")) <= min(int(cap), 24576)
         seen += body.count(text[0])
         if "next:" not in body:
             break
-        continuation = re.search(r"'offset': (\d+)", body.rsplit("next:", 1)[1])
+        continuation = re.search(r"'payload_offset': (\d+)", body.rsplit("next:", 1)[1])
         assert continuation is not None
         assert int(continuation[1]) > offset
         offset = int(continuation[1])
@@ -207,6 +212,24 @@ def test_memory_log_bad_offset_refuses_with_next(hub: Hub, value: Any) -> None:
         MemoryHandler(hub=hub).get(id=ref_id, view="log", offset=value)
     assert caught.value.next
     assert "offset" in str(caught.value)
+
+
+def test_memory_log_payload_offset_needs_one_selected_event(hub: Hub) -> None:
+    store = hub.live_store
+    ref_id = _memory(store)
+    event_id = _events(store, ref_id, count=1)[0]
+    handler = MemoryHandler(hub=hub)
+
+    for kwargs in (
+        {"payload_offset": 0},  # no event_id — nothing to page
+        {"view": "raw", "event_id": event_id, "payload_offset": 0},
+        # the pair names the same offset — disagreement refuses
+        {"view": "log", "event_id": event_id, "offset": 1, "payload_offset": 2},
+    ):
+        with pytest.raises(BadInput) as caught:
+            handler.get(id=ref_id, **kwargs)
+        assert caught.value.next
+        assert "payload_offset" in str(caught.value)
 
 
 def test_memory_log_limit_is_clamped(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:

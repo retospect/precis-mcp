@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import re
+from typing import TYPE_CHECKING
+
 import pytest
 
 from precis.handlers._event_log_render import _summarise
+from tests._refs import insert_gripe
+
+if TYPE_CHECKING:
+    from precis.runtime import PrecisRuntime
 
 
 @pytest.mark.parametrize(
@@ -86,3 +94,62 @@ def test_job_minted_summary_stays_one_line_and_bounded() -> None:
     summary = _summarise("minter", "job-minted", payload, None)
     assert "\n" not in summary
     assert len(summary) <= 384
+
+
+@pytest.mark.parametrize("kind", ["todo", "gripe", "quest", "memory", "llm", "job"])
+@pytest.mark.parametrize(
+    "reason",
+    ["Long ruling: " + "漢" * 8000, "Escaped ruling: " + '\t\n\\"' * 400 + "END"],
+)
+def test_log_recovers_the_stored_retag_reason(
+    runtime_with_store: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    reason: str,
+) -> None:
+    # td821302 review: the continuation must reach the drilldown on the
+    # kinds whose get owns an ``offset`` — gripe's ``/holds`` kwarg and
+    # quest's declared args= key — so the paging key is ``payload_offset``.
+    monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "4096")
+    runtime = runtime_with_store
+    store = runtime.hub.live_store
+    if kind == "gripe":
+        ref = insert_gripe(store, "Retag audit")
+    else:
+        ref = store.insert_ref(kind=kind, slug=None, title="Retag audit")
+    runtime.dispatch(
+        "tag", {"kind": kind, "id": ref.id, "add": ["audit"], "reason": reason}
+    )
+    (event,) = store.events_for(ref.id, source="agent", event="retagged")
+    log_args = {"kind": kind, "id": ref.id, "view": "log"}
+    log = runtime.dispatch("get", log_args)
+    assert "retagged" in log
+    assert "event_id" in log
+    assert f"args={{'event_id': {event.event_id}}}" in log
+
+    offset = 0
+    pages: list[str] = []
+    while True:
+        page = runtime.dispatch(
+            "get",
+            {
+                **log_args,
+                "__extras__": {
+                    "event_id": event.event_id,
+                    "payload_offset": offset,
+                },
+            },
+        )
+        match = re.search(r"payload characters (\d+):(\d+) of (\d+)\n", page)
+        assert match is not None, page
+        start, end, total = map(int, match.groups())
+        assert start == offset < end <= total
+        pages.append(page[match.end() : match.end() + end - start])
+        if end == total:
+            break
+        assert f"'payload_offset': {end}" in page
+        offset = end
+
+    assert json.loads("".join(pages))["reason"] == reason
+    if len(reason) > 2000:
+        assert len(pages) > 1

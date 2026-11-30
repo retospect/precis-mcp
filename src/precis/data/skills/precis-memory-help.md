@@ -589,8 +589,10 @@ Concurrent edits can shift those offsets; event identifiers stay fixed.
 Each line previews body values with their character lengths. Select one
 event to read its complete JSON payload, including `old_text` and
 `new_text`. If it cannot fit, the footer marks the cut and gives a call
-with `event_id` and `offset` to continue. With `event_id`, offset counts
-characters in that event's JSON payload, starting at zero. Invalid values
+with `event_id` and `payload_offset` to continue — payload_offset counts
+characters in that event's JSON payload, starting at zero (the `offset`
+spelling keeps the same reading here; without `event_id` it pages events).
+Invalid values
 or an event belonging to another memory refuse with a recovery call.
 
 ## Link a memory to the paper or patent it came from

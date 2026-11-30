@@ -44,6 +44,12 @@ fold otherwise lacks:
 tag(kind="memory", id=[172, 173], remove=["stale"], reason="folded into me77")
 ```
 
+On a numeric-id kind (todo, gripe, memory, quest, …), open `view='log'`
+and copy the `event_id` from the `agent/retagged` row into
+`args={'event_id': N}` on the same get call. The JSON payload contains
+the full stored `reason`. If it spans pages, follow the emitted
+`args={'event_id': N, 'payload_offset': ...}` calls.
+
 `meta=` is a todo-only door on `tag` — an allowlisted key promotion
 ([[precis-todo-tree-help]]) — refused on every other kind. Other refs'
 meta moves through `put(meta=…)` / `edit(args={'meta': …})`.

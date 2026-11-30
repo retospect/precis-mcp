@@ -1250,8 +1250,28 @@ class NumericRefHandler(Handler):
         under: str | int | None = None,
         endpoint: str | None = None,
         tag_prefixes: Any = ...,
+        # ``view='log'``'s event drilldown (gr821012):
+        # ``args={'event_id': N, 'payload_offset': M}`` — a character
+        # window into the stored JSON so a long retag reason stays
+        # recoverable. ``payload_offset`` deliberately isn't the plain
+        # ``offset`` key: gripe's ``/holds`` walk and quest's
+        # ArgsSpec already claim that name for row paging.
+        event_id: int | str | None = None,
+        payload_offset: int | str | None = None,
         **_kw: Any,
     ) -> Response:
+        if (event_id is not None or payload_offset is not None) and (
+            view != "log"
+            or id is None
+            or isinstance(id, list)
+            or (isinstance(id, str) and id.startswith("/"))
+            or q is not None
+            or event_id is None
+        ):
+            raise BadInput(
+                "event_id= and its payload_offset= require a single-ref log read",
+                next=f"get(kind={self.kind!r}, id=<ref>, view='log')",
+            )
         missing_queue = id == "/links" or (view == "links" and reason == "missing")
         if reason is not None and (reason != "missing" or not missing_queue):
             raise BadInput(
@@ -1462,7 +1482,10 @@ class NumericRefHandler(Handler):
                     ref, of_kind=of_kind, rel=rel, direction=direction
                 )
             elif view == "log":
-                from precis.handlers._event_log_render import render_event_log
+                from precis.handlers._event_log_render import (
+                    log_integer,
+                    render_event_log,
+                )
 
                 # Per-kind source filter: chase-driven kinds (finding)
                 # narrow to source='chase' so the log is the chase
@@ -1470,7 +1493,24 @@ class NumericRefHandler(Handler):
                 # against the ref. Subclasses override
                 # ``_event_log_source()`` to customise.
                 resp = render_event_log(
-                    self.store, ref.id, source=self._event_log_source()
+                    self.store,
+                    ref.id,
+                    source=self._event_log_source(),
+                    kind=self.kind,
+                    event_id=None
+                    if event_id is None
+                    else log_integer(
+                        event_id, "event_id", ref.id, minimum=1, kind=self.kind
+                    ),
+                    offset=0
+                    if payload_offset is None
+                    else log_integer(
+                        payload_offset,
+                        "payload_offset",
+                        ref.id,
+                        minimum=0,
+                        kind=self.kind,
+                    ),
                 )
             elif view == "raw":
                 resp = Response(

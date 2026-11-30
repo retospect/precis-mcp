@@ -33,6 +33,8 @@ deadlocks and redirect cycles. The successor stamp commits with retirement
 so failed deletes leave no redirect.
 Memory's audit view uses the retired view so a superseded handle exposes
 its own tombstone through the same read path.
+Numeric-ref logs use event IDs and bounded payload reads to preserve audit
+reasons while keeping event summaries compact.
 Memory's domain footer shares the listing's resolved creation window.
 Superseded handles, restoration and DOI status: :mod:`precis.handlers.paper`.
 Unscoped paper TOCs flag short bodies that end mid-sentence so readers can
@@ -140,12 +142,10 @@ ref and erase a sibling's rank-one semantic evidence before recall rescue.
 Stored-route/ledger-count rationale: :mod:`precis.handlers.llm`,
 :mod:`precis.handlers.job`.
 
-**Bare ``**_kw`` catch-alls are strict by default (gr334695).** A verb
-method's own ``**kwargs`` is the cooperative-inheritance idiom this
-package leans on heavily — a subclass declares its kind-specific params
-and forwards the rest via ``return super().<verb>(..., **_kw)`` to a
-shared base (``NumericRefHandler``/``CacheBackedHandler``). The dispatch
-boundary (:func:`precis.runtime.dispatch._handler_accepted_kwargs`)
+**Bare ``**_kw`` catch-alls are strict by default (gr334695).** Subclasses
+declare kind-specific parameters and forward shared parameters with
+``super().<verb>(..., **_kw)``. Dispatch
+(:func:`precis.runtime.dispatch._handler_accepted_kwargs`)
 statically walks that forwarding chain to compute the real accepted-kwarg
 set and rejects anything outside it with a ``BadInput`` — a handler-
 specific kwarg the schema declared but the handler's own signature never
