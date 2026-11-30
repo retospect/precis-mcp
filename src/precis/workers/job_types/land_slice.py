@@ -426,7 +426,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1510,14 +1510,8 @@ def _summary_id(rest: str) -> str | None:
     return head or None
 
 
-def failed_test_ids(log_text: str) -> list[str]:
-    """Pytest's summary ids — ``FAILED <id> - <reason>`` and collection
-    ``ERROR <id> - <reason>`` — de-duplicated in order, and only inside
-    the ``=== short test summary info ===`` block. One malformed line
-    spoils the set: unbalanced brackets or an id without ``::`` returns
-    ``[]``, so the outside-diff check yields no outside set and the red
-    stays ordinary."""
-    out: list[str] = []
+def _test_failure_lines(log_text: str) -> Iterator[tuple[str | None, str]]:
+    """Yield IDs and their error lines from pytest's short summary."""
     in_summary = False
     for line in _lines(log_text):
         if _SUMMARY_START_RE.match(line):
@@ -1527,13 +1521,18 @@ def failed_test_ids(log_text: str) -> list[str]:
             continue
         if line.startswith("="):
             break
-        m = _FAILED_ID_RE.match(line)
-        if m:
-            ident = _summary_id(m.group(1))
-            if ident is None or "::" not in ident:
-                return []
-            if ident not in out:
-                out.append(ident)
+        if match := _FAILED_ID_RE.match(line):
+            yield _summary_id(match.group(1)), line
+
+
+def failed_test_ids(log_text: str) -> list[str]:
+    """Pytest's summary IDs in order. A malformed ID invalidates the set."""
+    out: list[str] = []
+    for ident, _ in _test_failure_lines(log_text):
+        if ident is None or "::" not in ident:
+            return []
+        if ident not in out:
+            out.append(ident)
     return out
 
 
@@ -6556,14 +6555,10 @@ def _ordinary_ship_red(ctx: Any, handle: dict[str, Any]) -> bool:
     return poll(ctx, handle)
 
 
-def _probe_red(v: dict[str, Any], ids: list[str]) -> bool:
-    """True only when the probe's own log shows the SAME ids failing —
-    a plain test failure is evidence. 'no tests collected', 'not found',
-    a usage error, a subset/superset of the probed ids, or any other
-    non-zero exit without matching summary lines is a probe failure,
-    never evidence: the caller takes the ordinary red."""
+def _probe_failed_ids(v: dict[str, Any], ids: list[str]) -> set[str]:
+    """Accept summary evidence only when every reported ID was probed."""
     failed = set(failed_test_ids(_rs._read_log(v)))
-    return bool(failed) and failed == set(ids)
+    return failed if failed.issubset(ids) else set()
 
 
 def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> bool:
@@ -6781,6 +6776,8 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
       ``--quick`` — a ``handoff``-style note names the ids on the todo;
     * alone red + main green → the branch's red after all: the ordinary
       red, attempt burned;
+    * alone red + a subset red on main → charge the branch for the
+      remaining failures and preserve the attribution on the job;
     * any launch or probe failure → the ordinary red — except a launch
       refused for capacity, which defers the land attempt-free (the
       host's moment, not the branch's; review td702053)."""
@@ -6867,7 +6864,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
         # A non-zero exit is only "red alone" when the probe's own
         # summary shows the named ids failing — anything else is a probe
         # failure and stays the ordinary red.
-        if exit_code is not None and _probe_red(v, ids):
+        if ids and exit_code is not None and _probe_failed_ids(v, ids) == set(ids):
             try:
                 if _start_main_verify(ctx, handle, v):
                     return False
@@ -6903,6 +6900,11 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     # Phase "main" finished (or the probe died): the throwaway worktree
     # and its stack go away on every exit path — and the job meta forgets
     # the probe, so a later kill does not remove a tree already gone.
+    main_failed = (
+        _probe_failed_ids(v, ids)
+        if phase == "main" and exit_code is not None and exit_code != 0
+        else set()
+    )
     for note in _drop_main_verify(v):
         ctx.append_chunk("job_event", f"land_slice: {note}")
     ctx.set_meta(main_probe=None)
@@ -6914,12 +6916,17 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
             "origin/main — the red is this branch's."
         )
         return _ordinary_ship_red(ctx, handle)
-    if not _probe_red(v, ids):
-        # "red on main too" needs the same evidence: a non-zero probe that
-        # never ran the named tests is a probe failure, never a verdict.
+    if not main_failed:
         return _ordinary_ship_red(ctx, handle)
-    ids = list(dict.fromkeys([*handle.get("main_red_ids", []), *ids]))
-    handle["main_red_ids"] = ids
+    main_ids = list(
+        dict.fromkeys(
+            [*handle.get("main_red_ids", []), *(i for i in ids if i in main_failed)]
+        )
+    )
+    handle["main_red_ids"] = main_ids
+    if main_failed != set(ids):
+        return _ordinary_ship_red(ctx, handle)
+    ids = main_ids
     # gr598110 + td599058 + gr599427 + td602151: EVERY checked land whose
     # red is main's too goes through ``--quick``, engine or not
     # (``PRECIS_LAND_FULL_FALLBACK=off`` keeps the red a red for every
@@ -7056,7 +7063,11 @@ def _repo_handle(ctx: Any, handle: Any) -> bool:
 
 def _main_red_note(handle: dict[str, Any]) -> str:
     ids = mask_secrets(", ".join(handle.get("main_red_ids", [])))
-    return f"\n\nAlready red on origin/main: {ids}." if ids else ""
+    return (
+        f"\n\nAlready red on origin/main: {ids}. Main owns these failures."
+        if ids
+        else ""
+    )
 
 
 def _deselect_verdict(output: str, exit_code: int | None) -> str:
@@ -7078,14 +7089,11 @@ def _deselect_verdict(output: str, exit_code: int | None) -> str:
 
 
 def _mask_gate_output(output: str, handle: dict[str, Any], ids: list[str]) -> str:
-    """Keep attributable summary lines when an excluded test ran anyway."""
+    """Keep attributable summary lines when the log contains main reds."""
     if set(handle.get("main_red_ids", [])).intersection(failed_test_ids(output)):
         # An xdist traceback line has no reliable node ID.
         output = "\n".join(
-            line
-            for line in _lines(output)
-            if (match := _FAILED_ID_RE.match(line))
-            and _summary_id(match.group(1)) in ids
+            line for ident, line in _test_failure_lines(output) if ident in ids
         )
     return mask_secrets(output) or ""
 
@@ -7353,6 +7361,11 @@ def poll(ctx: Any, handle: Any) -> bool:
                 # goes to the ask rather than re-landing (gr570187).
                 ctx.set_meta(land_again_cap=True)
         ctx.set_meta(exit_code=exit_code, ship_status=status)
+        if main_ids:
+            ctx.set_meta(
+                main_red_ids=[mask_secrets(i) for i in handle["main_red_ids"]],
+                branch_red_ids=[mask_secrets(i) for i in ids],
+            )
         ctx.append_chunk(
             "job_summary",
             f"land_slice td{todo_id}: RED — {cross}\nsubject: {subject}\nlog: "

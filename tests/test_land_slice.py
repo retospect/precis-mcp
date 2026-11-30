@@ -7744,6 +7744,65 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     assert any("red on origin/main too" in e and "--deselect" in e for e in events)
 
 
+@pytest.mark.parametrize("unexpected_id", [False, True])
+@pytest.mark.parametrize("main_exit", [1, 2])
+def test_poll_checked_red_mixed_main_probe(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    unexpected_id: bool,
+    main_exit: int,
+) -> None:
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    branch_id = "tests/test_branch_failure.py::test_example[Linux - case]"
+    branch_error = f"FAILED {branch_id} - branch failure"
+    summary = VERIFY_RED_LOG.replace("=== 1 failed", f"{branch_error}\n=== 2 failed")
+    _finish(
+        handle,
+        1,
+        f"FAILED {branch_id} - quoted output\nE   unattributed traceback\n"
+        f"{summary}\n✖ checked selection is RED — not shipping.\n",
+    )
+    ctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(ctx, handle) is False
+    assert handle["verify"]["phase"] == "alone"
+    _verify_finish(handle, 1, summary)
+    assert land_slice.poll(ctx, handle) is False
+    assert handle["verify"]["phase"] == "main"
+    log = Path(handle["verify"]["log"])
+    drop_main_verify = land_slice._drop_main_verify
+
+    def drop_probe(probe: dict[str, Any]) -> list[str]:
+        log.unlink()
+        return drop_main_verify(probe)
+
+    monkeypatch.setattr(land_slice, "_drop_main_verify", drop_probe)
+    main_log = VERIFY_RED_LOG
+    if unexpected_id:
+        main_log = main_log.replace(
+            "=== 1 failed", "FAILED tests/other.py::test_extra - boom\n=== 2 failed"
+        )
+    _verify_finish(handle, main_exit, main_log)
+    assert land_slice.poll(ctx, handle) is True
+    assert ctx.status == "failed"
+    assert "attempt:1" in store.tag_strings(42)
+    assert len(seams["launch"]) == 3  # No deselect run or quick land.
+    [handoff] = store.comments(42)
+    assert branch_error in handoff
+    if unexpected_id:
+        assert "main_red_ids" not in ctx.meta_set
+        assert "Already red on origin/main" not in handoff
+        return
+    assert ctx.meta_set["main_red_ids"] == [OUTSIDE_ID]
+    assert ctx.meta_set["branch_red_ids"] == [branch_id]
+    assert f"Already red on origin/main: {OUTSIDE_ID}" in handoff
+    assert "assert 1 == 2" not in handoff
+    assert "unattributed traceback" not in handoff
+    assert "quoted output" not in handoff
+
+
 @pytest.mark.parametrize("new_red", ["in diff", "branch", "main"])
 def test_poll_red_deselect_reports_its_own_failures(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, new_red: str

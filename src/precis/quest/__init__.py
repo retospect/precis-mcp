@@ -11,15 +11,13 @@ and pathway credit), `protocol` (dispatch/harvest drift and histograms),
 `replay` (coverage and regret vs seeded random baseline, gr608711),
 `graduate` (candidate milestones), `loop` (reconciler), `catalyst_seed`
 (human seeding), `explore` (tried set), `rulings` (measurement rulings),
-`narrative_budget` (rolling-context growth ratchet), `trap_check` (weekly
-synthetic regression, gr593141). ``workers.job_types.quest_tick`` coordinates
-the loop.
-`failure_class` (gr593138) splits untrusted barrier stamps:
-mechanical requeues under caps, science routes to the agent.
-`compute` preserves engine staleness ahead of seed shortfalls in barrier
-assurance: a rerun must replace the stale evidence.
+`narrative_budget` (context growth), `trap_check` (weekly synthetic
+regression, gr593141). ``workers.job_types.quest_tick`` coordinates.
+`failure_class` (gr593138) requeues mechanical barrier failures under caps
+and routes science to the agent. `compute` prioritises stale engines over
+seed shortfalls because a rerun must replace stale evidence.
 
-Package-level invariants (detail lives on the named module):
+Invariants (details in each module):
 
 - **Need citations do not create new capabilities.** ``needs.tool_key``
   strips citation decoration and legacy capped stubs (cap before strip,

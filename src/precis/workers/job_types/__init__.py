@@ -97,15 +97,15 @@ fence with the attempt because governed skills can change during a run.
 The sweep resumes across watch budgets so slow parked locks cannot
 starve later ones.
 
-``_slice_ws`` gives each ``run_slice`` and ``land_slice`` a disposable hub
-clone (gr741695). The builder or finalizer pushes each attempt, including
-``wip:`` snapshots, to ``refs/factory/build/<todo>/<job>``. The hub scans
-every pushed commit for secrets because deleted credentials remain in
-history. The worker drops saved clones and resumes via
-``meta.build_ref.host``. Start-over deletes attempts. Clone setup copies
-the host venv and syncs locked paper and web extras after rebase.
+``_slice_ws`` gives ``run_slice`` and ``land_slice`` disposable hub clones
+(gr741695). Builders or finalizers push attempts and ``wip:`` snapshots to
+``refs/factory/build/<todo>/<job>``. The hub scans every commit for secrets
+because deleted credentials remain in history. Workers drop saved clones
+and resume via ``meta.build_ref.host``. Start-over deletes attempts. Clone
+setup copies the host venv and syncs locked paper and web extras after rebase.
 A red deselect saves its verdict and IDs on the job before clone cleanup
 and probes fresh outside-diff failures before charging the branch.
+Mixed main probes save both failure lists; handoffs quote the branch's.
 Legacy parks retain unpublished heads. A missing head returns the lease
 attempt-free.
 
