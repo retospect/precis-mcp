@@ -411,6 +411,8 @@ See [[precis-draft-review-help]]. Three traps:
 
 See [[precis-draft-cite-help]], including `view='cites'`.
 
+For the `cite-gap` view, see [[precis-draft-citegap-help]].
+
 ## Define an abbreviation — hover-resolve, no inline spellout
 
 **Write the short form; define it once via a term call.** Use the
@@ -459,8 +461,7 @@ on indexed errors.
 
 ## Audit the draft — hygiene checks & the gap-finder
 
-See [[precis-draft-review-help]] — audits, hygiene checks, the
-gap-finder.
+See [[precis-draft-review-help]].
 
 ## Steer prose changes; correct unsupported claims directly
 

@@ -57,6 +57,16 @@ def viewing_as_authenticated_user(abbrev: str) -> Iterator[None]:
         _web_viewer.reset(token)
 
 
+@contextmanager
+def viewing_public_refs() -> Iterator[None]:
+    """Use anonymous visibility when computing shared, persisted results."""
+    token = _web_viewer.set("")
+    try:
+        yield
+    finally:
+        _web_viewer.reset(token)
+
+
 def viewer_handle() -> str | None:
     """The acting user's handle, or ``None`` for an anonymous/agent caller."""
     from precis.acting_user import ACTOR_PREFIX, actor_for
@@ -151,4 +161,5 @@ __all__ = [
     "secret_fence_for",
     "viewer_handle",
     "viewing_as_authenticated_user",
+    "viewing_public_refs",
 ]

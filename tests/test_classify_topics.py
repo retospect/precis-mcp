@@ -214,6 +214,66 @@ class TestPass:
         assert _topic_tags(store, ref_id) == {"topic:noxrr", "topic:healthspan"}
         assert _has_marker(store, ref_id)
 
+    def test_processed_batch_refreshes_every_draft(self, store: Any) -> None:
+        drafts = [
+            store.insert_ref(
+                kind="draft",
+                slug=f"classifier-gap-{i}",
+                title=f"Draft {i}",
+                meta={"covers": ["noxrr"]},
+            )
+            for i in range(33)
+        ]
+        paper_id = _seed_paper(store, "NOx reduction", "A catalyst for NOx reduction.")
+
+        result = run_classify_topics_pass(
+            store, client=_FakeClient('{"topics": ["noxrr"]}'), ref_ids=[paper_id]
+        )
+
+        assert result["dist"] == {"noxrr": 1}
+        for original in drafts:
+            refreshed = store.get_ref(kind="draft", id=original.id)
+            assert refreshed is not None
+            assert refreshed.meta["cite_gap"]["pending"] == [paper_id]
+            assert refreshed.updated_at == original.updated_at
+
+    def test_all_failed_batch_skips_cite_gap_refresh(self, store: Any) -> None:
+        draft = store.insert_ref(
+            kind="draft",
+            slug="classifier-gap-gated",
+            title="Draft",
+            meta={"covers": ["noxrr"]},
+        )
+        paper_id = _seed_paper(store, "NOx reduction", "A catalyst for NOx reduction.")
+        client = _FakeClient("sorry, I cannot help with that")
+
+        result = run_classify_topics_pass(
+            store, client=client, batch_size=10, ref_ids=[paper_id]
+        )
+
+        assert result == {"claimed": 1, "ok": 0, "failed": 1, "dist": {}}
+        refreshed = store.get_ref(kind="draft", id=draft.id)
+        assert refreshed is not None
+        assert "cite_gap" not in (refreshed.meta or {})
+
+    def test_cite_gap_failure_does_not_lose_batch_result(
+        self, store: Any, monkeypatch: Any
+    ) -> None:
+        def _boom(store: Any) -> None:
+            raise RuntimeError("cite-gap blew up")
+
+        monkeypatch.setattr("precis.workers.cite_gap.run_cite_gap_pass", _boom)
+        ref_id = _seed_paper(
+            store, "A study of senescence", "We studied senescence markers in mice."
+        )
+
+        result = run_classify_topics_pass(
+            store, client=_FakeClient('{"topics": ["healthspan"]}'), ref_ids=[ref_id]
+        )
+
+        assert result == {"claimed": 1, "ok": 1, "failed": 0, "dist": {"healthspan": 1}}
+        assert _topic_tags(store, ref_id) == {"topic:healthspan"}
+
     def test_no_keyword_hits_skips_llm_call_writes_marker(self, store: Any) -> None:
         ref_id = _seed_paper(
             store,

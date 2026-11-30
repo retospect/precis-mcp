@@ -9,6 +9,10 @@
 - Pin advisories check each table row separately so a source column can
   cover values in its row. Captions and headers have their own scope.
   See :func:`precis.draft.lint.pin_hint`.
+- Cite-gap coverage uses the flat classifier and derives from the draft's
+  visible citations, including finding hubs resolved as in export.
+  Classification refreshes the shared pending counts without changing
+  the draft's edit timestamp.
 - The structured ``term`` **registry** — glossary, patent
   drawings/parts, and manufacturing components/BOM as one abstraction over
   the ``chunk_kind='term'`` leaf, distinguished by ``meta.registry`` and a

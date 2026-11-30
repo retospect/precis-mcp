@@ -4083,6 +4083,53 @@ class DraftStore(_AbbrevMixin):
             )
         return self.get_draft_chunk(handle)
 
+    def set_section_covers(
+        self, handle: str, covers: list[str] | None
+    ) -> DraftChunk | None:
+        """Set/clear a heading's classifier-category coverage
+        (``meta.covers``, gr690331) — the cite-gap audit's per-section
+        declaration: ``view='cite-gap'`` suggests the section whose covers
+        match a pending paper's topics strongest. ``covers`` falsy clears
+        the key (the section falls back to derives-from-its-cites).
+        Heading-only, metadata-only, no re-embed."""
+        with self.tx() as conn:
+            row = conn.execute(
+                "SELECT chunk_id, chunk_kind, meta, retired_at "
+                "FROM chunks WHERE handle = %s",
+                (_bare(handle),),
+            ).fetchone()
+            if row is None:
+                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+            chunk_id, chunk_kind, meta, retired = row
+            if chunk_kind != "heading":
+                raise BadInput(
+                    f"covers applies to a heading section; {_bare(handle)} "
+                    f"is a {chunk_kind}"
+                )
+            if retired is not None:
+                raise Gone(
+                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    "edit the current live chunk instead"
+                )
+            meta = dict(meta or {})
+            if covers:
+                meta["covers"] = list(covers)
+            else:
+                meta.pop("covers", None)
+            conn.execute(
+                "UPDATE chunks SET meta = %s WHERE chunk_id = %s",
+                (Jsonb(meta), chunk_id),
+            )
+            conn.execute(
+                "INSERT INTO chunk_events (chunk_id, event_kind, source) "
+                "VALUES (%s, 'edited', %s)",
+                (
+                    chunk_id,
+                    _event_source({"reason": "set-covers", "covers": covers}),
+                ),
+            )
+        return self.get_draft_chunk(handle)
+
     def section_style_for(self, handle: str) -> str | None:
         """The nearest enclosing heading's section style (``meta.style``),
         or ``None``. Walks ``parent_chunk_id`` upward (the chunk itself

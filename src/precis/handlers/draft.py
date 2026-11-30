@@ -736,6 +736,14 @@ class DraftHandler(Handler):
     #: args= keys each verb reads out of ``args`` (gr475332); dispatch
     #: rejects any other key. Keep in step with the verb bodies.
     ARGS: ClassVar[dict[str, ArgsSpec]] = {
+        "put": ArgsSpec(
+            {
+                # the cite-gap dismiss door (gr690331 §4) —
+                # args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'}
+                "cite_gap_dismiss",
+                "reason",
+            }
+        ),
         "get": ArgsSpec(
             {
                 "meta_key",
@@ -843,9 +851,12 @@ class DraftHandler(Handler):
     #: (the scanner opt-in had no edit door) but stays typed: the value
     #: goes through ``_coerce_draft_refresh_meta``, which validates the
     #: subdict and merges it — unlike ``pronunciation``'s wholesale
-    #: replace.
+    #: replace. ``covers`` (gr690331) declares the classifier categories
+    #: the draft covers for the cite-gap audit — a slug list validated
+    #: against the taxonomy by ``precis.draft.cite_gap.coerce_covers``;
+    #: ``None``/``[]`` clears it and coverage derives from cited papers.
     _REF_META_EDITABLE_KEYS: ClassVar[frozenset[str]] = frozenset(
-        {"pronunciation", "draft_refresh"}
+        {"pronunciation", "draft_refresh", "covers"}
     )
 
     # ── link: placement + the narrow generic-link allowlist ─────────
@@ -1346,6 +1357,15 @@ class DraftHandler(Handler):
                 "args={'against': '<slug|dr<id>>'}",
             )
             return render_citations_diff(self.store, ref, other, args)
+        if view == "cite-gap":
+            # gr690331 — the classifier cite-gap: live papers/patents
+            # tagged ``topic:<covered>`` that the draft doesn't cite,
+            # ranked confidence × recency × corpus support, each with a
+            # suggested section. ``covers`` comes from meta.covers or is
+            # derived from the draft's cited papers / topic: tags.
+            from precis.handlers._cite_gap_view import render_cite_gap_view
+
+            return render_cite_gap_view(self.store, ref, args)
         if view == "hygiene":
             # gr192827 item 9 — the complete undefined-abbreviation +
             # whole-paper-cite lists, un-elided, with nothing else. The
@@ -1380,7 +1400,9 @@ class DraftHandler(Handler):
                     "(a topic dossier only), view='review' for the approval "
                     "ledger, view='cites' for finding citation counts, "
                     "view='citations' for the citation lifecycle "
-                    "(to-fetch/to-re-ground/to-promote/done), view='hygiene' "
+                    "(to-fetch/to-re-ground/to-promote/done), "
+                    "view='cite-gap' for classifier-relevant papers the "
+                    "draft doesn't cite, view='hygiene' "
                     "for the full undefined-abbreviation/whole-paper-cite "
                     "lists (un-elided), view='render' for the pre-export "
                     "figure render check, or omit (or view='outline') for "
@@ -2017,6 +2039,7 @@ class DraftHandler(Handler):
         lang: str | None = None,
         copy_of: str | int | None = None,
         mode: str | None = None,
+        args: dict[str, Any] | None = None,
         **_kw: Any,
     ) -> Response:
         # ``mode='create'`` (the file-kind put idiom) is a no-op here —
@@ -2031,6 +2054,46 @@ class DraftHandler(Handler):
                 "chunk_kind='item', text='…'[, at={'after': 'dc<id>'}]) "
                 "— no mode= needed",
             )
+        if args is not None:
+            # The cite-gap dismiss door (gr690331 §4) — put's only args=
+            # use; every other args key is refused by the ARGS gate.
+            conflicts = [
+                k
+                for k, v in {
+                    "copy_of": copy_of,
+                    "text": text,
+                    "title": title,
+                    "project": project,
+                    "chunk_kind": chunk_kind,
+                    "at": at,
+                    "meta": meta,
+                    "terms": terms,
+                    "chunks": chunks,
+                    "image": image,
+                    "mime": mime,
+                    "origin": origin,
+                    "permission": permission,
+                    "table": table,
+                    "caption": caption,
+                    "regen": regen,
+                    "columns": columns,
+                    "rows": rows,
+                    "footer": footer,
+                    "render": render,
+                    "plots": plots,
+                    "voice": voice,
+                    "lang": lang,
+                }.items()
+                if v is not None
+            ]
+            if conflicts:
+                raise BadInput(
+                    f"args= (the cite-gap dismiss door) doesn't combine with "
+                    f"{conflicts}",
+                    next="put(kind='draft', id='<slug>', "
+                    "args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'})",
+                )
+            return self._cite_gap_dismiss(id=id, args=args)
         if copy_of is not None:
             if terms is not None:
                 raise BadInput(
@@ -2832,6 +2895,71 @@ class DraftHandler(Handler):
             n += 1
         return slug
 
+    def _cite_gap_dismiss(
+        self, *, id: str | int | None, args: dict[str, Any]
+    ) -> Response:
+        """``args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'}`` — verdict
+        a cite-gap candidate as considered-and-rejected (gr690331 §4):
+        writes an ``--off-topic-for→`` disposition edge paper→draft, which
+        ``view='cite-gap'`` AND the dossier integration ledger's PENDING
+        set both honour (same edge vocabulary, migration 0085). Idempotent
+        — a second dismiss merges the new reason onto the existing edge
+        (``merge_meta=True``)."""
+        from precis.draft.cite_gap import DISMISS_RELATION
+
+        slug = str(id or "").strip()
+        if not slug or slug in ("", "/") or _is_draft_chunk_handle(slug):
+            raise BadInput(
+                "cite_gap_dismiss needs the draft's slug in id=",
+                next="put(kind='draft', id='<slug>', "
+                "args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'})",
+            )
+        ref = resolve_live_slug_ref(self.store, kind="draft", id=slug)
+        self._refuse_if_machine_owned(ref.id)
+        token = str(args.get("cite_gap_dismiss") or "").strip()
+        m = re.fullmatch(r"(pa|pt)(\d+)", token)
+        if m is None:
+            raise BadInput(
+                f"args.cite_gap_dismiss must be a paper/patent handle, got {token!r}",
+                next="put(kind='draft', id='<slug>', "
+                "args={'cite_gap_dismiss': 'pa<N>'})",
+            )
+        paper = self.store.get_ref(
+            kind="paper" if m.group(1) == "pa" else "patent",
+            id=int(m.group(2)),
+        )
+        if paper is None:
+            raise NotFound(
+                f"{token} not found",
+                next="search(kind='paper', q='…') finds live papers",
+            )
+        reason = args.get("reason")
+        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+            raise BadInput(
+                "args.reason must be a non-empty string when given",
+                next="args={'cite_gap_dismiss': 'pa<N>', 'reason': 'out of scope'}",
+            )
+        self.store.add_link(
+            src_ref_id=paper.id,
+            dst_ref_id=ref.id,
+            relation=DISMISS_RELATION,
+            set_by="agent",
+            meta={"reason": (reason or "").strip() or ".", "via": "cite_gap"},
+            merge_meta=True,
+        )
+        why = (
+            f" — {reason.strip()}" if isinstance(reason, str) and reason.strip() else ""
+        )
+        return Response(
+            body=(
+                f"dismissed {token} for {slug}: recorded "
+                f"'{DISMISS_RELATION}'{why} — it stays out of "
+                "view='cite-gap' and the dossier PENDING set; the edge is "
+                "removable via link(kind='paper', id='<pa|pt>', "
+                f"target='{slug}', mode='remove', rel='{DISMISS_RELATION}')"
+            )
+        )
+
     def _fork(
         self,
         copy_of: str | int,
@@ -3547,6 +3675,7 @@ class DraftHandler(Handler):
         list_kind: str | None = None,
         word_target: dict[str, Any] | None = None,
         char_target: dict[str, Any] | None = None,
+        covers: list[Any] | None = None,
         base_sha: str | None = None,
         authors: list[dict[str, Any]] | str | None = None,
         not_abbrev: list[str] | str | None = None,
@@ -3893,6 +4022,13 @@ class DraftHandler(Handler):
                     meta_patch["draft_refresh"],
                     (ref.meta or {}).get("draft_refresh"),
                 )
+            if "covers" in meta_patch:
+                # The cite-gap coverage declaration — validated against the
+                # topic taxonomy; ``None``/``[]`` pops the key so coverage
+                # derives from cited papers again.
+                from precis.draft.cite_gap import coerce_covers
+
+                meta_patch["covers"] = coerce_covers(meta_patch["covers"])
             self.store.drafts.patch_ref_meta(
                 ref.id, meta_patch, source={"actor": "draft-edit"}
             )
@@ -3923,6 +4059,7 @@ class DraftHandler(Handler):
             or list_kind is not None
             or word_target is not None
             or char_target is not None
+            or covers is not None
             or move is not None
             or voice is not None
             or lang is not None
@@ -4045,6 +4182,22 @@ class DraftHandler(Handler):
                     )
                 )
             return Response(body=f"cleared char target on {dc}")
+        if covers is not None:
+            # Set/clear the heading's cite-gap coverage declaration
+            # (gr690331 §1) — meta.covers = a taxonomy slug list; ``[]``
+            # clears it and the section's coverage derives from the
+            # papers its subtree cites. Validated against
+            # data/topics/*.yaml; heading-only, metadata-only.
+            from precis.draft.cite_gap import coerce_covers
+
+            coerced = coerce_covers(covers)
+            c = self.store.drafts.set_section_covers(handle, coerced)
+            dc = (c or _base).dc
+            if coerced:
+                return Response(body=f"set covers on {dc} → {', '.join(coerced)}")
+            return Response(
+                body=f"cleared covers on {dc} — coverage derives from cited papers"
+            )
         if word_target is not None:
             # Set/clear a heading section's word limit (proposal writing).
             # ``word_target={'min':200,'max':400}`` sets it; ``{}`` clears.
@@ -6695,6 +6848,7 @@ class DraftHandler(Handler):
                 f"\n({collapsed} list{'' if collapsed == 1 else 's'} collapsed — "
                 "get(kind='draft', id='dc<container>') renders its items in full)"
             )
+        lines.extend(self._cite_gap_lines(ref))
         lines.extend(self._work_lines(ref.id))
         lines.extend(
             self._hygiene_lines(ref.id, chunks, title=getattr(ref, "title", None))
@@ -6900,6 +7054,7 @@ class DraftHandler(Handler):
                 f"({descended.dc} is the single root — the map shows its children)\n"
             )
         foot = [
+            *self._cite_gap_lines(ref),
             *self._work_lines(ref.id),
             *self._hygiene_lines(ref.id, chunks, title=getattr(ref, "title", None)),
         ]
@@ -8178,6 +8333,17 @@ class DraftHandler(Handler):
             "(tag remove the bubble + STATUS:done) to unblock the parent."
         )
         return out
+
+    def _cite_gap_lines(self, ref: Any) -> list[str]:
+        """The cite_gap pass's one-line note (gr690331 §3): restamped on
+        ``meta.cite_gap`` after each classification run when new
+        classifier-relevant papers appeared — surfaced in the outline so
+        the draft sees it on its next open, no events."""
+        sub = (getattr(ref, "meta", None) or {}).get("cite_gap")
+        note = sub.get("note") if isinstance(sub, dict) else None
+        if not isinstance(note, str) or not note.strip():
+            return []
+        return ["", f"## Cite-gap\n{note.strip()}"]
 
     def _render_history(self, handle: str, args: dict[str, Any] | None) -> Response:
         """``view='history'`` — one chunk's ``chunk_events``, newest first.

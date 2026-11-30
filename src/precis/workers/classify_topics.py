@@ -18,7 +18,10 @@ reads + an outbound LLM call, not a pure ``WorkerHandler``). For each claimed
 Tier-2 escalation (a stronger model re-judging low-confidence tier-1 calls) is
 deliberately not implemented yet's open questions.
 
-Writes one open tag ``topic:<slug>`` per confirmed topic, plus a closed marker
+Writes one open tag ``topic:<slug>`` per confirmed topic, stamps
+``refs.meta['classify_topics'] = {slug: confidence}`` (the tier-1 scores the
+cite-gap audit ranks by, gr690331 — absent confidence defaults to 1.0 there),
+plus a closed marker
 tag ``TOPICCASCADE:<version>-<hash(sorted enabled slugs)>``
 (:func:`topic_marker_value`; written regardless of outcome, including zero
 matches) so a processed paper is not re-claimed. Bumping
@@ -58,6 +61,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+from psycopg.types.json import Jsonb
 
 from precis.store.types import Tag
 from precis.utils.llm.json_reply import extract_json_object
@@ -166,8 +170,11 @@ def _build_prompt(
     )
     lines.append("")
     lines.append(
-        'Return JSON: {"topics": ["<slug>", ...]} using only slugs from the '
-        "list above. Empty list if none genuinely apply."
+        'Return JSON: {"topics": [{"slug": "<slug>", "confidence": <0.0–1.0>}, '
+        "...]} using only slugs from the list above — confidence is your "
+        "calibrated certainty the paper genuinely belongs (1.0 = certain; "
+        "downstream cite-gap ranking uses it). Empty list if none genuinely "
+        "apply."
     )
     return "\n".join(lines)
 
@@ -198,8 +205,13 @@ def _classify_one(
     candidates: list[str],
     title: str,
     context: str,
-) -> list[str] | None:
-    """Returns the confirmed topic-slug list, or ``None`` on a call/parse failure."""
+) -> dict[str, float] | None:
+    """Returns ``{slug: confidence}`` for the confirmed topics, or ``None``
+    on a call/parse failure. The bare string-list reply form (the older
+    prompt contract) still parses — its entries score 1.0; a dict entry's
+    ``confidence`` is clamped to [0, 1] and defaults to 1.0 when absent or
+    unparseable (gr690331: the score persists to
+    ``meta['classify_topics']`` for cite-gap ranking)."""
     try:
         out = client.complete(
             [
@@ -228,7 +240,23 @@ def _classify_one(
     if not isinstance(raw, list):
         return None
     valid = {topic["slug"] for topic in topics}
-    return [slug for slug in raw if isinstance(slug, str) and slug in valid]
+    confirmed: dict[str, float] = {}
+    for item in raw:
+        if isinstance(item, str):
+            if item in valid:
+                confirmed[item] = 1.0
+            continue
+        if not isinstance(item, dict):
+            continue
+        slug = item.get("slug")
+        if not isinstance(slug, str) or slug not in valid:
+            continue
+        try:
+            conf = float(item.get("confidence", 1.0))
+        except (TypeError, ValueError):
+            conf = 1.0
+        confirmed[slug] = min(1.0, max(0.0, conf))
+    return confirmed
 
 
 # ── DB: claim + context + write ────────────────────────────────────────
@@ -361,7 +389,7 @@ def run_classify_topics_pass(
 
         candidates = _tier0_candidates(effective, f"{title} {context}")
         if not candidates:
-            confirmed: list[str] = []
+            confirmed: dict[str, float] = {}
         else:
             # Claim-time attempt lease, committed BEFORE the LLM call — a
             # dispatch failure or unparseable reply leaves it in place,
@@ -392,10 +420,31 @@ def run_classify_topics_pass(
                 replace_prefix=True,
                 conn=conn,
             )
+            # Persist the tier-1 scores alongside the tags (gr690331 —
+            # the cite-gap audit ranks gap candidates by this confidence
+            # × recency × corpus support). Empty dict on a zero-match
+            # ref clears any stale scores from an earlier taxonomy.
+            conn.execute(
+                "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
+                (Jsonb({"classify_topics": dict(confirmed)}), ref_id),
+            )
             # Success — clear the attempt lease so an unrelated re-trigger
             # (a version bump, a toggled enabled-topic set) is never
             # blocked by a stale lease from an earlier successful run.
             ref_lease.clear_attempt(store, ref_id, MARKER_NAMESPACE, conn=conn)
             conn.commit()
         ok += 1
+    if ok:
+        # Refresh draft cite-gap notes against this batch's fresh tags
+        # (gr690331 §3 — the unified worker stash that would own this
+        # pull hasn't landed, td730698). Guarded: a cite-gap failure
+        # must not lose the result of a batch whose tags are already
+        # committed, and a batch that classified nothing new leaves
+        # every draft's gap unchanged, so it skips the recompute.
+        from precis.workers.cite_gap import run_cite_gap_pass
+
+        try:
+            run_cite_gap_pass(store)
+        except Exception:
+            log.exception("classify_topics: cite-gap refresh failed")
     return {"claimed": len(rows), "ok": ok, "failed": failed, "dist": dict(dist)}
