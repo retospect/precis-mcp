@@ -82,12 +82,14 @@ when the id stops *opening*, not when one row is closed), the rule's
 budget and triage line, and for a `watchdog:` id the check's own
 verdict from the snapshot.
 
-**Process presence is not health.** Lazily-loaded services idle-unload
-by design — the embedder (`PRECIS_EMBEDDER_IDLE_S`) has no process to
-find while it is perfectly healthy. On 2026-09-24 five agents spent 40
-minutes concluding "embedder offline" from `ps` while prod had embedded
-595 chunks in the previous hour; `watchdog:discovery/embed` was `ok` the
-whole time. Throughput-and-backlog checks (the registry's idle-aware
+**Process presence is not health.** A hand-run `precis serve-embeddings`
+idle-unloads (`PRECIS_EMBEDDER_IDLE_S`), so no process or loaded model is
+normal there. The deployed embedder is worker-owned and resident, and
+the worker restarts it through admission; a missing one raises
+`nursery:worker-service-down` after ten minutes. On 2026-09-24 five agents
+spent 40 minutes concluding "embedder offline" from `ps` while prod had
+embedded 595 chunks in the previous hour; `watchdog:discovery/embed` was
+`ok` the whole time. Throughput-and-backlog checks (the registry's idle-aware
 budgets) are the test; `ps`, `/readyz` polling and log tails are
 corroboration at most. Never report a subsystem down without its
 failure id's state.
@@ -222,7 +224,7 @@ rule any producer can emit, grouped by source. The families:
 | source family | raised by | what |
 |---|---|---|
 | `watchdog:<group>` | `health_digest` (hourly) | slow-rot outcome checks: ingest, discovery (`embed`, `chunk_keywords` — idle-aware), reading, knowledge, autonomy, infra; derived `cadence` / `coherence` / `condition` groups |
-| `nursery:<category>` | nursery (per minute, SQL) | spin loops, stale claims, dead/restarting workers, dark hosts, dispatch and embed-lane stalls |
+| `nursery:<category>` | nursery (per minute, SQL) | spin loops, stale claims, dead/restarting workers, dark hosts, worker-owned local service down (`worker-service-down:{host}:{service}`), dispatch and embed-lane stalls |
 | `review:empty:<reviewer>` · `review:tool-starved:<reviewer>` | LLM reviewer pass | silent-empty / tool-starved pass (config or credential failure shape) |
 | `disk_check` · `quota_check:auth` · `budget` · `budget:quota` | per-host passes, the LLM breaker | disk under threshold, expired OAuth, spend cap / quota window hit |
 | `local-first:escalation` (`{op}`) | local-first stats, after a helper call | more than 40% of an op's helper calls escalated to the paid model in 24h; one per op per UTC day; consider switching the op's set off |
