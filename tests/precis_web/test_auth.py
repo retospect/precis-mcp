@@ -4,9 +4,10 @@ Exercised through the real ``create_app`` (not a hand-built ASGI stack)
 so these also pin the *wiring*: that the middleware sits outside every
 router and the static mount, and that the served default is closed.
 
-The routes themselves are irrelevant here — the gate answers before any
-handler runs — so the fake store only implements the four ``web_users``
-reads the gate touches.
+The gate answers before any handler runs, so the fake store mostly
+implements the ``web_users`` reads the gate touches — plus
+``get_web_user_by_id``, which the ``/settings`` page the cross-site-GET
+test lands on reads for the signed-in account's key-memory pointer.
 """
 
 from __future__ import annotations
@@ -44,7 +45,8 @@ def _user(login: str = "reto", *, disabled: bool = False) -> WebUser:
 
 
 class FakeUserStore:
-    """Just the ``web_users`` surface the gate reads."""
+    """Just the ``web_users`` surface the gate reads, plus the
+    ``get_web_user_by_id`` the ``/settings`` route reads on a reached GET."""
 
     def __init__(
         self,
@@ -68,6 +70,11 @@ class FakeUserStore:
             return None
         assert self.record is not None
         return self.user, self.record
+
+    def get_web_user_by_id(self, user_id: int) -> WebUser | None:
+        if self.user is not None and user_id == self.user.id:
+            return self.user
+        return None
 
     def get_web_user_by_feed_token(self, digest: str) -> WebUser | None:
         if self.feed_digest and digest == self.feed_digest:
