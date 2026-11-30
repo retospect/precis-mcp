@@ -51,8 +51,9 @@ Which rule fired decides what happens:
   index` calls "live"): **no retirement**. The sweep mints one
   `ask-user` todo — options `extend` / `retire` / `transfer`, titled
   with the node's title and age and quoting its `Left:` line — and the
-  node stays in recall. The daily review shows it in both the `asks`
-  and `reto-queue` views of todo search. No answer means the item stays in
+  node stays in recall. The daily review shows it in the `asks` view of
+  todo search, and in `reto-queue` while the ask is open (a closed ask
+  leaves that queue). No answer means the item stays in
   the review and the node stays in recall — an unanswered ask is never
   a retire reason, and while an ask is open no second one is minted.
   Answering (`comment answer: …`, then `STATUS:done` + drop
