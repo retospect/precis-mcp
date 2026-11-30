@@ -641,3 +641,13 @@ def test_fork_does_not_carry_source_draft_of_binding(store: Store) -> None:
     assert [link.dst_ref_id for link in bound] == [dst_proj]
     on_src_proj = store.links_for(src_proj, direction="in", relation="draft-of")
     assert [link.src_ref_id for link in on_src_proj] == [src_ref_id]
+
+
+def test_handler_create_second_draft_in_project_is_refused(
+    draft: DraftHandler, store: Store
+) -> None:
+    proj = _project(store, "Handler dest 5")
+    draft.put(id="first-draft", title="First", project=proj)
+
+    with pytest.raises(BadInput, match="already has a draft"):
+        draft.put(id="second-draft", title="Reto's list", project=proj)

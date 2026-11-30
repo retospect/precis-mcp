@@ -2395,6 +2395,19 @@ class DraftHandler(Handler):
                 next="put(kind='draft', id='nanotrans', title='…', project=<todo-id>)",
             )
         project_ref_id = self._resolve_project(project)
+        owned = self.store.links_for(
+            project_ref_id, direction="in", relation="draft-of"
+        )
+        if owned:
+            raise BadInput(
+                f"project {project_ref_id} already has a draft — "
+                "a project owns at most one",
+                next=(
+                    f"get(kind='draft', project={project_ref_id}) to see it and "
+                    "add chunks there, or put(kind='draft', id=…, title=…, "
+                    "project=<a fresh project todo>)"
+                ),
+            )
         ref, title_chunk = self.store.drafts.create_draft(
             name=slug,
             title=(title or slug).strip() or slug,
