@@ -76,6 +76,12 @@ search(kind='machine', status='stale')          # live | stale | 'no heartbeat'
 search(kind='machine', q='alpha')               # match on host name
 ```
 
+## Host temperatures
+
+`get(kind='machine', view='thermal')` lists the latest temperature in
+degrees Celsius and heartbeat freshness for each reporting host,
+including hosts without machine refs. See [[precis-status-help]].
+
 ## Daemon cohort — release attestation
 
 ```python

@@ -26,6 +26,8 @@ Slice 1 shape (the ruling's spec):
   substring on the meta fact) and ``status`` (``live`` / ``stale`` /
   ``no heartbeat``, derived from heartbeat age against the same 600 s
   horizon the web Status tab uses). Unfiltered lists every ref.
+* ``get(view='thermal')`` reads host heartbeats directly so hosts
+  without machine refs still appear, as they do on the web Status page.
 * ``view='daemons'`` (gr627361) — the read-only release daemon cohort:
   every live host that attests for a deploy (the shared
   :mod:`precis.daemon_fleet` read ``release_confirm`` counts), with
@@ -261,6 +263,8 @@ class MachineHandler(Handler):
             "put(kind='machine', mode='sync'), run by hand, or "
             "put(kind='machine', id='<host>', args={'platform':…,"
             "'role':…,'gpu':…}) for one. "
+            "get(kind='machine', view='thermal') shows every reporting host's "
+            "last temperature and heartbeat freshness. "
             "get(kind='machine', view='daemons') reads the release daemon "
             "cohort — each attestor's heartbeat code_sha (last-beating "
             "process's boot version) plus per-process sha/beat evidence "
@@ -277,7 +281,7 @@ class MachineHandler(Handler):
         is_numeric=False,
         id_required=False,
         modes=("sync",),
-        views=("daemons", "links"),
+        views=("daemons", "links", "thermal"),
     )
 
     kind: ClassVar[str] = "machine"
@@ -302,6 +306,13 @@ class MachineHandler(Handler):
         cursor: str | None = None,
         **_kw: Any,
     ) -> Response:
+        if view == "thermal":
+            if any(value is not None for value in (id, q, rel, of_kind, limit, cursor)):
+                raise BadInput(
+                    "view='thermal' takes no id or filters",
+                    next="get(kind='machine', view='thermal')",
+                )
+            return self._thermal_view()
         if id is None:
             if view == "daemons":
                 if q is not None:
@@ -473,7 +484,26 @@ class MachineHandler(Handler):
         )
 
     def accepted_views(self, *, id: Any = None) -> list[str]:
-        return ["daemons", "links"]
+        return ["daemons", "links", "thermal"]
+
+    def _thermal_view(self) -> Response:
+        beats = self.store.recent_heartbeats()
+        if not beats:
+            return Response(body="# Host temperatures\n\nNo host heartbeats recorded.")
+        now = datetime.now(UTC)
+        rows = [
+            {
+                "host": hb.host,
+                "temp_c": f"{hb.temp_c:.1f}" if hb.temp_c is not None else "—",
+                "status": status_of(hb, now=now),
+                "last_seen": f"{_ts_z(hb.ts)} ({_age_label(hb, now=now)})",
+            }
+            for hb in beats
+        ]
+        table = render_agent_table(
+            rows, schema=["host", "temp_c", "status", "last_seen"]
+        )
+        return Response(body=f"# Host temperatures\n\n{table}")
 
     # ── view='daemons' — the release daemon cohort (gr627361) ────────
 

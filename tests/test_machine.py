@@ -12,6 +12,7 @@ import pytest
 from precis.dispatch import boot
 from precis.errors import BadInput, NotFound
 from precis.handlers.machine import MachineHandler, slug_for, status_of
+from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.utils.link_target import parse_link_target
 
@@ -77,6 +78,28 @@ def test_no_heartbeat_never_down(h: MachineHandler) -> None:
     body = h.get(id="ma_gamma").body
     assert "no heartbeat" in body
     assert "down" not in body
+
+
+def test_thermal_view_includes_hosts_without_refs(
+    runtime_with_store: PrecisRuntime, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRECIS_AGENT_TABLE_FORMAT", "json")
+    store.record_heartbeat("alpha", temp_c=41.5)
+    store.record_heartbeat("beta")
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE host_heartbeat SET ts = now() - interval '1 hour' "
+            "WHERE host = 'beta'"
+        )
+    assert not store.list_refs(kind="machine", limit=1)
+
+    result = runtime_with_store.dispatch("get", {"kind": "machine", "view": "thermal"})
+    rows, _ = json.JSONDecoder().raw_decode(result.split("\n\n", 1)[1])
+    assert [(row["host"], row["temp_c"], row["status"]) for row in rows] == [
+        ("alpha", "41.5", "live"),
+        ("beta", "—", "stale"),
+    ]
+    assert all("Z" in row["last_seen"] for row in rows)
 
 
 def test_stale_status(h: MachineHandler, store: Store) -> None:

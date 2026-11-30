@@ -8,6 +8,7 @@ answers:
   - what git commit is this server actually on?
   - how do I check what database precis is connected to?
   - how do I tell if my build is out of date?
+  - how do I see the latest temperature for each host?
 applies-to: precis-status (synthesised skill)
 status: active
 tags: orientation, troubleshooting
@@ -281,6 +282,18 @@ The **Runtime** row `dispatch_slots` shows whether the ceiling is still
 bound: `limit` is the slot count, `in_flight`/`queued` the live load, and
 `refused_1h` how many calls were turned away in the last hour. A `refused_1h`
 that keeps climbing on a server that otherwise answers is worth a gripe.
+
+## What temperature is each host reporting?
+
+```python
+get(kind='machine', view='thermal')
+```
+
+The table reads the same latest host heartbeats as the web Status page,
+including hosts without machine refs. `temp_c` is in degrees Celsius.
+A dash means the heartbeat has no temperature reading. A `stale`
+row carries a heartbeat older than 10 minutes. `last_seen` gives its
+timestamp and age.
 
 ## See also
 
