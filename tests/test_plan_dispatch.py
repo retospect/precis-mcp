@@ -2369,20 +2369,20 @@ def test_capacity_refused_over_the_wait_cap_files_the_capacity_ask(
 ) -> None:
     """Refused for capacity continuously past ``LAND_CAPACITY_WAIT_CAP``:
     one ask with its own title, and the node parks behind it."""
-    assert timedelta(minutes=45) == pd.LAND_CAPACITY_WAIT_CAP
+    assert timedelta(hours=6) == pd.LAND_CAPACITY_WAIT_CAP
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 120)
-    _capacity_land(store, task, minutes_old=50)
-    _capacity_land(store, task, minutes_old=30)
-    _capacity_land(store, task, minutes_old=5)
+    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 500)
+    _capacity_land(store, task, minutes_old=400)
+    _capacity_land(store, task, minutes_old=300)
+    _capacity_land(store, task, minutes_old=60)
     res = pd.run_pass(store)
     assert (res.dispatched, res.asks) == (0, 1)
     (ask,) = _asks_under(store, mint.root_id, task)
     ask_ref = store.get_ref(kind="todo", id=ask)
     assert ask_ref is not None
     assert str(ask_ref.title) == (
-        f"td{task}: land launch blocked for 45 min — host node-a is at capacity"
+        f"td{task}: land launch blocked for 6 h — host node-a is at capacity"
     )
     assert _meta(store, ask)["ask"]["options"] == ["keep waiting", "won't do"]
     assert _blocked_by_ids(store, task) == [ask]
@@ -2397,25 +2397,26 @@ def test_capacity_refused_over_the_wait_cap_files_the_capacity_ask(
 
 
 def test_capacity_refusals_under_the_wait_cap_file_no_ask(store: Store) -> None:
-    """Refusals spanning less than the cap keep waiting."""
+    """Refusals spanning less than the cap keep waiting — a span past the
+    old 45-minute escalation still files nothing (gr820054)."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 120)
-    _capacity_land(store, task, minutes_old=40)
-    _capacity_land(store, task, minutes_old=20)
+    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 400)
+    _capacity_land(store, task, minutes_old=300)
+    _capacity_land(store, task, minutes_old=60)
     res = pd.run_pass(store)
     assert (res.dispatched, res.asks) == (1, 0)
 
 
 def test_long_queue_wait_does_not_start_the_capacity_clock(store: Store) -> None:
     """The wait is measured from the first refusal's ``meta.finished_at``,
-    not its mint: two lands that queued for an hour, were refused and
+    not its mint: two lands that queued past the cap, were refused and
     retried within minutes have not waited past the cap."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 180)
+    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 600)
     now = datetime.now(UTC)
-    for minutes_old, finished_ago in ((70, 4), (65, 2)):
+    for minutes_old, finished_ago in ((500, 4), (480, 2)):
         job = _capacity_land(store, task, minutes_old=minutes_old)
         store.stamp_ref_meta(
             job, {"finished_at": (now - timedelta(minutes=finished_ago)).isoformat()}
@@ -2430,8 +2431,8 @@ def test_one_refusal_of_a_long_queued_land_files_no_ask(store: Store) -> None:
     has not been refused for the cap: the ask needs two refusals."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 120)
-    _capacity_land(store, task, minutes_old=60)
+    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 500)
+    _capacity_land(store, task, minutes_old=400)
     res = pd.run_pass(store)
     assert (res.dispatched, res.asks) == (1, 0)
     assert _asks_under(store, mint.root_id, task) == []
@@ -2460,11 +2461,11 @@ def test_a_different_land_in_between_resets_the_capacity_window(
     failed another way between two refusals starts the window over."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 120)
-    _capacity_land(store, task, minutes_old=60)
+    _backdate(store, _slice_job(store, task, "run_slice", "succeeded"), 500)
+    _capacity_land(store, task, minutes_old=400)
     red = _slice_job(store, task, "land_slice", "failed")  # red on the diff
-    _backdate(store, red, 50)
-    _capacity_land(store, task, minutes_old=5)
+    _backdate(store, red, 300)
+    _capacity_land(store, task, minutes_old=60)
     res = pd.run_pass(store)
     assert (res.dispatched, res.asks) == (1, 0)
     assert _asks_under(store, mint.root_id, task) == []

@@ -1075,8 +1075,10 @@ FREE_BACKOFF_MAX = timedelta(minutes=30)
 #: first refusal, before the tick files an ask (:func:`_capacity_wait_done`).
 #: Until then the refusals ride the free-failure backoff
 #: (:func:`free_backoff_ready_at`) and never count toward
-#: :data:`LAND_AGAIN_CAP`.
-LAND_CAPACITY_WAIT_CAP = timedelta(minutes=45)
+#: :data:`LAND_AGAIN_CAP`. Ordinary saturation is not a human question —
+#: six hours of a full host is still "keep waiting" (gr820054, Reto
+#: 2026-11-30); the ask exists for the truly stuck or unschedulable.
+LAND_CAPACITY_WAIT_CAP = timedelta(hours=6)
 
 
 def free_backoff_ready_at(newest_created_at: datetime, run: int) -> datetime | None:
@@ -7520,8 +7522,8 @@ def _capacity_wait_done(plan: _Plan, n: _Node, now: datetime) -> str | None:
     the newest refusal, so the ask lands on time while the free-failure
     backoff is still holding the next mint. The clock starts when the first
     refusal finished (:func:`_refused_at`), not at its mint: a land queued
-    for the host's slot can be old before it ever ran (queue waits past
-    45 min happen). One refusal never fires: the run needs at least two. The host is the land's
+    for the host's slot can be old before it ever ran (a slot queue can
+    sit past the cap). One refusal never fires: the run needs at least two. The host is the land's
     ``params.target_node`` (``"unknown"`` when the params name none)."""
     floor = _rearm_floor(n)
     run: list[_Node] = []
@@ -12524,7 +12526,8 @@ def _mint_ask(
         # stayed full (not a re-land ask). The refused launch may be the
         # ship or a diagnostic probe after a red gate, so the ask says only
         # that the launch was blocked and leaves any gate result standing.
-        wait = f"{int(LAND_CAPACITY_WAIT_CAP.total_seconds() // 60)} min"
+        wait_m = int(LAND_CAPACITY_WAIT_CAP.total_seconds() // 60)
+        wait = f"{wait_m} min" if wait_m < 60 else f"{wait_m / 60:g} h"
         head = (
             f"job:{newest.id} {newest.status} — a land launch has been refused "
             f"for capacity for over {wait} ({capacity} at capacity)"
