@@ -809,6 +809,7 @@ def _ref_view(ref: Any) -> dict[str, Any]:
 #: a whitelist means the next worker to stamp a new key is invisible until
 #: someone remembers to edit this dict.
 _META_LABELS: dict[str, str] = {
+    "export_lint_note": "last export lint warning",
     "workspace.doc_type": "genre",
     "workspace.brief": "project brief",
     "workspace.path": "workspace",

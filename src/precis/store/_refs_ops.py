@@ -4105,6 +4105,23 @@ class RefsMixin:
             with self.pool.connection() as c:
                 c.execute(sql, (Jsonb(updates), ref_id))
 
+    def set_export_lint_note(self, ref_id: int, summary: str | None) -> None:
+        """Set or clear the draft advisory without changing its edit timestamp."""
+        with self.pool.connection() as conn:
+            if summary is None:
+                conn.execute(
+                    "UPDATE refs SET meta = meta - 'export_lint_note'"
+                    " WHERE ref_id = %s AND kind = 'draft' AND meta ? 'export_lint_note'",
+                    (ref_id,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE refs SET meta = meta || %s"
+                    " WHERE ref_id = %s AND kind = 'draft'"
+                    " AND meta->>'export_lint_note' IS DISTINCT FROM %s",
+                    (Jsonb({"export_lint_note": summary}), ref_id, summary),
+                )
+
     def stamp_ref_meta_entries(
         self,
         ref_id: int,

@@ -103,6 +103,7 @@ from precis.export.latex import (
     _math_plausible,
     _standalone_equation,
     datasheet_pub_label,
+    lint_export_glyphs,
     paper_bib_type,
     preprocess_draft_inline,
     record_bib_type,
@@ -897,13 +898,15 @@ def export_docx(
     withheld_figures: frozenset[str] = frozenset(),
     claim_appendix: bool = True,
     record_override: bool = False,
+    record_lint: bool = True,
     audience: str = "dev",
     repeat_cites: bool = False,
     research_notes: bool = True,
     xref_labels: str = "short",
 ) -> DocxResult:
     """Render a draft into ``target_path`` as a ``.docx``. Returns the
-    path plus the cited slugs and any resolution warnings.
+    path plus the cited slugs and any resolution warnings. Use
+    ``record_lint=False`` for read-only downloads.
 
     ``citations`` selects how in-text references render:
 
@@ -962,6 +965,7 @@ def export_docx(
         guard_citation_mode,
         guard_exportable,
         guard_no_secrets,
+        note_export_lint,
     )
     from precis.export.audience import for_export, guard_artifacts, guard_audience
     from precis.export.supplement import write_supplement
@@ -1019,6 +1023,14 @@ def export_docx(
     # Export-level advisories (gr592892: unset PRECIS_WEB_BASE_URL →
     # every dev record-handle link is path-only).
     ctx.warnings.extend(ctx.audience.warnings)
+    warned_glyphs: set[str] = set()
+    for chunk in chunks:
+        lint_export_glyphs(
+            preprocess_draft_inline(chunk.text or ""),
+            chunk.dc,
+            warned_glyphs,
+            ctx.warnings,
+        )
 
     doc = Document()
     _apply_paper_theme(doc)
@@ -1143,6 +1155,9 @@ def export_docx(
             cited=list(ctx.cited),
             entries=ctx.audience.entries,
         )
+
+    if record_lint:
+        note_export_lint(store, ref, ctx.warnings)
 
     return DocxResult(
         path=target_path,

@@ -39,16 +39,17 @@ from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unicodedata import normalize
 from urllib.parse import quote
 
 from pylatexenc.latexencode import (
-    RULE_CALLABLE,
+    RULE_DICT,
     UnicodeToLatexConversionRule,
     UnicodeToLatexEncoder,
     get_builtin_uni2latex_dict,
 )
 
-from precis.export import _abbrev, progress, walker
+from precis.export import _abbrev, note_export_lint, progress, walker
 from precis.export._data_package import (
     SECTION_TITLE as _DATA_PACKAGE_SECTION_TITLE,
 )
@@ -140,57 +141,74 @@ _REMARKABLE_GEOMETRY = (
     "\\linespread{1.08}"
 )
 
-#: Cyrillic → Latin homoglyphs (pixel-identical glyphs only): PDF extraction
-#: sometimes drops a Cyrillic Т/О/С into English prose. The identical-looking
-#: Latin letter renders perfectly — strictly better than the raw-glyph
-#: missing-glyph degrade below, which the REST of each script block rides.
-_CYRILLIC_HOMOGLYPHS = {
-    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
-    "Р": "P", "С": "C", "Т": "T", "Х": "X",
-    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
-    "і": "i", "ѕ": "s", "ј": "j",
-}  # fmt: skip
-
-#: Script blocks whose pylatexenc translations are font-encoding commands
-#: (Cyrillic Т → ``\CYRT`` …) UNDEFINED in this LuaLaTeX preamble — an
-#: undefined control sequence is a fatal compile error, while the raw glyph
-#: at worst renders as a missing-glyph rule (the same degrade the CJK path
-#: rides). Corpus text carries such glyphs as extraction homoglyphs (a
-#: Cyrillic Т in an English passage killed the nano-computer send).
-#: Cyrillic (+supplement), Armenian, Hebrew, Arabic.
-_RAW_SCRIPT_RANGES = (
-    ("Ѐ", "ԯ"),  # Cyrillic + supplement
-    ("԰", "֏"),  # Armenian
-    ("֐", "׿"),  # Hebrew
-    ("؀", "ۿ"),  # Arabic
+# The input blocks supported by the export fonts and core TeX commands.
+ALLOWED_RANGES = (
+    (0x0000, 0x007F),  # ASCII
+    (0x00A0, 0x00FF),  # Latin-1 Supplement
+    (0x0100, 0x017F),  # Latin Extended-A
+    (0x0180, 0x024F),  # Latin Extended-B
+    (0x0370, 0x03FF),  # Greek and Coptic
+    (0x2000, 0x206F),  # General Punctuation
+    (0x2100, 0x214F),  # Letterlike Symbols
+    (0x2190, 0x21FF),  # Arrows
+    (0x2200, 0x22FF),  # Mathematical Operators
 )
 
+# pylatexenc also targets font encodings and packages absent from the
+# preamble. Only use mappings whose commands are supplied by LaTeX,
+# Latin Modern/fontspec, amsmath or amssymb.
+_CORE_COMMANDS = frozenset({
+    "AE", "DJ", "H", "L", "NG", "O", "OE", "ae", "c", "dj", "i", "k", "l", "ng", "o", "oe",
+    "r", "ss", "u", "v", "acute", "ddot", "mathbb", "mathfrak", "ensuremath", "mathbin",
+    "textsc", "Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Upsilon", "Phi",
+    "Psi", "Omega", "alpha", "beta", "gamma", "delta", "epsilon", "varepsilon", "zeta",
+    "eta", "theta", "vartheta", "iota", "kappa", "varkappa", "lambda", "mu", "nu", "xi",
+    "pi", "varpi", "rho", "varrho", "sigma", "varsigma", "tau", "upsilon", "phi", "varphi",
+    "chi", "psi", "omega", "aleph", "approx", "approxeq", "asymp", "angle", "backepsilon",
+    "bullet", "cap", "cdot", "cdots", "circ", "cong", "coprod", "cup", "dagger", "diamond",
+    "div", "ell", "equiv", "exists", "forall", "geq", "gg", "hbar", "in", "infty", "int",
+    "leq", "ll", "mid", "mp", "nabla", "neq", "ni", "not", "notin", "odot", "oint",
+    "ominus", "oplus", "otimes", "parallel", "partial", "perp", "pm", "prec", "preceq",
+    "prod", "propto", "sim", "simeq", "sqrt", "star", "subset", "subseteq", "succ",
+    "succeq", "sum", "supset", "supseteq", "times", "top", "varnothing", "vdots", "vee",
+    "wedge", "wp", "wr", "Downarrow", "Leftarrow", "Leftrightarrow", "Rightarrow",
+    "Uparrow", "Updownarrow", "downarrow", "hookleftarrow", "hookrightarrow", "leftarrow",
+    "leftrightarrow", "longleftarrow", "longleftrightarrow", "longrightarrow", "mapsto",
+    "nearrow", "nwarrow", "rightarrow", "searrow", "swarrow", "uparrow", "updownarrow",
+    "enskip", "hspace", "kern", "nolinebreak", "quad", "quotedblbase", "quotesinglbase",
+    "guillemotleft", "guillemotright", "guilsinglleft", "guilsinglright", "textasciiacute",
+    "textasciidieresis", "textasciimacron", "textasteriskcentered", "textbrokenbar",
+    "textbullet", "textcent", "textcopyright", "textcurrency", "textdagger",
+    "textdaggerdbl", "textdegree", "textdiv", "textellipsis", "textemdash", "textendash",
+    "texteuro", "textexclamdown", "textlnot", "textmu", "textonehalf", "textonequarter",
+    "textonesuperior", "textordfeminine", "textordmasculine", "textparagraph",
+    "textperiodcentered", "textperthousand", "textquestiondown", "textquotedblleft",
+    "textquotedblright", "textquoteleft", "textquoteright", "textregistered",
+    "textsection", "textsterling", "textthreequarters", "textthreesuperior", "texttimes",
+    "texttrademark", "texttwosuperior", "textyen", "textleftarrow", "textrightarrow",
+    "textuparrow", "textdownarrow",
+})  # fmt: skip
+_CORE_UNICODE = {
+    code: tex
+    for code, tex in get_builtin_uni2latex_dict().items()
+    if (0xA0 <= code <= 0x3FF or 0x1E00 <= code <= 0x2BFF)
+    and ("\\ensuremath{" in tex or not re.match(r"\\(?:acute|ddot|Upsilon)\b", tex))
+    and set(re.findall(r"\\([A-Za-z]+)", tex)) <= _CORE_COMMANDS
+    and not re.search(r"(?<!\\)[#$%&]", tex)
+    # Admit mapped symbols as well as the named blocks. Literal
+    # transliterations and empty-command rules outside the blocks have
+    # no rendering guarantee (e.g. unsupported script lookalikes).
+    and (re.search(r"\\", tex) or any(lo <= code <= hi for lo, hi in ALLOWED_RANGES))
+}
 
-def _keep_raw_scripts(u: str, pos: int) -> tuple[int, str] | None:
-    """RULE_CALLABLE: pass glyphs from ``_RAW_SCRIPT_RANGES`` through raw;
-    ``None`` defers every other char to the default rules."""
-    ch = u[pos]
-    latin = _CYRILLIC_HOMOGLYPHS.get(ch)
-    if latin is not None:
-        return (1, latin)
-    for lo, hi in _RAW_SCRIPT_RANGES:
-        if lo <= ch <= hi:
-            return (1, ch)
-    return None
-
-
-#: Translate non-ASCII glyphs to LaTeX commands. ``non_ascii_only`` leaves
-#: ASCII (including the backslash escapes we emit) untouched, so it's safe
-#: to run over already-escaped prose; ``keep`` leaves the rare glyph with
-#: no known representation verbatim rather than raising.
 _U2L = UnicodeToLatexEncoder(
-    conversion_rules=[
-        UnicodeToLatexConversionRule(RULE_CALLABLE, _keep_raw_scripts),
-        "defaults",
-    ],
+    conversion_rules=[UnicodeToLatexConversionRule(RULE_DICT, _CORE_UNICODE)],
     non_ascii_only=True,
     unknown_char_policy="keep",
+    unknown_char_warning=False,
 )
+# Cache the approved translations. Normalize complete spans before lookup.
+_UNICODE_TEX = {code: _U2L.unicode_to_latex(chr(code)) for code in _CORE_UNICODE}
 
 # ── inline grammar (shared atoms; mirrors precis_web.linkify) ──────────
 # The same superset the reader highlights: bracket/sigil forms ∪ bare
@@ -479,9 +497,7 @@ def _math_encode_unicode(span: str) -> str:
     hits ``≠``/``°``/``α``… raw against a math font table with no such
     glyph ("Missing character").
 
-    Reuses ``_U2L`` — the SAME table, including the raw-script/homoglyph
-    rules (Cyrillic/Armenian/Hebrew/Arabic stay verbatim per 2628caa2;
-    Cyrillic-Latin homoglyphs still normalise). No hand-written character
+    Reuses the prose conversion table. Unmapped glyphs stay verbatim. No hand-written character
     table: coverage is exactly ``_U2L``'s. What's hand-written here is
     small and closed — pylatexenc's PROSE-mode *output forms* (a
     ``\\ensuremath{…}`` wrapper, a couple of bare prose commands, a
@@ -493,7 +509,7 @@ def _math_encode_unicode(span: str) -> str:
     ``\\cjktext``) whose behaviour inside math mode is unverified; neither
     was in the diagnosis's required scope."""
     span = _MATH_DEGREE_CARET.sub("^°", span)
-    encoded = _U2L.unicode_to_latex(span)
+    encoded = normalize("NFC", span).translate(_UNICODE_TEX)
     encoded = _unwrap_ensuremath(encoded)
     for cmd, math_cmd in _MATH_TEXT_TO_MATH_CMD.items():
         encoded = encoded.replace("{" + cmd + "}", math_cmd).replace(cmd, math_cmd)
@@ -818,6 +834,25 @@ _CJK_RUN = re.compile(
 )
 
 
+def lint_export_glyphs(
+    text: str, chunk: str, seen: set[str], warnings: list[str]
+) -> None:
+    """Report each unsupported glyph once, at its first source in this export."""
+    for ch in dict.fromkeys(normalize("NFC", text)):
+        code = ord(ch)
+        if (
+            ch in seen
+            or code in _UNICODE_TEX
+            or code in _SUBSCRIPT
+            or code in _SUPERSCRIPT
+            or any(lo <= code <= hi for lo, hi in ALLOWED_RANGES)
+            or _CJK_RUN.fullmatch(ch)
+        ):
+            continue
+        seen.add(ch)
+        warnings.append(f'glyph U+{code:04X} "{ch}" in {chunk}')
+
+
 def _wrap_cjk(s: str) -> str:
     """Wrap contiguous CJK runs in ``\\cjktext{…}`` so the preamble's CJK font
     renders them. Runs on already-encoded LaTeX; the braces it adds are real
@@ -837,7 +872,9 @@ def _encode_unicode(escaped: str) -> str:
     Unknown glyphs stay verbatim — under lualatex that's a recoverable
     warning, not a fatal error (the compile-repair loop is the
     backstop)."""
-    return _wrap_cjk(_U2L.unicode_to_latex(_normalize_subsup(escaped)))
+    return _wrap_cjk(
+        _normalize_subsup(normalize("NFC", escaped)).translate(_UNICODE_TEX)
+    )
 
 
 def _glsify(
@@ -941,6 +978,7 @@ class _Ctx:
     #: published-claims section's "Sources".
     claim_cites: dict[int, list[str]] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    warned_glyphs: set[str] = field(default_factory=set)
     #: Read cache for the pin lint (:func:`precis.nanopub.pin_lint.warn_export`).
     pin_ctx: Any = None
     seen_acr: set[str] = field(default_factory=set)  # shorts already defined
@@ -1103,7 +1141,9 @@ def _bare_handle_tex(m: re.Match[str], ctx: _Ctx, stash: Callable[[str], str]) -
     return title
 
 
-def _render_gap(text: str, ctx: _Ctx, *, preceding: str | None = None) -> str:
+def _render_gap(
+    text: str, ctx: _Ctx, *, preceding: str | None = None, source: str = "export text"
+) -> str:
     """Render a non-reference run of prose to LaTeX: math + code stashed
     verbatim, sub/sup → ``\\textsubscript`` / ``\\textsuperscript``,
     ``**bold**`` → ``\\textbf``, ``\\gls`` for known abbreviations,
@@ -1113,6 +1153,7 @@ def _render_gap(text: str, ctx: _Ctx, *, preceding: str | None = None) -> str:
     context."""
     if not text:
         return ""
+    lint_export_glyphs(text, source, ctx.warned_glyphs, ctx.warnings)
     stash: list[str] = []
 
     def _stash(rendered: str) -> str:
@@ -1123,14 +1164,16 @@ def _render_gap(text: str, ctx: _Ctx, *, preceding: str | None = None) -> str:
     #    Brace-unbalanced spans fall through to step 4's escaping — literal
     #    text beats a runaway argument (see _math_braces_balanced) — and a
     #    passed-through span gets its raw %/# escaped (_math_comment_safe).
-    s = _MATH.sub(
-        lambda m: (
-            _stash(_math_comment_safe(m.group(0)))
-            if _math_braces_balanced(m.group(0)) and _math_plausible(m.group(0))
-            else m.group(0)
-        ),
-        text,
-    )
+    def render_math(match: re.Match[str]) -> str:
+        span = match.group(0)
+        if not _math_braces_balanced(span):
+            warning = f"unbalanced math braces in {source}; rendered as prose"
+            if warning not in ctx.warnings:
+                ctx.warnings.append(warning)
+            return span
+        return _stash(_math_comment_safe(span)) if _math_plausible(span) else span
+
+    s = _MATH.sub(render_math, text)
     # 2. Inline code → \texttt with its content escaped.
     s = _MD_CODE.sub(lambda m: _stash(f"\\texttt{{{_latex_escape(m.group(1))}}}"), s)
     # 2b. An author-escaped ``\$`` means a literal dollar — stash it as the
@@ -1574,7 +1617,7 @@ def _render_target(
                     uc = ctx.store.drafts.universal_chunk(tgt)
                     if uc:
                         excerpt = uc.get("text") or ""
-                return _source_footnote(slug, kind, excerpt, ctx, si=via_si)
+                return _source_footnote(slug, kind, excerpt, ctx, si=via_si, source=tgt)
             return _cite(slug, ctx, si=via_si)
         if kind == "finding":
             return _render_finding_cite(tgt, pin, ctx)
@@ -1949,9 +1992,11 @@ def _cite(slug: str, ctx: _Ctx, *, si: bool = False) -> str:
         # cited in the running text.
         return _inline_paper_by_slug(base, ctx)
     if ctx.footnote_refs:
-        excerpt = _slug_chunk_excerpt(base, chunk_ord, ctx)
+        excerpt, source = _slug_chunk_excerpt(base, chunk_ord, ctx)
         key, resolved_si = _resolve_si_slug(base, ctx)
-        return _source_footnote(key, "paper", excerpt, ctx, si=si or resolved_si)
+        return _source_footnote(
+            key, "paper", excerpt, ctx, si=si or resolved_si, source=source
+        )
     base, resolved_si = _resolve_si_slug(base, ctx)
     group = walker.register_group([(base, si or resolved_si)], ctx.cited, ctx.si_cited)
     return _cite_mark(group, ctx)
@@ -2002,22 +2047,26 @@ def _cite_keys(keys: list[str], ctx: _Ctx) -> str:
 _FOOTNOTE_EXCERPT_CHARS = 320
 
 
-def _slug_chunk_excerpt(base: str, chunk_ord: str, ctx: _Ctx) -> str:
+def _slug_chunk_excerpt(base: str, chunk_ord: str, ctx: _Ctx) -> tuple[str, str | None]:
     """The referenced paper chunk's text for a ``[§slug~n]`` / bare
-    ``slug~n`` cite (``n`` = the paper chunk ordinal). Empty when there's no
+    ``slug~n`` cite (``n`` = the paper chunk ordinal), with its handle. Empty when there's no
     ordinal, no store, or no such paper/chunk."""
     if not chunk_ord.isdigit() or ctx.store is None:
-        return ""
+        return "", None
     ref = ctx.store.get_ref(kind="paper", id=base)
     if ref is None:
-        return ""
+        return "", None
     try:
-        return ctx.store.drafts.chunk_text_at(ref.id, int(chunk_ord)) or ""
+        row = ctx.store.drafts.chunk_excerpt_at(ref.id, int(chunk_ord))
+        if row is not None:
+            chunk_id, text = row
+            return text, handle_registry.format_handle("paper", chunk_id, chunk=True)
+        return "", None
     except Exception:  # pragma: no cover — store hiccup / missing method
-        return ""
+        return "", None
 
 
-def _footnote_excerpt(text: str, ctx: _Ctx) -> str:
+def _footnote_excerpt(text: str, ctx: _Ctx, *, source: str | None = None) -> str:
     """Trim a referenced chunk to a short quotable excerpt and render it as
     LaTeX (prose escaped, math/sub-sup preserved). Empty when there's
     nothing to show."""
@@ -2032,11 +2081,17 @@ def _footnote_excerpt(text: str, ctx: _Ctx) -> str:
         else:
             sp = cut.rfind(" ")
             t = (cut[:sp] if sp > 0 else cut) + "…"
-    return f"\\emph{{{_render_gap(t, ctx)}}}"
+    return f"\\emph{{{_render_gap(t, ctx, source=source or 'source footnote')}}}"
 
 
 def _source_footnote(
-    slug: str, kind: str, excerpt: str, ctx: _Ctx, *, si: bool = False
+    slug: str,
+    kind: str,
+    excerpt: str,
+    ctx: _Ctx,
+    *,
+    si: bool = False,
+    source: str | None = None,
 ) -> str:
     """reMarkable mode: render a source citation as a **self-contained
     numbered footnote** so a draft reads offline on the tablet without a
@@ -2056,7 +2111,7 @@ def _source_footnote(
         )
     postnote = "[SI]" if si else ""
     body = f"{line}~\\cite{postnote}{{{base}}}" + _retraction_tex(ctx, (base,))
-    exc = _footnote_excerpt(excerpt, ctx)
+    exc = _footnote_excerpt(excerpt, ctx, source=source)
     if exc:
         body += f"\\\\ {exc}"
     return f"\\footnote{{{body}}}\x02"  # \x02: adjacency sentinel, see _render_inline
@@ -2216,7 +2271,8 @@ def _hub_footnote(pk: int, evidence: Any, ctx: _Ctx) -> str:
     statement = frozen or (getattr(hub_ref, "title", None) or f"finding {pk}")
     # _render_gap, not _tex: a claim sentence / paper title may carry inline
     # math ($C_{60}$) that must pass through, not be escaped to literals.
-    statement = _render_gap(" ".join(statement.split()), ctx)
+    label = handle_registry.format_handle("finding", pk)
+    statement = _render_gap(" ".join(statement.split()), ctx, source=label)
 
     # Grounding pc handles, one list per source paper (a paper grounding the
     # claim at two passages shows both handles on its line).
@@ -2246,7 +2302,10 @@ def _hub_footnote(pk: int, evidence: Any, ctx: _Ctx) -> str:
             ctx,
         )
         parts = []
-        title_tex = _render_gap(edge.title or f"paper {edge.paper_ref_id}", ctx)
+        paper = handle_registry.format_handle("paper", edge.paper_ref_id)
+        title_tex = _render_gap(
+            edge.title or f"paper {edge.paper_ref_id}", ctx, source=f"{paper} title"
+        )
         title_tex += _tex(
             _paper_contiguity_label(edge.paper_ref_id, handles, frozen_contiguity, ctx)
         )
@@ -2263,7 +2322,10 @@ def _hub_footnote(pk: int, evidence: Any, ctx: _Ctx) -> str:
         # Historical context appears separately from the verbatim passages.
         sentence = _paper_context_sentence(handles, frozen_context)
         if sentence:
-            lines.append(f"Context: {_render_gap(' '.join(sentence.split()), ctx)}")
+            context_tex = _render_gap(
+                " ".join(sentence.split()), ctx, source=f"{label} context for {paper}"
+            )
+            lines.append(f"Context: {context_tex}")
         # The full grounding passage per excerpt, in reading order — the
         # tablet reader sees the exact supporting text, labelled by an
         # ordinal (never the chunk handle) and deep-linked by the frozen
@@ -2272,13 +2334,15 @@ def _hub_footnote(pk: int, evidence: Any, ctx: _Ctx) -> str:
         passages = [(h, _hub_passage_text(h, ctx)) for h in handles]
         passages = [(h, text) for h, text in passages if text]
         for n_excerpt, (h, passage) in enumerate(passages, start=1):
-            label = f"excerpt {n_excerpt}" if len(passages) > 1 else "excerpt"
+            excerpt_label = f"excerpt {n_excerpt}" if len(passages) > 1 else "excerpt"
             chunk_id = _chunk_id_of(h)
             snip = frozen_snips.get(chunk_id) if chunk_id is not None else None
             link = ""
             if doi and snip:
                 link = " " + _tex_url(f"https://doi.org/{doi}#:~:text={snip}")
-            lines.append(f"\\emph{{{label}: ``{_render_gap(passage, ctx)}''}}{link}")
+            lines.append(
+                f"\\emph{{{excerpt_label}: ``{_render_gap(passage, ctx, source=h)}''}}{link}"
+            )
         # Per-edge chase *caveats* are scope notes, not validation issues —
         # a well-supported hub carries a dozen and they'd drown the real
         # flags below, so they stay out of the footnote.
@@ -2310,7 +2374,6 @@ def _hub_footnote(pk: int, evidence: Any, ctx: _Ctx) -> str:
     for edge in getattr(evidence, "contradictors", None) or []:
         issues.append(f"disputed by \\textbf{{{_tex(edge.title or '?')}}}")
 
-    label = handle_registry.format_handle("finding", pk)
     body = f"Claim {_tex(label)} [{_publish_ladder_tex(state)}]: "
     body += f"``{statement}''"
     if lines:
@@ -2584,6 +2647,8 @@ def _render_inline(text: str, ctx: _Ctx) -> str:
     LaTeX-escape + markdownify the gaps between them. Single pass, mirrors
     the web linkifier so the two never diverge."""
     text = preprocess_draft_inline(text)
+    source = ctx.cursor.dc or "export text"
+    lint_export_glyphs(text, source, ctx.warned_glyphs, ctx.warnings)
     if ctx.audience is not None:
         from precis.export.audience import preserve_records
 
@@ -2602,7 +2667,7 @@ def _render_inline(text: str, ctx: _Ctx) -> str:
         if dropped_at is not None and gap[:1] in walker.CLOSING_PUNCT:
             out[dropped_at] = walker.trim_before_dropped(out[dropped_at])
         dropped_at = None
-        out.append(_render_gap(gap, ctx, preceding=plain))
+        out.append(_render_gap(gap, ctx, preceding=plain, source=source))
         context = walker.mark_context(plain + gap, text[m.end() :])
         plain += gap + (m.group("disp") or m.group(0))
         ctx.dropped_cite = False
@@ -2625,7 +2690,7 @@ def _render_inline(text: str, ctx: _Ctx) -> str:
     tail = text[last:]
     if dropped_at is not None and tail[:1] in walker.CLOSING_PUNCT:
         out[dropped_at] = walker.trim_before_dropped(out[dropped_at])
-    out.append(_render_gap(tail, ctx, preceding=plain))
+    out.append(_render_gap(tail, ctx, preceding=plain, source=source))
     s = _merge_adjacent_cites("".join(out), ctx)
     # Directly-adjacent footnote markers print as one number ("23" for 2
     # then 3). Each emitted footnote carries a trailing \x02 sentinel; a
@@ -2848,6 +2913,13 @@ def render_body(
     # Export-level advisories (gr592892: unset PRECIS_WEB_BASE_URL →
     # every dev record-handle link is path-only).
     ctx.warnings.extend(ctx.audience.warnings)
+    for chunk in chunks:
+        lint_export_glyphs(
+            preprocess_draft_inline(chunk.text or ""),
+            chunk.dc,
+            ctx.warned_glyphs,
+            ctx.warnings,
+        )
     title_tex = _render_document_title(ref, ctx)
     lines = _render_chunk_lines(
         chunks, ctx, depth_of=depth_of, title_dc=title_dc, back_matter=back_matter
@@ -3877,6 +3949,7 @@ def _export_poster(
     library_links: bool,
     withheld_figures: frozenset[str],
     record_override: bool = False,
+    record_lint: bool = True,
     audience: str = "dev",
     repeat_cites: bool = False,
 ) -> ExportResult:
@@ -3935,6 +4008,13 @@ def _export_poster(
         poster=True,
     )
     ctx.warnings.extend(ctx.audience.warnings)
+    for chunk in chunks:
+        lint_export_glyphs(
+            preprocess_draft_inline(chunk.text or ""),
+            chunk.dc,
+            ctx.warned_glyphs,
+            ctx.warnings,
+        )
 
     document_title = _render_document_title(ref, ctx, thanks=False)
     sections = _poster_sections(chunks, depth_of, title_dc)
@@ -4107,6 +4187,9 @@ def _export_poster(
             entries=ctx.audience.entries,
         )
 
+    if record_lint:
+        note_export_lint(store, ref, ctx.warnings)
+
     return ExportResult(
         main_tex=main_path,
         bib=bib_path,
@@ -4136,6 +4219,7 @@ def export_draft(
     withheld_figures: frozenset[str] = frozenset(),
     claim_appendix: bool = True,
     record_override: bool = False,
+    record_lint: bool = True,
     audience: str = "dev",
     repeat_cites: bool = False,
 ) -> ExportResult:
@@ -4173,6 +4257,9 @@ def export_draft(
     audit row when the export folded finding(s) via an author's override
     (gr491602 — the export itself is a read; only the explicit write ops —
     the ``draft_export``/``remarkable_send`` jobs and the CLI — pass it).
+
+    Glyph and math lint warnings are summarized on the draft. Use
+    ``record_lint=False`` for dry runs and read-only downloads.
 
     ``audience='dev'`` links record handles to the configured application.
     ``external`` instead numbers them in a Data Supplement, adds descriptive
@@ -4212,6 +4299,7 @@ def export_draft(
             library_links=library_links,
             withheld_figures=withheld_figures,
             record_override=record_override,
+            record_lint=record_lint,
             audience=audience,
             repeat_cites=repeat_cites,
         )
@@ -4393,6 +4481,9 @@ def export_draft(
             cited=rendered.cited_slugs,
             entries=rendered.supplement,
         )
+
+    if record_lint:
+        note_export_lint(store, ref, rendered.warnings)
 
     return ExportResult(
         main_tex=main_path,

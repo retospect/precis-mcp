@@ -1015,17 +1015,19 @@ class DraftStore(_AbbrevMixin):
         return out
 
     def chunk_text_at(self, ref_id: int, ord: int) -> str | None:
-        """The text of one chunk addressed by ``(ref_id, ord)`` — the
-        classic ``paper:slug~n`` chunk address (``n`` = ``chunks.ord``). Used
-        by the reMarkable footnote export to quote the referenced paper
-        chunk. ``None`` when no such chunk exists."""
+        """The text of the chunk at ``(ref_id, ord)``, if present."""
+        row = self.chunk_excerpt_at(ref_id, ord)
+        return row[1] if row is not None else None
+
+    def chunk_excerpt_at(self, ref_id: int, ord: int) -> tuple[int, str] | None:
+        """Return the chunk ID and text for a classic ``paper:slug~n`` address."""
         with self.pool.connection() as conn:
             row = conn.execute(
-                "SELECT text FROM chunks WHERE ref_id = %s AND ord = %s AND "
+                "SELECT chunk_id, text FROM chunks WHERE ref_id = %s AND ord = %s AND "
                 + secret_fence_for("chunks.ref_id", path="chunk_text"),
                 (ref_id, ord),
             ).fetchone()
-        return (row[0] or "") if row is not None else None
+        return (int(row[0]), row[1] or "") if row is not None else None
 
     def get_draft_chunk(self, handle: str, *, kind: str = "draft") -> DraftChunk | None:
         """A single live-or-retired draft/plan chunk by its address.

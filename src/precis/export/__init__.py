@@ -11,6 +11,14 @@ protected math and code keep their original star syntax.
 Draft lint and both exporters share the same math plausibility check.
 Its numeric arithmetic exception requires a binary operator so a price
 followed by a parenthesized year still gets the currency check.
+Both exporters warn once per unsupported glyph and identify its first source
+chunk. LaTeX admits only mappings supported by its preamble and leaves other
+glyphs raw so a missing font glyph stays a render warning. Word uses the same
+lint on preprocessed draft text and keeps the original glyphs. Export entry
+points that record diagnostics keep a one-line summary on the draft and
+clear it on a clean export. Browser downloads leave metadata alone. Lint
+updates preserve the draft timestamp used for PDF caching and ordering.
+
 PDF exports allow five minutes by default for large drafts and their
 bibliography/glossary passes (gr684953); ``PRECIS_LATEXMK_TIMEOUT_S`` or
 an explicit compile timeout can override that budget.
@@ -78,6 +86,7 @@ Every move is checked byte-for-byte against
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from precis.errors import BadInput
@@ -166,4 +175,22 @@ def guard_no_secrets(store: Any, ref: Any) -> None:
             "refusing to export: the draft contains what looks like a "
             "credential -- " + "; ".join(hits) + more,
             next="remove it from the draft (reference it by vault name), then re-export",
+        )
+
+
+def note_export_lint(store: Any, ref: Any, warnings: list[str]) -> None:
+    """Record the latest export lint advisory in the draft's metadata panel."""
+    lint = [
+        warning
+        for warning in warnings
+        if warning.startswith(("glyph U+", "unbalanced math braces in "))
+    ]
+    summary = lint[0] if lint else None
+    if len(lint) > 1:
+        summary = f"{summary} (+{len(lint) - 1} more)"
+    try:
+        store.set_export_lint_note(ref.id, summary)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not record export lint for draft %s", ref.id, exc_info=True
         )

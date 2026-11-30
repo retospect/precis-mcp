@@ -268,8 +268,8 @@ class _Drafts:
     def get_chunk_blob(self, _handle: str) -> None:
         return None
 
-    def chunk_text_at(self, ref_id: int, ordinal: int) -> str:
-        return f"Chunk {ordinal} of paper {ref_id}."
+    def chunk_excerpt_at(self, ref_id: int, ordinal: int) -> tuple[int, str]:
+        return ordinal, f"Chunk {ordinal} of paper {ref_id}."
 
 
 class _Chunks:

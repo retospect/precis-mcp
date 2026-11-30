@@ -36,7 +36,16 @@ kinds: [draft]
 - Cites written before version pinning existed: status unknown, not
   drift.
 
-Pull the same lists any time without exporting:
+- Unsupported glyphs stay in the output. PDF, reMarkable, and Word
+  exports report each distinct unsupported glyph once per export as
+  `glyph U+XXXX "<char>" in <chunk handle>`. LaTeX also reports
+  `unbalanced math braces in <chunk handle>; rendered as prose`.
+  The PDF export and reMarkable send jobs show these as `warn:` entries
+  on the todo. The draft metadata panel shows a one-line summary of the
+  latest recorded export. A clean export clears it. Browser downloads leave
+  the summary alone. Use the named chunk or record to fix the source.
+
+Pull citation and figure hygiene without exporting:
 `get(kind='draft', id=<slug>, view='hygiene')`.
 
 PDF export also warns when a claim hub's canonical sentence appears verbatim

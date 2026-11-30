@@ -1066,6 +1066,7 @@ def test_export_docx_defaults_to_endnote_fields_and_stamps_name(
     # gr491602: the GET is a read — it must not ask the exporter to record
     # the ref_events override audit row (explicit write ops only).
     assert "record_override" not in seen[-1]
+    assert seen[-1]["record_lint"] is False
     assert re.search(
         r'filename="?nt-\d{8}-\d{4}Z\.docx', r.headers["content-disposition"]
     )
@@ -3351,6 +3352,7 @@ def test_pdf_get_does_not_request_override_record(
     r = draft_client.get("/drafts/nt/pdf")
     assert r.status_code == 200
     assert "record_override" not in seen
+    assert seen["record_lint"] is False
 
 
 def test_pdf_cache_dir_separates_withheld_builds() -> None:

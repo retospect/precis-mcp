@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,7 +149,10 @@ def test_unbalanced_math_escaped_not_passed_through() -> None:
     # 194080) must NOT pass through verbatim — inside a \footnote{…} the
     # stray brace swallows the rest of the document and kills the compile.
     garbled = r"ratios $q_x/q_1 = \sqrt{1:\sqrt{2:\sqrt{3:\sqrt{4}}}$ here"
-    out, _ = _inline(garbled)
+    ctx = _ctx(garbled)
+    ctx.cursor.dc = "dc42"
+    out = latex._render_inline(garbled, ctx)
+    assert ctx.warnings == ["unbalanced math braces in dc42; rendered as prose"]
     assert "\\sqrt{" not in out  # not passed through verbatim
     assert "$" not in out.replace(r"\$", "")  # no live math delimiter survived
     # grouping braces balance once escaped \{ \} glyphs are set aside
@@ -161,19 +165,6 @@ def test_unbalanced_math_escaped_not_passed_through() -> None:
     # and passes through verbatim (kills the escape-tracking mutants)
     out3, _ = _inline(r"interval $a \{ b$ end")
     assert r"$a \{ b$" in out3
-
-
-def test_cyrillic_homoglyphs_map_to_latin_never_cyr_commands() -> None:
-    # PDF extraction drops Cyrillic lookalikes into English prose; pylatexenc's
-    # default \CYRT-style commands need T2A fontenc the preamble doesn't load —
-    # a fatal "Undefined control sequence" (prod job 338757). Homoglyphs map to
-    # the identical Latin letter; other Cyrillic stays verbatim (recoverable).
-    out, _ = _inline("wick-vapor interface Т temperature, СО2 uptake")
-    assert "\\CYR" not in out and "\\cyr" not in out
-    assert "interface T temperature" in out
-    assert "CO2 uptake" in out
-    out2, _ = _inline("genuine Cyrillic я stays verbatim")
-    assert "я" in out2 and "\\cyr" not in out2
 
 
 def test_math_command_split_from_following_unicode_letter() -> None:
@@ -282,12 +273,9 @@ def test_unicode_inside_math_negative_controls() -> None:
     out, _ = _inline(r"Scaffold \$300 + 200 staples \$200; done")
     assert r"\$300" in out and r"\$200" in out
 
-    # Cyrillic/Hebrew inside math: 2628caa2's raw-script exception must
-    # still hold — a homoglyph (this Cyrillic К is pixel-identical to
-    # Latin K) normalises, a non-homoglyph Cyrillic/Hebrew letter stays
-    # raw rather than emitting an undefined \CYR.../font-encoding command.
+    # Unsupported glyphs survive verbatim inside math as well as prose.
     out, _ = _inline("$К ≠ 0$")
-    assert "K" in out and "\\CYR" not in out and "\\cyr" not in out
+    assert "К" in out and "\\CYR" not in out and "\\cyr" not in out
     out, _ = _inline("$Ж ≠ 0$")
     assert "Ж" in out and "\\CYR" not in out and "\\cyr" not in out
     out, _ = _inline("$שלום ≠ 0$")
@@ -593,17 +581,95 @@ def test_authoring_link_renders_nothing() -> None:
     assert ctx.cited == []
 
 
-def test_cyrillic_homoglyph_kept_raw_not_cyrt() -> None:
-    # A Cyrillic Т (extraction homoglyph) must NOT become \CYRT — that
-    # command is undefined in the LuaLaTeX preamble and fatals the compile
-    # (killed the nano-computer send). A pixel-identical homoglyph maps to
-    # its Latin twin (renders perfectly); a non-homoglyph Cyrillic letter
-    # stays raw (at worst a missing-glyph rule).
-    out, _ = _inline("wick-vapor interface Т temperature")
-    assert "CYRT" not in out
-    assert "interface T temperature" in out
-    out2, _ = _inline("shape ж stays raw")
-    assert "ж" in out2 and "cyr" not in out2.lower()
+def test_unsupported_glyphs_pass_through_and_warn_once() -> None:
+    ctx = _ctx("")
+    ctx.cursor.dc = "dc42"
+    out = latex._render_inline("interface Т, $Т ≈ 0$, `Т`, replacement �", ctx)
+    assert "interface Т" in out and "$Т " in out and "�" in out
+    assert "\\CYR" not in out
+    assert ctx.warnings == ['glyph U+0422 "Т" in dc42', 'glyph U+FFFD "�" in dc42']
+
+
+def test_claim_footnote_lint_names_the_source_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = _ctx("")
+    ctx.cursor.dc = "dc42"
+    monkeypatch.setattr(latex, "_hub_publish_info", lambda pk, ctx: ("published", "Т"))
+    monkeypatch.setattr(
+        latex, "_frozen_context_sentences", lambda pk, ctx: {4: "�", 5: "Щ"}
+    )
+    monkeypatch.setattr(latex, "_hub_passage_text", lambda handle, ctx: "Ж")
+    paper = SimpleNamespace(
+        paper_ref_id=20, title="Я", source_handle="pc4", year=2024, integrity="clean"
+    )
+    corroborator = SimpleNamespace(
+        paper_ref_id=21,
+        title="Second paper",
+        source_handle="pc5",
+        year=2024,
+        integrity="clean",
+    )
+    evidence = SimpleNamespace(originators=[paper], corroborators=[corroborator])
+    out = latex._hub_footnote(10, evidence, ctx)
+    assert "Claim fi10" in out
+    assert ctx.warnings == [
+        'glyph U+0422 "Т" in fi10',
+        'glyph U+042F "Я" in pa20 title',
+        'glyph U+FFFD "�" in fi10 context for pa20',
+        'glyph U+0416 "Ж" in pc4',
+        'glyph U+0429 "Щ" in fi10 context for pa21',
+    ]
+
+
+def test_decomposed_accent_normalizes_before_encoding_and_lint() -> None:
+    decomposed = "e\u0301"
+    accented = latex._encode_unicode("é")
+    assert accented == r"\'e"
+    assert latex._encode_unicode(decomposed) == accented
+    assert latex._math_encode_unicode(decomposed) == latex._math_encode_unicode("é")
+    out, ctx = _inline(f"Caf{decomposed} and ${decomposed}$")
+    assert accented in out
+    assert ctx.warnings == []
+
+
+@_needs_tex
+def test_glyph_allowlist_and_recovered_footnote_compile(tmp_path: Path) -> None:
+    samples = ("ASCII", "é", "Ł", "ǵ", "α", "—", "ℝ", "→", "≈")
+    assert len(samples) == len(latex.ALLOWED_RANGES)
+    for sample, (lo, hi) in zip(samples, latex.ALLOWED_RANGES, strict=True):
+        assert all(lo <= ord(ch) <= hi for ch in sample)
+
+    ctx = _ctx("")
+    text = " ".join((*samples, "漢字", "₂", "°"))
+    rendered = latex._render_gap(text, ctx)
+    assert ctx.warnings == []
+    assert r"\cjktext{漢字}" in rendered
+
+    # The two reMarkable failures both occurred inside a source footnote.
+    broken = r"Т Т ratios $q_x/q_1 = \sqrt{1:\sqrt{2:\sqrt{3:\sqrt{4}}}$ here"
+    footnote = latex._footnote_excerpt(broken, ctx, source="pc42")
+    assert ctx.warnings == [
+        'glyph U+0422 "Т" in pc42',
+        "unbalanced math braces in pc42; rendered as prose",
+    ]
+    rendered += f"\\footnote{{{footnote}}}"
+
+    for name, content in {
+        "main.tex": latex.assemble_document(
+            title="Glyph coverage",
+            author_block="",
+            body=rendered,
+            acronyms="",
+            remarkable=True,
+        ),
+        "preamble.tex": latex._preamble_text(),
+        "refs.bib": "",
+        ".latexmkrc": latex._template_text("latexmkrc"),
+    }.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    result = compile_pdf(tmp_path)
+    assert result.ok, result.log_tail
 
 
 def test_unicode_translated_to_latex() -> None:
@@ -1343,7 +1409,7 @@ def test_footnote_mode_record_handle_has_no_excerpt() -> None:
 
 def test_footnote_mode_slug_cite_resolves_chunk_excerpt() -> None:
     """The classic [§slug~n] cite footnotes and quotes the paper chunk at
-    ordinal n (via the new chunk_text_at store helper)."""
+    ordinal n (via the new chunk_excerpt_at store helper)."""
     import types
 
     store = types.SimpleNamespace(
@@ -1360,8 +1426,8 @@ def test_footnote_mode_slug_cite_resolves_chunk_excerpt() -> None:
             if (kind, id) == ("paper", "smith2024")
             else None
         ),
-        chunk_text_at=lambda ref_id, ordn: (
-            "Amidoxime groups bind uranyl selectively over vanadium."
+        chunk_excerpt_at=lambda ref_id, ordn: (
+            (100, "Amidoxime groups bind uranyl selectively over vanadium. Т")
             if (ref_id, ordn) == (42, 3)
             else None
         ),
@@ -1371,6 +1437,7 @@ def test_footnote_mode_slug_cite_resolves_chunk_excerpt() -> None:
     assert r"\footnote{" in out and r"\cite{smith2024}" in out
     assert "Amidoxime groups bind uranyl" in out
     assert ctx.cited == ["smith2024"]
+    assert ctx.warnings == ['glyph U+0422 "Т" in pc100']
 
 
 def test_footnote_mode_patent_uses_patent_citation_string() -> None:
@@ -3222,7 +3289,10 @@ def test_si_footnote_uses_parent_citation_and_supplement_excerpt(
 
     store = _si_store(monkeypatch, with_parent=True)
     store.drafts = SimpleNamespace(
-        chunk_text_at=lambda ref_id, ordinal: f"Paper {ref_id} chunk {ordinal}."
+        chunk_excerpt_at=lambda ref_id, ordinal: (
+            900 + ordinal,
+            f"Paper {ref_id} chunk {ordinal}.",
+        )
     )
     ctx = _fn_ctx(store)
 

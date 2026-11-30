@@ -1586,6 +1586,7 @@ async def export_docx_route(request: Request, ident: str) -> Response:
             doi_links=links,
             library_links=links,
             claim_appendix=_claims_wanted(request),
+            record_lint=False,
             audience=audience,
         )
     except BadInput as exc:
@@ -2613,6 +2614,7 @@ async def pdf(request: Request, ident: str) -> Response:
                     doi_links=links,
                     library_links=links,
                     claim_appendix=claims,
+                    record_lint=False,
                     audience=audience,
                 )
             except BadInput as exc:

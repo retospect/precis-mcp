@@ -93,6 +93,55 @@ def test_export_produces_valid_docx(
     assert '<w:vertAlign w:val="superscript"/>' in body
 
 
+def test_glyph_lint_preserves_word_text_and_records_draft_note(
+    draft: DraftHandler,
+    hub: Hub,
+    tmp_path: Path,
+) -> None:
+    store = hub.live_store
+    ref = _make_draft(draft, hub)
+    added = draft.put(
+        id="d1",
+        chunk_kind="paragraph",
+        text="Т Т remain Cyrillic.",
+        at={"last": True},
+    )
+    handle = re.search(r"dc[0-9]+", added.body)
+    assert handle is not None
+    warning = f'glyph U+0422 "Т" in {handle.group()}'
+    before = store.get_ref(kind="draft", id="d1")
+    assert before is not None
+    result = export_docx(
+        store,
+        ref,
+        target_path=tmp_path / "glyph.docx",
+    )
+    assert [w for w in result.warnings if w.startswith("glyph ")] == [warning]
+    assert any(
+        "Т Т remain Cyrillic." in p.text for p in docx.Document(result.path).paragraphs
+    )
+    updated = store.get_ref(kind="draft", id="d1")
+    assert updated is not None and updated.meta["export_lint_note"] == warning
+    assert updated.updated_at == before.updated_at
+
+    draft.edit(id=handle.group(), text="T T are now Latin.")
+    clean = store.get_ref(kind="draft", id="d1")
+    assert clean is not None
+    result = export_docx(
+        store, clean, target_path=tmp_path / "download.docx", record_lint=False
+    )
+    assert not any(w.startswith("glyph ") for w in result.warnings)
+    after_download = store.get_ref(kind="draft", id="d1")
+    assert after_download is not None
+    assert after_download.meta["export_lint_note"] == warning
+
+    export_docx(store, clean, target_path=tmp_path / "clean.docx")
+    after_export = store.get_ref(kind="draft", id="d1")
+    assert after_export is not None
+    assert "export_lint_note" not in after_export.meta
+    assert after_export.updated_at == clean.updated_at
+
+
 def test_citation_integrity_in_references(
     draft: DraftHandler, hub: Hub, tmp_path: Path
 ) -> None:

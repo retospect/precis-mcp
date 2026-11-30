@@ -476,6 +476,7 @@ def _run_remarkable(args: argparse.Namespace) -> None:
             target_dir=out,
             remarkable=True,
             record_override=not args.dry_run,
+            record_lint=not args.dry_run,
         )
         for w in result.warnings:
             print(f"draft remarkable: {w}", file=sys.stderr)
