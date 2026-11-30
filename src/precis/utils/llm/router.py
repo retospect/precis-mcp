@@ -2614,11 +2614,9 @@ class FailoverProvider:
             if rung.profile is not None:
                 call_req = _replace(call_req, profile=rung.profile)
             started = time.monotonic()
-            # A chain rung that pins a local-only alias (an operator
-            # ``llm.chain.*`` row naming ``summarizer`` on a hosted wire)
-            # gets the same hosted-small remap the resolved model gets —
-            # ``rung.model or model`` would otherwise hand the alias to a
-            # hosted endpoint that has never heard of it (the 395 class).
+            # Apply the hosted-small remap at each hop, including fallback
+            # from a local rung. Configured hosted pins are validated by
+            # parse_chain_rungs.
             rung_model = _hosted_small_remap(
                 rung.model or model,
                 rung.transport,
@@ -2915,6 +2913,11 @@ def parse_chain_rungs(
             transport = Transport(transport_raw)
         except ValueError:
             return [], ("has an unknown transport", i, transport_raw)
+        if model in _LOCAL_ONLY_MODEL_ALIASES and transport in (
+            Transport.OPENAI_COMPAT,
+            Transport.OPENAI_TOOLS,
+        ):
+            return [], (f"pins a local-only model alias on {transport.value}", i, model)
         prof_raw = raw.get("profile")
         if prof_raw is not None and (
             not isinstance(prof_raw, str) or not prof_raw.strip()

@@ -116,9 +116,9 @@ Route-log placement: ``llm_call_log.placement`` is the rung that ran
 rung 0 after the step-4 intent filters, before the serving skip, saturated
 retry and failover walk — ``local`` whenever a ``served_by`` slot exists.
 ``routed='local' AND placement='cloud'`` = fell back to cloud.
-``SMALL``'s local-only aliases remap to a hosted small model
-(``llm.model.small`` → ``PRECIS_LOCAL_SMALL_HOSTED_MODEL`` → default
-``z-ai/glm-4.7-flash``) whenever a call lands on a hosted OSS transport.
+Hosted OSS requests can remap ``SMALL`` aliases (see ``router._hosted_small_remap``).
+Configured OpenAI-compatible rungs reject local-only aliases because pins
+must identify a served model.
 
 ``features.account`` names the route.
 

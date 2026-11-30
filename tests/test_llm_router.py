@@ -3966,10 +3966,10 @@ def test_dispatch_frontier_claude_model_uses_claude_agent(
 # which a hosted OSS endpoint rejects.
 
 
-def test_dispatch_local_small_remaps_on_explicit_hosted_chain(
+def test_dispatch_local_small_uses_explicit_hosted_chain_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An explicit hosted rung remaps the local summarizer alias."""
+    """An explicit hosted rung supplies the served ID for a local alias request."""
     seen: dict[str, object] = {}
 
     def fake_compat(req: LlmRequest, *, model: str) -> LlmResult:
@@ -3981,16 +3981,15 @@ def test_dispatch_local_small_remaps_on_explicit_hosted_chain(
     monkeypatch.setitem(router._PROVIDERS, Transport.OPENAI_COMPAT, _RunFn(fake_compat))
     monkeypatch.setattr(
         "precis.utils.llm.live_config.chain_override",
-        lambda tier: [{"model": "summarizer", "transport": "openai_compat"}],
+        lambda tier: [{"model": "provider/served-small", "transport": "openai_compat"}],
     )
     monkeypatch.setenv("PRECIS_LLM_BASE_URL", "https://openrouter.ai/api/v1")
     monkeypatch.delenv("PRECIS_LOCAL_SMALL_HOSTED_MODEL", raising=False)
 
     out = route(LlmRequest(tier=Tier.SMALL, prompt="x", model="summarizer"))
 
-    assert seen["model"] == "z-ai/glm-4.7-flash"  # the compiled hosted default
-    assert seen["model"] != "summarizer"
-    assert out.model == "z-ai/glm-4.7-flash"
+    assert seen["model"] == "provider/served-small"
+    assert out.model == "provider/served-small"
 
 
 def test_dispatch_local_small_remap_env_override(
@@ -7934,6 +7933,23 @@ def test_failover_rung_max_tokens_loses_to_a_caller_pin(
     out = prov.run(LlmRequest(tier=Tier.SMALL, prompt="x", max_tokens=2000), model="m")
     assert out.text == "ok"
     assert seen == [2000]
+
+
+@pytest.mark.parametrize("alias", ["summarizer", "rake-lemma"])
+@pytest.mark.parametrize("transport", ["openai_compat", "openai_tools"])
+def test_parse_chain_rungs_rejects_hosted_local_alias(
+    alias: str, transport: str
+) -> None:
+    local = {"model": alias, "transport": "local"}
+    rungs, bad = router.parse_chain_rungs([local])
+    assert bad is None
+    assert rungs[0].model == alias
+
+    rungs, bad = router.parse_chain_rungs(
+        [local, {"model": alias, "transport": transport}]
+    )
+    assert rungs == []
+    assert bad == (f"pins a local-only model alias on {transport}", 1, alias)
 
 
 def test_parse_chain_rungs_maps_max_tokens() -> None:
