@@ -24,11 +24,13 @@ import precis.handlers as handlers_pkg
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
+from precis.handlers.todo import TodoHandler
 from precis.protocol import ArgsSpec, Handler, UndeclaredArgsKey
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 from precis.user_context import user_scope
 from precis.users import PasswordRecord
+from tests.conftest import id_of
 
 
 def _handler_class(runtime: PrecisRuntime, kind: str) -> type[Handler]:
@@ -1008,6 +1010,43 @@ def test_wrapper_defaulted_page_does_not_shadow_args_page(
     out = runtime_with_store.dispatch("search", payload)
     assert "[error" not in out, out
     assert out.startswith("# reto-queue — rows 3-3 of 3 waiting"), out.splitlines()[0]
+
+
+def test_reto_queue_untriaged_filter_pages_only_eligible_todos(
+    runtime_with_store: PrecisRuntime, hub: Hub, store: Store
+) -> None:
+    handler = TodoHandler(hub=hub)
+    for title in ("Rollout A?", "Rollout B?", "Rollout C?", "Other ask?"):
+        item = id_of(handler.put(text=title, tags=["ask-user"]).body)
+        if title == "Rollout A?":
+            store.add_tag(item, Tag.open("asks-triage:kept"), set_by="system")
+    GripeHandler(hub=hub).put(text="Rollout ruling?", tags=["for-reto:ruling"])
+    payload = {
+        "kind": "todo",
+        "view": "reto-queue",
+        "q": "rollout",
+        "page_size": 1,
+        "page": 1,
+    }
+
+    full = runtime_with_store.dispatch("search", payload)
+    assert "1 of 4 waiting" in full
+    assert "2 untriaged (todos awaiting automatic asks triage)" in full
+    assert "args={'untriaged_only': True}" in full
+
+    first = runtime_with_store.dispatch(
+        "search", {**payload, "__extras__": {"untriaged_only": True}}
+    )
+    second = runtime_with_store.dispatch(
+        "search", {**payload, "__extras__": {"untriaged_only": True, "page": 2}}
+    )
+    assert "1 of 2 waiting" in first
+    assert "rows 2-2 of 2 waiting" in second
+    assert "q='rollout', page_size=1, args={'untriaged_only': True, 'page': 2}" in first
+    for title in ("Rollout B?", "Rollout C?"):
+        assert (title in first) != (title in second)
+    for title in ("Rollout A?", "Rollout ruling?", "Other ask?"):
+        assert title not in first + second
 
 
 @pytest.mark.parametrize("kind", ["gripe", "todo"])

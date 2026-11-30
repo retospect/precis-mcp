@@ -19,6 +19,8 @@ their named scope.
 The shared asks model uses current status before classifying waiting tags.
 Closed asks can retain those tags, and gripes awaiting automatic release
 verification leave the owner's queue as soon as they enter that state.
+The Reto queue counts and filters automatic asks triage using the worker's
+eligibility predicate before pagination, so the count covers every page.
 
 Memory review closure checks the trust ledger for the current content
 of the linked memories. Corroboration when the repo could not be checked

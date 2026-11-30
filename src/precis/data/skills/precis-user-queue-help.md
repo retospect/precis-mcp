@@ -139,6 +139,18 @@ nobody runs it — plus the tag. A **`credentials`** tag marks the
 same group for a secret only the person can set — a prod-vault key,
 a vendor-portal fetch — and groups under TERMINAL too.
 
+The queue header's `untriaged` count covers todos awaiting the automatic
+`asks_triage` worker. The worker owns that triage. Gripes, alerts, releases
+and memory-thread decisions are outside the count. To list the counted
+todos, use:
+
+```python
+search(kind="todo", view="reto-queue", args={"untriaged_only": True})
+```
+
+Combine the filter with `q=` to narrow the list or `args={"untriaged_only":
+True, "page": N}` to page through it under `page_size=`.
+
 ## Close an item once the person answered
 
 Record the answer as a comment, then release it — `put` with `id=` +

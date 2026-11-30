@@ -714,15 +714,14 @@ def asks_model(
     return AsksModel(rows=tuple(rows))
 
 
+def needs_asks_triage(row: AskRow) -> bool:
+    """Whether the automatic asks sweep can stamp this row."""
+    return row.kind == "todo" and not row.triage and not row.thread_decision
+
+
 def untriaged_count(rows: Iterable[AskRow]) -> int:
-    """Todo rows without an ``asks-triage:`` stamp — the header's
-    done-check (gr652333): after a sweep every row is stamped; these
-    aren't. The count covers exactly what the sweep can stamp —
-    ``asks_triage`` handles ``kind='todo'`` rows only, so gripe, alert
-    and synthetic ``kind='release'`` rows never count (gr653289)."""
-    return sum(
-        1 for r in rows if r.kind == "todo" and not r.triage and not r.thread_decision
-    )
+    """Count the rows eligible for the automatic asks sweep."""
+    return sum(needs_asks_triage(row) for row in rows)
 
 
 def _age(age_days: float) -> str:
@@ -949,6 +948,7 @@ def render_reto_queue(
     q: str | None = None,
     page_size: Any = None,
     page: Any = 1,
+    untriaged_only: bool = False,
 ) -> Response:
     """``search(kind='todo', view='reto-queue')`` — the prioritized queue,
     read top to bottom: context, options (recommended first), impact.
@@ -979,6 +979,10 @@ def render_reto_queue(
             "page_size=40, args={'page': 2})",
         )
     rows = reto_queue(store, q=q)
+    if untriaged_only:
+        rows = [row for row in rows if needs_asks_triage(row)]
+    q_frag = f", q={q!r}" if q and q.strip() else ""
+    filter_args = {"untriaged_only": True} if untriaged_only else {}
     total = len(rows)
     offset = (page_n - 1) * size
     window = rows[offset : offset + size] if size else rows
@@ -988,9 +992,11 @@ def render_reto_queue(
             if q and q.strip()
             else "# reto-queue — nothing waits on you"
         )
+        if untriaged_only:
+            body = f"# reto-queue — no todos awaiting automatic asks triage{q_frag}"
         body += render_next_section(
             [("search(kind='todo', view='reto-queue')", "the unfiltered queue")]
-            if q and q.strip()
+            if untriaged_only or q_frag
             else []
         )
         return Response(body=body, result_count=0)
@@ -999,8 +1005,8 @@ def render_reto_queue(
         body += render_next_section(
             [
                 (
-                    "search(kind='todo', view='reto-queue', "
-                    f"page_size={size}, args={{'page': 1}})",
+                    "search(kind='todo', view='reto-queue'"
+                    f"{q_frag}, page_size={size}, args={dict(filter_args, page=1)!r})",
                     "back to the head of the queue",
                 )
             ]
@@ -1017,7 +1023,11 @@ def render_reto_queue(
     out = [
         f"# reto-queue — {frag} waiting, most blocked first"
         + (f" (q={q!r})" if q and q.strip() else "")
-        + (f" · {untriaged} untriaged" if untriaged else "")
+        + (
+            f" · {untriaged} untriaged (todos awaiting automatic asks triage)"
+            if untriaged
+            else ""
+        )
     ]
     now = datetime.now(UTC)
     # gr653289: the queue is already group-ordered (:func:`reto_queue`),
@@ -1050,15 +1060,25 @@ def render_reto_queue(
             out.append(f"   impact: blocks {r.blocked} · {age} · {r.klass}{hold}")
     remaining = total - offset - shown
     if remaining > 0:
-        q_frag = f", q={q!r}" if q and q.strip() else ""
         out += [
             "",
             f"… {remaining} more — search(kind='todo', view='reto-queue'"
-            f"{q_frag}, page_size={size}, args={{'page': {page_n + 1}}})",
+            f"{q_frag}, page_size={size}, args={dict(filter_args, page=page_n + 1)!r})",
         ]
     body = "\n".join(out)
     body += render_next_section(
         [
+            *(
+                [
+                    (
+                        "search(kind='todo', view='reto-queue'"
+                        f"{q_frag}, args={{'untriaged_only': True}})",
+                        "list todos awaiting automatic asks triage",
+                    )
+                ]
+                if untriaged and not untriaged_only
+                else []
+            ),
             ("get(kind='todo', id=N)", "a row with its comment timeline"),
             ("search(kind='todo', view='asks')", "the same rows grouped by quest"),
         ]

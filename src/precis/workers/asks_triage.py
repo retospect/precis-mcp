@@ -22,7 +22,7 @@ Fired by the ``asks_triage`` scheduler Cadence (15 min); dark unless
 resolved ``prio > 0``, exact-host row beats ``*``). Each fire takes up
 to :data:`_DEFAULT_BATCH` of the OLDEST untriaged **todo** rows from
 :func:`precis.todo.asks_view.asks_model` — todo kind only; gripe and
-alert rows on the list stay stamped-less and are reported by the
+alert rows on the list stay stamp-less and are excluded from the
 view's "N untriaged" header count. A row is untriaged iff it carries
 no ``asks-triage:<outcome>`` open tag.
 
@@ -1152,9 +1152,7 @@ def run_asks_triage_pass(
         else env_int(_BATCH_ENV, _DEFAULT_BATCH, lo=1, hi=100)
     )
     candidates = [
-        r
-        for r in asks_view.asks_model(store).rows
-        if r.kind == "todo" and not r.triage and not r.thread_decision
+        r for r in asks_view.asks_model(store).rows if asks_view.needs_asks_triage(r)
     ]
     # Oldest first — the longest-unanswered wait triages first.
     candidates.sort(

@@ -242,7 +242,7 @@ tagged (e.g. `spec:<slug>`).
 | `index`, `flat` | `tags=`, `q=` and `scope=` | |
 | `active`, `doing`, `done` | `tags=` and `q=` | `scope=` |
 | `doable` | `tags=` and `scope=` | `q=` |
-| `reto-queue` | `q=` | `tags=` and `scope=` |
+| `reto-queue` | `q=` and `args={'untriaged_only': True}` | `tags=` and `scope=` |
 | Other tree views | | `tags=`, `q=` and `scope=` |
 
 `under=` scopes by subtree: a todo id/handle lists that subtree's

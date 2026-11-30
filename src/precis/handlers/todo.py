@@ -808,7 +808,7 @@ class TodoHandler(NumericRefHandler):
     #: args= keys each verb reads out of ``args`` (gr475332); dispatch
     #: rejects any other key. Keep in step with the verb bodies.
     ARGS: ClassVar[dict[str, ArgsSpec]] = {
-        "search": ArgsSpec({"under", "ids", "scope"}),
+        "search": ArgsSpec({"under", "ids", "scope", "untriaged_only"}),
         "delete": ArgsSpec(tl.DELETE_ARGS_KEYS),
     }
     #: ``put(id=N, text=...)`` appends a comment; ``put(id=[...], text=...)``
@@ -1313,6 +1313,14 @@ class TodoHandler(NumericRefHandler):
                     next="pass scope= once, at the top level or inside args=",
                 )
             scope = nested_scope
+        untriaged_only = rest.pop("untriaged_only", False)
+        if args is not None and "untriaged_only" in args:
+            if view != TodoView.RETO_QUEUE or not isinstance(untriaged_only, bool):
+                raise BadInput(
+                    "args.untriaged_only requires a boolean and view='reto-queue'",
+                    next="search(kind='todo', view='reto-queue', "
+                    "args={'untriaged_only': True})",
+                )
         args = rest or None
         scoped_ids: list[int] | None = None
         if scope is not None:
@@ -1519,6 +1527,7 @@ class TodoHandler(NumericRefHandler):
                     q=q,
                     page_size=page_size,
                     page=_kw.get("page", 1),
+                    untriaged_only=untriaged_only,
                 )
             if view_enum in _FLAT_FILTER_VIEWS:
                 # gr781824: the flat listings and status lists honour
