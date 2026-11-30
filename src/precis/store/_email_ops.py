@@ -36,6 +36,9 @@ class EmailAccount:
     last_polled_at: datetime | None = None
     consecutive_errors: int = 0
     last_status: str | None = None
+    #: ``web_users.id`` of the mailbox owner (migration 0379); ``None`` is an
+    #: unmigrated legacy row, which resolves no secret.
+    owner_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +63,7 @@ class EmailScan:
 
 _ACCT_COLS = (
     "account, enabled, secret_name, last_uid, uidvalidity, config, updated_at, "
-    "last_polled_at, consecutive_errors, last_status"
+    "last_polled_at, consecutive_errors, last_status, owner_id"
 )
 
 
@@ -76,6 +79,7 @@ def _row_to_account(row: tuple[Any, ...]) -> EmailAccount:
         last_polled_at=row[7],
         consecutive_errors=int(row[8] or 0),
         last_status=None if row[9] is None else str(row[9]),
+        owner_id=None if row[10] is None else int(row[10]),
     )
 
 
@@ -100,11 +104,12 @@ def _row_to_scan(row: tuple[Any, ...]) -> EmailScan:
 # touched here — they're owned by the poll loop's advance path, so re-running
 # ``precis email add`` to tweak config never rewinds the mailbox cursor.
 _UPSERT_ACCOUNT = (
-    "INSERT INTO email_account (account, enabled, secret_name, config) "
-    "VALUES (%s, %s, %s, %s) "
+    "INSERT INTO email_account (account, enabled, secret_name, config, owner_id) "
+    "VALUES (%s, %s, %s, %s, %s) "
     "ON CONFLICT (account) DO UPDATE SET "
     "  enabled = EXCLUDED.enabled, "
     "  secret_name = EXCLUDED.secret_name, "
+    "  owner_id = EXCLUDED.owner_id, "
     "  config = EXCLUDED.config, "
     "  updated_at = now()"
 )
@@ -213,14 +218,27 @@ class EmailAccountMixin:
         secret_name: str,
         config: dict[str, Any],
         enabled: bool = True,
+        owner_id: int | None = None,
     ) -> None:
-        """Create or re-configure an account (leaves poll cursor untouched)."""
+        """Create or re-configure an account (leaves poll cursor untouched).
+
+        Refuses to re-own an account that belongs to someone else: the
+        upsert only lands when the row is new, unowned, or already
+        ``owner_id``'s.
+        """
+        existing = self.get_email_account(account)
+        if (
+            existing is not None
+            and existing.owner_id is not None
+            and existing.owner_id != owner_id
+        ):
+            raise PermissionError(f"email account {account!r} belongs to another user")
         from psycopg.types.json import Jsonb
 
         with self.pool.connection() as conn:
             conn.execute(
                 _UPSERT_ACCOUNT,
-                (account, enabled, secret_name, Jsonb(config)),
+                (account, enabled, secret_name, Jsonb(config), owner_id),
             )
 
     def get_email_account(self, account: str) -> EmailAccount | None:
@@ -232,11 +250,20 @@ class EmailAccountMixin:
             row = cur.fetchone()
         return None if row is None else _row_to_account(row)
 
-    def list_email_accounts(self, *, enabled_only: bool = False) -> list[EmailAccount]:
-        where = "WHERE enabled" if enabled_only else ""
+    def list_email_accounts(
+        self, *, enabled_only: bool = False, owner_id: int | None = None
+    ) -> list[EmailAccount]:
+        """Accounts, optionally only ``owner_id``'s (never another user's)."""
+        conds = ["enabled"] if enabled_only else []
+        params: list[Any] = []
+        if owner_id is not None:
+            conds.append("owner_id = %s")
+            params.append(owner_id)
+        where = f"WHERE {' AND '.join(conds)}" if conds else ""
         with self.pool.connection() as conn:
             cur = conn.execute(
-                f"SELECT {_ACCT_COLS} FROM email_account {where} ORDER BY account"
+                f"SELECT {_ACCT_COLS} FROM email_account {where} ORDER BY account",
+                params,
             )
             rows = cur.fetchall()
         return [_row_to_account(r) for r in rows]
@@ -248,6 +275,16 @@ class EmailAccountMixin:
                 (account,),
             )
             return cur.fetchone() is not None
+
+    def disable_email_accounts_of(self, owner_id: int) -> int:
+        """Disable every account ``owner_id`` owns; returns the row count."""
+        with self.pool.connection() as conn:
+            cur = conn.execute(
+                "UPDATE email_account SET enabled = false, updated_at = now() "
+                "WHERE owner_id = %s AND enabled",
+                (owner_id,),
+            )
+            return cur.rowcount
 
     def set_email_account_highwater(
         self, account: str, *, last_uid: int, uidvalidity: int | None

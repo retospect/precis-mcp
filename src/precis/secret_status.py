@@ -49,6 +49,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -1175,6 +1176,10 @@ def _status_entry(
     return StatusEntry("present", "presence only — probe did not run", "presence", now)
 
 
+#: ``user/<web_users.id>/…`` — the per-user vault scope (migration 0285).
+_USER_SCOPED = re.compile(r"^user/([0-9]+)/.")
+
+
 def _build_status(
     store: Store, results: dict[str, CheckResult], now: datetime
 ) -> StatusSnapshot:
@@ -1192,7 +1197,23 @@ def _build_status(
             now,
         )
     registry = {s.name for s in KNOWN_SECRETS}
+    owners: dict[int, str] = {}
     for name in sorted(vault_names - registry):
+        scoped = _USER_SCOPED.match(name)
+        if scoped is not None:
+            # A personal secret (a mailbox): listed under its owner, always
+            # presence-only — the probe never decrypts a user's credential.
+            uid = int(scoped.group(1))
+            if uid not in owners:
+                owner = store.get_web_user_by_id(uid)
+                owners[uid] = owner.login if owner is not None else f"user {uid}"
+            entries[name] = StatusEntry(
+                "present",
+                f"owner {owners[uid]} — personal, presence-only, never probed",
+                "presence",
+                now,
+            )
+            continue
         if ":" in name:
             continue  # per-user credentials live on /account, not this page
         entries[name] = StatusEntry(

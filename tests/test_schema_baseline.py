@@ -88,7 +88,9 @@ def test_generate_baseline_rejects_unexpected_server_roles() -> None:
             generate_baseline_sql("dbname=postgres", MIGRATIONS_DIR)
 
         assert conn.execute.call_count == 2  # role lock and role inventory
-        assert conn.execute.call_args.args[1] == (["agent_rw", "agent_ro"],)
+        assert conn.execute.call_args.args[1] == (
+            ["agent_rw", "agent_ro", "precis_ingress"],
+        )
 
 
 def test_ledger_synth_parse_roundtrip() -> None:

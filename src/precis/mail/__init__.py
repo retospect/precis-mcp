@@ -8,7 +8,9 @@ mirrors a mailbox into refs.
 
 - :mod:`precis.mail.account` — typed view over an ``email_account`` row +
   JSONB config; provider presets; pluggable ``password``/``xoauth2`` auth
-  (password in the vault, ``email.<addr>.password``).
+  (password in the owner's vault scope, by default
+  ``user/<web_users.id>/email/<addr>``). Workers resolve the credential using
+  the account owner's ID, and mailbox reads use the authenticated user's ID.
 - :mod:`precis.mail.imap` — stdlib connect + probe.
 - :mod:`precis.mail.message` — list/fetch. ``BODY.PEEK`` + readonly SELECT
   means browsing never marks mail ``\\Seen``.

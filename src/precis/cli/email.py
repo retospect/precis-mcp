@@ -4,30 +4,35 @@ Subcommands:
 
 * ``add ACCOUNT``  — create/re-configure a row (provider preset fills host/
   port from the domain; flags override). ``--password-stdin`` also stores the
-  password in the vault under the derived (or ``--secret-name``) key.
-* ``list``         — configured accounts (never prints the secret).
-* ``rm ACCOUNT``   — delete a row (the vault secret is left in place).
+  password in the owner's vault scope (``user/<id>/email/<account>``).
+* ``list``         — the owner's accounts (never prints the secret).
+* ``rm ACCOUNT``   — delete a row and its vault secret.
 * ``test ACCOUNT`` — connect + SELECT each watched folder; report counts and
   UIDVALIDITY. The end-to-end proof that credentials + TLS + login work.
+* ``migrate`` — move legacy mailbox credentials into the selected owner's
+  vault scope and assign their account rows to that owner.
 * ``poll [ACCOUNT]`` — run one ``mail_poll`` tick now (fetch new mail past the
   high-water + inline tier-0 injection scan). No arg = every *due* account;
   ``ACCOUNT`` = that one regardless of cadence; ``--all`` = every enabled now.
 * ``scan`` — run one ``inject_scan`` tick now (model-score the tier-0-flagged
   backlog + quarantine ladder). Needs the local model proxy; ops-side tool.
 
-The password/token itself lives in the secrets vault; this table
-holds only its vault key. Send (SMTP) is a later slice; this is read config.
+Add/list/rm/test take ``--owner LOGIN`` (default: the invoking OS user's web
+login); a mailbox belongs to one web user and its password lives in that
+user's vault scope. The table holds only the vault key.
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 
 from precis.cli._common import bind_process_store, resolve_dsn
 from precis.mail.account import Account, AuthMode, default_secret_name
 from precis.store import Store
+from precis.store._email_ops import EmailAccount
 
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -80,7 +85,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     a.add_argument(
         "--secret-name",
         default=None,
-        help="Vault key for the password (default email.<account>.password).",
+        help="Vault key within user/<owner_id>/ (default user/<owner_id>/email/<account>).",
     )
     a.add_argument(
         "--password-stdin",
@@ -94,17 +99,31 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Extra config as a JSON object, merged under the flag-derived keys.",
     )
     a.add_argument("--database-url", default=None, help="Postgres DSN override.")
+    _owner_arg(a)
 
     ls = esub.add_parser("list", help="List configured accounts (no secrets).")
     ls.add_argument("--database-url", default=None, help="Postgres DSN override.")
+    _owner_arg(ls)
 
-    rm = esub.add_parser("rm", help="Delete an account (vault secret is kept).")
+    rm = esub.add_parser("rm", help="Delete an account and its vault secret.")
     rm.add_argument("account")
     rm.add_argument("--database-url", default=None, help="Postgres DSN override.")
+    _owner_arg(rm)
 
     t = esub.add_parser("test", help="Connect + SELECT folders; report counts.")
     t.add_argument("account")
     t.add_argument("--database-url", default=None, help="Postgres DSN override.")
+    _owner_arg(t)
+
+    mg = esub.add_parser(
+        "migrate",
+        help="One-shot: move legacy cluster-scope mailboxes into an owner's scope.",
+    )
+    mg.add_argument(
+        "account", nargs="?", default=None, help="Just this account (default: all)."
+    )
+    mg.add_argument("--database-url", default=None, help="Postgres DSN override.")
+    _owner_arg(mg)
 
     po = esub.add_parser(
         "poll", help="Run one mail_poll tick now (fetch new mail + tier-0 scan)."
@@ -134,6 +153,35 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     sc.add_argument("--database-url", default=None, help="Postgres DSN override.")
 
 
+def _owner_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--owner",
+        default=None,
+        help="Owner's web login (default: the invoking OS user).",
+    )
+
+
+def _owner_id(args: argparse.Namespace, store: Store) -> int:
+    """The owning ``web_users.id``: ``--owner`` or the invoking OS user."""
+    login = args.owner or getpass.getuser()
+    user = store.get_web_user(login)
+    if user is None:
+        raise SystemExit(
+            f"email: no web user {login!r}; pass --owner <login> (precis users list)"
+        )
+    return user.id
+
+
+def _own_row(args: argparse.Namespace, store: Store) -> EmailAccount:
+    """The named account, only if the owner owns it (else: no such account)."""
+    owner = _owner_id(args, store)
+    row = store.get_email_account(args.account)
+    if row is None or row.owner_id != owner:
+        print(f"email: no such account {args.account}", file=sys.stderr)
+        sys.exit(1)
+    return row
+
+
 def run(args: argparse.Namespace) -> None:
     store = Store.connect(resolve_dsn(getattr(args, "database_url", None)))
     bind_process_store(store)
@@ -142,11 +190,13 @@ def run(args: argparse.Namespace) -> None:
         if cmd == "add":
             _add(args, store)
         elif cmd == "list":
-            _list(store)
+            _list(args, store)
         elif cmd == "rm":
             _rm(args, store)
         elif cmd == "test":
             _test(args, store)
+        elif cmd == "migrate":
+            _migrate(args, store)
         elif cmd == "poll":
             _poll(args, store)
         elif cmd == "scan":
@@ -198,14 +248,21 @@ def _build_config(args: argparse.Namespace) -> dict:
 def _add(args: argparse.Namespace, store: Store) -> None:
     from precis import secrets as vault
 
-    secret_name = args.secret_name or default_secret_name(args.account)
+    owner = _owner_id(args, store)
+    secret_name = args.secret_name or default_secret_name(args.account, owner)
+    prefix = vault.user_scope_prefix(owner)
+    if not secret_name.startswith(prefix):
+        raise SystemExit(f"email add: --secret-name must start with {prefix}")
     config = _build_config(args)
+    existing = store.get_email_account(args.account)
+    if existing is not None and existing.owner_id not in (None, owner):
+        raise SystemExit(f"email add: {args.account} belongs to another user")
 
     if args.password_stdin:
         password = sys.stdin.readline().rstrip("\n")
         if not password:
             raise SystemExit("email add: --password-stdin got an empty password")
-        vault.set_secret(secret_name, password, store=store)
+        vault.set_user_secret(secret_name, password, user_id=owner, store=store)
         print(f"email: stored secret {secret_name}")
 
     store.upsert_email_account(
@@ -213,6 +270,7 @@ def _add(args: argparse.Namespace, store: Store) -> None:
         secret_name=secret_name,
         config=config,
         enabled=not args.disabled,
+        owner_id=owner,
     )
     state = "disabled" if args.disabled else "enabled"
     print(f"email: configured {args.account} ({state}); secret key = {secret_name}")
@@ -230,8 +288,8 @@ def _add(args: argparse.Namespace, store: Store) -> None:
             print(f"       ⚠ {exc}", file=sys.stderr)
 
 
-def _list(store: Store) -> None:
-    rows = store.list_email_accounts()
+def _list(args: argparse.Namespace, store: Store) -> None:
+    rows = store.list_email_accounts(owner_id=_owner_id(args, store))
     if not rows:
         print("email: no accounts configured")
         return
@@ -245,22 +303,22 @@ def _list(store: Store) -> None:
 
 
 def _rm(args: argparse.Namespace, store: Store) -> None:
-    if store.delete_email_account(args.account):
-        print(f"email: deleted {args.account} (vault secret left in place)")
-    else:
-        print(f"email: no such account {args.account}", file=sys.stderr)
-        sys.exit(1)
+    from precis import secrets as vault
+
+    row = _own_row(args, store)
+    store.delete_email_account(row.account)
+    if row.owner_id is not None:
+        try:
+            vault.delete_user_secret(row.secret_name, user_id=row.owner_id, store=store)
+        except vault.UserScopeError:
+            pass  # legacy/foreign key name: not ours to delete
+    print(f"email: deleted {args.account} and its vault secret")
 
 
 def _test(args: argparse.Namespace, store: Store) -> None:
     from precis.mail import imap as mail_imap
 
-    row = store.get_email_account(args.account)
-    if row is None:
-        print(f"email: no such account {args.account}", file=sys.stderr)
-        sys.exit(1)
-
-    acct = Account.from_row(row)
+    acct = Account.from_row(_own_row(args, store))
     print(
         f"email: connecting to {acct.imap.host}:{acct.imap.port} as {acct.imap.user} …"
     )
@@ -279,6 +337,44 @@ def _test(args: argparse.Namespace, store: Store) -> None:
             f"   {f.folder:20s} {f.exists:6d} msgs  "
             f"uidvalidity={f.uidvalidity}  uidnext={f.uidnext}"
         )
+
+
+def _migrate(args: argparse.Namespace, store: Store) -> None:
+    """Move each unowned account's ``email.<acct>.password`` to ``--owner``.
+
+    Reads the legacy secret (needs an infra-class-capable DSN), writes it at
+    ``user/<id>/email/<account>``, repoints ``email_account`` at it with the
+    owner set, then deletes the cluster-scope name. Idempotent: owned rows
+    are skipped.
+    """
+    from precis import secrets as vault
+
+    owner = _owner_id(args, store)
+    rows = [
+        r
+        for r in store.list_email_accounts()
+        if r.owner_id is None and args.account in (None, r.account)
+    ]
+    if not rows:
+        print("email: nothing to migrate (no unowned accounts)")
+        return
+    for row in rows:
+        legacy = row.secret_name
+        new_name = default_secret_name(row.account, owner)
+        value = vault.get_secret(legacy, store=store)
+        if not value:
+            print(f"email: {row.account}: legacy secret {legacy} unreadable; skipped")
+            continue
+        vault.set_user_secret(new_name, value, user_id=owner, store=store)
+        store.upsert_email_account(
+            row.account,
+            secret_name=new_name,
+            config=row.config,
+            enabled=row.enabled,
+            owner_id=owner,
+        )
+        vault.delete_secret(legacy, store=store)
+        print(f"email: {row.account}: {legacy} -> {new_name}")
 
 
 def _poll(args: argparse.Namespace, store: Store) -> None:

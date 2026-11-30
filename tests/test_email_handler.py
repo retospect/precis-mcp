@@ -13,19 +13,38 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.email import EmailHandler
 from precis.mail import message as mail_message
+from precis.mail.account import default_secret_name
 from precis.mail.message import Message, MessageHeader
+from precis.user_context import user_scope
 
 
 def _handler(store) -> EmailHandler:
     return EmailHandler(hub=Hub(store=store))
 
 
-def _seed(store, address="rs@retostamm.com", enabled=True) -> None:
+def _user(store, login: str):
+    from precis.users import hash_password
+
+    return store.get_web_user(login) or store.create_web_user(
+        login=login, abbrev=login[:2] + login[-1], password=hash_password("pw")
+    )
+
+
+@pytest.fixture(autouse=True)
+def _as_alice(store):
+    """Every handler call below acts as the authenticated user alice."""
+    with user_scope(_user(store, "alice").id):
+        yield
+
+
+def _seed(store, address="rs@retostamm.com", enabled=True, owner="alice") -> None:
+    uid = _user(store, owner).id
     store.upsert_email_account(
         address,
-        secret_name=f"email.{address}.password",
+        secret_name=default_secret_name(address, uid),
         config={"imap": {"host": "mail.example.test"}},
         enabled=enabled,
+        owner_id=uid,
     )
 
 
@@ -205,3 +224,33 @@ def test_account_param_selects_among_many(store, monkeypatch) -> None:
     monkeypatch.setattr(mail_message, "list_recent", _list)
     _handler(store).get(account="b@x.test")
     assert seen["addr"] == "b@x.test"
+
+
+# ── two-user isolation (gr690227) ──────────────────────────────────────────
+
+
+def test_other_users_mailbox_is_unreachable(store) -> None:
+    _seed(store, "bob@x.test", owner="bob")
+    with pytest.raises(BadInput, match="no account"):
+        _handler(store).get(account="bob@x.test")
+    with pytest.raises(BadInput, match="no accounts configured"):
+        _handler(store).get()  # alice has none; bob's is not hers
+
+
+def test_default_account_is_only_the_requesters(store, monkeypatch) -> None:
+    _seed(store, "alice@x.test")
+    _seed(store, "bob@x.test", owner="bob")
+    monkeypatch.setattr(
+        mail_message, "list_recent", lambda acct, *, store, folder, limit: []
+    )
+    assert "alice@x.test" in _handler(store).get().body
+    with user_scope(_user(store, "bob").id):
+        assert "bob@x.test" in _handler(store).get().body
+
+
+def test_anonymous_session_is_denied(store) -> None:
+    from precis.errors import Denied
+
+    _seed(store)
+    with user_scope(None), pytest.raises(Denied):
+        _handler(store).get()

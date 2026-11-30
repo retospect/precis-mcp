@@ -378,6 +378,13 @@ class WebUsersMixin:
     def delete_web_user(self, login: str) -> bool:
         with self.pool.connection() as conn:
             with conn.transaction():
+                # A removed user's mailboxes stop polling: the FK would only
+                # orphan them (owner_id -> NULL), still enabled.
+                conn.execute(
+                    "UPDATE email_account SET enabled = false, updated_at = now()"
+                    " WHERE owner_id = (SELECT id FROM web_users WHERE login = %s)",
+                    (normalize_login(login),),
+                )
                 cur = conn.execute(
                     "DELETE FROM web_users WHERE login = %s",
                     (normalize_login(login),),

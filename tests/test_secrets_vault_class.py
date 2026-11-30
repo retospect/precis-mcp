@@ -187,6 +187,21 @@ def test_user_class_binds_p_user_id(vault_dsn: str, store: Store) -> None:
         _as(vault_dsn, "agent_rw", ok)
 
 
+def test_user_class_also_reveals_to_system_workers_for_the_owner(
+    vault_dsn: str, store: Store
+) -> None:
+    """Workers (precis_system) act for a mailbox's owner: same p_user_id bind."""
+    _set(store, "user/7/email/a@x.test", "v-mail7-1234567890")
+    ok = "SELECT vault.reveal('user/7/email/a@x.test', 7::bigint)"
+    assert _as(vault_dsn, "precis_system", ok) == ("v-mail7-1234567890",)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="not a secret"):
+        _as(
+            vault_dsn,
+            "precis_system",
+            "SELECT vault.reveal('user/7/email/a@x.test', 8::bigint)",
+        )
+
+
 def test_set_local_role_does_not_change_the_gate(vault_dsn: str, store: Store) -> None:
     """An agent_rw session under SET LOCAL ROLE agent_ro is still agent_rw."""
     _set(store, "svc/infra/hpc_ssh_key", "v-hpc-1234567890")

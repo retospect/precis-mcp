@@ -17,7 +17,7 @@ def _row(account: str, config: dict) -> EmailAccount:
     return EmailAccount(
         account=account,
         enabled=True,
-        secret_name=default_secret_name(account),
+        secret_name=default_secret_name(account, 1),
         last_uid=0,
         uidvalidity=None,
         config=config,
@@ -94,4 +94,4 @@ def test_no_smtp_host_yields_none() -> None:
 
 
 def test_default_secret_name_shape() -> None:
-    assert default_secret_name("rs@retostamm.com") == "email.rs@retostamm.com.password"
+    assert default_secret_name("rs@retostamm.com", 7) == "user/7/email/rs@retostamm.com"

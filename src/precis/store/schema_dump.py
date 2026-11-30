@@ -156,12 +156,13 @@ DEFAULT_SCRATCH_DB = "precis_schema_dump"
 
 #: The app roles prod provisions out-of-tree (ansible) that migrations
 #: grant to behind a ``pg_roles`` guard (0257/0258 grant EXECUTE to
-#: ``agent_rw``). A role-less scratch server never fires those GRANTs and
-#: pg_dump cannot capture them (gr538444) — the dump creates NOLOGIN
-#: stand-ins for the replay window, then drops only the ones it made.
+#: ``agent_rw``; 0286/0352 grant web-user-table DML to ``precis_ingress``).
+#: A role-less scratch server never fires those GRANTs and pg_dump cannot
+#: capture them (gr538444) — the dump creates NOLOGIN stand-ins for the
+#: replay window, then drops only the ones it made.
 #: Roles are cluster-global, not per-DB, so creation adopts a role that
 #: already exists (a shared test cluster may provision the real ones).
-APP_ROLES: tuple[str, ...] = ("agent_rw", "agent_ro")
+APP_ROLES: tuple[str, ...] = ("agent_rw", "agent_ro", "precis_ingress")
 
 #: Advisory-lock key shared with ``tests/test_vault_execute_grants.py``:
 #: roles are cluster-global, so the create → replay → drop window must
@@ -174,7 +175,8 @@ _ROLE_LOCK_KEY = "precis:vault-grants-test"
 #: role-less fresh install, so they are pulled out of the DDL and re-emitted
 #: behind the same ``pg_roles`` guard the migrations use.
 _APP_ROLE_ACL_RE = re.compile(
-    r"^(?P<stmt>(?:GRANT|REVOKE) .+? (?:TO|FROM) (?P<role>agent_rw|agent_ro));$"
+    r"^(?P<stmt>(?:GRANT|REVOKE) .+? (?:TO|FROM)"
+    r" (?P<role>agent_rw|agent_ro|precis_ingress));$"
 )
 
 

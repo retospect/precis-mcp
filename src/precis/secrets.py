@@ -20,11 +20,12 @@ behalf by the SECURITY DEFINER verbs — a GUC can't be ACL'd, and the old
 share (ciphertext + DDL, never the key); the deploy play re-provisions it
 on a rebuild. Physical
 backups (``pg_basebackup`` / WAL) copy the key row with everything else;
-the guarantee is logical-dump-only. Trust model (migrations 0059, 0285): the
+the guarantee is logical-dump-only. Trust model (migrations 0059, 0285, 0379): the
 functions are granted to PUBLIC, and ``vault.reveal`` gates each name by its
 class (``vault.secrets.class``, stamped from the name): ``infra`` reveals only
 to members of ``precis_system``, ``api`` to members of ``agent_rw``, ``user``
-to ``precis_ingress`` for the ``user/<id>/`` it passes as ``p_user_id``. The
+to members of ``precis_ingress`` or ``precis_system`` when the name's
+``user/<id>/`` prefix matches ``p_user_id``. The
 secrets TCB is therefore every package imported into a DSN-holding process:
 keep those processes to hash-pinned, audited deps, and push heavy/untrusted
 code out-of-process (:func:`adopt_process_store` scrubs the DSN from env so
@@ -931,13 +932,94 @@ def list_secrets(*, store: Store) -> list[dict[str, object]]:
     return [{"name": r[0], "hint": r[1], "updated_at": r[2]} for r in rows]
 
 
+# ── per-user scope (gr690227) ─────────────────────────────────────────────
+#
+# A personal credential lives at ``user/<web_users.id>/…`` (class ``user``,
+# migration 0285). The check below is the Python half of the per-user gate:
+# a caller names the user it acts for and the name must sit under that
+# user's prefix; ``vault.reveal(name, user_id)`` re-checks the same prefix
+# in the database. No env/file/cache fallback — a user secret is vault-only.
+
+
+class UserScopeError(PermissionError):
+    """A secret name outside the acting user's ``user/<id>/`` scope."""
+
+
+def user_scope_prefix(user_id: int) -> str:
+    """The vault name prefix owning ``user_id``'s secrets."""
+    if type(user_id) is not int or user_id <= 0:
+        raise UserScopeError("invalid user id")
+    return f"user/{user_id}/"
+
+
+def user_secret_name(user_id: int, *parts: str) -> str:
+    """``user/<id>/<part>/<part>`` — the conventional per-user vault name."""
+    return user_scope_prefix(user_id) + "/".join(parts)
+
+
+def _check_user_scope(name: str, user_id: int) -> None:
+    if not name.startswith(user_scope_prefix(user_id)):
+        raise UserScopeError(f"{name!r} is not in the scope of user {user_id}")
+
+
+def reveal_user_secret(name: str, *, user_id: int, store: Store) -> str:
+    """Reveal ``name`` on behalf of ``user_id``; raises when out of scope.
+
+    Audited vault reveal only (7-arg form carrying ``p_user_id``). Raises
+    :class:`UserScopeError` for a foreign name and
+    :class:`VaultSecretUnavailable` when the value cannot be resolved.
+    """
+    _check_user_scope(name, user_id)
+    ident = _client_identity()
+    try:
+        with store.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT vault.reveal(%s, %s, %s, %s, %s, %s, %s)",
+                (name, user_id, *ident),
+            ).fetchone()
+    except Exception as exc:
+        log.warning("secrets: user reveal unavailable (%s)", type(exc).__name__)
+        raise VaultSecretUnavailable("credential_unavailable") from exc
+    if row is None or not row[0]:
+        raise VaultSecretUnavailable("credential_unavailable")
+    return str(row[0])
+
+
+def set_user_secret(name: str, value: str, *, user_id: int, store: Store) -> None:
+    """Store a secret in ``user_id``'s scope."""
+    _check_user_scope(name, user_id)
+    set_secret(name, value, store=store)
+
+
+def delete_user_secret(name: str, *, user_id: int, store: Store) -> None:
+    """Delete one secret in ``user_id``'s scope."""
+    _check_user_scope(name, user_id)
+    delete_secret(name, store=store)
+
+
+def delete_user_scope(user_id: int, *, store: Store) -> int:
+    """Delete every vault secret under ``user/<user_id>/``; return the count."""
+    prefix = user_scope_prefix(user_id)
+    names = [
+        str(r["name"])
+        for r in list_secrets(store=store)
+        if str(r["name"]).startswith(prefix)
+    ]
+    for name in names:
+        delete_secret(name, store=store)
+    return len(names)
+
+
 __all__ = [
+    "UserScopeError",
     "VaultSecretUnavailable",
     "adopt_process_store",
     "bind_store",
     "client_identity",
     "complete_dsn_password",
     "delete_secret",
+    "delete_user_scope",
+    "delete_user_secret",
     "get_secret",
     "invalidate",
     "is_available",
@@ -948,7 +1030,11 @@ __all__ = [
     "present",
     "require_secret",
     "require_vault_secret",
+    "reveal_user_secret",
     "set_secret",
     "set_secret_if_absent",
+    "set_user_secret",
+    "user_scope_prefix",
+    "user_secret_name",
     "vault_present",
 ]

@@ -305,10 +305,17 @@ def _toggle(args: argparse.Namespace, store: Store, *, disabled: bool) -> None:
 
 
 def _rm(args: argparse.Namespace, store: Store) -> None:
+    from precis.secrets import delete_user_scope
     from precis.users import forget_feed_token
 
-    if not store.delete_web_user(args.login):
+    user = store.get_web_user(args.login)
+    if user is None or not store.delete_web_user(args.login):
         raise SystemExit(f"error: no such user {args.login!r}")
+    # Their mailboxes were disabled in the delete; drop the user's whole
+    # vault scope (mailbox passwords included) with the account.
+    dropped = delete_user_scope(user.id, store=store)
+    if dropped:
+        print(f"deleted {dropped} vault secret(s) in the user's scope")
     # The row is gone, so the digest that authenticated the podcast link
     # is too; drop the vault copy in the same breath rather than leaving
     # a readable credential for a user who no longer exists.

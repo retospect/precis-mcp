@@ -32,6 +32,7 @@ from precis.mail.account import Account, enabled_accounts, load_account
 from precis.mail.imap import ImapAuthError
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
+from precis.user_context import require_user
 
 
 class EmailHandler(Handler):
@@ -47,7 +48,8 @@ class EmailHandler(Handler):
             "Pass args={'account': 'addr@host'} when more than one is "
             "configured. "
             "Configure accounts with the `precis email` CLI; the password "
-            "lives in the secrets vault. IMAP is the source of truth — "
+            "lives in the owner's vault scope. Needs an authenticated user; "
+            "you see only your own mailboxes. IMAP is the source of truth — "
             "nothing is mirrored into precis until you promote a message."
         ),
         supports_get=True,
@@ -98,15 +100,19 @@ class EmailHandler(Handler):
     # ── account resolution ─────────────────────────────────────────────
 
     def _resolve_account(self, account: str | None) -> Account:
+        # Only the requesting user's mailboxes: identity comes from the
+        # authenticated principal (never a wire argument), and another
+        # user's account reads as not configured.
+        owner = require_user(self.store)
         if account:
-            acct = load_account(self.store, account.strip())
+            acct = load_account(self.store, account.strip(), owner_id=owner)
             if acct is None:
                 raise BadInput(
                     f"email: no account {account!r} configured",
                     next="precis email add <address> --imap-host <host>",
                 )
             return acct
-        accts = enabled_accounts(self.store)
+        accts = enabled_accounts(self.store, owner_id=owner)
         if not accts:
             raise BadInput(
                 "email: no accounts configured",

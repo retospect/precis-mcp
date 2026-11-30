@@ -92,6 +92,7 @@ class Account:
     address: str
     enabled: bool
     secret_name: str
+    owner_id: int | None
     last_uid: int
     uidvalidity: int | None
     auth: AuthMode
@@ -134,6 +135,7 @@ class Account:
             address=row.account,
             enabled=row.enabled,
             secret_name=row.secret_name,
+            owner_id=row.owner_id,
             last_uid=row.last_uid,
             uidvalidity=row.uidvalidity,
             auth=auth,
@@ -145,23 +147,42 @@ class Account:
         )
 
     def resolve_secret(self, *, store: Store) -> str:
-        """Reveal the account password/token from the vault."""
-        from precis.secrets import require_secret
+        """Reveal the password/token from the owner's vault scope.
 
-        return require_secret(self.secret_name, store=store)
+        The account acts for its owner only: a row with no owner, or a
+        ``secret_name`` outside ``user/<owner>/``, resolves nothing.
+        """
+        from precis.secrets import reveal_user_secret
+
+        if self.owner_id is None:
+            raise PermissionError(
+                f"email account {self.address!r} has no owner; run "
+                f"`precis email migrate --owner <login>` to claim it"
+            )
+        return reveal_user_secret(self.secret_name, user_id=self.owner_id, store=store)
 
 
-def default_secret_name(account: str) -> str:
-    """The conventional vault key for an account's password/token."""
-    return f"email.{account}.password"
+def default_secret_name(account: str, owner_id: int) -> str:
+    """The conventional vault key: ``user/<owner>/email/<account>``."""
+    from precis.secrets import user_secret_name
+
+    return user_secret_name(owner_id, "email", account)
 
 
-def load_account(store: Store, address: str) -> Account | None:
-    """Load one account by address, or ``None`` if not configured."""
+def load_account(
+    store: Store, address: str, *, owner_id: int | None = None
+) -> Account | None:
+    """Load one account by address, or ``None`` if not configured.
+
+    With ``owner_id`` set, another user's account reads as not configured.
+    """
     row = store.get_email_account(address)
-    return None if row is None else Account.from_row(row)
+    if row is None or (owner_id is not None and row.owner_id != owner_id):
+        return None
+    return Account.from_row(row)
 
 
-def enabled_accounts(store: Store) -> list[Account]:
-    """All enabled accounts, as typed views."""
-    return [Account.from_row(r) for r in store.list_email_accounts(enabled_only=True)]
+def enabled_accounts(store: Store, *, owner_id: int | None = None) -> list[Account]:
+    """Enabled accounts as typed views; ``owner_id`` restricts to one user's."""
+    rows = store.list_email_accounts(enabled_only=True, owner_id=owner_id)
+    return [Account.from_row(r) for r in rows]
