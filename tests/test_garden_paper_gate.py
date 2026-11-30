@@ -24,15 +24,22 @@ from precis.graph.garden.apply import MergeRefused, apply_merge, undo_merge
 from precis.graph.garden.candidates import GardenCandidate
 from precis.graph.garden.consumer import (
     CONSUMER_ACTOR,
+    ConsumeReport,
     ConsumerVerdict,
+    _hold_for_human,
     consume_proposals,
+    review_pending,
 )
 from precis.graph.garden.paper_gate import (
     NO_EVIDENCE_REASON,
     TEXT_OVERLAP_MIN,
     paper_identity,
 )
-from precis.graph.garden.proposals import emit_proposal, pending_proposals
+from precis.graph.garden.proposals import (
+    emit_proposal,
+    pending_proposal,
+    pending_proposals,
+)
 from precis.store import Store
 
 _EMB = MockEmbedder(dim=1024)
@@ -62,6 +69,7 @@ def _paper(
     pdf_sha: str | None = None,
     pdf_role: str = "main",
     body: list[str] | None = None,
+    given: str = "A.",
 ) -> int:
     rid = int(
         store.insert_ref(
@@ -69,7 +77,7 @@ def _paper(
             slug=slug,
             title=title,
             year=2020,
-            authors=[{"family": "Smith", "given": "A."}],
+            authors=[{"family": "Smith", "given": given}],
             meta={"journal": journal} if journal else {},
         ).id
     )
@@ -270,7 +278,7 @@ class TestDecisionRecord:
 class TestPaperGate:
     def test_title_author_only_is_held_not_applied(self, store: Store) -> None:
         """The prod shape: one side has the journal DOI, the other none,
-        different PDFs, different bodies — the judge is never asked."""
+        different PDFs, different bodies, and only the surname agrees."""
         w = _paper(
             store,
             "w",
@@ -279,11 +287,11 @@ class TestPaperGate:
             pdf_sha="a" * 64,
             body=_words(1),
         )
-        lo = _paper(store, "l", pdf_sha="b" * 64, body=_words(2))
+        lo = _paper(store, "l", pdf_sha="b" * 64, body=_words(2), given="B.")
         review_id = _proposal(store, w, lo)
         judge = _Judge("approve")
         report = consume_proposals(store, review=judge)
-        assert judge.seen == []
+        assert judge.seen == [review_id]
         assert (report.applied, report.held, report.rejected) == (0, 1, 0)
         assert _live(store, lo) and _live(store, w)
         assert [p.review_id for p in pending_proposals(store)] == [review_id]
@@ -291,7 +299,7 @@ class TestPaperGate:
         assert hold["held"] == NO_EVIDENCE_REASON
         assert hold["identity"]["positive"] == []
         consume_proposals(store, review=judge)
-        assert judge.seen == [] and len(_holds(store, review_id)) == 1
+        assert judge.seen == [review_id] and len(_holds(store, review_id)) == 1
 
     def test_same_pdf_applies(self, store: Store) -> None:
         w = _paper(store, "w", pdf_sha="c" * 64)
@@ -305,7 +313,9 @@ class TestPaperGate:
     def test_body_text_overlap_applies_and_names_the_score(self, store: Store) -> None:
         text = _words(7)
         w = _paper(store, "w", pdf_sha="d" * 64, body=text)
-        lo = _paper(store, "l", pdf_sha="e" * 64, body=text[:-12] + _words(8, 12))
+        lo = _paper(
+            store, "l", pdf_sha="e" * 64, body=text[:-12] + _words(8, 12), given="B."
+        )
         review_id = _proposal(store, w, lo)
         report = consume_proposals(store, review=_Judge("approve"))
         assert report.applied == 1
@@ -317,7 +327,7 @@ class TestPaperGate:
     def test_partial_overlap_under_the_floor_is_held(self, store: Store) -> None:
         """Half the text shared (a revised version) scores ~0.33."""
         w = _paper(store, "w", body=_words(9))
-        lo = _paper(store, "l", body=_words(9)[:300] + _words(10, 300))
+        lo = _paper(store, "l", body=_words(9)[:300] + _words(10, 300), given="B.")
         _proposal(store, w, lo)
         with store.pool.connection() as conn:
             ident = paper_identity(store, lo, w, conn=conn)
@@ -426,7 +436,7 @@ class TestPaperGate:
         review_id = _proposal(store, w, lo)
         judge = _Judge("approve")
         report = consume_proposals(store, review=judge)
-        assert judge.seen == [] and (report.held, report.rejected) == (1, 0)
+        assert judge.seen == [review_id] and (report.held, report.rejected) == (1, 0)
         assert _decisions(store, review_id) == []
         assert [p.review_id for p in pending_proposals(store)] == [review_id]
         (hold,) = _holds(store, review_id)
@@ -460,7 +470,9 @@ class TestPaperGate:
     def test_abbreviated_venue_with_text_overlap_applies(self, store: Store) -> None:
         text = _words(13)
         w = _paper(store, "w", journal="J. Chem. Phys.", body=text)
-        lo = _paper(store, "l", journal="The Journal of Chemical Physics", body=text)
+        lo = _paper(
+            store, "l", journal="The Journal of Chemical Physics", body=text, given="B."
+        )
         ident = paper_identity(store, lo, w)
         assert ident.passes and ident.positive == ["text_overlap"]
 
@@ -490,7 +502,7 @@ class TestPaperGate:
         """The machine door refuses a title-only pair even when called
         directly; a human applying by hand (no gate) is not refused."""
         w = _paper(store, "w", doi="10.1/abc")
-        lo = _paper(store, "l")
+        lo = _paper(store, "l", given="B.")
         review_id = _proposal(store, w, lo)
         with pytest.raises(MergeRefused) as exc:
             apply_merge(
@@ -522,7 +534,7 @@ class TestPaperGate:
         held like the pre-model path, not closed."""
         text = _words(14)
         w = _paper(store, "w", body=text)
-        lo = _paper(store, "l", body=text)
+        lo = _paper(store, "l", body=text, given="B.")
         review_id = _proposal(store, w, lo)
 
         def _judge_while_enriched(s: Store, prop: Any) -> ConsumerVerdict:
@@ -540,6 +552,95 @@ class TestPaperGate:
         (hold,) = _holds(store, review_id)
         assert hold["held"] == "version_unclear"
         assert hold["identity"]["hold"] == "version_unclear"
+
+
+def _legacy_paper_hold(store: Store, winner: int, loser: int) -> int:
+    review_id = _proposal(store, winner, loser)
+    proposal = pending_proposal(store, review_id)
+    assert proposal is not None
+    _hold_for_human(
+        store, proposal, reason=NO_EVIDENCE_REASON, why="old hold", identity=None
+    )
+    return review_id
+
+
+@pytest.mark.parametrize("same_pdf", [False, True])
+def test_legacy_clear_hold_applies_and_preserves_loser_doi(
+    store: Store, same_pdf: bool
+) -> None:
+    doi = "10.1234/legacy-hold"
+    pdf = "3" * 64 if same_pdf else None
+    winner = _paper(store, "winner", pdf_sha=pdf)
+    loser = _paper(
+        store, "loser", doi=doi, pdf_sha=pdf, given="B." if same_pdf else "A."
+    )
+    review_id = _legacy_paper_hold(store, winner, loser)
+    judge = _Judge("reject")
+    report = ConsumeReport()
+    # The durable hold is found even outside the recent proposals scan.
+    review_pending(store, [], report, review=judge, limit=1)
+    assert judge.seen == []
+    assert (report.applied, report.held) == (1, 0)
+    (row,) = _decisions(store, review_id)
+    assert row["identity"]["positive"] == [
+        "same_pdf" if same_pdf else "same_bibliography"
+    ]
+
+    def owner() -> int:
+        with store.pool.connection() as conn:
+            current = conn.execute(
+                "SELECT ref_id FROM ref_identifiers WHERE id_kind = 'doi' AND id_value = %s",
+                (doi,),
+            ).fetchone()
+        assert current is not None
+        return int(current[0])
+
+    assert owner() == winner
+    undo_merge(store, report.merges[0])
+    assert owner() == loser
+
+
+@pytest.mark.parametrize("change_loser", [False, True])
+def test_legacy_hold_rejects_drift_on_either_endpoint(
+    store: Store, change_loser: bool
+) -> None:
+    winner = _paper(store, "winner")
+    loser = _paper(store, "loser")
+    review_id = _legacy_paper_hold(store, winner, loser)
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE refs SET title = 'Different paper' WHERE ref_id = %s",
+            (loser if change_loser else winner,),
+        )
+    judge = _Judge()
+    report = consume_proposals(store, review=judge)
+    assert judge.seen == []
+    assert (report.applied, report.rejected, report.digest_todo) == (0, 1, None)
+    (row,) = _decisions(store, review_id)
+    assert row["reason"] == "stale"
+
+
+def test_ambiguous_legacy_hold_digest_carries_reject_recommendation(
+    store: Store,
+) -> None:
+    winner = _paper(store, "winner")
+    loser = _paper(store, "loser", given="B.")
+    review_id = _legacy_paper_hold(store, winner, loser)
+    judge = _Judge("reject", "insufficient_evidence")
+    report = consume_proposals(store, review=judge)
+    assert judge.seen == [review_id]
+    assert (report.applied, report.rejected, report.held) == (0, 0, 1)
+    assert report.digest_todo is not None
+    assert pending_proposal(store, review_id) is not None
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT text FROM chunks WHERE ref_id = %s", (report.digest_todo,)
+        ).fetchall()
+    body = "\n".join(str(row[0]) for row in rows)
+    assert "recommend: reject" in body
+    assert "get(kind='paper'" in body
+    consume_proposals(store, review=judge)
+    assert judge.seen == [review_id]
 
 
 # ── gr548654: a merge carries the only body to the survivor ─────────────────
@@ -629,7 +730,9 @@ class TestMergeCarriesBody:
         short = _paper(
             store, "short", doi=doi, journal="Journal of Chemistry", body=_words(25)
         )
-        full = _paper(store, "full", pdf_sha="f" * 64, body=_words(26, 6000))
+        full = _paper(
+            store, "full", pdf_sha="f" * 64, body=_words(26, 6000), given="B."
+        )
         review_id = _proposal(store, short, full)
         report = consume_proposals(store, review=_Judge("approve"))
         assert report.held == 1

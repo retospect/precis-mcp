@@ -5026,7 +5026,7 @@ def paper_identity_candidates(
     the cursor to save lands in ``next_cursors`` (wrapping at the end).
     Proposals only. The consumer applies one only past
     :func:`~precis.graph.garden.paper_gate.paper_identity` (gr512125):
-    title, year and author agreement here is not identity evidence.
+    the first-author comparison here is weaker than a full bibliography match.
     """
     after = (cursors or {}).get("paper_identity", 0)
     norm = _norm_title_sql("r.title")

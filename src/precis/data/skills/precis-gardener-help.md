@@ -13,6 +13,7 @@ answers:
   - what should I do when I meet a gardener proposal?
   - what is a polysemy finding and when does it trigger a split proposal?
   - why did two sibling taxa get a merge proposal?
+  - how are held paper-identity proposals decided (auto-apply, stale closes, digest)?
   - does a memory record when it was last gardened?
   - how do I audit a merge the gardener applied?
 applies-to: get/search (kind='taxon'/'concept'/'memory'/'finding'/'job'), reviews ledger
@@ -58,10 +59,9 @@ run ids) for a judge to verify.
   not dupes. A memory pair is judged on its body, never its title.
 - **paper-identity** — duplicate papers with equal normalized titles. Never
   a candidate when the DOIs differ, years are more than one apart, or
-  first-author surnames differ. Proposal only: a paper merge is a human
-  decision, and needs positive evidence (shared DOI, same `pdf_sha256` or
-  near-identical body text); a supplement, corrigendum or preprint-versus-
-  published pair is rejected.
+  first-author surnames differ; that first-author check only nominates,
+  never settles. The identity gate settles or closes most pairs without
+  a human ruling — see the paper-identity section below.
 - **memory** — memory-body smells (dangling mentions of retired handles,
   thread shape, anchor rot and more). Null replacement text needs
   evaluation; it is never a deletion instruction. Detail:
@@ -101,6 +101,27 @@ run ids) for a judge to verify.
   candidate: disjoint siblings are legitimate. A merge between two siblings
   each named in at most two content words that share no word (Pedal/Wheel,
   Height/Width) is rejected outright.
+
+## Paper identity: gate, judge, auto-apply (gr820867)
+
+Every paper merge proposal passes the identity gate on its live endpoints,
+before review and again inside the apply transaction. The gate first pins
+the endpoints: an endpoint retired since filing, or either endpoint's
+content changed (`payload.shas` drift), closes the proposal
+(`target_gone` / `stale`) — a merge never applies over moved evidence.
+
+Clear pairs apply with no model call and no human ruling: the same
+`pdf_sha256` (`same_pdf`), or the exact title, full author list and year
+(`same_bibliography`). Every applied paper merge carries the loser's
+missing identifiers — a DOI above all — to the survivor, recorded as
+`identifiers_moved` so `precis garden undo` restores them.
+
+Conflicting DOIs hold the pair (`doi_differs`), and so does an explicit
+DOI clear/drop on the side that would receive the loser's DOI
+(`doi_transfer_blocked`) — moving it would undo a recorded human
+decision. Remaining pairs go to the judge: a supplement, corrigendum or
+preprint-versus-published shape is refused, and an ambiguous survivor is
+held carrying the judge's recommendation (see the digest below).
 
 ## Freshly reviewed targets are skipped
 
@@ -173,12 +194,23 @@ once the held error is fixed. There is no MCP apply or undo: they
 repoint the live graph and stay operator-held.
 
 Held decision proposals (human-origin or considered targets, paper
-identity holds) are judged like any other; the approved survivors reach
-Reto as a single walkable digest todo tagged `garden-digest` — minted
-only when something is held, at most daily, never as one ask per
-proposal (gr739890). Work it top to bottom: `precis garden accept
-<review_id> [--why …]` records the ruling that alone lets an apply door
-touch a protected node and then applies the proposal;
+identity holds) are judged like any other (gr739890). A hold filed
+before that ruling — one with no judge review on file — re-enters
+judging: the consumer re-queues every decision hold each pass, so the
+model reviews it once instead of waiting on a voice ruling (gr820867).
+Clear paper pairs and stale endpoints never reach the digest — the gate
+settles or closes them first (above). Only judged holds mint items, and
+each carries the judge's verdict — `approve` or `reject`, with the why —
+and a matching recommendation: accept when the judge supports the
+proposal, reject when the evidence was insufficient or contradictory. A
+model recommendation is not a ruling; your answer still decides. A
+legacy digest whose items were never judged is superseded: it closes,
+and its still-pending items re-list alongside the newly judged ones. The
+survivors reach Reto as a single walkable digest todo tagged
+`garden-digest` — minted only when a judged hold exists, at most daily,
+never as one ask per proposal. Work it top to bottom: `precis garden
+accept <review_id> [--why …]` records the ruling that alone lets an
+apply door touch a protected node and then applies the proposal;
 `precis garden reject <review_id>` closes the item.
 
 `get(kind='job', id='/garden')` reports `gardener: on|dark` plus

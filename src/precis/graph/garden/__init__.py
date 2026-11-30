@@ -123,10 +123,10 @@ trust acts retain the original model string.
    proposals from ``dangling_mention``, ``anchor_rot``, ``grab_bag``,
    ``griped`` and ``thread_shape`` share this review budget. Eligibility and
    apply-time re-checks use one detector registry so proposals that cannot
-   apply do not spend a review. Held proposals are judged like any other;
-   survivors reach Reto as a walkable digest todo (:mod:`.digest`, at most
-   daily), answered with ``precis garden accept`` — a ruling, the only
-   door-opener for protected nodes — or ``reject`` (gr739890). This
+   apply do not spend a review. Legacy holds re-enter judging. Live identity
+   evidence settles clear paper pairs. Remaining reviewed holds reach Reto
+   in a daily :mod:`.digest`, answered with ``precis garden accept`` (the
+   required ruling for protected nodes) or ``reject``. This
    includes approved compactions that would edit a protected neighbour
    or change a protected shell.
    A ``dangling_mention`` proposal whose ops

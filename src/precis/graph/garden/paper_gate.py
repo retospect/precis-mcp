@@ -40,6 +40,8 @@ machine; :data:`HOLD_REASONS`):
 - ``venue_differs`` — both sides name a journal and :func:`same_venue`
   says they differ, with no shared DOI or PDF. Abbreviations
   ("Phys. Rev. B" / "Physical Review B") compare equal.
+- ``doi_differs`` or ``doi_transfer_blocked`` — conflicting DOI claims
+  or a previously recorded DOI clear/drop that would prevent preservation.
 - ``title_author_only`` — no positive evidence below.
 
 **Positive evidence** (one is required):
@@ -49,7 +51,9 @@ machine; :data:`HOLD_REASONS`):
 - ``same_pdf`` — the same ``refs.pdf_sha256``;
 - ``text_overlap`` — the Jaccard similarity of the two body texts'
   word 8-gram shingle sets is at least :data:`TEXT_OVERLAP_MIN`, with at
-  least :data:`TEXT_OVERLAP_MIN_SHINGLES` shingles on each side.
+  least :data:`TEXT_OVERLAP_MIN_SHINGLES` shingles on each side;
+- ``same_bibliography`` — exact title, full author list and year, all
+  present (gr820867). First-author agreement only nominates candidates.
 
 **Why 0.8.** Measured with this code's own shingling (first 200 body
 paragraphs per side) on the 11 of those 21 prod merges with body text on
@@ -98,9 +102,11 @@ NO_EVIDENCE_REASON = "title_author_only"
 #: human instead of closing (a ``rejected`` key stays closed while the
 #: target is unchanged, so a wrong refusal would bury a real duplicate).
 HOLD_REASONS: dict[str, str] = {
-    NO_EVIDENCE_REASON: "no shared DOI, PDF or body text — title/author only",
+    NO_EVIDENCE_REASON: "no shared DOI, PDF, close body text or exact bibliography",
     "version_unclear": "a preprint id on one side, nothing on the other",
     "venue_differs": "the two journal names differ",
+    "doi_differs": "the papers carry conflicting DOIs",
+    "doi_transfer_blocked": "the survivor has an explicit DOI clear or drop",
 }
 
 _SI_TITLE_RE = re.compile(
@@ -132,6 +138,9 @@ _PREPRINT_VENUE_RE = re.compile(
 class _Side:
     ref_id: int
     title: str
+    authors: list[dict[str, Any]] | None
+    year: int | None
+    doi_transfer_blocked: bool
     pdf_role: str
     pdf_sha: str | None
     journal: str
@@ -153,6 +162,7 @@ class PaperIdentity:
     positive: list[str] = field(default_factory=list)
     text_overlap: float | None = None
     shingles: list[int] = field(default_factory=list)
+    bibliography: dict[int, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def passes(self) -> bool:
@@ -177,6 +187,7 @@ class PaperIdentity:
             "text_overlap": self.text_overlap,
             "shingles": list(self.shingles),
             "text_overlap_min": TEXT_OVERLAP_MIN,
+            "bibliography": self.bibliography,
         }
 
 
@@ -187,14 +198,17 @@ def _norm_journal(j: str) -> str:
 def _sides(conn: Any, a: int, b: int) -> dict[int, _Side]:
     rows = conn.execute(
         "SELECT r.ref_id, r.title, COALESCE(r.pdf_role, 'main'), r.pdf_sha256, "
-        "  COALESCE(r.meta->>'journal', ''), "
+        "  COALESCE(r.meta->>'journal', ''), r.authors, r.year, "
+        "  COALESCE((r.meta->'cleared_identifiers') ? 'doi', false) OR "
+        "  COALESCE((r.meta->'dropped_identifiers') ? 'doi', false), "
         "  ARRAY(SELECT lower(i.id_value) FROM ref_identifiers i "
         "        WHERE i.ref_id = r.ref_id AND i.id_kind = 'doi'), "
         "  ARRAY(SELECT lower(i.id_value) FROM ref_identifiers i "
         "        WHERE i.ref_id = r.ref_id AND i.id_kind = 'arxiv'), "
         "  EXISTS (SELECT 1 FROM links l WHERE l.src_ref_id = r.ref_id "
         "          AND l.relation = %(si)s AND l.meta->>'role' = 'supplement') "
-        "FROM refs r WHERE r.ref_id = ANY(%(ids)s)",
+        "FROM refs r WHERE r.ref_id = ANY(%(ids)s) "
+        "AND r.kind = 'paper' AND r.retired_at IS NULL",
         {"ids": [a, b], "si": _si_relation()},
     ).fetchall()
     return {
@@ -204,9 +218,12 @@ def _sides(conn: Any, a: int, b: int) -> dict[int, _Side]:
             pdf_role=str(r[2]),
             pdf_sha=None if r[3] is None else str(r[3]),
             journal=str(r[4] or ""),
-            dois=tuple(str(d) for d in r[5] or ()),
-            arxiv=tuple(str(x) for x in r[6] or ()),
-            is_si=bool(r[7]),
+            authors=r[5],
+            year=r[6],
+            doi_transfer_blocked=bool(r[7]),
+            dois=tuple(str(d) for d in r[8] or ()),
+            arxiv=tuple(str(x) for x in r[9] or ()),
+            is_si=bool(r[10]),
         )
         for r in rows
     }
@@ -334,6 +351,17 @@ def paper_identity(
         out.refused, out.why = "target_gone", "an endpoint no longer exists"
         return out
     x, y = sides[loser], sides[winner]
+    out.bibliography = {
+        side.ref_id: {
+            "title": side.title,
+            "authors": side.authors,
+            "year": side.year,
+            "journal": side.journal,
+            "dois": list(side.dois),
+            "arxiv": list(side.arxiv),
+        }
+        for side in (x, y)
+    }
     for s in (x, y):
         why = _supplement(s)
         if why:
@@ -373,12 +401,30 @@ def paper_identity(
             if not same_pdf or verdict == "refuse":
                 out.hold, out.why = "version_unclear", why
                 return out
+    if x.dois and y.dois and not same_doi:
+        out.hold, out.why = "doi_differs", HOLD_REASONS["doi_differs"]
+        return out
+    if (x.dois and y.doi_transfer_blocked and not y.dois) or (
+        y.dois and x.doi_transfer_blocked and not x.dois
+    ):
+        out.hold, out.why = "doi_transfer_blocked", HOLD_REASONS["doi_transfer_blocked"]
+        return out
     if not (same_doi or same_pdf) and x.journal and y.journal:
         if not same_venue(x.journal, y.journal):
             out.hold = "venue_differs"
             out.why = f"the journals differ ({x.journal!r} vs {y.journal!r})"
             return out
     if not (same_doi or same_pdf):
+        if (
+            x.title.strip()
+            and x.title == y.title
+            and x.authors
+            and x.authors == y.authors
+            and x.year is not None
+            and x.year == y.year
+        ):
+            out.positive.append("same_bibliography")
+            return out
         score, sizes = text_overlap(conn, loser, winner)
         out.text_overlap, out.shingles = score, sizes
         if score is not None and score >= TEXT_OVERLAP_MIN:
@@ -391,7 +437,7 @@ def paper_identity(
                     if score is not None
                     else f"are too short to compare ({sizes[0]}/{sizes[1]} shingles)"
                 )
-                + " — title/author agreement alone is not identity"
+                + " — complete title, authors and year do not match"
             )
     return out
 

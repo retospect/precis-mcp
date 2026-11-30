@@ -211,23 +211,35 @@ def test_spent_open_digest_does_not_block_the_next_one(
     assert f"proposal: review {first_prop.review_id}" not in body
 
 
-def test_legacy_hold_without_judge_verdict_names_it(
+def test_legacy_hold_is_reviewed_before_it_reaches_the_digest(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PRECIS_GARDEN_MEMORY_APPLY", "1")
     prop = _proposal(store, "rewrite", origin="human")
     _hold_directly(store, prop.review_id, "human")
 
-    todo_id = maybe_mint_digest(store)
-    assert todo_id is not None
-    body = _todo_body(store, todo_id)
-    assert "no judge review on file" in body
-    assert "recommend: none" in body
+    from precis.dispatch import Hub
+
+    Hub(store=store).sibling("todo").put(
+        text="Old held-proposal digest",
+        body="Legacy checklist without a judge verdict.",
+        tags=[DIGEST_TAG, "waiting-for:reto"],
+        meta={"items": [{"review_id": prop.review_id}], "llm_tier": None},
+    )
+    (legacy_digest,) = _digest_ids(store)
+    assert maybe_mint_digest(store) is None
+    report = consume_proposals(store, review=_approve)
+    assert report.attempts == 1
+    assert report.digest_todo is not None
+    body = _todo_body(store, report.digest_todo)
+    assert "judge: approve" in body
+    assert "recommend: accept" in body
+    assert any(tag.value == "done" for tag in store.tags_for(legacy_digest))
 
     (item_prop, hold) = held_decision_items(store)[0]
     assert item_prop.review_id == prop.review_id
     assert hold["held"] == "human"
-    assert "verdict" not in hold
+    assert hold["verdict"] == "approve"
 
 
 def test_consume_rejected_hold_never_digests(

@@ -111,15 +111,11 @@ proposal's ``evidence``, plus ``identity`` for a paper merge (gr512124:
 the first 24 applied rows carried only ``applied``/``key``/``resolves``,
 so a ledger read could not say what was merged on what evidence).
 
-**Paper identity gate (gr512125).** A merge of two papers is judged by
-:func:`~precis.graph.garden.paper_gate.paper_identity` before the model
-is asked and again inside the apply transaction: a supplement,
-corrigendum or preprint-id-vs-published pair closes ``rejected`` with
-that shape as its reason; an ambiguous pair (``version_unclear``,
-``venue_differs``) or one with no shared DOI, PDF or body text
-(``title_author_only``) is held for a human — a consumer
-``garden_review`` row with ``held=<reason>`` — and never applied by the
-consumer. An apply-time hold is held the same way, not closed.
+**Paper identity gate (gr512125, gr820867).** Live evidence is checked
+before review and again inside the apply transaction. Clear bibliography
+or PDF matches can apply automatically. Stale endpoint pins and clear
+shape refusals close the proposal. Ambiguous pairs get a judge recommendation
+for the digest; a model recommendation alone does not authorise a merge.
 
 **Learning signal (gr504843).** A rejected key stays closed while its
 target is unchanged (:func:`~precis.graph.garden.proposals.key_block`),
@@ -147,7 +143,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -168,7 +164,7 @@ from precis.graph.garden.candidates import (
     _replay_hits,
     short_sibling_pair,
 )
-from precis.graph.garden.digest import maybe_mint_digest
+from precis.graph.garden.digest import held_decision_items, maybe_mint_digest
 from precis.graph.garden.paper_gate import (
     HOLD_REASONS,
     SHAPE_REASONS,
@@ -580,6 +576,12 @@ def _prompt_for(prop: GardenProposal, excerpts: dict[str, str]) -> str:
         )
     if uses_memory_policy(prop.detector, prop.evidence, prop.payload):
         head += "\n" + memory_reconciliation_policy()
+    if "paper_identity_gate" in prop.evidence:
+        head += (
+            "\nFor this paper identity hold your verdict is only a recommendation "
+            "for a human. Explain the strongest evidence for or against merging. "
+            "Distinguish duplicate records from different works or versions."
+        )
     if is_memory_action(prop.action, prop.detector):
         head += _MEMORY_PROMPT
     return (
@@ -1520,19 +1522,38 @@ def _short_siblings(store: Store, prop: GardenProposal) -> bool:
 def _paper_gate(store: Store, prop: GardenProposal) -> PaperIdentity | None:
     """The paper identity gate's finding for a merge of two papers
     (:mod:`~precis.graph.garden.paper_gate`), ``None`` for any other
-    proposal. Keyed on the loser's kind, not the detector: every
-    detector's paper merge clears the same bar."""
+    proposal. All detectors share the same live endpoint checks."""
     loser, winner = prop.payload.get("loser"), prop.payload.get("winner")
     if prop.action != "merge" or not isinstance(loser, int):
         return None
     if not isinstance(winner, int):
         return None
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT kind FROM refs WHERE ref_id = %s", (loser,)
-        ).fetchone()
-        if row is None or str(row[0]) != "paper":
+        rows = conn.execute(
+            "SELECT ref_id, kind, retired_at, precis_target_sha('ref', ref_id) "
+            "FROM refs WHERE ref_id = ANY(%s)",
+            ([loser, winner],),
+        ).fetchall()
+        endpoints = {row[0]: row for row in rows}
+        if not any(row[1] == "paper" for row in rows) and (
+            rows or prop.payload.get("kind") != "paper"
+        ):
             return None
+        for endpoint in (loser, winner):
+            row = endpoints.get(endpoint)
+            if row is None or row[2] is not None:
+                return PaperIdentity(
+                    refused="target_gone", why=f"ref {endpoint} is gone"
+                )
+            if (
+                not prop.current
+                or row[1] != "paper"
+                or prop.payload.get("shas", {}).get(str(endpoint)) != row[3]
+            ):
+                return PaperIdentity(
+                    refused="stale",
+                    why=f"ref {endpoint} or the proposal target changed",
+                )
         return paper_identity(store, loser, winner, conn=conn)
 
 
@@ -1818,6 +1839,12 @@ def review_pending(
     that limit and are returned for the relink budget. :data:`MAX_CONSECUTIVE_ERRORS`
     errors in a row stop the tick early."""
     reviewed_ids = _consumer_reviewed_ids(store)
+    decision_holds = held_decision_items(store)
+    holds = {prop.review_id: hold for prop, hold in decision_holds}
+    # Long-lived holds can age out of the recent ledger window.
+    props = [prop for prop, _ in decision_holds] + [
+        prop for prop in props if prop.review_id not in holds
+    ]
     approvals = (
         _memory_approvals(store) if env_flag("PRECIS_GARDEN_MEMORY_APPLY") else {}
     )
@@ -1829,6 +1856,10 @@ def review_pending(
             or consec_errors >= MAX_CONSECUTIVE_ERRORS
         ):
             return retried
+        hold = holds.get(prop.review_id, {})
+        judged_already = prop.review_id in reviewed_ids and (
+            not hold or hold.get("verdict") in ("approve", "reject")
+        )
         memory_enabled = (
             is_memory_action(prop.action, prop.detector)
             and prop.detector in MEMORY_APPLY_DETECTORS
@@ -1875,7 +1906,7 @@ def review_pending(
                 retryable=True,
             )
             continue
-        if memory_enabled and prop.review_id not in reviewed_ids:
+        if memory_enabled and not judged_already:
             refusal = memory_successor_refusal(prop.payload, prop.evidence)
             if refusal:
                 _close(
@@ -1932,11 +1963,24 @@ def review_pending(
                 report=report,
             )
             continue
-        if not prop.current:
+        identity = _paper_gate(store, prop)
+        automatic_paper_merge = (
+            identity is not None
+            and identity.passes
+            and any(
+                evidence in identity.positive
+                for evidence in ("same_pdf", "same_bibliography")
+            )
+        )
+        if not prop.current and identity is None:
             continue
-        if prop.review_id in reviewed_ids:
-            # Recorded a verdict already — apply_recorded_relinks picks
-            # up the approved relinks; never re-review.
+        if (
+            judged_already
+            and not automatic_paper_merge
+            and not (hold and identity is not None and identity.refused)
+        ):
+            # Reviewed holds can still close on live paper evidence.
+            # Approved relinks have their own apply pass.
             continue
         if prop.action == "merge" and prop.payload.get("kind") == "memory":
             if (
@@ -2034,8 +2078,7 @@ def review_pending(
                 report=report,
             )
             continue
-        identity = _paper_gate(store, prop)
-        if identity is not None and not identity.passes:
+        if identity is not None:
             if identity.refused is not None:
                 _close(
                     store,
@@ -2046,20 +2089,34 @@ def review_pending(
                     model=None,
                     report=report,
                     identity=identity,
+                    retryable=identity.refused == "stale",
                 )
-            else:
-                _hold_for_human(
+                continue
+            if automatic_paper_merge:
+                evidence = ", ".join(identity.positive)
+                _apply_approved(
                     store,
                     prop,
-                    reason=str(identity.reason),
-                    why=identity.why,
-                    identity=identity.as_meta(),
+                    ConsumerVerdict(
+                        verdict="approve", why=f"Live identity evidence: {evidence}"
+                    ),
+                    report,
+                    identity,
                 )
-                report.held += 1
-            continue
+                retried += 1
+                continue
         report.attempts += 1
         try:
-            v = review(store, prop)
+            judged = prop
+            if identity is not None and not identity.passes:
+                judged = replace(
+                    prop,
+                    evidence={
+                        **prop.evidence,
+                        "paper_identity_gate": identity.as_meta(),
+                    },
+                )
+            v = review(store, judged)
         except Exception as exc:
             log.warning("garden consumer: review raised on %s: %s", prop.key, exc)
             report.errors += 1
@@ -2073,6 +2130,18 @@ def review_pending(
             consec_errors += 1
             continue
         report.reviewed += 1
+        if identity is not None and not identity.passes:
+            _hold_for_human(
+                store,
+                prop,
+                reason=str(identity.reason),
+                why=identity.why,
+                identity=identity.as_meta(),
+                verdict=v,
+            )
+            report.held += 1
+            consec_errors = 0
+            continue
         if v.verdict == "approve":
             if is_memory_action(prop.action, prop.detector):
                 try:

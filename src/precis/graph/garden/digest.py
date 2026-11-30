@@ -7,11 +7,13 @@ and nothing said who sees it next. The ruling (Reto, Claude voice,
 
 1. The judge reviews held proposals like any other, so weak ones end
    there — the consumer no longer holds a protected memory before its
-   review; an approved survivor is held carrying the judge's verdict.
+   review. Ambiguous paper merges carry the judge's recommendation even
+   when it advises rejecting. Legacy holds are reviewed before inclusion
+   (gr820867).
 2. The survivors reach Reto as a single digest, not one ask per proposal.
    :func:`maybe_mint_digest` runs after each consume pass and mints one
    ``kind='todo'`` row (open tag :data:`DIGEST_TAG`) listing every held
-   decision proposal — only when at least one exists, at most one per
+   reviewed decision proposal that fits — only when at least one exists, at most one per
    day, and never while an unwalked digest still lists live items.
 3. The digest is linked, not flat: each item links the node it would
    change (a ``get`` handle), the proposal (its review id) with its
@@ -44,10 +46,12 @@ from typing import TYPE_CHECKING, Any
 from precis.graph.garden.paper_gate import HOLD_REASONS
 from precis.graph.garden.proposals import (
     GardenProposal,
-    pending_proposals,
+    pending_proposal,
     proposal_holds,
 )
+from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.utils.handle_registry import parse as _parse_handle
 from precis.utils.handle_registry import try_format as _format_handle
 
 if TYPE_CHECKING:
@@ -79,6 +83,7 @@ class _DigestRow:
     created_at: Any
     status: str
     item_ids: tuple[int, ...] = field(default_factory=tuple)
+    has_unreviewed: bool = False
 
 
 def _digest_todos(store: Store) -> list[_DigestRow]:
@@ -102,28 +107,52 @@ def _digest_todos(store: Store) -> list[_DigestRow]:
     out: list[_DigestRow] = []
     for ref_id, created_at, meta, status in rows:
         items = (meta or {}).get("items") or []
-        ids = tuple(
-            int(item["review_id"])
+        valid = [
+            item
             for item in items
             if isinstance(item, dict) and isinstance(item.get("review_id"), int)
+        ]
+        reviewed = [
+            item["review_id"]
+            for item in valid
+            if item.get("verdict") in ("approve", "reject")
+        ]
+        out.append(
+            _DigestRow(
+                int(ref_id),
+                created_at,
+                str(status),
+                tuple(reviewed),
+                has_unreviewed=len(reviewed) != len(valid),
+            )
         )
-        out.append(_DigestRow(int(ref_id), created_at, str(status), ids))
     return out
 
 
 def held_decision_items(store: Store) -> list[tuple[GardenProposal, dict[str, Any]]]:
-    """Pending proposals held for a human ruling, oldest first.
+    """Pending decision holds, oldest first, including those outside the scan."""
+    from precis.graph.garden.consumer import CONSUMER_ACTOR
 
-    The walk order: Reto works top to bottom, so the digest lists the
-    oldest hold first instead of the pending view's newest-first.
-    """
-    props = pending_proposals(store, limit=500)
-    holds = proposal_holds(store, [p.review_id for p in props])
-    out = [
-        (p, holds[p.review_id])
-        for p in reversed(props)
-        if holds.get(p.review_id, {}).get("held") in DECISION_HOLDS
-    ]
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT p.review_id, p.at FROM reviews h JOIN reviews p "
+            "ON p.review_id = substring(h.note from '\"proposal\": ([0-9]+)')::bigint "
+            "WHERE h.actor = %s AND h.verdict = 'proposed' "
+            "  AND h.note LIKE %s AND h.note LIKE %s "
+            "  AND NOT EXISTS (SELECT 1 FROM reviews d WHERE d.note LIKE %s "
+            "    AND substring(d.note from '\"resolves\": (\\d+)') = p.review_id::text) "
+            "ORDER BY p.at, p.review_id",
+            (CONSUMER_ACTOR, '%"garden_review"%', '%"held"%', '%"resolves"%'),
+        ).fetchall()
+    ids = [int(row[0]) for row in rows]
+    holds = proposal_holds(store, ids)
+    out = []
+    for review_id in ids:
+        hold = holds.get(review_id, {})
+        if hold.get("held") in DECISION_HOLDS:
+            prop = pending_proposal(store, review_id)
+            if prop is not None:
+                out.append((prop, hold))
     return out
 
 
@@ -146,19 +175,16 @@ def _item_lines(
 ) -> list[str]:
     """One digest item: gist, judge verdict, recommendation and links."""
     node = _node_handle(store, prop)
-    kind = node.split(":", 1)[0] if ":" in node else "memory"
-    verdict = str(hold.get("verdict") or "")
-    judge = (
-        f"{verdict} — {hold.get('judge_why') or hold.get('why', '')}"
-        + (f" (by {hold['by_model']})" if hold.get("by_model") else "")
-        if verdict
-        else "no judge review on file — held before the judge-review ruling (gr739890)"
-    )
+    parsed = _parse_handle(node)
+    kind = parsed[0] if parsed else node.split(":", 1)[0]
+    verdict = hold["verdict"]
+    judge = f"{verdict} — {hold.get('judge_why') or hold.get('why', '')}"
+    if hold.get("by_model"):
+        judge += f" (by {hold['by_model']})"
     recommend = (
-        "accept — the judge approved it; your accept is the ruling that lets "
-        "the apply run"
+        "accept — the judge supports the proposal"
         if verdict == "approve"
-        else "none — decide from the node, the diff and the evidence"
+        else "reject — the judge found the evidence insufficient or contradictory"
     )
     return [
         f"## {n}. {prop.action} {node} — {prop.title}{prop.stale_marker()}",
@@ -166,6 +192,7 @@ def _item_lines(
         f"   proposal: review {prop.review_id} "
         "(`precis garden proposals` shows it with its hold)",
         f"   gist: {prop.rationale or prop.title}",
+        f"   hold: {hold.get('why', '')}",
         f"   judge: {judge}",
         f"   recommend: {recommend}",
         f"   diff: {_bounded(prop.payload)}",
@@ -223,19 +250,37 @@ def _digest_body(
 def maybe_mint_digest(store: Store, *, now: datetime | None = None) -> int | None:
     """Mint the held-decision digest todo when one is due, else ``None``.
 
-    The guards, in order: nothing held → no digest; an open digest that
+    Supersede legacy digests that included unreviewed holds. Then apply
+    the usual guards: nothing reviewed → no digest; an open digest that
     still lists a live held item → walk it first; a digest minted within
     the last :data:`MIN_MINT_INTERVAL` → at most daily. Otherwise one
-    todo lists every held decision proposal, oldest first.
+    todo lists reviewed holds, oldest first, up to the body limit.
     """
     if now is None:
         now = datetime.now(UTC)
     elif now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
-    items = held_decision_items(store)
+    items = [
+        (prop, hold)
+        for prop, hold in held_decision_items(store)
+        if prop.current and hold.get("verdict") in ("approve", "reject")
+    ]
+    digests = []
+    for digest in _digest_todos(store):
+        if digest.has_unreviewed:
+            # Close the old generated checklist. Its still-pending reviewed
+            # items can be listed again with the newly reviewed ones.
+            if digest.status not in TERMINAL_TODO_STATUSES:
+                store.add_tag(
+                    digest.ref_id,
+                    Tag.parse("STATUS:done"),
+                    set_by="system",
+                    replace_prefix=True,
+                )
+        else:
+            digests.append(digest)
     if not items:
         return None
-    digests = _digest_todos(store)
     held_ids = {p.review_id for p, _ in items}
     open_rows = [d for d in digests if d.status not in TERMINAL_TODO_STATUSES]
     if any(set(d.item_ids) & held_ids for d in open_rows):

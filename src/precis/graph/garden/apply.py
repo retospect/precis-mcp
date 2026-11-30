@@ -253,11 +253,10 @@ def _paper_body_counts(conn: Any, loser_id: int, winner_id: int) -> tuple[int, i
     return counts.get(loser_id, 0), counts.get(winner_id, 0)
 
 
-def _carry_short_paper_identity(
-    conn: Any, *, loser_id: int, winner_id: int
+def _carry_paper_identifiers(
+    conn: Any, *, loser_id: int, winner_id: int, kinds: tuple[str, ...]
 ) -> list[tuple[str, str]]:
-    """Fill missing paper identity fields, recording identifier transfers for undo."""
-    from precis.ingest.dedup import _MIGRATABLE_ID_KINDS
+    """Transfer missing identifiers, recording them for undo."""
 
     # One set per scheme. Keep the fuller copy's own identifiers and
     # respect explicit clear/drop decisions on it. A legacy DOI spelling
@@ -275,8 +274,12 @@ def _carry_short_paper_identity(
         "AND ref_identifiers_doi_canonical(d.id_value) = "
         "ref_identifiers_doi_canonical(i.id_value))) "
         "RETURNING i.id_kind, i.id_value",
-        (loser_id, winner_id, list(_MIGRATABLE_ID_KINDS)),
+        (loser_id, winner_id, list(kinds)),
     ).fetchall()
+    return list(moved)
+
+
+def _carry_short_paper_metadata(conn: Any, *, loser_id: int, winner_id: int) -> None:
     # Carry bibliographic metadata while preserving the fuller body's
     # extraction metadata, publication fields and original artifact.
     conn.execute(
@@ -288,7 +291,6 @@ def _carry_short_paper_identity(
         "updated_at = now() FROM refs l WHERE l.ref_id = %s AND w.ref_id = %s",
         (loser_id, winner_id),
     )
-    return list(moved)
 
 
 @trust_door("generated")
@@ -489,12 +491,19 @@ def apply_merge(
         # against a chunkless winner. Even when nothing moves, map
         # identical passages so their old chunk handles still resolve.
         moved_identifiers: list[tuple[str, str]] = []
-        if reversed_for_body:
-            moved_identifiers = _carry_short_paper_identity(
-                conn, loser_id=loser_id, winner_id=winner_id
-            )
         if loser_kind == "paper":
-            from precis.ingest.dedup import _move_body_to_survivor
+            from precis.ingest.dedup import _MIGRATABLE_ID_KINDS, _move_body_to_survivor
+
+            moved_identifiers = _carry_paper_identifiers(
+                conn,
+                loser_id=loser_id,
+                winner_id=winner_id,
+                kinds=tuple(_MIGRATABLE_ID_KINDS) if reversed_for_body else ("doi",),
+            )
+            if reversed_for_body:
+                _carry_short_paper_metadata(
+                    conn, loser_id=loser_id, winner_id=winner_id
+                )
 
             _move_body_to_survivor(
                 store,
@@ -640,9 +649,10 @@ def apply_merge(
                 "aliases_added": record.aliases_added,
                 "links": record.links,
                 **({"body_moved": body_moves} if body_moves else {}),
+                **({"kept_fuller_body": True} if reversed_for_body else {}),
                 **(
-                    {"kept_fuller_body": True, "identifiers_moved": moved_identifiers}
-                    if reversed_for_body
+                    {"identifiers_moved": moved_identifiers}
+                    if moved_identifiers
                     else {}
                 ),
             },
@@ -940,7 +950,7 @@ def undo_merge(store: Store, merge_id: str) -> dict[str, int]:
             (META_MERGE, loser_id),
         )
         store.restore_ref(loser_id, conn=conn)
-        if rec.get("kept_fuller_body"):
+        if rec.get("identifiers_moved"):
             conn.execute(
                 "UPDATE ref_identifiers i SET ref_id = %s "
                 "FROM jsonb_array_elements(%s::jsonb) AS moved(pair) "
@@ -951,6 +961,7 @@ def undo_merge(store: Store, merge_id: str) -> dict[str, int]:
                 "ref_identifiers_doi_canonical(h.id_value) <> i.id_value))",
                 (loser_id, Jsonb(rec["identifiers_moved"]), winner_id, loser_id),
             )
+        if rec.get("kept_fuller_body"):
             conn.execute(
                 "DELETE FROM chunk_supersede WHERE src_ref_id = %s AND dst_ref_id = %s",
                 (loser_id, winner_id),
