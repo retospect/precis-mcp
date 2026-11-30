@@ -1189,7 +1189,7 @@ def _remove_tasks(unit: str, flag: str, home: str, executable: str) -> None:
     assert all(
         env.compile_expression(condition)(**ctx)
         for condition in previous_delete["when"]
-        if condition.startswith(previous_home)
+        if condition.startswith(f"{previous_home}.stdout")
     )
     assert (
         env.from_string(previous_delete["ansible.builtin.file"]["path"]).render(**ctx)

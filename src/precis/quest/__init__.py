@@ -69,12 +69,11 @@ Package-level invariants (detail lives on the named module):
   and ``kinetics_trusted`` remain independent. NEB applies the seed floor
   before writing trust and rechecks eligibility for selection and overwrite.
   ``frontier.ProvisionalCandidate`` retains diagnostic values.
-  Seeded pathway runs record ``requested_seeds`` at dispatch and accumulate
-  ``executed_seeds`` only after child launch.
-  Trust verdicts show both lists and flag dispatch mismatches, while the
-  independent-seed gate still uses actual trust records: starting a child
-  does not prove usable independent evidence. Historical launch lists stay
-  unknown; neither queued jobs nor successful-only aggregates can supply them.
+  Trust verdicts compare ``requested_seeds`` at dispatch with
+  ``executed_seeds`` recorded at child launch and flag mismatches.
+  The independent-seed gate requires trust records as evidence.
+  Historical launch lists stay unknown because queued jobs and
+  successful-only aggregates cannot reconstruct them.
 - **The graph supplies the writer's synthesis.** ``synthesis.render_synthesis``
   attaches live frontier/energy/slab figures on read; failed renders never
   persist.
