@@ -273,3 +273,16 @@ def test_handler_edit_exposes_the_rename(hub) -> None:
     assert "Via the verb" in resp.body
     assert _ref_title(store, ref.id) == "Via the verb"
     assert store.drafts.get_draft_chunk(head.handle).text == "Via the verb"
+
+
+def test_view_template_offers_remembered_skip_retraction_scope() -> None:
+    from pathlib import Path
+
+    import precis_web
+
+    src = (
+        Path(precis_web.__file__).parent / "templates/smartdraft/view.html.j2"
+    ).read_text(encoding="utf-8")
+    assert "skip (quick export)" in src
+    assert '@change="rememberRetractionScope($event.target.value)"' in src
+    assert "sd-retraction-scope" in src

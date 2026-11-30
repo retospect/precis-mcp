@@ -87,6 +87,11 @@ or remove the citation. The reference list retains the retraction year
 for a fully retracted paper. Use **Check retractions** in the export pane
 to refresh the stored notices.
 
+For a quick PDF or project export, choose **skip (quick export)** under
+**retractions**. This skips live checks and still displays stored notices.
+SmartDraft remembers the selected scope in your browser across reloads
+and across drafts on the same site. Word exports use stored notices.
+
 The export pane shows **N upgraded to a published version** when cited
 preprints have verified publications. Bibliographies and retraction checks
 use the published papers. Passage links and quotations still point to the

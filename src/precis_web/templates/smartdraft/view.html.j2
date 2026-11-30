@@ -1073,7 +1073,18 @@
              },
              placeholderFigures: false,
              submissionCopy: false,
-             retractionScope: 'stale',
+             // Remembered across loads so a quick-export habit (skip) sticks.
+             retractionScope: (() => {
+               try {
+                 const v = localStorage.getItem('sd-retraction-scope');
+                 return ['all', 'stale', 'none'].includes(v) ? v : 'stale';
+               } catch (e) { return 'stale'; }
+             })(),
+             rememberRetractionScope(scope) {
+               try {
+                 localStorage.setItem('sd-retraction-scope', scope);
+               } catch (e) { /* storage may be unavailable */ }
+             },
              retraction: null,
              retractionChecking: false,
              doiFetching: false,
@@ -1311,11 +1322,13 @@
             <span x-text="retractionChecking ? 'checking…' : 'check retractions'"></span>
           </button>
           <label class="flex items-center gap-1 text-fg-faint"
-                 title="Choose all citations, checks older than 30 days, or no live checks">
-            <select x-model="retractionScope" aria-label="Retraction check scope" class="bg-surface text-fg">
+                 title="Choose all citations, checks older than 30 days, or skip live checks for a quick export">
+            <span>retractions:</span>
+            <select x-model="retractionScope" aria-label="Retraction check scope" class="bg-surface text-fg"
+                    @change="rememberRetractionScope($event.target.value)">
               <option value="all">check all</option>
               <option value="stale">older than 30 days</option>
-              <option value="none">none</option>
+              <option value="none">skip (quick export)</option>
             </select>
           </label>
           <button type="button" @click="fetchMissingDois()"
