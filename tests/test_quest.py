@@ -735,6 +735,26 @@ class TestStatusAndRubricViews:
         body = h.get(id=qid, view="status").body
         assert "striving active" in body
 
+    def test_status_view_reports_loop_armed(self, store: Any) -> None:
+        """td767061 — status says whether the tick loop is armed."""
+        from precis.workers.service_config import set_service_prio
+
+        h = _handler(store)
+        qid = _created_id(h.put(text="A looping striving"))
+        # No STATUS tag: the reconciler mints nothing for it.
+        h.tag(id=qid, remove=["STATUS:active"])
+        assert "no loop is minted" in h.get(id=qid, view="status").body
+        h.tag(id=qid, add=["STATUS:active"])
+        body = h.get(id=qid, view="status").body
+        assert "loop: dark" in body
+        assert "no loop is minted" not in body
+        set_service_prio(store, "h1", "quest_loop_reconcile", 1)
+        assert "loop: lit" in h.get(id=qid, view="status").body
+        set_service_prio(store, "h1", "quest_loop_reconcile", 0)
+        assert "loop: off" in h.get(id=qid, view="status").body
+        h.tag(id=qid, add=["STATUS:dormant"])
+        assert "no loop is minted" in h.get(id=qid, view="status").body
+
     def test_status_view_dormant(self, store: Any) -> None:
         h = _handler(store)
         qid = _created_id(h.put(text="A dormant striving"))
@@ -1006,6 +1026,165 @@ class TestStatusAndRubricViews:
         body = h.get(id=qid, view="rubric").body
         assert "faradaic_efficiency max" in body
         assert "span_at_Uopt min (optional)" in body
+
+
+class TestTickDryrun:
+    def test_tick_dryrun_refuses_budget_below_minimum(self, store: Any) -> None:
+        from precis.errors import BadInput
+
+        h = _handler(store)
+        qid = _created_id(h.put(text="A budgeted dry run"))
+        with pytest.raises(BadInput, match="at least 23"):
+            h.get(id=qid, view="tick-dryrun", args={"budget": 22})
+
+    @pytest.mark.parametrize("budget", [23, 40])
+    def test_tick_dryrun_caps_whole_preview(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch, budget: int
+    ) -> None:
+        from precis.quest import tick
+
+        h = _handler(store)
+        qid = _created_id(h.put(text="A budgeted dry run"))
+        monkeypatch.setattr(tick, "build_tick_prompt", lambda *a, **kw: "α" * 100)
+
+        body = h.get(id=qid, view="tick-dryrun", args={"budget": budget}).body
+        assert len(body.encode("utf-8")) <= budget * 4
+        assert body.startswith("dry run: no model called, nothing written\n")
+        assert "(preview truncated; increase args={'budget': N})" in body
+        assert ("α" in body) == (budget > 23)
+
+    @pytest.mark.parametrize("legacy_ledger", [False, True])
+    def test_tick_dryrun_returns_prompt_without_writes(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch, legacy_ledger: bool
+    ) -> None:
+        """Preview missing or legacy dossier state without changing stored data."""
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from precis.errors import NotFound
+        from precis.quest.dossier import dossier_ref_id, ensure_ledger_chunk
+        from precis.skill_index import injection
+        from precis.structure import canonical
+        from precis.structure.cell import Cell
+        from precis.structure.scene import Atom, Scene
+        from precis.utils.llm import autoskill
+        from precis.utils.llm.router import DispatchClient
+
+        h = _handler(store)
+        qid = _created_id(h.put(text="A dry-run striving"))
+        h.put(id=qid, text="first notebook line", entry="note")
+        legacy_text = "## Open\n- Check the legacy candidate again\n"
+        if legacy_ledger:
+            handle = ensure_ledger_chunk(store, qid)
+            store.drafts.edit_text(
+                handle, legacy_text, source={"reason": "test-seed-legacy"}
+            )
+        did = dossier_ref_id(store, qid)
+        if legacy_ledger:
+            assert did is not None
+        else:
+            assert did is None
+
+        scene = Scene(cell=Cell(np.eye(3) * 10))
+        scene.atoms["aC1"] = Atom(
+            label="aC1", element="C", frac=np.array([0.0, 0.0, 0.5])
+        )
+        candidate, _ = store.structure_save(
+            slug="legacy-dryrun-candidate",
+            title="Legacy dry-run candidate",
+            scene=scene,
+            version=1,
+            card_text="A candidate without a canonical geometry hash",
+        )
+        store.add_link(src_ref_id=candidate.id, dst_ref_id=qid, relation="serves")
+
+        dispatch = Mock(side_effect=AssertionError("model dispatch on a dry run"))
+        matcher = Mock(side_effect=AssertionError("skill matching on a dry run"))
+        hash_geometry = Mock(wraps=canonical.geom_hash_c)
+        monkeypatch.setattr(DispatchClient, "complete", dispatch)
+        monkeypatch.setattr(autoskill, "active", lambda: False)
+        monkeypatch.setattr(injection, "match_sections", matcher)
+        monkeypatch.setattr(canonical, "geom_hash_c", hash_geometry)
+
+        def _counts() -> tuple[int, int, int]:
+            with store.pool.connection() as conn:
+                refs = conn.execute("SELECT count(*) FROM refs").fetchone()[0]
+                chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+                calls = conn.execute("SELECT count(*) FROM llm_call_log").fetchone()[0]
+            return int(refs), int(chunks), int(calls)
+
+        def _dossier_chunks() -> list[tuple[int, str, Any]]:
+            if did is None:
+                return []
+            return [
+                (chunk.chunk_id, chunk.text, chunk.meta)
+                for chunk in store.drafts.reading_order(did)
+            ]
+
+        ledger_before = _dossier_chunks()
+        if legacy_ledger:
+            assert any(text == legacy_text for _, text, _ in ledger_before)
+        meta_before = store.get_ref(kind="structure", id=candidate.id).meta
+        assert "geom_hash_c" not in meta_before
+        before = _counts()
+        body = h.get(id=qid, view="tick-dryrun", args={"budget": 10000}).body
+        assert _counts() == before
+        assert dossier_ref_id(store, qid) == did
+        assert _dossier_chunks() == ledger_before
+        assert store.get_ref(kind="structure", id=candidate.id).meta == meta_before
+        hash_geometry.assert_called()
+        dispatch.assert_not_called()
+        matcher.assert_not_called()
+        assert body.startswith("dry run: no model called, nothing written")
+        assert "A dry-run striving" in body
+        assert "first notebook line" in body
+        if legacy_ledger:
+            assert "Check the legacy candidate again" in body
+        else:
+            assert "(no dossier yet)" in body
+        with pytest.raises(NotFound):
+            h.get(id=999999999, view="tick-dryrun")
+
+    def test_dryrun_ledger_keeps_live_nodes_beside_legacy_text(
+        self, store: Any
+    ) -> None:
+        """Interrupted migration: live node chunks plus leftover legacy text
+        load together (handles kept), without writing."""
+        from precis.quest.dossier import (
+            _write_node_chunk,
+            dossier_ref_id,
+            ensure_ledger_chunk,
+            read_ledger_nodes,
+        )
+
+        h = _handler(store)
+        qid = _created_id(h.put(text="A mixed-ledger striving"))
+        handle = ensure_ledger_chunk(store, qid)
+        did = dossier_ref_id(store, qid)
+        assert did is not None
+        live = _write_node_chunk(store, did, handle, "Live node", "open")
+        store.drafts.edit_text(
+            handle,
+            "## Open\n- Live node\n- Legacy only node\n",
+            source={"reason": "test-seed-legacy"},
+        )
+        before = [c.chunk_id for c in store.drafts.reading_order(did)]
+        nodes = read_ledger_nodes(store, qid, heal=False)
+        texts = {n.text: n for n in nodes}
+        assert set(texts) == {"Live node", "Legacy only node"}
+        assert texts["Live node"].handle == str(live.handle)
+        assert [c.chunk_id for c in store.drafts.reading_order(did)] == before
+
+    def test_quest_help_lists_tickdryrun(self) -> None:
+        """td767061 — the skill documents the dry-run view and the handler
+        serves it."""
+        from precis.handlers.quest import _QUEST_CONCRETE_VIEWS
+        from tests._skill_roots import skill_path
+
+        skill = skill_path("precis-quest-help").read_text(encoding="utf-8")
+        assert "view='tick-dryrun'" in skill
+        assert "tick-dryrun" in _QUEST_CONCRETE_VIEWS
 
 
 def test_operating_conditions_refusal_names_the_meta_shape() -> None:

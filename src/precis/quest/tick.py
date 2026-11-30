@@ -2340,6 +2340,7 @@ def build_tick_prompt(
     review: bool = False,
     narrative_override: str | None = None,
     quest_body: str = QUEST_BODY_MATERIALS,
+    dry_run: bool = False,
 ) -> str:
     """Assemble the full rolling-context prompt for one tick.
 
@@ -2369,6 +2370,15 @@ def build_tick_prompt(
     that reads, reasons, and synthesises has no candidate materials to
     propose and nothing ever converges. The caller decides the body
     (never inferred here from other meta).
+
+    ``dry_run=True`` assembles the MCP ``view='tick-dryrun'`` preview from
+    stored context (gr681306). Missing dossier and ledger state stays
+    untouched, and legacy markdown is parsed in memory
+    (:func:`precis.quest.dossier.read_ledger_nodes` with ``heal=False``).
+    The frontier computes any missing ``geom_hash_c`` in memory
+    (:func:`precis.quest.frontier.quest_frontier` with ``dry_run=True``).
+    The preview skips semantic skill injection because matching runs an
+    embedding model and can write cache files on a cold index.
     """
     from precis.quest.trap_check import FIXTURE_CONTEXT, SEED_KEY
 
@@ -2393,7 +2403,7 @@ def build_tick_prompt(
     )
     # The forest, not read_ledger's markdown: the open list shows per-node
     # meta (an `add` kept as a root because its parent didn't resolve).
-    ledger_text = dossier_mod.read_ledger_nodes(store, qid)
+    ledger_text = dossier_mod.read_ledger_nodes(store, qid, heal=not dry_run)
     gaps = gaps_mod.quest_gaps(store, qid)
     momentum = gaps_mod.quest_momentum(store, qid)
 
@@ -2426,7 +2436,7 @@ def build_tick_prompt(
         literature=literature,
         requested_reads=_requested_reads_section(store, quest),
         bench_runs=_bench_runs_listing(),
-        skill_injection=_skill_injection_section(stmt),
+        skill_injection="" if dry_run else _skill_injection_section(stmt),
         entry_types=", ".join(sorted(ENTRY_TYPES - {"hypothesis"})),
         narrative_word_target=narrative_budget.config_from_meta(
             getattr(quest, "meta", None)
@@ -2454,7 +2464,7 @@ def build_tick_prompt(
     # fires the commit ladder was repeating this ~6× per tick.
     from precis.quest.frontier import quest_frontier
 
-    fr = quest_frontier(store, qid)
+    fr = quest_frontier(store, qid, dry_run=dry_run)
     frontier_text = _frontier_summary(store, qid, fr=fr)
     frontier_text += _candidate_job_summary(
         store,

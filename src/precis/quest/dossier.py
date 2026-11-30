@@ -537,7 +537,9 @@ def _migrate_legacy_ledger(store: Store, dossier_id: int, container: Any) -> Non
     )
 
 
-def _load_ledger_nodes(store: Store, dossier_id: int) -> list[AttemptNode]:
+def _load_ledger_nodes(
+    store: Store, dossier_id: int, *, migrate: bool = True
+) -> list[AttemptNode]:
     """The pinned ledger's attempt forest, loaded from real chunks — each
     node its own child chunk of the ``pinned='ledger'`` container
     (``parent_chunk_id`` nesting), tagged ``ATTEMPT:<status>`` — rather than
@@ -549,6 +551,10 @@ def _load_ledger_nodes(store: Store, dossier_id: int) -> list[AttemptNode]:
     Migrates a legacy markdown ledger in place on first access
     (:func:`_migrate_legacy_ledger`) when the container chunk still holds
     non-blank text — idempotent, see that function's docstring.
+    ``migrate=False`` instead parses the legacy text in memory and returns
+    the forest without converting it — the read-only contract behind
+    :func:`read_ledger_nodes`' ``heal=False`` (the tick dry run, which must
+    assemble context without writing).
 
     Returns ``[]`` when the dossier has no ledger container chunk yet (the
     caller is responsible for :func:`ensure_ledger_chunk` first — every
@@ -559,9 +565,40 @@ def _load_ledger_nodes(store: Store, dossier_id: int) -> list[AttemptNode]:
     container = _find_pinned_chunk(chunks, "ledger")
     if container is None:
         return []
+    legacy: list[AttemptNode] = []
     if container.text.strip():
-        _migrate_legacy_ledger(store, dossier_id, container)
-        chunks = store.drafts.reading_order(dossier_id)  # re-fetch post-migration
+        if not migrate:
+            # Preview: keep live node chunks (an interrupted migration may
+            # have written some, with handles) and overlay the legacy text
+            # the way a real migration would reuse/append, writing nothing.
+            legacy = _parse_ledger(container.text)
+        else:
+            _migrate_legacy_ledger(store, dossier_id, container)
+            chunks = store.drafts.reading_order(dossier_id)  # re-fetch
+    roots = _nodes_from_chunks(store, chunks, container.chunk_id)
+    return _overlay_legacy(roots, legacy) if legacy else roots
+
+
+def _overlay_legacy(
+    live: list[AttemptNode], legacy: list[AttemptNode]
+) -> list[AttemptNode]:
+    """In-memory mirror of :func:`_materialize_legacy_forest`: a legacy node
+    whose text+status matches a live sibling reuses it (handle kept, children
+    merged); the rest are appended."""
+    out = list(live)
+    index = {(n.text, n.status): n for n in out}
+    for n in legacy:
+        hit = index.get((n.text, n.status))
+        if hit is None:
+            out.append(n)
+        else:
+            hit.children = _overlay_legacy(hit.children, n.children)
+    return out
+
+
+def _nodes_from_chunks(
+    store: Store, chunks: list[Any], container_chunk_id: int
+) -> list[AttemptNode]:
     node_chunks = [
         c for c in chunks if (c.meta or {}).get("pinned") == _LEDGER_NODE_PINNED
     ]
@@ -580,15 +617,14 @@ def _load_ledger_nodes(store: Store, dossier_id: int) -> list[AttemptNode]:
             parent_unresolved=(c.meta or {}).get("parent_unresolved") or None,
         )
         by_chunk_id[c.chunk_id] = node
-        if c.parent_chunk_id == container.chunk_id:
+        if c.parent_chunk_id == container_chunk_id:
             roots.append(node)
         elif c.parent_chunk_id is not None:
             parent = by_chunk_id.get(c.parent_chunk_id)
             if parent is not None:
                 parent.children.append(node)
-            # else: a node chunk whose parent is retired/not itself a node
-            # chunk — dropped, mirroring reading_order's own exclusion of a
-            # subtree unreachable from a live root.
+            # else: parent retired/not a node chunk — dropped, mirroring
+            # reading_order's exclusion of an unreachable subtree.
     return roots
 
 
@@ -680,14 +716,29 @@ def read_ledger(store: Store, owner_id: int) -> str:
     return _render_ledger(_load_ledger_nodes(store, did))
 
 
-def read_ledger_nodes(store: Store, owner_id: int) -> list[AttemptNode]:
+def read_ledger_nodes(
+    store: Store, owner_id: int, *, heal: bool = True
+) -> list[AttemptNode]:
     """The pinned ledger's live attempt forest — the structured counterpart
     of :func:`read_ledger` (the markdown projection drops per-node meta such
-    as :attr:`AttemptNode.parent_unresolved`)."""
-    ensure_ledger_chunk(store, owner_id)
-    did = dossier_ref_id(store, owner_id)
-    assert did is not None  # ensure_ledger_chunk just guaranteed a dossier
-    return _load_ledger_nodes(store, did)
+    as :attr:`AttemptNode.parent_unresolved`).
+
+    ``heal=False`` is the non-writing contract (gr681306's tick dry run):
+    no dossier draft, seed or ledger container is created for an owner
+    that has none — the forest is just empty — and a legacy markdown
+    ledger is parsed in memory rather than migrated in place
+    (:func:`_load_ledger_nodes`' ``migrate``). The assembled context then
+    shows what is stored today, which is what a preview must return.
+    """
+    if heal:
+        ensure_ledger_chunk(store, owner_id)
+        did = dossier_ref_id(store, owner_id)
+        assert did is not None  # ensure_ledger_chunk just guaranteed a dossier
+    else:
+        did = dossier_ref_id(store, owner_id)
+        if did is None:
+            return []
+    return _load_ledger_nodes(store, did, migrate=heal)
 
 
 def _ledger_roots(store: Store, owner_id: int) -> tuple[str, int, list[AttemptNode]]:

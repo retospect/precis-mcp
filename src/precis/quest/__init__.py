@@ -100,10 +100,10 @@ Package-level invariants (detail lives on the named module):
   LLM authorship, no STATUS tag — internal only, never nanopub evidence)
   plus a ``tests`` edge (measuring pathway → hypothesis, migration 0142);
   the next tick interprets it via support/counter/settle.
-- **Loop existence is reconciled, not allocated.** ``loop`` guarantees one
-  live coordinator per active quest (idempotent re-mint, reboot-orphan
-  reap, failed/dry-rest backoff + escalation; see :mod:`precis.quest.loop`);
-  ``allocator`` backs only the manual ``precis quest run`` one-shot.
+- **Tick entry points.** :mod:`precis.quest.loop` reconciles active quests
+  with one coordinator; ``allocator`` runs manual one-shots.
+  ``view='tick-dryrun'`` reads without healing, keeps computed hashes in
+  memory, and skips skill matching to avoid model calls.
 - **Lit-search is local-first, and always peeks outside.** A tick's
   ``searches`` hit the graph first; the full Semantic Scholar + acquire leg
   runs only on a miss, and an answered query still acquires a small peek

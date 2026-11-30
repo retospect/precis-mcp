@@ -239,7 +239,8 @@ get(kind="quest", id=7, q="perovskite")  # passages inside this quest (find-in-r
 **The complete `view=` set is** `tree · gaps · synthesis · dossier · frontier ·
 leaderboard · results · series · measures · logbook · literature ·
 pourbaix · status ·
-rubric · served · meta · replay · kinetics-summary · considerations`
+rubric · served · meta · replay · kinetics-summary · considerations ·
+tick-dryrun`
 (quest-specific — `dossier` is deprecated, kept only for
 quests not yet converted) plus the generic
 `links · log · raw`, plus the fisheye ladder (`kwd · summary · verbatim ·
@@ -271,12 +272,30 @@ candidates by band and fidelity tier, trusted-per-axis coverage
 (including declared axes at zero coverage), the frontier handles — then
 momentum, the open gaps, the last `quest_tick` coordinator tick (`never`
 while every minted job is still queued), and the
+`loop:` line, which reports the deployment switch for minting and re-arming
+autonomous tick loops. A quest is armed when it is active and the switch is
+`lit`. `dark` means no explicit switch setting, `off` means explicitly
+disabled, and `unknown` means the switch could not be read. An existing loop
+can keep ticking after the switch changes. A non-active quest adds "no loop
+is minted". The view also lists the
 operator holds in force (`fidelity_restale_cap=0` — a per-pass count, not
 a rate; mechanical reruns on the pinned engine excepted; `compute_lane`/`lit_lane`
 `off`). It replaces a frontier+gaps+results
 round-trip for "where does this quest stand". `view='rubric'` prints just
 the measured axes (`rubric_objectives` + demand/supply). `view='raw'` shows
 scalars + meta + a capped links section (`view='links'` is the full graph).
+
+`view='tick-dryrun'` previews the next tick's assembled context without
+calling a model or writing. For a roadmap body it shows the chosen role,
+gap and role prompt. Other bodies skip semantic skill matching and leave
+missing dossier and ledger state untouched. Legacy ledger text is read
+in place. `args={'budget': N}` caps the whole preview at four UTF-8 bytes
+per token (default 2500). Budgets below 23 tokens are refused. Increase
+the budget to see more of a truncated preview.
+
+```python
+get(kind="quest", id="qu123", view="tick-dryrun")
+```
 
 ## Read a quest — served refs, the tree and the web hub
 

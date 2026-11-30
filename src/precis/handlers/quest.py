@@ -752,6 +752,7 @@ _QUEST_CONCRETE_VIEWS: tuple[str, ...] = (
     "meta",
     "replay",
     "considerations",
+    "tick-dryrun",
 )
 
 
@@ -766,14 +767,17 @@ _SERVED_ROW_CAP = 200
 _DEFAULT_VIEW_BUDGET = 2500
 
 
-def _budget_arg(args: dict[str, Any] | None) -> int:
-    """``args['budget']`` as a positive int, default :data:`_DEFAULT_VIEW_BUDGET`."""
+def _budget_arg(args: dict[str, Any] | None, *, minimum: int = 1) -> int:
+    """``args['budget']`` as an int at or above the view's minimum."""
     if not isinstance(args, dict) or "budget" not in args:
         return _DEFAULT_VIEW_BUDGET
     raw = args["budget"]
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
+        requirement = (
+            "a positive int" if minimum == 1 else f"an int of at least {minimum}"
+        )
         raise BadInput(
-            f"args={{'budget': {raw!r}}}: budget must be a positive int (tokens)",
+            f"args={{'budget': {raw!r}}}: budget must be {requirement} (tokens)",
             next="args={'budget': 2500}",
         )
     return raw
@@ -2408,6 +2412,9 @@ class QuestHandler(NumericRefHandler):
         if view == "status" and concrete:
             ref = self._resolve_live_ref(self._coerce_id(id))
             return Response(body=self._render_status(ref))
+        if view == "tick-dryrun" and concrete:
+            ref = self._resolve_live_ref(self._coerce_id(id))
+            return Response(body=self._render_tick_dryrun(ref, args))
         if view == "meta" and concrete:
             ref = self._resolve_live_ref(self._coerce_id(id))
             return Response(body=self._render_meta(ref))
@@ -2482,11 +2489,71 @@ class QuestHandler(NumericRefHandler):
             )
         return super().get(id=id, view=view, q=q, **_kw)
 
+    def _loop_line(self) -> str:
+        """``loop: lit|dark|off|unknown`` — the deployment switch of the
+        autonomous tick loop (``quest_loop_reconcile``). Armed means switch
+        lit and quest active, not that a loop job runs right now."""
+        from precis.workers.service_config import dark_switch_states
+
+        try:
+            states = dark_switch_states(self.store)
+        except Exception:
+            return "loop: unknown"
+        for row in states:
+            if row.get("service") == "quest_loop_reconcile":
+                return f"loop: {row['state']}"
+        return "loop: unknown"
+
+    def _render_tick_dryrun(self, ref: Ref, args: dict[str, Any] | None) -> str:
+        """``view='tick-dryrun'`` previews stored context without model
+        calls or writes (gr681306). A roadmap body renders the chosen role,
+        gap and role prompt via :func:`precis.quest.roadmap_tick.roadmap_tick`.
+        Other bodies omit semantic skill injection, leave missing dossier
+        and ledger state untouched, and parse legacy ledger text in memory.
+        Candidate geometry hashes are computed in memory as needed.
+        ``args={'budget': N}`` bounds the whole response at four UTF-8
+        bytes per token, default
+        :data:`_DEFAULT_VIEW_BUDGET`."""
+        from precis._result_budget import _fit_head
+        from precis.quest.body import resolved_quest_body
+        from precis.quest.weave_tick import QUEST_BODY_ROADMAP
+
+        banner = "dry run: no model called, nothing written"
+        notice = "(preview truncated; increase args={'budget': N})"
+        # Even a banner-only preview must have room for the truncation notice.
+        overhead = (
+            len(banner) + len(notice) + 3
+        )  # two newlines before the head, one after
+        budget = _budget_arg(args, minimum=(overhead + 3) // 4)
+        prompt_cap = budget * 4 - len(banner) - 2
+
+        body = resolved_quest_body(self.store, ref.id)
+        if body == QUEST_BODY_ROADMAP:
+            from precis.quest.roadmap_tick import (
+                render_role_report,
+                roadmap_tick,
+            )
+
+            text = render_role_report(
+                roadmap_tick(self.hub, None, ref.id, dry_run=True)
+            )
+        else:
+            from precis.quest.tick import build_tick_prompt
+
+            text = build_tick_prompt(self.store, ref, quest_body=body, dry_run=True)
+        if len(text.encode("utf-8")) <= prompt_cap:
+            return f"{banner}\n\n{text}"
+        head, _ = _fit_head(text, budget * 4 - overhead)
+        return f"{banner}\n\n{head}\n{notice}" if head else f"{banner}\n\n{notice}"
+
     def _render_status(self, ref: Ref) -> str:
         """``view='status'`` — the one-call orientation read (gr592666).
 
         The lifecycle line (STATUS, prio, horizon — the read agents reach
-        for to check whether a quest is still striving, gr489411) plus the
+        for to check whether a quest is still striving, gr489411), the
+        ``loop:`` line reporting the deployment switch for the autonomous
+        tick loop (gr681306, with "quest is dormant: no loop is minted"
+        when the quest is not active), plus the
         counts that used to need a frontier+gaps+results round-trip:
         candidate bands + fidelity tiers and the trusted-per-axis coverage
         the frontier header computes, the open exploration queue
@@ -2501,12 +2568,18 @@ class QuestHandler(NumericRefHandler):
 
         tags = self.store.tags_for(ref.id)
         status = _status_of(tags) or "active"
+        # The reconciler mints loops only for an explicit STATUS:active tag
+        # (allocator.active_quest_ids); an untagged quest is not armed.
+        armed = _status_of(tags) == "active"
         meta = ref.meta or {}
         lines = [f"quest {ref.id}: striving {status}"]
         if ref.prio is not None:
             lines.append(f"priority: {prio_display(ref.prio)}")
         if meta.get("horizon"):
             lines.append(f"horizon: {meta['horizon']}")
+        lines.append(self._loop_line())
+        if not armed:
+            lines.append("quest is dormant: no loop is minted")
 
         live = gapmod._live_servers(self.store, ref.id)
         m = gapmod.quest_momentum(self.store, ref.id, servers=live)

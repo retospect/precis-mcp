@@ -3584,7 +3584,7 @@ def leaderboard_display(row: Mapping[str, Any], col: str) -> Any:
     return f"≈{s}" if col in row.get("_untrusted", ()) else s
 
 
-def _lazy_geom_hash_c(store: Store, s: Any) -> str | None:
+def _lazy_geom_hash_c(store: Store, s: Any, *, stamp: bool = True) -> str | None:
     """Backfill ``meta.geom_hash_c`` for a candidate structure minted before
     the periodic-symmetry canonical hash existed: load its scene, compute
     the hash (:func:`precis.structure.canonical.geom_hash_c`), and stamp it
@@ -3593,7 +3593,9 @@ def _lazy_geom_hash_c(store: Store, s: Any) -> str | None:
     included) sees the stamped value with no further scene load. Never
     raises: a load/hash/stamp failure logs at debug and falls back to
     ``None`` (the caller drops to the legacy absolute-position
-    ``geom_hash``).
+    ``geom_hash``). ``stamp=False`` still loads and computes the hash (and
+    updates this read's own ``s.meta``) but skips the write — the read-only
+    contract behind :func:`quest_frontier`'s ``dry_run``.
     """
     from precis.structure.canonical import geom_hash_c
 
@@ -3607,14 +3609,15 @@ def _lazy_geom_hash_c(store: Store, s: Any) -> str | None:
             exc_info=True,
         )
         return None
-    try:
-        store.stamp_ref_meta(s.id, {"geom_hash_c": chc})
-    except Exception:
-        log.debug(
-            "_flag_geom_duplicates: geom_hash_c stamp failed for %s",
-            s.id,
-            exc_info=True,
-        )
+    if stamp:
+        try:
+            store.stamp_ref_meta(s.id, {"geom_hash_c": chc})
+        except Exception:
+            log.debug(
+                "_flag_geom_duplicates: geom_hash_c stamp failed for %s",
+                s.id,
+                exc_info=True,
+            )
     meta = getattr(s, "meta", None)
     if isinstance(meta, dict):
         meta["geom_hash_c"] = chc  # so _flag_energy_twins sees it too, same read
@@ -3622,7 +3625,11 @@ def _lazy_geom_hash_c(store: Store, s: Any) -> str | None:
 
 
 def _flag_geom_duplicates(
-    store: Store, candidates: Sequence[Candidate], structures: Sequence[Any]
+    store: Store,
+    candidates: Sequence[Candidate],
+    structures: Sequence[Any],
+    *,
+    stamp: bool = True,
 ) -> None:
     """Flag a later-created candidate that shares its geometry hash with an
     earlier one — a proposer re-discovering the same material under a new
@@ -3638,7 +3645,8 @@ def _flag_geom_duplicates(
     ``flags['duplicate_of']`` is display-only (the earlier candidate's
     handle); the flagged candidate still ranks normally. Mutates
     ``candidates`` in place (``Candidate.flags`` is a plain dict on an
-    otherwise-frozen dataclass).
+    otherwise-frozen dataclass). ``stamp=False`` keeps the backfill
+    in-memory only — see :func:`quest_frontier`'s ``dry_run``.
     """
     by_id = {c.ref_id: c for c in candidates}
     seen: dict[str, str] = {}  # hash -> first-seen handle
@@ -3646,7 +3654,7 @@ def _flag_geom_duplicates(
         meta = getattr(s, "meta", None) or {}
         gh = meta.get("geom_hash_c")
         if not isinstance(gh, str) or not gh:
-            gh = _lazy_geom_hash_c(store, s)
+            gh = _lazy_geom_hash_c(store, s, stamp=stamp)
         if not isinstance(gh, str) or not gh:
             gh = meta.get("geom_hash")
         if not isinstance(gh, str) or not gh:
@@ -3849,6 +3857,7 @@ def quest_frontier(
     *,
     objectives: list[tuple[str, str]] | None = None,
     strict: bool = False,
+    dry_run: bool = False,
 ) -> FrontierResult:
     """The Pareto frontier over the quest's candidate `structure` servers.
 
@@ -3892,6 +3901,12 @@ def quest_frontier(
     (unprovenanced; env values have no legacy) — such a slab falls back
     to the run-point cohort rather than rank its J against an
     incommensurate or unverifiable one.
+
+    ``dry_run=True`` computes the identical result without the lazy
+    ``geom_hash_c`` meta backfill — the hash is still loaded, computed
+    and used for duplicate-flagging, it is just never stamped — for
+    readers that must not write (the MCP ``view='tick-dryrun'`` preview,
+    gr681306).
     """
     from precis.quest.environment_space import declares_environment_space
     from precis.quest.gaps import _live_servers
@@ -3920,7 +3935,7 @@ def quest_frontier(
         exclude_from_reference=env_keys if env_space else frozenset(),
         ignore_keys=frozenset() if uses_env else env_keys,
     )
-    _flag_geom_duplicates(store, candidates, structures)
+    _flag_geom_duplicates(store, candidates, structures, stamp=not dry_run)
     _flag_energy_twins(candidates, structures)
     _apply_rubric_composite(candidates, _rubric_composite_for(store, quest_id))
     optional = frozenset() if strict else _optional_objectives_for(store, quest_id)

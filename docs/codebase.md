@@ -249,6 +249,8 @@ Skill discovery fuses up to five phrasings into attributed section matches.
 Planner and quest prompts use the same ranking and table after matching task
 sentences against question and heading embeddings. They include the selected
 section bodies. See `skill_index/__init__.py` for the index and prompt assembly.
+The quest `view='tick-dryrun'` preview is the one exception: it skips
+semantic skill matching, which embeds text and can write cache files.
 
 Explicit memory processing pins current body/header chunks in a bounded
 `embed_batch` job (`handlers/_memory_process.py::process_memory`). Its
@@ -435,6 +437,15 @@ Quest ticks raise hypothesis findings through
 `src/precis/quest/hypotheses.py::mint_tick_hypotheses`. Incoming evidence
 edges and settlement on the finding feed tick context and gap detection.
 The quest logbook records a dated finding handle.
+The quest `view='tick-dryrun'` (`QuestHandler._render_tick_dryrun`) previews
+the next tick with no model call and no write: roadmap bodies go through
+`roadmap_tick(..., dry_run=True)`, others through
+`src/precis/quest/tick.py::build_tick_prompt(dry_run=True)`. It reads the
+ledger with `read_ledger_nodes(heal=False)` (live node chunks plus any
+leftover legacy text, merged in memory), computes missing frontier geometry
+hashes in memory, and omits skill injection. `view='status'` carries a
+`loop:` line from the `quest_loop_reconcile` switch; armed needs the switch
+lit and an explicit `STATUS:active` tag.
 The quest writer's `view='synthesis'` reads the graph and attaches live
 Pareto, slab and pathway renders as MCP images in caption order
 (`src/precis/quest/synthesis.py::render_synthesis`).
