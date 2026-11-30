@@ -8364,6 +8364,28 @@ def test_submit_lander_handoff_still_launches_on_an_ahead_branch(
     assert seams["lands"] == [] and len(seams["launch"]) == 1
 
 
+@pytest.fixture
+def review_launch_history(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
+    launches: list[datetime] = []
+
+    def execute(_sql: str, params: tuple[int, datetime, str]) -> types.SimpleNamespace:
+        todo_id, since, prefix = params
+        assert todo_id == 42 and prefix == "run_slice: launched td42 "
+        return types.SimpleNamespace(
+            fetchone=lambda: (1,) if any(at >= since for at in launches) else None
+        )
+
+    conn = types.SimpleNamespace(execute=execute)
+    monkeypatch.setattr(
+        _Store,
+        "pool",
+        types.SimpleNamespace(connection=lambda: contextlib.nullcontext(conn)),
+        raising=False,
+    )
+    return launches
+
+
+@pytest.mark.usefixtures("review_launch_history")
 def test_submit_review_handoff_still_launches_on_an_ahead_branch(
     seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8393,6 +8415,47 @@ def test_submit_review_handoff_still_launches_on_an_ahead_branch(
     assert handle is not None and ctx.failure is None
     assert seams["lands"] == [] and seams["push"] == []
     assert len(seams["launch"]) == 1
+
+
+@pytest.mark.parametrize("spent", [False, True])
+def test_submit_new_brief_preserves_only_a_pending_review_handback(
+    seams: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    review_launch_history: list[datetime],
+    spent: bool,
+) -> None:
+    from precis.plans.templates import PRELAND_HANDBACK_MARK
+
+    store = _Store()
+    store.add_todo(
+        42,
+        "Fix the widget",
+        comments=(
+            f"handoff: review: FIX — correct the check ({PRELAND_HANDBACK_MARK})",
+            "brief: preserve the public interface",
+        ),
+    )
+    handback, brief = store.chunks.rows[42]
+    brief.created_at = handback.created_at + timedelta(seconds=2)
+    review_launch_history.append(
+        handback.created_at + timedelta(seconds=1 if spent else -1)
+    )
+    tree = _ahead_retry(seams, tmp_path)
+    seams["preland"] = 55
+    monkeypatch.setattr(run_slice, "_carried_on_base", lambda *a, **k: None)
+    ctx, handle = _submit(store, seams)
+
+    assert seams["lands"] == []
+    if spent:
+        assert handle is None and seams["launch"] == []
+        assert ctx.meta_set["preland_review"] == 55
+    else:
+        assert handle is not None and len(seams["launch"]) == 1
+        assert "pending_land" not in store.refs[42].meta
+        rendered = (tree / "scratch" / "brief.md").read_text(encoding="utf-8")
+        assert "correct the check" in rendered
+        assert "preserve the public interface" in rendered
 
 
 @pytest.mark.parametrize(
@@ -8456,6 +8519,7 @@ def test_submit_answered_ask_on_an_ahead_branch(
         assert ctx.meta_set["preland_review"] == 55
 
 
+@pytest.mark.usefixtures("review_launch_history")
 def test_submit_answered_ask_yields_to_a_newer_marked_handback(
     seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8531,6 +8595,7 @@ def test_submit_answered_ask_spent_by_a_newer_comment_without_stamp(
     assert "built_for_ask" not in store.refs[42].meta
 
 
+@pytest.mark.usefixtures("review_launch_history")
 def test_submit_attempt_tagged_review_handoff_still_launches(
     seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

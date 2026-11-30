@@ -31,9 +31,9 @@ re-check; its before/after inventories are reporting only.
 
 Slice cleanup and Git-writable retries: :mod:`.run_slice`.
 
-Pre-land asks hold build and review regardless of status. LAND still covers
-unchanged heads. New resolutions need review. FIX on a clean resolution
-clears the conflict and uses the pre-land fix budget.
+Pre-land asks hold build and review. LAND covers unchanged heads. New
+resolutions need review. FIX on a clean resolution clears the conflict
+and spends fix budget. Hand-backs accompany newer briefs until launch.
 
 ``elsevier_abstract_backfill`` is deterministic: confirmed IDs, an
 expected-count guard and a dry-run default re-arm fetch pins without

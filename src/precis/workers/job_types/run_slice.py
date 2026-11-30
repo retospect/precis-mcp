@@ -4791,24 +4791,62 @@ def _outranks_brief(handoff: str) -> bool:
     the lander's failure note, or the tick's pre-land review hand-back.
     Neither is a dead session's last message, so each steers the retry
     like a ``brief:`` does (:func:`_brief_parts`)."""
+    return handoff.lower().startswith(_LANDER_HANDOFF_PREFIX) or _is_review_handback(
+        handoff
+    )
+
+
+def _is_review_handback(text: str) -> bool:
     from precis.plans.templates import PRELAND_HANDBACK_MARKS
 
-    lowered = handoff.lower()
-    return lowered.startswith(_LANDER_HANDOFF_PREFIX) or (
-        lowered.startswith(_REVIEW_HANDBACK_PREFIX)
-        and any(m in handoff for m in PRELAND_HANDBACK_MARKS)
+    return text.lower().startswith(_REVIEW_HANDBACK_PREFIX) and any(
+        mark in text for mark in PRELAND_HANDBACK_MARKS
     )
+
+
+def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, int] | None:
+    """Find the newest marked hand-back until a build session launches.
+
+    The launch event is written after the adapter starts. A queued build,
+    a launch refusal, or a branch-ahead shortcut cannot spend a finding.
+    """
+    handback = max(
+        (
+            chunk
+            for chunk in _todo_chunks(store, todo_id)
+            if chunk.chunk_kind == _COMMENT_KIND
+            and _is_review_handback(str(chunk.text or "").lstrip())
+        ),
+        key=lambda chunk: chunk.ord,
+        default=None,
+    )
+    if handback is None:
+        return None
+    with store.pool.connection() as conn:
+        launched = conn.execute(
+            """
+            SELECT 1
+              FROM refs r JOIN chunks c USING (ref_id)
+             WHERE r.kind = 'job' AND r.retired_at IS NULL
+               AND r.meta->>'job_type' = 'run_slice' AND r.parent_id = %s
+               AND c.chunk_kind = 'job_event' AND c.created_at >= %s
+               AND starts_with(c.text, %s)
+             LIMIT 1
+            """,
+            (todo_id, _utc(handback.created_at), f"run_slice: launched td{todo_id} "),
+        ).fetchone()
+    return None if launched else (str(handback.text).lstrip(), int(handback.ord))
 
 
 def _wants_session(steer: str) -> bool:
     """The newest steer asks for a session, not another land of the same
-    head: :func:`_outranks_brief`'s pair, or the tick's mechanical-red
+    head: the lander's failure handoff or the tick's mechanical-red
     ``brief:`` (gr705291). That brief is the tick's instruction to change
     the branch (rebase, renumber, fix the named lint), posted after the
     lander's handoff, so like that handoff it wants the rebuild."""
     from precis.plans.templates import MECH_BRIEF_MARK
 
-    if _outranks_brief(steer):
+    if steer.lower().startswith(_LANDER_HANDOFF_PREFIX):
         return True
     text = steer.lstrip()
     return text.lower().startswith("brief:") and MECH_BRIEF_MARK in text
@@ -8524,8 +8562,6 @@ def submit(ctx: Any, spec: Any) -> Any:
                 "a lane whose spend a bound can ride"
             )
             return None
-    _claim_todo(store, todo_id, lane.name)
-
     body, latest, latest_ord = _brief_parts(store, todo_id)
     is_generator = node_kind(todo.meta) == "generator"
     ask_steer = (
@@ -8537,6 +8573,14 @@ def submit(ctx: Any, spec: Any) -> Any:
         # a higher comment position is a newer instruction (gr684815) and
         # stays the brief (gr747453 review).
         latest = ask_steer[1]
+        latest_ord = ask_steer[2]
+    handback = None if is_generator else _pending_review_handback(store, todo_id)
+    rebuild = (
+        ask_steer is not None or handback is not None or _wants_session(latest or "")
+    )
+    if handback is not None and handback[1] != latest_ord:
+        latest = "\n\n".join(part for part in (latest, handback[0]) if part)
+    _claim_todo(store, todo_id, lane.name)
     artifacts = params.get("acceptance_tests", {})
     if artifacts:
         body += (
@@ -8673,7 +8717,6 @@ def submit(ctx: Any, spec: Any) -> Any:
             # may also request a rebuild (gr747453).
             # A ``wip:`` snapshot is unfinished work: it
             # never routes to a land.
-            resume = (latest or "").lstrip()
             if (
                 opened.start is not None
                 and not opened.start.wip
@@ -8689,7 +8732,7 @@ def submit(ctx: Any, spec: Any) -> Any:
                     lane.name,
                     opened.start,
                     other_repo=profile is not None,
-                    rebuild=ask_steer is not None or _wants_session(resume),
+                    rebuild=rebuild,
                 )
             ):
                 _drop_unlaunched(tree)
