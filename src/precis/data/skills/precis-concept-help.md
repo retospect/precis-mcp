@@ -30,7 +30,7 @@ is a term *you* are learning.
 
 ```python
 put(kind="concept", text="overpotential — the extra voltage beyond equilibrium a reaction needs")
-put(kind="concept", text="activity — the thermodynamic effective concentration", dry_run=True)
+put(kind="concept", text="activity — the thermodynamic effective concentration", args={"dry_run": True})
 ```
 
 `text` is `<name> — <definition>`: an em-dash, a whitespace-surrounded

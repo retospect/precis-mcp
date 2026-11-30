@@ -33,7 +33,7 @@ The only verb is `get` — no search, no send.
 get(kind='email')                        # overview: account + primary folder
 get(kind='email', id='INBOX')            # recent messages in one folder
 get(kind='email', id='INBOX/Lists')      # a nested folder the same way
-get(kind='email', id='INBOX', limit=50)  # wider window (default 25)
+get(kind='email', id='INBOX', args={'limit': 50})  # wider window (default 25)
 ```
 
 Rows are `` `INBOX/<uid>` sender — subject ``, newest first. The
@@ -61,7 +61,7 @@ put(kind='gripe', text='email: expose the <header> field on get')
 ## Pick the account
 
 ```python
-get(kind='email', account='rs@fastmail.com')   # when several are configured
+get(kind='email', args={'account': 'rs@fastmail.com'})   # when several are configured
 ```
 
 With exactly one account configured `account=` is optional; with

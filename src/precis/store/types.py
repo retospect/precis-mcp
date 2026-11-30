@@ -1579,6 +1579,14 @@ _CLOSED_VOCAB: dict[str, frozenset[str]] = {
             # value stays registered: rows stamped while the check ran
             # remain filterable history.
             "spec-root-parent",
+            # Docs-currency audit (gr690436): the skill_audit worker pass
+            # found a falsifiable claim in a shipped doc — a verb example
+            # the dispatch gates refuse, a repo path/env var/handle that
+            # no longer resolves. Stamped on the skill ref (and on the
+            # fix:docs gripe the pass files) so
+            # ``search(kind='skill', tag='AUDIT:stale')`` enumerates rotted docs.
+            # Cleared by a clean re-audit, never auto-rewritten.
+            "stale",
         }
     ),
     # Argument graph — retraction-ripple marker. Set by the
@@ -1670,7 +1678,9 @@ _KIND_ALLOWED_AXES: dict[str, frozenset[str]] = {
     # defect is filterable and the draft reader can badge it by category.
     # ``finding`` is unlisted (unrestricted), so it accepts AUDIT too.
     "todo": frozenset({"STATUS", "PRIO", "AUDIT", "SPACE"}),
-    "gripe": frozenset({"STATUS", "PRIO", "SPACE"}),
+    # AUDIT rides the skill_audit pass's ``fix:docs`` gripes
+    # (``AUDIT:stale`` on the tracker, same mark as the skill anchor).
+    "gripe": frozenset({"STATUS", "PRIO", "SPACE", "AUDIT"}),
     # Quest — the striving above the work (migration 0065). STATUS carries the
     # perpetual lifecycle (active/dormant/abandoned — never `done`); PRIO is the
     # striving weight that (from slice 2) flows down the `serves` DAG as the
@@ -1717,8 +1727,10 @@ _KIND_ALLOWED_AXES: dict[str, frozenset[str]] = {
     # Oracle refs (curated prompts/rubrics) are read-only references
     # with no workflow state.
     "oracle": frozenset(),
-    # Skill refs ditto.
-    "skill": frozenset({"SPACE"}),
+    # Skill refs ditto, plus AUDIT — the skill_audit pass (gr690436)
+    # stamps ``AUDIT:stale`` on the skill anchor ref so the staleness
+    # is filterable in search.
+    "skill": frozenset({"SPACE", "AUDIT"}),
     # Patent refs use SRC (e.g. SRC:primary for the patent we ingested
     # direct, SRC:secondary for refs found via family-walk) and CACHE
     # (cluster-wide cache discipline). STATUS doesn't apply — patents

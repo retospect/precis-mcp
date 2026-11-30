@@ -320,6 +320,16 @@ digest names the same failure. After an unwaived green release head reaches
 main, its receipt closes matching factory work as carried. See
 `src/precis/workers/release_test_fixes.py`.
 
+The daily, opt-in `skill_audit` cadence checks shipped skills, runbooks and
+reference docs against the served MCP interface and source checkout. It
+starts with the most-read skills, extracts prose claims on the local model
+tier, and samples reviewed local reads and previews. The doctor report lists
+stale docs and skills without an eligible sample. Skill anchors carry
+`AUDIT:stale` until a complete clean recheck, and one live `fix:docs` gripe
+per doc tracks proposed fixes. The worker rechecks docs deferred by the
+filing cap on the next fire.
+See `src/precis/workers/skill_audit.py::run_skill_audit_pass`.
+
 ## Subsystems (where the code lives)
 
 Checklist definitions retain their registry names and allocate a graph ref

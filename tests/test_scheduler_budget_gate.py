@@ -172,6 +172,9 @@ def test_exactly_the_llm_cadences_are_marked_spending():
     # model call per task per rung — deferrable a week under a freeze.
     # asks_triage (gr652333): bills one routed model call per untriaged ask
     # row — deferrable under a freeze like the other triage passes.
+    # skill_audit (gr690436): the docs-currency pass's standalone-claim leg
+    # bills one routed SMALL-tier extraction call per audited doc —
+    # deferrable under a freeze like the other triage passes.
     assert spending == {
         "asks_triage",
         "dream_agent",
@@ -182,6 +185,7 @@ def test_exactly_the_llm_cadences_are_marked_spending():
         "idea_feed",
         "quest_traps",
         "llm_tier_regression",
+        "skill_audit",
     }
 
 

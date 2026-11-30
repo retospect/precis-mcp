@@ -314,6 +314,9 @@ def run(
     body += (
         f"\n\n## Paper titles\n\nAll-caps titles: {caps} ({without_doi} without DOI)."
     )
+    docs_section = doctor_report.docs_currency_section(store)
+    if docs_section:
+        body += f"\n\n{docs_section}"
     # Same-day re-ticks (the 8h cadence fires up to 3x within one UTC
     # day, per the freshness-window margin) APPEND rather than replace —
     # the day's report is a running log of this UTC day's ticks, and

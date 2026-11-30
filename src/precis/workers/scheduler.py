@@ -1058,6 +1058,32 @@ def _run_retention(store: Store, batch_size: int) -> BatchResult:
     return run_retention_pass(store)
 
 
+def _skill_audit_eligible() -> bool:
+    from precis.workers.skill_audit import _repo_root
+
+    return _repo_root() is not None
+
+
+def _run_skill_audit(store: Store, batch_size: int) -> BatchResult:
+    """One docs-currency audit fire (gr690436), fired from the daily
+    host-agnostic ``skill_audit`` cadence — audit a bounded batch of the
+    skill corpus + docs/runbooks + docs/reference for falsifiably-stale
+    claims (verb examples the dispatch gates refuse, paths/env vars/
+    handles that no longer resolve), mark stale docs ``AUDIT:stale`` on
+    their skill anchor, file/bump one ``fix:docs`` gripe each, and leave
+    the report for the doctor's docs-currency section. Dark-gated inside
+    the pass: no ``skill_audit`` service_config row (prio > 0) →
+    all-zeros no-op, so the lease advances harmlessly while dark (the
+    ``dream_consolidate`` shape). ``batch_size`` is unused — the pass
+    caps itself (``MAX_DOCS_PER_FIRE``). See workers/skill_audit.py;
+    spends=True: the standalone-claim leg bills one routed SMALL-tier
+    extraction call per audited doc."""
+    del batch_size
+    from precis.workers.skill_audit import run_skill_audit_pass
+
+    return run_skill_audit_pass(store)
+
+
 def _run_memory_recall(store: Store, batch_size: int) -> None:
     """One P4 recall-set score (``precis.workers.memory_recall``),
     fired from the weekly host-agnostic ``memory_recall`` cadence — any
@@ -2043,6 +2069,25 @@ CADENCES: tuple[Cadence, ...] = (
         name="retention",
         interval_s=24 * 3600 + 31 * 60,
         run=_run_retention,
+    ),
+    # gr690436: the docs-currency audit — verify a bounded batch of the
+    # skill corpus + docs/runbooks + docs/reference per fire against the
+    # live dispatch surface and checkout (most-read skills first; the
+    # tail walks over weeks). Host-agnostic, daily, off the exact day
+    # boundary (+103m, clear of the other daily fires). Ships DISABLED:
+    # the cadence fires and the lease advances, but the pass no-ops until
+    # a `service_config` row lights `skill_audit` (prio > 0) — `precis
+    # service prio '*' skill_audit 1` is the prod flag. No `service=`
+    # gate on the cadence on purpose: that gate leaves the lease
+    # unclaimed while dark, which health_digest's cadence-staleness
+    # check reads as "stopped firing" (the dream_consolidate shape).
+    # spends=True: one routed SMALL-tier extraction call per selected section.
+    Cadence(
+        name="skill_audit",
+        interval_s=24 * 3600 + 103 * 60,
+        run=_run_skill_audit,
+        eligible=_skill_audit_eligible,
+        spends=True,
     ),
 )
 

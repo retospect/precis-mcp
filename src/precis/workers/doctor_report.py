@@ -720,6 +720,64 @@ def all_caps_title_counts(store: Store) -> tuple[int, int]:
     return int(row[0]), int(row[1])
 
 
+def docs_currency_section(store: Store) -> str:
+    """The report's ``## Docs currency`` section — the skill_audit
+    pass's latest fire (gr690436), read off its ``app_settings`` report
+    blob. Empty string before the first lit fire or on an unreadable
+    blob — the tick appends the section only when there is one.
+
+    Same deterministic-append posture as ``## Paper titles``: the pass
+    owns the measurement, the report just renders it.
+    """
+    from precis.workers import skill_audit
+
+    report = skill_audit.read_report(store)
+    if report is None:
+        return ""
+    audited = int(report.get("audited") or 0)
+    stale = report.get("stale") or []
+    at = str(report.get("at") or "?")[:10]
+    skills_total = int(report.get("skills_total") or 0)
+    docs_total = int(report.get("docs_total") or 0)
+    # Stale rows are keyed ``skill:<slug>`` / ``doc:<path>`` — count each
+    # against its own corpus, never one numerator over both (review
+    # td775746).
+    stale_skills = sum(1 for d in stale if str(d.get("doc", "")).startswith("skill:"))
+    stale_docs = len(stale) - stale_skills
+    summary = (
+        f"docs: {stale_skills} stale of {skills_total} skills, "
+        f"{stale_docs} stale of {docs_total} runbooks/reference "
+        f"({audited} audited so far) — last fire {at}."
+    )
+    if "checkout" in report and report["checkout"] is None:
+        summary += (
+            " No checkout was discoverable — the runbook/reference and "
+            "path/env/flag legs were off this fire."
+        )
+    if incomplete := report.get("incomplete"):
+        summary += f" {incomplete} rechecks had incomplete evidence this fire."
+    lines = [
+        "## Docs currency",
+        "",
+        summary,
+    ]
+    for d in stale:
+        doc_key = str(d.get("doc", "?"))
+        findings = d.get("findings") or []
+        first = findings[0] if findings else {}
+        lines.append(
+            f"- {doc_key}: {len(findings)} stale claim(s), first "
+            f"L{first.get('line', '?')} — {str(first.get('detail', ''))[:110]}"
+        )
+    if no_sample := report.get("no_sample"):
+        lines.append(
+            "Skills without an eligible sample: "
+            + ", ".join(key.removeprefix("skill:") for key in no_sample)
+            + "."
+        )
+    return "\n".join(lines)
+
+
 def latest_report(
     store: Store,
     max_age: timedelta | None = None,
@@ -767,6 +825,7 @@ __all__ = [
     "REPORT_FIRST_HEADING",
     "DoctorReport",
     "convert_needs_a_human",
+    "docs_currency_section",
     "ensure_report_folder",
     "find_or_create_report",
     "find_report",

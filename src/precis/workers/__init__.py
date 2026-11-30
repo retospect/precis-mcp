@@ -85,7 +85,8 @@ Scheduler cadences
 ``transcript_audit`` samples closed factory chains, dark by default;
 :mod:`.transcript_audit`.
 
-``memory_recall`` scores live questions, lists stale targets (:mod:`.memory_recall`).
+``memory_recall`` scores live questions, lists stale targets.
+``skill_audit`` audits docs.
 ``memory_recall_harvest`` queues proposals, default-OFF; :mod:`.memory_recall_harvest`.
 
 :mod:`.retention` reports before soft-deleting unused news. Durable read

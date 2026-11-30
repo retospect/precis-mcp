@@ -25,6 +25,12 @@ import pytest
 
 from precis.cad.dsl import _ALIAS_KEYS
 from precis.cad.dsl import parse as cad_dsl_parse
+from precis.skill_audit import (
+    is_aspirational as _is_aspirational,
+)
+from precis.skill_audit import (
+    strip_negative_lines as _strip_negative_lines,
+)
 from precis.store._tag_filter import PAPER_ACCESS_FILTERS
 from precis.store.types import _KIND_ALLOWED_AXES
 from tests._skill_roots import skill_files
@@ -33,49 +39,12 @@ _SKILLS_DIR = (
     Path(__file__).resolve().parent.parent / "src" / "precis" / "data" / "skills"
 )
 
-# ``# rejected`` / ``# raises`` / ``# error`` / ``# not currently legal``
-# / ``# would error`` markers — lines tagged like this are deliberately
-# wrong; skip them rather than treating their content as canonical.
-_NEGATIVE_LINE_MARKERS = (
-    "# rejected",
-    "# raises",
-    "# error",
-    "# not currently legal",
-    "# would error",
-)
-
-# ``# [error:...]`` lines are doc-rendered error envelopes (showing the
-# response shape), not actual calls. Skip blocks that consist of
-# annotated error commentary rather than executable code.
-_ERROR_RENDER_RE = re.compile(r"^\s*#\s*\[error:")
-
-# Skill frontmatter values that mark the entire file as forward-
-# looking — examples may reference unregistered tags / unimplemented
-# views. These skills are filtered from the default skill index by
-# the runtime, but they still ship in the data dir as design notes.
-_ASPIRATIONAL_STATUSES = frozenset({"planned", "aspirational", "draft"})
-
 # Placeholder repo aliases used in skills that teach the *shape* of
 # the python-id grammar without binding to a specific repo. ``r`` is
 # the canonical "your repo" stand-in throughout precis-python-help.
 _PLACEHOLDER_PYTHON_ALIASES = frozenset({"r"})
 
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
-
-
-def _is_aspirational(text: str) -> bool:
-    """Skip aspirational / planned skills — their examples reference
-    unregistered closed prefixes (``DENSITY:``, ``CONFIDENCE:``) and
-    unimplemented views by design. The runtime filters them from the
-    default index already; the linter does the same."""
-    m = _FRONTMATTER_RE.match(text)
-    if m is None:
-        return False
-    fm = m.group(1)
-    status_match = re.search(r"^status:\s*(\S+)", fm, re.MULTILINE)
-    if status_match is None:
-        return False
-    return status_match.group(1).strip().lower() in _ASPIRATIONAL_STATUSES
 
 
 def _iter_skill_files() -> list[Path]:
@@ -91,35 +60,13 @@ def _extract_python_blocks(text: str) -> list[str]:
     return out
 
 
-def _strip_negative_lines(block: str) -> str:
-    """Drop lines that explicitly mark themselves as expected-to-fail.
-
-    Block-style examples like::
-
-        tag(kind='memory', id=48, add=['PRIO:high'])      # rejected
-
-    are deliberate counter-examples; we mustn't lint them as if they
-    were canonical. Lines bearing :data:`_NEGATIVE_LINE_MARKERS` (or
-    matching the ``# [error:...]`` doc-render shape) are dropped.
-    """
-    keep: list[str] = []
-    for line in block.splitlines():
-        lower = line.lower()
-        if any(marker in lower for marker in _NEGATIVE_LINE_MARKERS):
-            continue
-        if _ERROR_RENDER_RE.match(line):
-            continue
-        keep.append(line)
-    return "\n".join(keep)
-
-
 # Pull the bracket-content out of ``add=[...]`` / ``remove=[...]`` /
 # ``tags=[...]`` / ``untags=[...]`` even when the list spans newlines.
 # Used in conjunction with ``_KIND_RE`` per-call to attribute tags to
 # their owning kind.
 _KIND_RE = re.compile(r"kind=['\"](?P<kind>[a-z0-9_-]+)['\"]")
 _TAGS_RE = re.compile(
-    r"(?:tags|untags|add|remove)\s*=\s*\[(?P<body>[^\]]*)\]",
+    r"(?P<key>tags|untags|add|remove)\s*=\s*\[(?P<body>[^\]]*)\]",
     re.DOTALL,
 )
 _CLOSED_TAG_RE = re.compile(r"['\"](?P<prefix>[A-Z]+):(?P<value>[^'\"]+)['\"]")
@@ -156,10 +103,16 @@ def _check_kind_axis_pairing(block: str, *, file: str) -> list[str]:
             body = tags_match.group("body")
             for tm in _CLOSED_TAG_RE.finditer(body):
                 prefix = tm.group("prefix")
-                if f"{prefix}:{tm.group('value')}" in PAPER_ACCESS_FILTERS:
+                if (
+                    f"{prefix}:{tm.group('value')}" in PAPER_ACCESS_FILTERS
+                    and tags_match.group("key") == "tags"
+                    and re.search(r"\bsearch\s*\(", frag)
+                ):
                     # ACCESS:open / ACCESS:arxiv are search filters, not
                     # tag axes (gr659753) — the store passes them through
-                    # ahead of the axis check.
+                    # ahead of the axis check. Only ``search(..., tags=[...])`` is
+                    # exempt: ``add=``/``remove=``/``untags=`` or a ``tag``/``put``
+                    # write of them is the invalid write the test must catch.
                     continue
                 if prefix not in allowed:
                     errors.append(

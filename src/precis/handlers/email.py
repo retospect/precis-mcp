@@ -12,7 +12,7 @@ Agent surface (v1):
                                               primary folder + account info
     get(kind='email', id='INBOX')           — list recent messages in a folder
     get(kind='email', id='INBOX/12345')     — read one message (headers + body)
-    get(kind='email', account='rs@…', …)    — pick an account (optional when
+    get(kind='email', args={'account': 'rs@…'}) — pick an account (optional when
                                               exactly one is configured)
 
 Injection-scan gating is built (slice 4): listings badge scanned messages
@@ -44,7 +44,8 @@ class EmailHandler(Handler):
             "Browse a configured mailbox live over IMAP (read-only; never "
             "marks mail read). get(kind='email') lists recent mail; "
             "id='INBOX' lists a folder; id='INBOX/<uid>' reads one message. "
-            "Pass account='addr@host' when more than one is configured. "
+            "Pass args={'account': 'addr@host'} when more than one is "
+            "configured. "
             "Configure accounts with the `precis email` CLI; the password "
             "lives in the secrets vault. IMAP is the source of truth — "
             "nothing is mirrored into precis until you promote a message."
@@ -115,7 +116,7 @@ class EmailHandler(Handler):
             raise BadInput(
                 "email: multiple accounts configured — pass account=",
                 options=[a.address for a in accts],
-                next="get(kind='email', account='<address>')",
+                next="get(kind='email', args={'account': '<address>'})",
             )
         return accts[0]
 

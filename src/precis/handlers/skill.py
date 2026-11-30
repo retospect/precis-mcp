@@ -2636,7 +2636,13 @@ class SkillHandler(Handler):
         # tag=/tags=/kinds= axis filter (docs/backlog/skill-graph.md
         # slice 1) — applied before the availability partition below so
         # a narrowed search is actually narrowed, not just annotated.
-        wanted = _axis_filter_set(tag=tag, tags=tags, kinds=kinds, family=family)
+        wanted = _axis_filter_set(
+            tag=tag,
+            tags=tags,
+            kinds=kinds,
+            family=family,
+            stale_slugs=self._stale_slugs_for(tag, tags),
+        )
         if wanted is not None:
             all_rows = [row for row in all_rows if row.slug in wanted]
 
@@ -2876,7 +2882,13 @@ class SkillHandler(Handler):
                 slug for slug in slugs if _skill_family_of(slug) not in domain.families
             }
             slugs -= domain_hidden
-        wanted = _axis_filter_set(tag=tag, tags=tags, kinds=kinds, family=family)
+        wanted = _axis_filter_set(
+            tag=tag,
+            tags=tags,
+            kinds=kinds,
+            family=family,
+            stale_slugs=self._stale_slugs_for(tag, tags),
+        )
         if wanted is not None:
             slugs &= wanted
         gaps: dict[str, str] = {}
@@ -3413,6 +3425,36 @@ class SkillHandler(Handler):
     def _anchor_store(self) -> Any:
         return getattr(self, "store", None) or getattr(self.hub, "store", None)
 
+    def _stale_slugs_for(
+        self, tag: str | None, tags: list[str] | str | None
+    ) -> frozenset[str] | None:
+        """Slugs whose anchor ref carries ``AUDIT:stale`` (the skill_audit
+        pass's mark, gr690436) — read only when the filter asks for it;
+        ``None`` otherwise or when there is no DB."""
+        asked = [tag] if tag is not None else []
+        if tags is not None:
+            asked += [tags] if isinstance(tags, str) else list(tags)
+        if "AUDIT:stale" not in asked:
+            return None
+        store = self._anchor_store()
+        if store is None:
+            return None
+        try:
+            with store.pool.connection() as conn:
+                rows = conn.execute(
+                    "SELECT ri.id_value FROM refs r "
+                    "JOIN ref_identifiers ri ON ri.ref_id = r.ref_id "
+                    "AND ri.id_kind = 'cite_key' "
+                    "JOIN ref_tags rt ON rt.ref_id = r.ref_id "
+                    "JOIN tags t ON t.tag_id = rt.tag_id "
+                    "WHERE r.kind = 'skill' AND r.retired_at IS NULL "
+                    "AND t.namespace = 'AUDIT' AND t.value = 'stale'"
+                ).fetchall()
+        except Exception:
+            logging.getLogger(__name__).debug("stale skills unavailable", exc_info=True)
+            return None
+        return frozenset(str(r[0]) for r in rows)
+
     def _usage_map(self) -> dict[str, tuple[Any, int]] | None:
         """``{skill id: (last read, open concerns)}`` from the anchor rows, or
         ``None`` when there is no DB. Skills must stay readable without it."""
@@ -3753,7 +3795,13 @@ class SkillHandler(Handler):
         # tag=/kinds= toc filter (docs/backlog/skill-graph.md slice 1) —
         # synth skills carry no tags:/kinds: frontmatter, so a filtered
         # index shows only real, axis-matching skills.
-        wanted = _axis_filter_set(tag=tag, tags=tags, kinds=kinds, family=family)
+        wanted = _axis_filter_set(
+            tag=tag,
+            tags=tags,
+            kinds=kinds,
+            family=family,
+            stale_slugs=self._stale_slugs_for(tag, tags),
+        )
         if wanted is not None:
             synth = []
             file_slugs = [s for s in file_slugs if s in wanted]
@@ -3960,7 +4008,13 @@ class SkillHandler(Handler):
                 options=["family"],
                 next="get(kind='skill', id='toc', args={'by': 'family'})",
             )
-        wanted = _axis_filter_set(tag=tag, tags=tags, kinds=kinds, family=family)
+        wanted = _axis_filter_set(
+            tag=tag,
+            tags=tags,
+            kinds=kinds,
+            family=family,
+            stale_slugs=self._stale_slugs_for(tag, tags),
+        )
         if wanted is not None:
             synth = []
             file_slugs = [s for s in file_slugs if s in wanted]
@@ -6539,6 +6593,7 @@ def _axis_filter_set(
     tags: list[str] | str | None = None,
     kinds: str | None,
     family: str | None = None,
+    stale_slugs: frozenset[str] | None = None,
 ) -> frozenset[str] | None:
     """Slugs matching the requested ``tag=``/``tags=``/``kinds=`` filter.
 
@@ -6569,7 +6624,15 @@ def _axis_filter_set(
     # above; a value that is neither tag nor kind stays a BadInput.
     kind_axes: list[str] = []
     tag_axes: list[str] = []
+    stale_only = False
     for tag_value in tag_values:
+        # ``AUDIT:stale`` is the skill_audit pass's closed-axis mark on
+        # the skill anchor ref (gr690436), not a frontmatter tag — it
+        # filters to the slugs whose anchor carries it (``stale_slugs``,
+        # read by the caller; ``None`` = no DB, so nothing matches).
+        if tag_value == "AUDIT:stale":
+            stale_only = True
+            continue
         if tag_value in VALID_TAGS:
             tag_axes.append(tag_value)
             continue
@@ -6632,6 +6695,12 @@ def _axis_filter_set(
         sets.append(frozenset(graph.by_kind(kind_axis)))
     if kinds is not None:
         sets.append(frozenset(graph.by_kind(kinds)))
+    if stale_only:
+        sets.append(stale_slugs or frozenset())
+    if not sets:
+        # Only ``AUDIT:stale`` was given and ``stale_slugs`` handled it
+        # above — unreachable, but an empty set beats an IndexError.
+        return frozenset()
     result = sets[0]
     for s in sets[1:]:
         result &= s

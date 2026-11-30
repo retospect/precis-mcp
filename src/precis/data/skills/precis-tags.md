@@ -196,7 +196,7 @@ the canonical list:
 | `WATCH:` | `hourly` / `daily` / `weekly` / `monthly` | agent (cache-backed refs) |
 | `DREAM:` | `consolidated` / `speculative` / `acquire` | dreaming worker; `consolidated` (supersede) and `acquire` (paper stubs) are system-set -- agent `put`/`tag` of them on a memory is refused, `speculative` is writable |
 | `DENSITY:` | `dense` / `medium` / `sparse` | chunk pipeline (chunk-level — not applied to refs) |
-| `AUDIT:` | `missing-citation` / `empty-stub` / `unsupported-claim` / `citation-drift` / `missing-data` / `ungrounded-number` / `spliced-ref` / `spec-root-parent` | content-QA audit (on the anchored change-request `todo`/`finding`); on a `memory`, `ungrounded-number` is derived: a number beside a citation is not in the cited text (write-time gate; a clean rewrite clears it); on a `paper`, `spliced-ref` is the `bib_parse` spliced-bibliography-entry flag (`precis-cite-resolve-help`); `spec-root-parent` is **retired** (gr631890) — the write-time spec-root placement audit it marked was replaced by generated `view='toc'` listings; rows stamped while it ran stay filterable |
+| `AUDIT:` | `missing-citation` / `empty-stub` / `unsupported-claim` / `citation-drift` / `missing-data` / `ungrounded-number` / `spliced-ref` / `spec-root-parent` / `stale` | content-QA audit (on the anchored change-request `todo`/`finding`); on a `memory`, `ungrounded-number` is derived: a number beside a citation is not in the cited text (write-time gate; a clean rewrite clears it); on a `paper`, `spliced-ref` is the `bib_parse` spliced-bibliography-entry flag (`precis-cite-resolve-help`); `spec-root-parent` is **retired** (gr631890) — the write-time spec-root placement audit it marked was replaced by generated `view='toc'` listings; rows stamped while it ran stay filterable; `stale` is the skill_audit pass's docs-currency mark (gr690436) — set on a `skill` ref (and its `fix:docs` gripe) when the doc carries a falsifiably-stale claim (a verb example the dispatch gates refuse, a path/env var/handle that no longer resolves). A complete clean re-audit clears the skill ref's tag. The gripe keeps its tag through human review |
 | `ATTEMPT:` | `open` / `active` / `tried` / `ruled-out` / `idea` | quest tick (chunk-level — on a dossier's ledger-node chunks, not refs); **deprecated** with the dossier — attempts now live as direction todos `part-of` the quest on the todo `STATUS` axis (`precis-quest-help`) |
 | `SPACE:` | `research` / `repo-dev` / `personal` / `scratch` — which corpus a node belongs to; `memory` defaults to `research`, `repo-dev` is dev-harness memory (`personal` is reserved, nothing writes it; `design-conventions` is the design-tree knowledge-graph corpus, loaded by `precis conventions`; `scratch` is the opt-in throwaway space — the memory sweep self-retires scratch nodes past a 7-day TTL, `meta.expires` overrides) | agent |
 | `TAPROOT:` | `claim` / `review` | `axis:taproot` classifier — `finding`-ref hub discriminator; agent add/remove allowed (legacy rows grandfathered) |
@@ -296,14 +296,14 @@ axes and suggests the lowercase rewrite.
 | Kind | Allowed closed axes |
 |---|---|
 | `todo` | `STATUS`, `PRIO`, `AUDIT` (content-QA category), `SPACE` — the dispatch tier is `meta.llm_tier`, not a closed axis (§M facet normalization) |
-| `gripe` | `STATUS`, `PRIO`, `SPACE` |
+| `gripe` | `STATUS`, `PRIO`, `SPACE`, `AUDIT` (`stale`, system-set on skill_audit's `fix:docs` trackers) |
 | `quest` | `STATUS` (perpetual lifecycle — `active`/`dormant`/`abandoned`, never `done`), `PRIO` (striving weight) |
 | `finding` | unrestricted — in practice `STATUS` (lifecycle subsets — see table above; `staged` is URL-backed and finding-only), `AUDIT` (content-QA category), `TAPROOT` (claim-hub discriminator), `SPACE` |
 | `job` | `STATUS` (lifecycle subsets — see table above) |
 | `paper`, `patent` | `SRC`, `CACHE` (`paper` also `DREAM` + the ref-level categorizer axes: `DOMAIN`, `MATERIAL`, `PROPERTY`, `DIM`, `SCALE`, `STUDYTYPE`, `TRANSPORT`) |
 | `perplexity-research`, `perplexity-reasoning`, `websearch`, `web`, `youtube` | `CACHE`, `WATCH` |
 | `memory` | `DREAM` (dreaming-worker provenance; `consolidated`/`acquire` system-set), `SPACE` (default `research`; a caller's `SPACE:` replaces it), `STALE` (system-set), `AUDIT` (`ungrounded-number`, set by the attribution gate), `MOVE` (analogy/critique axis) |
-| `skill` | `SPACE` |
+| `skill` | `SPACE`, `AUDIT` (`stale`, system-set by the skill_audit pass — the doc carries a stale claim) |
 | `alert` | no closed axes, but lowercase `alert-state:` (`open`/`resolved`) is mutually exclusive: adding one value replaces the other (like `STATUS:`) |
 | `anki`, `conv`, `oracle` | _none_ — use lowercase open tags or bare flags |
 
