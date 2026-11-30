@@ -494,6 +494,23 @@ class TestOverview:
         with pytest.raises(NotFound):
             handler.get(id="ghost")
 
+    def test_bodiless_overview_steers_to_fetch_state_not_range(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """gr817803: a stub's overview advertised ``get(id='…~0..5')``
+        ("read the first 6 chunks") — a call that could only NotFound,
+        and agents re-ran it after the refusal. A bodiless paper's next
+        steps steer to the fetch state instead."""
+        _seed_paper(store, blocks=[])
+        body = handler.get(id="wang2020state").body
+        assert "0 blocks" in body
+        assert "~0..5" not in body
+        pa = record_handle(store, "wang2020state")
+        assert f"get(id='{pa}', view='status')" in body
+        # The steered call executes on the bodiless paper.
+        status = handler.get(id=pa, view="status").body
+        assert "fetch status" in status
+
     def test_no_id_lists_papers(self, store: Store, handler: PaperHandler) -> None:
         _seed_paper(store, slug="aaa", title="Paper A")
         _seed_paper(store, slug="bbb", title="Paper B")
@@ -549,6 +566,19 @@ class TestViews:
         _seed_paper(store, abstract="")
         resp = handler.get(id="wang2020state", view="abstract")
         assert "no abstract" in resp.body
+
+    def test_abstract_missing_on_bodiless_paper_steers_to_fetch_state(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """gr817803: the no-abstract trailer advertised ``~0..5`` ("often
+        include the abstract") even with no body — on a stub that call
+        could only NotFound."""
+        _seed_paper(store, abstract="", blocks=[])
+        body = handler.get(id="wang2020state", view="abstract").body
+        assert "no abstract" in body
+        assert "~0..5" not in body
+        pa = record_handle(store, "wang2020state")
+        assert f"get(id='{pa}', view='status')" in body
 
     def test_meta_view_reads_as_the_overview(
         self, store: Store, handler: PaperHandler
