@@ -4013,6 +4013,268 @@ def test_graph_only_brief_routes_to_the_coordinator(
     assert "ask-coordinator" in _open_tags(store, ask)
 
 
+# ── gr682541: a coordinator ask on a release-bound node pages ──────
+
+
+def _ops_pages(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Capture ``queue_ops_message`` pushes as ``(title, body)``."""
+    calls: list[tuple[str, str]] = []
+
+    def fake(store: Any, title: str, body: str, **kw: Any) -> bool:
+        calls.append((title, body))
+        return True
+
+    monkeypatch.setattr(pd.alerts, "queue_ops_message", fake)
+    return calls
+
+
+def _paging_release(store: Store, rn: str = "r7") -> int:
+    ref = store.insert_ref(
+        kind="todo", slug=None, title="Release pass", meta={"release": {"rN": rn}}
+    )
+    store.add_tag(ref.id, Tag.open("release-pass"), set_by="system")
+    return int(ref.id)
+
+
+@pytest.mark.parametrize("state", ["open", "closed", "deploying", "other-release"])
+def test_a_routed_release_fix_pages_only_for_the_waiting_release(
+    store: Store, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """gr682541 want 3: a coordinator-routed fix carrying a release
+    ``land_target`` — td678528's shape, whose ask td678531 sat in the
+    asks list a day while r316's deploy waited — pushes ONE ops page at
+    mint; the ask's dedupe dedupes the page too."""
+    use_lanes(monkeypatch)
+    pages = _ops_pages(monkeypatch)
+    release = _paging_release(store, "r8" if state == "other-release" else "r7")
+    if state == "closed":
+        store.add_tag(
+            release, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+        )
+    elif state == "deploying":
+        R.mark_deploy_started(store, release)
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node(
+            "task",
+            "Wire the land's remote flag",
+            {"op": "run_slice"},
+            body="Fix: add a --remote flag to scripts/ship for harness diffs.",
+        )
+
+    mint = T._run(store, None, build)
+    task = mint.ids["task"]
+    store.stamp_ref_meta(task, {"land_target": "release/r7"})
+    res = pd.run_pass(store)
+    assert res.asks == 1
+    (ask,) = _blocked_by_ids(store, task)
+    if state != "open":
+        assert not pages
+        return
+    [(title, body)] = pages
+    assert f"td{ask}" in title and "release/r7" in title
+    assert f"td{task}" in body
+    res = pd.run_pass(store)
+    assert res.asks == 0 and len(pages) == 1
+
+
+def test_a_routed_main_fix_pages_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same routed node with no release binding files its
+    coordinator ask exactly as before — no page."""
+    use_lanes(monkeypatch)
+    pages = _ops_pages(monkeypatch)
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node(
+            "task",
+            "Wire the land's remote flag",
+            {"op": "run_slice"},
+            body="Fix: add a --remote flag to scripts/ship for harness diffs.",
+        )
+
+    mint = T._run(store, None, build)
+    res = pd.run_pass(store)
+    assert res.asks == 1
+    assert pages == []
+
+
+def test_a_coordinator_ask_under_the_release_pass_pages(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A routed node under a ``release-pass`` root — the fix loop's own
+    class — pages too, naming the pass it blocks."""
+    use_lanes(monkeypatch)
+    pages = _ops_pages(monkeypatch)
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Release pass", {"auto_close": True})
+        m.node(
+            "task",
+            "Fix the gate",
+            {"op": "run_slice"},
+            body="Fix: add a --remote flag to scripts/ship for harness diffs.",
+        )
+
+    mint = T._run(store, None, build)
+    task = mint.ids["task"]
+    store.add_tag(mint.root_id, Tag.open("release-pass"), set_by="system")
+    res = pd.run_pass(store)
+    assert res.asks == 1
+    (ask,) = _blocked_by_ids(store, task)
+    [(title, body)] = pages
+    assert f"td{ask}" in title and f"pass td{mint.root_id}" in title
+    assert f"td{task}" in body
+
+
+@pytest.mark.parametrize("reverted", [False, True])
+def test_a_capped_fix_chain_on_the_release_pages(
+    store: Store, monkeypatch: pytest.MonkeyPatch, reverted: bool
+) -> None:
+    """The coordinator ask pages only while the judged land is still in scope."""
+    from precis.workers.job_types import release_poll as rp
+
+    use_lanes(monkeypatch)
+    _paging_release(store)
+    pages = _ops_pages(monkeypatch)
+    mint, f3 = _depth3_fix(store)
+    sha = "ddd4444" + "0" * 33
+    undo = "f" * 40
+    _land(store, f3, sha[:7])
+    land = rp._GitLand(sha, f"fix (td{f3})", None, ("src/precis/plans/release.py",))
+    revert = rp._GitLand(undo, 'Revert "fix"', None, land.paths, branch_only=True)
+    monkeypatch.setattr(
+        rp, "_release_lands", lambda _: [land, revert] if reverted else [land]
+    )
+    monkeypatch.setattr(
+        rp, "_branch_carries", lambda *_: ({}, {sha, undo} if reverted else set(), [])
+    )
+    r4 = T.mint_reviewer(store, mint.root_id, f3)
+    _job(store, r4, lane="claude-sub")
+    _todo_comment(store, r4, "review: FIX — hole four")
+    pd.run_pass(store)
+    (ask,) = [
+        c
+        for c in _children(store, mint.root_id)
+        if "ask-coordinator" in _open_tags(store, c)
+    ]
+    assert pages == [] if reverted else any(f"td{ask}" in title for title, _ in pages)
+
+
+def test_the_release_hold_page_never_fails_the_mint(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed ops push must not break the ask write — the page is
+    best-effort, the ask stands either way."""
+    use_lanes(monkeypatch)
+
+    def boom(store: Any, title: str, body: str, **kw: Any) -> bool:
+        raise RuntimeError("ops channel down")
+
+    monkeypatch.setattr(pd.alerts, "queue_ops_message", boom)
+    _paging_release(store)
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node(
+            "task",
+            "Wire the land's remote flag",
+            {"op": "run_slice"},
+            body="Fix: add a --remote flag to scripts/ship for harness diffs.",
+        )
+
+    mint = T._run(store, None, build)
+    task = mint.ids["task"]
+    store.stamp_ref_meta(task, {"land_target": "release/r7"})
+    res = pd.run_pass(store)
+    assert res.asks == 1
+    (ask,) = _blocked_by_ids(store, task)
+    assert "ask-coordinator" in _open_tags(store, ask)
+
+
+def test_a_release_hold_lookup_fault_still_parks_the_work(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review td761357: the post-mint hold lookup reads the reviewer's
+    judged shas — a failed read must not abort the tick after the ask
+    committed and before the caller stamps ``waiting-for:coordinator``
+    on the root. The ask stands, no page fires, the parking finishes."""
+    use_lanes(monkeypatch)
+    pages = _ops_pages(monkeypatch)
+    _paging_release(store)
+    mint, f3 = _depth3_fix(store)
+    _land(store, f3, "ddd4444")
+    r4 = T.mint_reviewer(store, mint.root_id, f3)
+    _job(store, r4, lane="claude-sub")
+    _todo_comment(store, r4, "review: FIX — hole four")
+    real = pd._reviewed_shas
+
+    def flaky(store: Any, plan: Any, n: Any) -> list[str]:
+        # Raise only on the post-mint call: the plan then already
+        # carries the freshly minted coordinator ask.
+        if any("ask-coordinator" in node.open_tags for node in plan.nodes.values()):
+            raise RuntimeError("reviewer comment read blew up")
+        return real(store, plan, n)
+
+    monkeypatch.setattr(pd, "_reviewed_shas", flaky)
+    pd.run_pass(store)
+    (ask,) = [
+        c
+        for c in _children(store, mint.root_id)
+        if "ask-coordinator" in _open_tags(store, c)
+    ]
+    assert pages == []
+    assert "waiting-for:coordinator" in _open_tags(store, mint.root_id)
+
+
+def test_a_concurrent_comment_retries_the_deploy_refusal_write(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review td761357: a human comment taking the next ord between the
+    refusal write's read and its insert raises UniqueViolation — the
+    write retries once (stamp included, via the rolled-back tx) instead
+    of aborting the tick before ``meta.dispatch_hold`` is stamped."""
+    from psycopg.errors import UniqueViolation
+
+    from precis.workers.job_types import release_deploy as rd
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node("deploy", "Deploy", {"op": "release_deploy"})
+
+    mint = T._run(store, None, build)
+    deploy = mint.ids["deploy"]
+    monkeypatch.setattr(rd, "_refusal", lambda store, params: ("gate hold", None))
+    real_insert = store.chunks.insert_chunks
+    state = {"raised": False}
+
+    def flaky_insert(ref_id: Any, chunks: Any, **kw: Any) -> Any:
+        if (
+            not state["raised"]
+            and int(ref_id) == deploy
+            and any(
+                str(getattr(c, "text", "")).startswith("plan_dispatch:") for c in chunks
+            )
+        ):
+            state["raised"] = True
+            raise UniqueViolation("concurrent comment took the ord")
+        return real_insert(ref_id, chunks, **kw)
+
+    monkeypatch.setattr(store.chunks, "insert_chunks", flaky_insert)
+    res = pd.run_pass(store, now=datetime.now(UTC))
+    note = f"td{deploy}: release_deploy not dispatched — gate hold"
+    assert res.logged == [note]
+    assert _meta(store, deploy)[pd.DEPLOY_REFUSAL_LOGGED_KEY] == note
+    assert _comment_texts(store, deploy) == [f"plan_dispatch: {note}"]
+    # The hold still stamps — the collision must not abort dispatch.
+    assert _meta(store, deploy)["dispatch_hold"]["reason"] == (
+        "release_deploy not dispatched — gate hold"
+    )
+
+
 def test_brief_boilerplate_never_routes(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -13885,6 +14147,31 @@ def test_a_dry_run_logs_no_cut_refusal(store: Store) -> None:
 # ── gr702442: a refused deploy is visible on its node ───────────────
 
 
+def test_a_changed_host_gap_starts_a_new_wait(store: Store) -> None:
+    start = datetime.now(UTC).replace(microsecond=0)
+    now = start + pd.HOST_GAP_WAIT
+    reason = pd._host_gap_reason("build-1", "codex", review=True)
+    previous = pd._host_gap_reason("build-1", "claude", review=True)
+    key = pd.DISPATCH_HOLD_KEY
+    ref = store.insert_ref(
+        kind="todo",
+        slug=None,
+        title="Review",
+        meta={key: {"reason": previous, "since": pd._iso(start)}},
+    )
+    node: Any = SimpleNamespace(id=int(ref.id), meta=dict(ref.meta or {}))
+    plan: Any = SimpleNamespace(todos=lambda: [node])
+    res = pd.PassResult(dry_run=False)
+    res.dispatch_holds[node.id] = reason
+    writer = pd._Writer(store, False)
+
+    pd._stamp_dispatch_holds(plan, writer, res, now)
+    assert not pd._host_gap_aged(node, reason, now)
+    pd._stamp_dispatch_holds(plan, writer, res, now + timedelta(minutes=1))
+    assert _meta(store, node.id)[key]["since"] == pd._iso(now)
+    assert pd._host_gap_aged(node, reason, now + pd.HOST_GAP_WAIT)
+
+
 def test_dispatch_hold_tracks_release_refusal_changes(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -13899,8 +14186,9 @@ def test_dispatch_hold_tracks_release_refusal_changes(
     mint = T._run(store, None, build)
     deploy, cut = mint.ids["deploy"], mint.ids["cut"]
     why: str | None = "first hold"
+    cut_why = "cut hold"
     monkeypatch.setattr(rd, "_refusal", lambda store, params: (why, None))
-    monkeypatch.setattr(rc, "_cut_target", lambda store, todo_id: (None, "cut hold"))
+    monkeypatch.setattr(rc, "_cut_target", lambda store, todo_id: (None, cut_why))
     psettings.set_setting("release.cut_host", "deploy-host", store=store)
     key = "dispatch_hold"
     start = datetime.now(UTC)
@@ -13921,23 +14209,91 @@ def test_dispatch_hold_tracks_release_refusal_changes(
     pd.run_pass(store, now=start + timedelta(minutes=1))
     assert _meta(store, deploy)[key] == first
     why = "second hold"
+    cut_why = "changed cut hold"
     changed = start + timedelta(minutes=2)
     pd.run_pass(store, now=changed)
+    # gr682541 review td761357: the since is the CONTINUOUS-hold clock —
+    # it survives reason changes while the hold persists, so a refusal
+    # whose text moves every tick still ages into release_poll's ask.
     assert _meta(store, deploy)[key] == {
         "reason": "release_deploy not dispatched — second hold",
-        "since": pd._iso(changed),
+        "since": pd._iso(start),
     }
+    assert _meta(store, cut)[key]["since"] == pd._iso(changed)
     why = "first hold"
     returned = start + timedelta(minutes=3)
     pd.run_pass(store, now=returned)
-    assert _meta(store, deploy)[key] == {**first, "since": pd._iso(returned)}
-    assert _comment_texts(store, deploy) == []
+    assert _meta(store, deploy)[key] == {**first, "since": pd._iso(start)}
+    # gr682541: the refused deploy also comments its hold on the node,
+    # once per change — the repeat in between commented nothing new.
+    assert _comment_texts(store, deploy) == [
+        f"plan_dispatch: td{deploy}: release_deploy not dispatched — first hold",
+        f"plan_dispatch: td{deploy}: release_deploy not dispatched — second hold",
+        f"plan_dispatch: td{deploy}: release_deploy not dispatched — first hold",
+    ]
     assert _comment_texts(store, cut) == []
 
     why = None
     pd.run_pass(store, now=start + timedelta(minutes=4))
     assert _jobs_under(store, deploy)
     assert _meta(store, deploy).get(key) is None
+    assert _meta(store, deploy).get(pd.DEPLOY_REFUSAL_LOGGED_KEY) is None
+
+
+def test_a_refused_deploy_comments_and_job_results_once_per_change(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr682541: the ``release_deploy`` node's dispatch refusal is written
+    on the node itself — a comment per change, deduped — and queued for
+    the tick job's ``job_result``; a dispatch clears the stamp so the
+    next refusal comments again."""
+    from precis.workers.job_types import release_deploy as rd
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node("deploy", "Deploy", {"op": "release_deploy"})
+
+    mint = T._run(store, None, build)
+    deploy = mint.ids["deploy"]
+    why: str | None = "gate hold"
+    monkeypatch.setattr(rd, "_refusal", lambda store, params: (why, None))
+
+    res = pd.run_pass(store, now=datetime.now(UTC))
+    note = f"td{deploy}: release_deploy not dispatched — gate hold"
+    assert res.logged == [note]
+    assert _meta(store, deploy)[pd.DEPLOY_REFUSAL_LOGGED_KEY] == note
+    assert _comment_texts(store, deploy) == [f"plan_dispatch: {note}"]
+
+    res = pd.run_pass(store, now=datetime.now(UTC))
+    assert res.logged == [] and len(_comment_texts(store, deploy)) == 1
+    why = "gate hold moved"
+    res = pd.run_pass(store, now=datetime.now(UTC))
+    moved = f"td{deploy}: release_deploy not dispatched — gate hold moved"
+    assert res.logged == [moved]
+    assert _comment_texts(store, deploy)[-1] == f"plan_dispatch: {moved}"
+
+    why = None
+    pd.run_pass(store, now=datetime.now(UTC))
+    assert _meta(store, deploy).get(pd.DEPLOY_REFUSAL_LOGGED_KEY) is None
+    _succeed_newest(store, deploy, "failed")
+    why = "gate hold"
+    pd.run_pass(store, now=datetime.now(UTC))
+    assert len(_comment_texts(store, deploy)) == 3
+
+
+def test_a_dry_run_writes_no_deploy_refusal(store: Store) -> None:
+    """A read-only pass neither comments nor stamps the deploy node."""
+    ref = store.insert_ref(kind="todo", slug=None, title="deploy", meta=None)
+    res = pd.PassResult(dry_run=True)
+    node: Any = SimpleNamespace(id=int(ref.id), meta={})
+    pd._log_deploy_refusal(pd._Writer(store, True), res, node, "td1: refused")
+    assert res.logged == [] and node.meta == {}
+    assert _comment_texts(store, int(ref.id)) == []
+    assert pd.DEPLOY_REFUSAL_LOGGED_KEY not in _meta(store, int(ref.id))
+    pd._log_deploy_refusal(pd._Writer(store, False), res, node, "td1: refused")
+    assert res.logged == ["td1: refused"]
+    assert _comment_texts(store, int(ref.id)) == ["plan_dispatch: td1: refused"]
+    assert _meta(store, int(ref.id))[pd.DEPLOY_REFUSAL_LOGGED_KEY] == "td1: refused"
 
 
 # ── gr713351: the first cut is pinned to release.cut_host ───────────

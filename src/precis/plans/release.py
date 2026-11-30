@@ -612,6 +612,11 @@ def _approval_asks(store: Store, todo_id: int) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
+#: Engine-review blocker clauses share one refusal line. The deploy hold
+#: watchdog uses the same separator to recover each clause's next step.
+REVIEW_BLOCKER_SEPARATOR = "; "
+
+
 def may_release(
     store: Store,
     stage: Literal["cut", "deploy"],
@@ -720,7 +725,8 @@ def may_release(
             if held:
                 return (
                     False,
-                    f"{rel['rN']} waits on its engine reviews — {'; '.join(held)}",
+                    f"{rel['rN']} waits on its engine reviews — "
+                    f"{REVIEW_BLOCKER_SEPARATOR.join(held)}",
                 )
             sha12 = str(rel.get("sha") or "").lower()[:LANDED_SHA_LEN]
             # gr741486: the verdict below is the recorded sha's. A push

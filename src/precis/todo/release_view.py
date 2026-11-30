@@ -469,9 +469,9 @@ def _wait_asks(store: Store, key: str, rn: str) -> list[int]:
 
 def _refusal(node: _Node) -> tuple[str, datetime | None] | None:
     """The stored reason a held node carries, with since when: the
-    deploy's ``meta.dispatch_hold`` stamp — the dispatcher rewrites it
-    each tick the hold persists, with the reason and its UTC since time
-    (a dispatch clears it) — or the cut's ``cut_refusal_logged``."""
+    deploy's ``meta.dispatch_hold`` stamp — the dispatcher restamps it
+    when the reason changes, keeping the ``since`` the hold began (a
+    dispatch clears it) — or the cut's ``cut_refusal_logged``."""
     if node.role == "cut":
         note = node.meta.get("cut_refusal_logged")
         return (str(note), None) if note else None

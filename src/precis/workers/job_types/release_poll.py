@@ -85,12 +85,26 @@ budget is GitHub's unauthenticated 60/h per IP):
    ``release.auto_carry`` off, or once the deploy started, the ask files
    at once. The same tick closes a carry node that has nothing left to
    do, so one the plan tick never dispatched cannot hold the pass open.
-   While a pass is open the poll also
+   A deploy node carrying a dispatch hold
+   (``meta.dispatch_hold``, the stamp ``plan_dispatch`` restamps when
+   the refusal's text changes, keeping the hold's original ``since``)
+   past :data:`DEPLOY_HOLD_ASK_AFTER_MIN` files one
+   ``release-stuck:td<deploy>:deploy-hold`` ask quoting the live
+   refusal — the hold used to live only in the tick's output and the
+   node's stamp (gr682541); a wait on a live approval ask or an
+   explicit ``hold`` answer files nothing
+   (:func:`_approval_hold_owned`), the open-pass blocker names it too
+   (:func:`_open_pass_blocker`), and an unparsable windows setting —
+   itself a cut blocker — does not bury it (td761357). While a pass is
+   open the poll also
    keeps it on its branch's head (:func:`follow_moved_head`, gr741486):
    a push after the pass's last verdict — a carried corrective —
    restamps the release, reopens the fix loop and mints one poll, so
    the deploy waits for the new head's verdict and a red there is
-   fixed like any other.
+   fixed like any other. A loop someone closed ``won't-do`` or
+   ``cancelled`` is not reopened, and that persistent refusal is no
+   done restamp: the deploy hold it names still files its ask once the
+   deadline passes (td761357).
 6. In flight on origin: ``GET .../git/matching-refs/heads/release/`` and
    ``.../git/matching-refs/tags/deployed/`` (each returns the whole
    prefix unpaginated — :data:`_HEAD_CAP` and :data:`_TAG_CAP` bound
@@ -141,11 +155,11 @@ import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from precis.plans import pr_class
 from precis.plans import release as _release
-from precis.plans.nodes import finish_mint
+from precis.plans.nodes import DISPATCH_HOLD_KEY, finish_mint
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
@@ -253,6 +267,87 @@ CUT_HOLD_ASK_AFTER_MIN = 60
 #: The cut hold's stage name on that ask's ``release-stuck:`` tag (the
 #: name predates the release train; it stays the dedupe key).
 _CUT_HOLD_STAGE = "recut-hold"
+
+#: A deploy node whose recorded dispatch hold (``meta.dispatch_hold``,
+#: written by ``plan_dispatch`` when a ``release_deploy`` refusal stands
+#: or changes, keeping the ``since`` the hold began) is this old files
+#: ONE stuck ask quoting it (gr682541) —
+#: r316's deploy waited nine hours on the engine-review gate with the
+#: refusal only in the tick's output.
+DEPLOY_HOLD_ASK_AFTER_MIN = 60
+
+#: The deploy hold's stage name on the ask's ``release-stuck:`` tag.
+_DEPLOY_HOLD_STAGE = "deploy-hold"
+
+#: Hand verbs for a hold the engine-review gate explains — answer the
+#: review-wait asks or finish the reviews; the deploy dispatches itself
+#: once every hold line clears.
+_DEPLOY_REVIEW_VERBS = (
+    "answer the holding lands' `release-review-wait:` asks or finish "
+    "their reviews — the deploy dispatches itself once every hold line "
+    "clears"
+)
+
+#: Hand verbs for a hold another release explains (an open pass, a
+#: release branch in flight): finish that release or wait it out.
+_DEPLOY_FLIGHT_VERBS = (
+    "finish or wait out the release the hold names — this deploy "
+    "dispatches itself once it clears"
+)
+
+#: Hand verbs for any other hold: clear the blocker the refusal names.
+_DEPLOY_CLEAR_VERBS = (
+    "clear the blocker the hold names — the deploy dispatches itself "
+    "once every hold line clears"
+)
+
+_DEPLOY_STEP_CAP = 200
+
+
+def _deploy_hold_verbs(reason: str) -> str:
+    """The hand verbs matching the recorded refusal (gr682541, review
+    td761357): a refusal carrying its own ``next:`` step (a host-pin, a
+    missing setting) names each clause's step, with a visible ellipsis
+    if it exceeds the per-step cap; the engine-review gate's
+    hold names its review-wait asks; a hold another release explains (an
+    open pass, a branch in flight) says finish that release; anything
+    else says clear the named blocker. In every case the deploy
+    dispatches itself once the hold clears — the human moves the
+    blocker, never the deploy."""
+    if reason.startswith("not approved — "):
+        # An approval refusal may quote a free-form answer, not guidance.
+        return _DEPLOY_CLEAR_VERBS
+    parts: list[str] = []
+    if "waits on its engine reviews" in reason:
+        parts.append(_DEPLOY_REVIEW_VERBS)
+    if re.search(r"\b(?:in flight|release-pass td\d+ is open)\b", reason):
+        parts.append(_DEPLOY_FLIGHT_VERBS)
+    steps: list[str] = []
+    for clause in reason.replace(_release.REVIEW_BLOCKER_SEPARATOR, "\n").splitlines():
+        match = re.search(r"\bnext:[ \t]*(.+)", clause, re.IGNORECASE)
+        if match is None or not (step := match[1].strip()):
+            continue
+        if "params.target_node=" in step:
+            # Correct the existing deploy node's pin on the cut's host.
+            parts.append(
+                "correct the dispatch pin (the cut's recorded host, "
+                "params.target_node on the deploy) so the existing deploy "
+                "node retries itself"
+            )
+            continue
+        steps.append(step)
+    if steps:
+        visible_steps = (
+            step[: _DEPLOY_STEP_CAP - 1].rstrip() + "…"
+            if len(step) > _DEPLOY_STEP_CAP
+            else step
+            for step in dict.fromkeys(steps)
+        )
+        parts.append(
+            "follow the refusal's recorded next step: " + " | ".join(visible_steps)
+        )
+    return "; also ".join(parts) if parts else _DEPLOY_CLEAR_VERBS
+
 
 #: Lines a recorded hold keeps (:func:`_kept_hold_lines`), plus a count.
 CUT_HOLD_LINES_CAP = 20
@@ -765,12 +860,15 @@ def _branch_run(repo: str, branch: str) -> dict[str, Any] | None:
     return runs[0] if runs and isinstance(runs[0], dict) else None
 
 
-def _stuck_tag_exists(store: Any, n: int, stage: str) -> bool:
+def _stuck_tag_exists(
+    store: Any, n: int, stage: str, *, label: str | None = None
+) -> bool:
     """``True`` when a todo already carries the
     ``release-stuck:r<N>:<stage>`` tag in any status — the read-only
     pre-check that keeps a filed stage from ever costing another
     GitHub read."""
-    tag = f"{_STUCK_TAG_PREFIX}:r{n}:{stage}"
+    tok = label or f"r{n}"
+    tag = f"{_STUCK_TAG_PREFIX}:{tok}:{stage}"
     with store.pool.connection() as conn:
         row = conn.execute(
             """
@@ -3562,6 +3660,172 @@ def _cut_hold_ask(
     )
 
 
+def _deploy_hold(store: Any, root_id: int) -> tuple[int, dict[str, Any]] | None:
+    """``(deploy node id, meta.dispatch_hold)`` of the open pass
+    ``root_id``'s live deploy node carrying a dispatch hold — the stamp
+    ``plan_dispatch._stamp_dispatch_holds`` restamps when the refusal's
+    text changes, keeping the ``since`` the hold began (the
+    continuous-hold clock) — else ``None``. A node that dispatched or
+    closed carries no hold."""
+    for node_id, meta, status in _release._plan_nodes(store, root_id):
+        if status in _release._CLOSED or _op_type(meta) != "release_deploy":
+            continue
+        hold = meta.get(DISPATCH_HOLD_KEY)
+        if isinstance(hold, dict) and hold.get("reason") and hold.get("since"):
+            return node_id, hold
+    return None
+
+
+def _open_pass_blocker(store: Any, open_id: int) -> str:
+    """The ``release-pass td<N> is open`` blocker — naming the deploy's
+    recorded hold when one is stamped (gr682541: "release-pass is open"
+    alone hid r316's engine-review hold for nine hours)."""
+    line = f"release-pass td{open_id} is open"
+    found = _deploy_hold(store, open_id)
+    if found is None:
+        return line
+    deploy_id, hold = found
+    reason = str(hold.get("reason") or "").split("\n", 1)[0].strip()
+    return f"{line} — its deploy td{deploy_id} is held: {reason[:200]}"
+
+
+def _approval_hold_owned(store: Any, reason: str, asks: list[int]) -> bool:
+    """The ``not approved`` hold is already a human's item (review
+    td761357): a live approval ask nobody has answered yet, or the
+    refusing ask's newest answer is an explicit ``hold`` — the word on
+    its own, the same test :func:`precis.plans.release.approval`
+    applies. Anything else is not a hold decision: an answer naming
+    another release (a stale ``deploy r<M>`` — an r7 ask answered
+    ``deploy r6``) or no option at all can never clear, so the hold
+    escalates instead of sitting silent forever. No asks at all
+    (auto-deploy switched off after the pass minted) is nobody's item
+    either — it escalates."""
+    match = re.match(r"approval td(\d+) (has no answer|answered)\b", reason)
+    if match is None or (ask_id := int(match[1])) not in asks:
+        return False
+    answer = _release._newest_answer(store, ask_id)
+    if answer is None:
+        return (
+            match[2] == "has no answer"
+            and _status_of(store, ask_id) not in _release._CLOSED
+        )
+    return _release.HOLD_OPTION in answer.lower().split()
+
+
+def _deploy_hold_ask(
+    store: Any, root_id: int, *, now: datetime, dry_run: bool
+) -> str | None:
+    """The open pass's deploy node held on a dispatch refusal
+    (``meta.dispatch_hold``, gr682541) past
+    :data:`DEPLOY_HOLD_ASK_AFTER_MIN` files ONE stuck ask —
+    :func:`_file_stuck_ask`, deduped by its
+    ``release-stuck:td<deploy>:deploy-hold`` tag — quoting the live
+    refusal the recheck confirmed: the stamp's wording may lag it (the
+    dispatcher keeps the hold's first ``since`` across a wording change,
+    so the hold's clock is the recorded start either way) or be the
+    backup-window hold that masked a durable refusal. An approval hold
+    already owned by a human and a backup window on its own file
+    nothing. Returns its note, ``None`` when nothing is due."""
+    from precis.workers.job_types import plan_dispatch, release_deploy
+
+    found = _deploy_hold(store, root_id)
+    if found is None:
+        return None
+    deploy_id, hold = found
+    held = _minutes_since(now, hold.get("since"))
+    if held is None or held < DEPLOY_HOLD_ASK_AFTER_MIN:
+        return None
+    label = f"td{deploy_id}"
+    if _stuck_tag_exists(store, 0, _DEPLOY_HOLD_STAGE, label=label):
+        return None
+    if _release.deploy_started(store, root_id) is not None:
+        return None
+    # The dispatch tick can lag the latest corrective or approval, and a
+    # backup window can mask a durable refusal without clearing it.
+    # Confirm a refusal still stands before spending the node's one ask;
+    # the ask quotes the live wording, whatever the stamp recorded
+    # (td761357).
+    rel = _release.release_of(store, root_id)
+    deploy = store.get_ref(kind="todo", id=deploy_id)
+    if deploy is None:
+        return None
+    op = (deploy.meta or {}).get("op")
+    params = (
+        dict(op.get("params") or {}) if isinstance(op, dict) else {"todo_id": deploy_id}
+    )
+    if "target_node" not in params and (host := _release.pinned_host(store, deploy_id)):
+        params["target_node"] = host
+    current = plan_dispatch._params_problem(release_deploy.PARAMS_SCHEMA, params)
+    if current is None:
+        current, _ = release_deploy._refusal(store, params, recheck=True, now=now)
+    if current is None:
+        return None
+    reason = f"release_deploy not dispatched — {current}"
+    refusal = current.removeprefix("release_deploy: ")
+    if refusal.startswith(
+        ("held — inside the backup window ", "inside the backup window ")
+    ):
+        return None
+    if refusal.startswith("not approved — ") and _approval_hold_owned(
+        store,
+        refusal.removeprefix("not approved — "),
+        _release._approval_asks(store, deploy_id),
+    ):
+        return None
+    detail = f"deploy td{deploy_id} held: {reason[:500]}"
+    if rel is not None and "waits on its engine reviews" in refusal:
+        # The deploy validator checks reviews before the live branch
+        # head, so a moved head can hide under a review hold. Who puts
+        # the pass back on it: a live ci_verdict_poll adopts the head
+        # itself ("superseded by" -> record_head), and
+        # follow_moved_head — run before this check on every tick —
+        # restamps and re-polls an open or done fix loop. A loop closed
+        # won't-do/cancelled and a pass with no loop at all have no
+        # owner: the ask carries the reconciliation (td761357).
+        head = release_head(store, rel)
+        if head is not None and not _same_sha(head, str(rel.get("sha") or "")):
+            loop_id, loop_status, polling = _head_follow_state(store, root_id)
+            if polling == "active" or (
+                polling == "absent"
+                and loop_id is not None
+                and loop_status not in _release._CLOSED - {"done"}
+            ):
+                return None
+            detail += (
+                f"\nrelease/{rel['rN']} also moved to {head[:9]}. "
+                + (
+                    "Its CI poll is paused, so the pass needs "
+                    if polling == "paused"
+                    else f"Fix loop td{loop_id} is {loop_status}, so the pass needs "
+                    if loop_id is not None
+                    else "The pass has no release-fix loop, so it needs "
+                )
+                + "manual head reconciliation before deploy."
+            )
+    if (
+        _open_pass_id(store) != root_id
+        or _release.release_of(store, root_id) != rel
+        or _release.deploy_started(store, root_id) is not None
+        or _deploy_hold(store, root_id) != found
+    ):
+        return None
+    head12 = str((rel or {}).get("sha") or "")[:12].lower() or "unrecorded"
+    return _file_stuck_ask(
+        store,
+        0,
+        _DEPLOY_HOLD_STAGE,
+        int(held) - DEPLOY_HOLD_ASK_AFTER_MIN,
+        head12,
+        DEPLOY_HOLD_ASK_AFTER_MIN,
+        root_id,
+        dry_run=dry_run,
+        clock_txt=f"deploy hold since {hold.get('since')}",
+        detail=detail,
+        label=label,
+        verbs=_deploy_hold_verbs(refusal),
+    )
+
+
 def release_head(store: Any, rel: dict[str, Any]) -> str | None:
     """The live head of ``rel``'s release branch on GitHub, ``None`` when
     unreadable — ``ci_verdict_poll.fetch_head``, the reader the restamp
@@ -3584,18 +3848,24 @@ def _op_type(meta: dict[str, Any]) -> str:
     return str(op.get("type") or "") if isinstance(op, dict) else str(op or "")
 
 
-def _head_follow_state(store: Any, root_id: int) -> tuple[int | None, str, bool]:
-    """``(loop id, loop status, polling)`` for the pass ``root_id``: its
-    ``release-fix`` loop node and whether a ``ci_verdict_poll`` node (a
-    poll or a restamp) is still open anywhere in the plan."""
+def _head_follow_state(
+    store: Any, root_id: int
+) -> tuple[int | None, str, Literal["absent", "paused", "active"]]:
+    """The release-fix loop and the state of its pass's CI poll or restamp.
+
+    A paused poll still occupies the plan, but cannot reconcile its head.
+    """
     loop_id: int | None = None
     loop_status = "open"
-    polling = False
+    polling: Literal["absent", "paused", "active"] = "absent"
     for node_id, meta, status in _release._plan_nodes(store, root_id):
         if node_id == root_id:
             continue
         if _op_type(meta) == "ci_verdict_poll" and status not in _release._CLOSED:
-            polling = True
+            if status != "paused":
+                polling = "active"
+            elif polling == "absent":
+                polling = "paused"
         loop = meta.get("loop")
         if isinstance(loop, dict) and loop.get("body") == "release-fix":
             loop_id, loop_status = node_id, status
@@ -3607,6 +3877,15 @@ def _head_follow_skips(loop_id: int | None, loop_status: str, polling: bool) -> 
     hang the poll under, or a poll or restamp still open under an open
     loop — that iteration reads the live head itself."""
     return loop_id is None or (polling and loop_status not in _release._CLOSED)
+
+
+#: Marker in :func:`follow_moved_head`'s note when the release head
+#: moved but the fix loop was closed by hand: the follow takes no
+#: action, the note returns on every tick, and the deploy stays refused
+#: on the moved head. ``run_pass`` keys on this: the note is a
+#: persistent refusal, not a done restamp, so the deploy-hold ask still
+#: runs and the hold escalates once it reaches the deadline (td761357).
+_LOOP_CLOSED_REFUSAL = "was closed"
 
 
 def follow_moved_head(store: Any, root_id: int, *, dry_run: bool = False) -> str | None:
@@ -3636,7 +3915,11 @@ def follow_moved_head(store: Any, root_id: int, *, dry_run: bool = False) -> str
     costs no GitHub read. A loop someone closed ``won't-do`` or
     ``cancelled`` stays closed — they took the fixing over, and a red on
     their push must not start fixers again: the note says so and the
-    deploy stays refused on the moved head.
+    deploy stays refused on the moved head. That note carries
+    :data:`_LOOP_CLOSED_REFUSAL` and returns on every tick; it is a
+    persistent refusal, not an action, so ``run_pass`` still runs the
+    deploy-hold ask for it — otherwise the moved head would suppress
+    the one-hour escalation forever (td761357).
 
     One transaction under the mint lock and a row lock on the pass root:
     two ticks at once write one poll, and the cut record and the deploy
@@ -3650,7 +3933,7 @@ def follow_moved_head(store: Any, root_id: int, *, dry_run: bool = False) -> str
     if rel is None or _release.deploy_started(store, root_id) is not None:
         return None
     loop_id, loop_status, polling = _head_follow_state(store, root_id)
-    if _head_follow_skips(loop_id, loop_status, polling):
+    if _head_follow_skips(loop_id, loop_status, polling != "absent"):
         return None
     sha = str(rel.get("sha") or "").lower()
     head = release_head(store, rel)
@@ -3659,8 +3942,9 @@ def follow_moved_head(store: Any, root_id: int, *, dry_run: bool = False) -> str
     what = f"release/{rel['rN']} moved {sha[:9]} -> {head[:9]} after its last verdict"
     if loop_status in _release._CLOSED and loop_status != "done":
         return (
-            f"release head: {what} — loop td{loop_id} was closed {loop_status}, "
-            "so the pass is not put back on the head and its deploy stays refused"
+            f"release head: {what} — loop td{loop_id} {_LOOP_CLOSED_REFUSAL} "
+            f"{loop_status}, so the pass is not put back on the head and "
+            "its deploy stays refused"
         )
     if dry_run:
         return f"release head: {what} — would restamp and poll the new head"
@@ -3677,12 +3961,12 @@ def follow_moved_head(store: Any, root_id: int, *, dry_run: bool = False) -> str
         loop_id, loop_status, polling = _head_follow_state(store, root_id)
         if (
             loop_id is None
-            or _head_follow_skips(loop_id, loop_status, polling)
+            or _head_follow_skips(loop_id, loop_status, polling != "absent")
             or (loop_status in _release._CLOSED and loop_status != "done")
         ):
             return None
         did: list[str] = []
-        if not polling:
+        if polling == "absent":
             mint = templates.mint_release_head_poll(store, loop_id)
             did.append(f"minted poll td{mint.ids['poll']}")
         if loop_status == "done":
@@ -3729,6 +4013,41 @@ def _mint_reviewers_only(
             res.notes.append(fatal)
 
 
+def _held_deploy_watch(
+    store: Any,
+    res: PollResult,
+    root_id: int,
+    *,
+    now: datetime,
+    dry_run: bool,
+) -> None:
+    """The open pass ``root_id``'s head follow and deploy-hold
+    escalation, run on every tick that leaves the pass open —
+    ``follow_moved_head`` puts the pass back on a pushed head or names
+    a hand-closed loop's persistent refusal, then
+    :func:`_deploy_hold_ask` lets a still-held deploy age into its one
+    ask (gr682541). A done restamp (or a dry-run of one) owns the tick —
+    dispatch re-refuses on the new head with a fresh stamp — while the
+    hand-closed-loop note returns every tick, so the hold it names must
+    still escalate once it reaches the deadline (td761357)."""
+    try:
+        head_note = follow_moved_head(store, root_id, dry_run=dry_run)
+    except Exception:
+        log.warning("release_poll: head follow raised", exc_info=True)
+        head_note = "release head follow raised — next tick retries"
+    if head_note is not None:
+        res.notes.append(head_note)
+        if _LOOP_CLOSED_REFUSAL not in head_note:
+            return
+    try:
+        note = _deploy_hold_ask(store, root_id, now=now, dry_run=dry_run)
+    except Exception:
+        log.warning("release_poll: deploy-hold ask raised", exc_info=True)
+        note = "deploy-hold ask raised — next tick retries"
+    if note is not None:
+        res.notes.append(note)
+
+
 def run_pass(
     store: Any,
     *,
@@ -3757,6 +4076,13 @@ def run_pass(
     )
     if not ok:
         if blocked == f"{WINDOWS_SETTING} is unparsable: nothing minted":
+            # The unparsable setting is the cut blocker — no reviewers,
+            # no cut-hold ask — but it must not bury an open pass's held
+            # deploy: the follow and the hold's escalation still run
+            # (td761357).
+            hold_id = _open_pass_id(store)
+            if hold_id is not None:
+                _held_deploy_watch(store, res, hold_id, now=now, dry_run=dry_run)
             res.blocker = blocked
             return res
         open_id = (
@@ -3769,6 +4095,11 @@ def run_pass(
             dry_run=dry_run,
             rel=_release.release_of(store, open_id) if open_id is not None else None,
         )
+        # The deploy hold files even when the window (not the open pass)
+        # is the cut blocker: the window must not bury a review hold.
+        hold_id = open_id if open_id is not None else _open_pass_id(store)
+        if hold_id is not None:
+            _held_deploy_watch(store, res, hold_id, now=now, dry_run=dry_run)
         if open_id is not None:
             try:
                 note = _cut_hold_ask(store, open_id, now=now, dry_run=dry_run)
@@ -3777,14 +4108,9 @@ def run_pass(
                 note = "cut-hold ask raised — next tick retries"
             if note is not None:
                 res.notes.append(note)
-            try:
-                note = follow_moved_head(store, open_id, dry_run=dry_run)
-            except Exception:
-                log.warning("release_poll: head follow raised", exc_info=True)
-                note = "release head follow raised — next tick retries"
-            if note is not None:
-                res.notes.append(note)
-        res.blocker = blocked
+        res.blocker = (
+            _open_pass_blocker(store, open_id) if open_id is not None else blocked
+        )
         return res
     verdicts, notes, fatal, pin, scanned = _engine_verdicts(
         store, now=now, file_asks=True, dry_run=dry_run
@@ -3863,7 +4189,7 @@ def run_pass(
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MINT_LOCK_KEY,))
         open_id = _open_pass_id(store)
         if open_id is not None:
-            res.blocker = f"release-pass td{open_id} is open"
+            res.blocker = _open_pass_blocker(store, open_id)
             return res
         prior = _pass_for_sha(store, sha12)
         if prior is not None:

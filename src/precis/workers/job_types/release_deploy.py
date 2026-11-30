@@ -8,8 +8,10 @@ detached submit/poll under ``ssh_node``, same launcher as ``release_cut``.
 gate opens on any answer, :func:`precis.plans.release.approval` checks
 ``answer: deploy r<N>`` itself. Standing ``release.auto_deploy`` approval
 skips the ask at mint; existing asks still keep their answer contract.
-:func:`validate_submit` refuses otherwise (the tick notes "not dispatched"
-and mints nothing), and :func:`submit` rechecks before launching. There is
+:func:`validate_submit` refuses otherwise (the tick notes "not dispatched",
+comments the refusal on the deploy node once per change — gr682541 — and
+mints nothing; a hold past ``release_poll.DEPLOY_HOLD_ASK_AFTER_MIN``
+files one stuck ask), and :func:`submit` rechecks before launching. There is
 no param that names a release: r<N> comes from the plan root's
 ``meta.release``.
 
@@ -21,7 +23,8 @@ plus the fixes on ``release/r<N>`` after it — and the FIX/REVERT
 correctives their clearances rest on must be on ``release/r<N>``. A
 land on main after the cut is the next release's and holds nothing.
 :func:`validate_submit` refuses while any line stands (the tick notes
-"not dispatched" and mints nothing) and :func:`submit` re-checks; any
+"not dispatched", comments it on the node once per change and mints
+nothing) and :func:`submit` re-checks; any
 gate read error refuses — fail closed.
 
 **Host pin.** ``release_cut`` records the ``host`` and ``checkout`` it ran in
@@ -136,12 +139,18 @@ def _utcnow() -> datetime:
 
 
 def _refusal(
-    store: Any, params: dict[str, Any], *, running: bool = False
+    store: Any,
+    params: dict[str, Any],
+    *,
+    running: bool = False,
+    recheck: bool = False,
+    now: datetime | None = None,
 ) -> tuple[str | None, str | None]:
     """``(refusal, rN)``. Beyond approval, the deploy must sit where the cut
     ran (``meta.release.host`` / ``checkout``): at dispatch the host is the
     job's ``params.target_node`` (the tick pins it); once ``running`` it is
-    this worker's own node and checkout."""
+    this worker's own node and checkout. The watchdog's ``recheck`` is
+    read-only and looks through the transient backup window."""
     todo_id = params.get("todo_id")
     reason = _rc.factory_refusal(NAME) or _rc.todo_refusal(
         store, NAME, todo_id, required=True
@@ -169,9 +178,10 @@ def _refusal(
         store,
         "deploy",
         todo_id=todo_id,
-        now=_utcnow(),
+        now=now or _utcnow(),
+        dry_run=recheck,
         checks=("flight", "head", "branches", "deploy")
-        if running
+        if running or recheck
         else ("clock", "flight", "head", "branches", "deploy"),
     )
     if not ok:

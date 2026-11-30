@@ -20,9 +20,9 @@ status: active
 The `job_type` registry for the dark factory: the lanes that run
 slices, the plan ticks that drive todo subtrees, the watchers and
 the PR intake — the release pass and release-fix lanes live in
-[[precis-job-release-help]]. Submitting a plan (the recipe an
-agent normally wants) lives in [[precis-factory-submit-help]]; the
-generic submit shape and dispatch recipes in [[precis-job-help]].
+[[precis-job-release-help]]. Submitting a plan lives in
+[[precis-factory-submit-help]]; the generic submit shape and dispatch
+recipes in [[precis-job-help]].
 Check arming before submitting work or diagnosing a stalled plan:
 
 ```python
@@ -30,8 +30,8 @@ get(kind="job", id="/settings")  # Factory arming: schedules and kill controls
 ```
 
 The `Factory arming` section names `plan_dispatch`, `release_poll`,
-`ci_watch`, `pr_poll` and `gripe_validate`; interpretation and activity
-reads live in [[precis-job-observe-help]].
+`ci_watch`, `pr_poll` and `gripe_validate`; interpretation and
+activity reads: [[precis-job-observe-help]].
 
 ## Dispatch an existing todo to a lane now
 
@@ -45,8 +45,8 @@ no live `blocked-by` target, no `waiting-for:*` / `halt` /
 `meta.executor` on a plan node — the tick owns the jobs.
 
 A build also waits while its source gripe has an open `blocked-by`
-target: the tick mints no `run_slice` behind it (it records the
-`dispatch_hold` on the todo) and a queued build is held at claim. Held
+target: the tick mints no `run_slice` behind it (`dispatch_hold` on
+the todo) and a queued build is held at claim. Held
 builds are not rescued or counted as a stalled chain.
 
 ## Dark-factory job types — the lanes that run slices
@@ -56,7 +56,7 @@ builds are not rescued or counted as a stalled chain.
 | `run_slice`         | `ssh_node`      | Launch a slice todo through its enabled lane's adapter (`claude_p`, `codex_exec`, `devin_tree`) in its own clone `slice-td<id>-j<job>` (branch `slice/<id>`) cut from the build host's hub at the task's newest pushed work, else at `origin/main` (`origin/release/r<N>` when the todo's `meta.land_target` or a `land target: release/r<N>` brief line names one). Work goes to hub ref `refs/factory/build/<id>/<job>`, never GitHub; the worker saves leftovers there at job end. The next build, review and land run on the host `meta.build_ref` names. Only Claude gets precis MCP. Codex and Devin record everything in their final message, posted as `handoff:`. Devin refuses explicit models outside the lane's list; unpinned vendor lanes without a default pass no model flag. Job metadata records `lane`/`adapter`/`model`/`effort`. A branch that touches a human-only path fails. A todo's `repo:<name>` tag (its own, else its nearest tagged ancestor's; none means precis) picks the repo; `plan_dispatch` stamps `params.repo` for a non-default one and submit refuses a mismatch. A non-default repo builds only when it is open for the factory (closed by default). Clean exits with commits mint `land_slice`; failures reopen the todo with `attempt:<n>`. Generator roles: `reviewer` posts `review:`, `analyst` posts `analysis:`, others create child todos. Params `todo_id`, optional `lane`, `model`, `effort`, `head_sha`, `target_node`, `repo`. A job no host can place stays queued |
 | `land_slice`        | `ssh_node`      | Dark factory lander, minted by `run_slice` (one per slice, idem key `land_slice:td<id>`): ships `params.head` (hub ref `params.ref`) with the quick gate in its own clone, no LLM. A `repo` other than precis is admitted only when `params.repo` names an open repo whose profile uses this lander; it then squashes the branch, runs the repo's gate and pushes a plain fast-forward, with no release, tag or pull request. A todo with a land target (`meta.land_target = release/r<N>`, a release fix) ships onto `release/r<N>` instead: the change lands on that release branch only and main does not move. Green → `meta.landed_sha`, a `landed: <sha>` comment + `STATUS:done` on the todo when the ship's land-notify did not write them, the sha written into the plan's pending `sha-in-prod` gate, then the clone dropped, the task's hub refs deleted and `meta.build_ref` cleared. Red (lint ✖, merge conflict) → the job fails with the ✖ line, a `handoff:` comment names it, the todo returns to `STATUS:open` with `attempt:<n>` and the work stays in the hub for the next build (a rebase conflict stamps `meta.conflict`: a conflict-only attempt follows). With `pr: <n>` (a `pr-intake` plan's land node, `checked: true`) it lands the PR head on `slice/pr-<n>` with the checked gate and closes the PR with a comment naming the squash sha. Params `todo_id` plus `branch`, `ref` + `head` (a slice; `worktree` is ignored) or `pr`; optional `checked` (`true` selects the checked gate; default and `false` the quick one; `run_slice` mints it when the worker committed the tree it was left or the last `tests:` marker in its final message is not `ran`), `lane`, `target_node`, `repo`. |
 
-On an MCP-enabled `run_slice` lane, a healthy first launch event reads
+On an MCP-enabled `run_slice` lane the first launch event reads
 "(mcp token: slice …)". "(mcp token: shared)" means the builder has no
 precis MCP grant: every MCP call fails, it cannot read comments or skills,
 and it cannot be re-briefed by comment. The brief is still rendered at
@@ -76,7 +76,7 @@ run without precis MCP. Host-side token-dir recovery belongs to
 
 | `job_type`          | Executor        | What it does                                  |
 |---------------------|-----------------|-----------------------------------------------|
-| `plan_dispatch`     | `job_inproc`    | Dark factory: one pass over every plan subtree (`plan:<id>` tags, gate/loop/generate/auto_close nodes) — evaluate gates, re-mint loop bodies, close finished phases, mint one job per doable task (`meta.op`, default `run_slice`) in (prio ascending, id) order across every plan root — a node without a prio takes its nearest ancestor's, default 5 — act on a reviewer node's `review: LAND` / `review: FIX — <list>` / `review: REVERT — <why>` comment (close it; mint a fix task; mint a revert task and reopen the build), release claims older than 4 h, and park a task at its retry cap — `meta.retries` wins, else the lane-ladder length (2 for a model-pinned or ladder-less op; a verdictless review gets 2 at least) — into rescue; an `ask-user` + `showstopper` todo on a human-only hit, a declared deny blocker, no enabled lane, or a rescue's own ask. Params: optional `dry_run`. Read-only while the factory kill switch is on |
+| `plan_dispatch`     | `job_inproc`    | Dark factory: one pass over every plan subtree (`plan:<id>` tags, gate/loop/generate/auto_close nodes) — evaluate gates, re-mint loop bodies, close finished phases, mint one job per doable task (`meta.op`, default `run_slice`) in (prio ascending, id) order across every plan root — a node without a prio takes its nearest ancestor's, default 5 — act on a reviewer node's `review: LAND` / `review: FIX — <list>` / `review: REVERT — <why>` comment (close it; mint a fix task; mint a revert task and reopen the build), release claims older than 4 h, and park a task at its retry cap — `meta.retries` wins, else the lane-ladder length (2 for a model-pinned or ladder-less op; a verdictless review gets 2 at least) — into rescue; an `ask-user` + `showstopper` todo on a human-only hit, a declared deny blocker, no enabled lane, or a rescue's own ask. A coordinator ask on a release-bound node (`release/r<N>` land target, reviewer judged in the open release's scope, or `release-pass` root) also pages the ops channel at mint (gr682541). Params: optional `dry_run`. Read-only while the factory kill switch is on |
 | `factory_rescue_tick` | `job_inproc`  | Dark-factory stall watchdog: one pass — DB reads plus `gates.evaluate` on a stalled gate — judges every dispatchable plan node and `sha-in-prod` gate against its stage deadline (idle 20 min, queued 30 min, build 5 h, land 6 h, review 45 min, gate 72 h) — a node silent past it goes to RESCUE (one `rescue:<class>` tag, one gripe per failure signature): cancelled newest job, never dispatched, `post-land-write` (pending-sha gate after the build landed), `terminal-root` (a signal-dead non-terminal job left under the closed root is cleared `STATUS:cancelled`, linked onto the same signature gripe, not rescued), lane no-fit. A `sha-in-prod` gate at its deadline is evaluated first: an open verdict heals `STATUS:done`; a closed verdict's reason joins the key. Every gate write rechecks spec and STATUS under the row lock, so a rewritten spec or landed close skips the write (gr807328). A `run_slice` parked on a pinned lane held by an open lane-breaker ask is clocked from its first park (rechecks do not refresh it) and goes to RESCUE past the deadline. A queued job waits past the 30-min deadline if placement rules exclude every live host, the job type has `claim.max_running` set to zero, or each eligible host has executor cap zero or an active reserve that its executor honors. A `target_node` pin limits eligibility to that host. Holds (`waiting-for:`, `halt`, paused, open ask, `rescue:`, live `blocked-by`), parked nodes (fit lanes full/backed off) and `release-pass` plans are exempt. Then it runs the diagnose pass: a node in rescue gets one `claude-sub` diagnose task (a disabled, parked or backed-off pin falls back to another write-MCP lane) — `rescue: REARM` re-arms it once with a corrected brief, anything else files one `ask-user` todo blocking it — except a node under a closed ancestor (`terminal-root`, or a `won't-do` up its parent chain), which closes `STATUS:won't-do` with one note and no ask. Params: optional `dry_run`. Read-only while the factory kill switch is on |
 
 ## Dark-factory gripe passes — ci_watch and gripe_validate
@@ -124,17 +124,15 @@ from the same two parts, and both count:
 The router (`plan_dispatch._node_deny_paths`) routes a brief
 whose judged text names a deny path to a coordinator ask instead
 of minting a builder. A reviewer judges FIX findings against the
-same routing list, resolved when it launches and inlined into its
-brief (gr764084). That is the routing list, not the enforced
+same routing list, inlined into its
+brief at launch (gr764084). That is the routing list, not the enforced
 fence: it reads governed skills from the worker's filesystem,
-while the write gates read them from the land ref. The two differ
-only when the worker's checkout and the land ref do.
+while the write gates read them from the land ref.
 For Catpath, the reviewer brief and router use the Catpath repo
 profile's deny paths.
 
 The ask says "land it by hand, mint a builder outside the
-factory's deny rules, or drop the node". The how-to, for the
-owner:
+factory's deny rules, or drop the node". The owner's how-to:
 
 - Land it by hand: the owner edits and ships in the main checkout
   — the only route for a governed skill or a human-only path,
@@ -160,7 +158,7 @@ owner:
 
 There is no per-path one-off exception: the write gates accept
 no single-file override, so "authorise the builder to touch just
-this denied file" is not a state the factory can be put in — the
+this denied file" is not a reachable state — the
 choice is a hand land, the whole-list relax, or a drop. The only
 coded exceptions are content-checked ones (a `pin_bump` land
 raising just its `autocatpath_min_version` line, td659522). Reto
@@ -176,7 +174,7 @@ The release pass and release-fix job types (`release_cut`,
 `release_confirm` + `merge_back`, `ci_red_digest`, `ci_rerun`,
 `release_poll`) moved to [[precis-job-release-help]].
 
-On demand, `reap_worktrees` runs on `ssh_node` and reports removed and kept local worktrees and branches by bucket. Optional params are `target_node` and `resources`.
+On demand, `reap_worktrees` (`ssh_node`) reports removed and kept local worktrees and branches by bucket; optional params `target_node`, `resources`.
 
 ## Inbound pull-request job types — the pr-intake plan
 

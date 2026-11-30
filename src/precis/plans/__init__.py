@@ -67,8 +67,21 @@ The dispatcher tick lives with the other job types
 model and its pure evaluators, the worker side holds the pass.
 The tick stores the current dispatch hold on the todo as
 ``meta.dispatch_hold = {reason, since}``, so operators can inspect it
-independently of the tick summary. Identical reasons keep their first
-observed UTC time. File overlap can hold a queued job at claim time,
+independently of the tick summary. Deploy holds keep their first observed
+UTC time across reason changes so the watchdog can age a continuous hold.
+Other nodes start a new clock when the reason changes, so operations such
+as pin removal age the specific hold they act on.
+The release poll follows a moved head and checks
+the current deploy refusal before filing the node's one ask, so stale
+dispatch evidence cannot consume that escalation. Once a review refusal is
+confirmed, an unreadable head or a paused CI poll leaves escalation available.
+The recheck applies the
+dispatcher’s parameter checks and looks through a backup window to find
+any current deploy blocker.
+The ask reads each
+engine-review blocker's next step, with a per-step cap to keep long
+instructions from hiding later blockers.
+File overlap can hold a queued job at claim time,
 so the tick checks queued builds as well as unminted candidates. A source
 gripe's open blocker holds a new build before mint and an existing job
 at claim. The chain and node stall checks also read the live edge because

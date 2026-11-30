@@ -276,6 +276,14 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    Capacity and
    temporary lane holds still wait in ``run_slice``; answering the ask
    after enabling a lane or retargeting the class releases the node.
+   Every coordinator ask minted on a release-bound node — a
+   ``release/r<N>`` land target on the node, a reviewer whose judged
+   land sits in the open release's scope, or any node under the
+   ``release-pass`` root — also pushes one ops-channel page at mint
+   (:func:`_page_release_hold`, gr682541): an
+   ``ask-coordinator`` + ``showstopper`` todo is only a row in the asks
+   list, and r316's routed fix ask td678531 sat there a day while the
+   deploy waited on it.
    The tick owns plan retries, so a retry drops the ``child-failed:`` tags
    the failure bubble left. **Re-land** (gr570187): a task whose newest
    job is a failed ``land_slice`` carrying ``attempt_free == "infra-land"``
@@ -650,6 +658,9 @@ from itertools import groupby
 from operator import itemgetter
 from typing import Any, Literal, overload
 
+from psycopg.errors import UniqueViolation
+
+from precis import alerts
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
 from precis.errors import BadInput
@@ -2927,6 +2938,9 @@ def _mint_coordinator_ask(
     ``extra_meta`` adds top-level keys beside ``meta.ask`` (never inside
     it — ``check_ask_meta`` refuses unknown ask keys): the marker a
     later pass seeks the ask by (:func:`_park_preland_rounds`, gr738860).
+    A minted ask on a release-bound node (:func:`_release_hold`) also
+    pushes one ops-channel page (gr682541): the asks list alone hid
+    r316's routed fix for a day while the deploy waited on it.
     """
     # A root task/generator must stay childless so it can dispatch after
     # repair; its ask sits alongside it, still linked as its blocker.
@@ -3004,7 +3018,78 @@ def _mint_coordinator_ask(
         plan.blockers.setdefault(n.id, []).append(
             _Blocker(id=ask_id, status="open", is_ask=True, created_at=now)
         )
+    # The hold lookup reads the reviewer's judged shas (its targets'
+    # comments) — a failed read must not abort the tick now that the ask
+    # is committed and the caller still has parking to finish (review
+    # td761357): the page is best-effort, so a lookup fault only skips it.
+    try:
+        held = _release_hold(store, plan, n)
+    except Exception:
+        log.warning("plan_dispatch: release-hold lookup raised", exc_info=True)
+        held = None
+    if held is not None:
+        _page_release_hold(store, n, ask_id, title, held)
     return ask_id
+
+
+def _release_hold(store: Any, plan: _Plan, n: _Node) -> str | None:
+    """The live release a coordinator ask on ``n`` holds (gr682541 want
+    3), else ``None``: the ``release/r<N>`` land target stamped on ``n``
+    itself — a review fix or a release-fix iteration minted for the open
+    release's scope, like td678528 whose routed ask td678531 sat a day
+    in the asks list while r316's deploy waited; for a reviewer, the
+    branch :func:`_release_scope_target` names its judged land — the
+    release its capped FIX chain was cut for; or the ``release-pass``
+    root ``n`` sits under. A sha a second repo governs is no precis sha:
+    its scope is never read (:func:`_review_fix`'s own rule)."""
+    from precis.workers.job_types import release_poll as _rp
+
+    open_id = _rp._open_pass_id(store)
+    if open_id is None or _release.deploy_started(store, open_id) is not None:
+        return None
+    rel = _release.release_of(store, open_id)
+    branch = _release.release_branch(str(rel["rN"])) if rel is not None else None
+    target = _release.land_target_of(n.meta)
+    if target is not None:
+        return target if target == branch else None
+    if _is_reviewer(n) and _second_repo(plan, n) is None:
+        scope = _release_scope_target(
+            store,
+            _reviewed_shas(store, plan, n),
+            [t.id for t in _review_targets(plan, n)],
+        )
+        if scope is not None and scope == branch:
+            return scope
+    if n.root == open_id:
+        return f"{branch} (pass td{open_id})" if branch else f"release pass td{open_id}"
+    return None
+
+
+def _page_release_hold(
+    store: Any, n: _Node, ask_id: int, title: str, held: str
+) -> None:
+    """Page the coordinator seat for a coordinator ask minted on a
+    release-bound node (gr682541): an ``ask-coordinator`` +
+    ``showstopper`` todo is only a row in the asks list, and r316's
+    routed fix ask td678531 sat there for a day while the deploy waited
+    on it. One best-effort ops push per minted ask
+    (:func:`precis.alerts.queue_ops_message`; dark until
+    ``PRECIS_OPS_ALERT_TARGET`` is wired) — a failed push never fails
+    the mint."""
+    try:
+        alerts.queue_ops_message(
+            store,
+            f"coordinator ask td{ask_id} holds {held}",
+            (
+                f"plan_dispatch filed ask td{ask_id} on td{n.id} — "
+                f"{title}. It blocks {held}: the release waits on the "
+                "answer. Read and answer the ask; the work re-arms when "
+                "it closes."
+            ),
+            reason=f"release-hold coordinator-ask td{ask_id}",
+        )
+    except Exception:
+        log.warning("plan_dispatch: release-hold page failed", exc_info=True)
 
 
 def _reviewed_shas(store: Any, plan: _Plan, n: _Node) -> list[str]:
@@ -3057,8 +3142,14 @@ def _release_scope_target(
         log.warning("plan_dispatch: release scope unreadable", exc_info=True)
         return None
     branch = _release.release_branch(str(rel["rN"]))
-    for sha in [land.sha for land in lands] + [src.sha for src in picked.values()]:
-        if any(sha.startswith(s.lower()) or s.lower().startswith(sha) for s in shas):
+    for land in lands:
+        if land.sha in undone:
+            continue
+        if any(
+            _rp._same_sha(sha, s)
+            for sha in (land.sha, picked.get(land.sha, land).sha)
+            for s in shas
+        ):
             return branch
     wanted = set(todos)
     for land in lands:
@@ -10869,6 +10960,10 @@ def _block_route(
 #: The release_cut node's last logged refusal (:func:`_log_cut_refusal`).
 CUT_REFUSAL_LOGGED_KEY = "cut_refusal_logged"
 
+#: The release_deploy node's last commented refusal
+#: (:func:`_log_deploy_refusal`).
+DEPLOY_REFUSAL_LOGGED_KEY = "deploy_refusal_logged"
+
 
 def _log_cut_refusal(w: _Writer, res: PassResult, n: _Node, note: str | None) -> None:
     """Log a ``release_cut`` node's dispatch refusal once per change
@@ -10885,6 +10980,57 @@ def _log_cut_refusal(w: _Writer, res: PassResult, n: _Node, note: str | None) ->
     if note is not None:
         res.logged.append(note)
         log.info("plan_dispatch: %s", note)
+
+
+def _log_deploy_refusal(
+    w: _Writer, res: PassResult, n: _Node, note: str | None
+) -> None:
+    """Comment a ``release_deploy`` node's dispatch refusal on the node
+    once per change (gr682541): r316's engine-review hold sat nine hours
+    and r319's half an hour as a ``meta.dispatch_hold`` stamp no plain
+    ``get`` shows — the deploy node carried no comment and had no job
+    log at all. A changed ``note`` is commented on the node and stamped
+    (``meta.deploy_refusal_logged`` dedupes) in ONE transaction — a
+    committed stamp with no comment would suppress every later tick's
+    unchanged refusal (review td761357); a dispatch (``note`` ``None``)
+    drops the stamp so the next refusal comments again. An ordinal
+    collision (a concurrent human comment taking the next ord between
+    the read and the insert) retries the whole write once — the normal
+    comment writer's own contract — instead of aborting the tick before
+    ``meta.dispatch_hold`` is stamped. A dry run writes nothing."""
+    if w.dry_run or note == n.meta.get(DEPLOY_REFUSAL_LOGGED_KEY):
+        return
+    if note is None:
+        w.stamp_meta(n, {DEPLOY_REFUSAL_LOGGED_KEY: None})
+        return
+
+    def _write() -> None:
+        with w.store.tx() as conn:
+            w.store.stamp_ref_meta(n.id, {DEPLOY_REFUSAL_LOGGED_KEY: note}, conn=conn)
+            existing = w.store.chunks.list_chunks_for_ref(n.id, conn=conn)
+            ord_ = max((int(c.ord) for c in existing), default=0) + 1
+            w.store.chunks.insert_chunks(
+                n.id,
+                [
+                    ChunkInsert(
+                        ord=ord_,
+                        text=f"plan_dispatch: {note}",
+                        meta={"chunk_kind": _COMMENT_KIND, **worker_comment_meta()},
+                    )
+                ],
+                conn=conn,
+            )
+
+    try:
+        _write()
+    except UniqueViolation:
+        # The tx rolled back (stamp included), so one fresh read+write is
+        # safe; a second collision surfaces, like the handler's writer.
+        _write()
+    # The in-memory node follows the commit, so a raise leaves it untouched.
+    n.meta[DEPLOY_REFUSAL_LOGGED_KEY] = note
+    res.logged.append(note)
+    log.info("plan_dispatch: %s", note)
 
 
 def _review_repo_mismatch(plan: _Plan, n: _Node) -> str | None:
@@ -11619,6 +11765,8 @@ def _step_dispatch(
         refusal = f"{job_type} not dispatched — {problem}" if problem else None
         if job_type == "release_cut":
             _log_cut_refusal(w, res, n, f"td{n.id}: {refusal}" if refusal else None)
+        elif job_type == "release_deploy":
+            _log_deploy_refusal(w, res, n, f"td{n.id}: {refusal}" if refusal else None)
         if refusal:
             res.dispatch_hold(n, refusal)
             continue
@@ -11697,6 +11845,10 @@ def _step_dispatch(
 def _stamp_dispatch_holds(
     plan: _Plan, w: _Writer, res: PassResult, now: datetime
 ) -> None:
+    """Record each pass's dispatch holds on the nodes (``meta.dispatch_hold``
+    for the tick's own holds). A deploy keeps its first ``since`` across
+    reason changes so the release watchdog can age the continuous hold.
+    Other nodes start a new clock when the reason changes."""
     if w.dry_run:
         return
     for n in plan.todos():
@@ -11710,7 +11862,12 @@ def _stamp_dispatch_holds(
             and previous.get("reason") == reason
             and previous.get("since")
         ):
-            w.stamp_meta(n, {DISPATCH_HOLD_KEY: {"reason": reason, "since": _iso(now)}})
+            since = None
+            if isinstance(previous, dict) and _op_type(n) == "release_deploy":
+                since = previous.get("since")
+            w.stamp_meta(
+                n, {DISPATCH_HOLD_KEY: {"reason": reason, "since": since or _iso(now)}}
+            )
 
 
 # ── (5) hygiene ────────────────────────────────────────────────────

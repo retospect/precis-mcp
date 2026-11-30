@@ -4513,6 +4513,615 @@ def test_a_hold_on_a_cut_release_asks_nothing(
     assert ref is not None and not (ref.meta or {}).get("cut_hold")
 
 
+# ── gr682541: a held deploy surfaces on the node and one ask ───────
+
+
+def _stamp_deploy_hold(store: Store, deploy: int, reason: str, since: Any) -> None:
+    from precis.plans.nodes import DISPATCH_HOLD_KEY
+
+    stamp = (
+        since.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(since, datetime) else since
+    )
+    store.stamp_ref_meta(
+        deploy, {DISPATCH_HOLD_KEY: {"reason": reason, "since": stamp}}
+    )
+
+
+def _live_deploy_refusal(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
+    from precis.workers.job_types import release_deploy
+
+    refusal = (
+        reason.removeprefix("release_deploy not dispatched — ") if reason else None
+    )
+    monkeypatch.setattr(release_deploy, "_refusal", lambda *a, **kw: (refusal, None))
+    monkeypatch.setattr(rp, "release_head", lambda store, rel: rel["sha"])
+
+
+_REVIEW_HOLD = (
+    "release_deploy not dispatched — r7 waits on its engine reviews — "
+    "engine land td43 has no reviewer"
+)
+
+_CLEAR_VERBS = "clear the blocker the hold names"
+
+
+def test_a_held_deploy_past_an_hour_files_one_ask(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr682541: a deploy node whose ``meta.dispatch_hold`` is an hour
+    old files ONE ``release-stuck:td<deploy>:deploy-hold`` ask quoting
+    the hold, and the open-pass blocker names it; nothing files before
+    the hour is up."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    _stamp_deploy_hold(store, deploy, _REVIEW_HOLD, NOW)
+    _live_deploy_refusal(monkeypatch, _REVIEW_HOLD)
+    tag = f"release-stuck:td{deploy}:deploy-hold"
+    res = rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=59))
+    assert _stuck_ask_ids(store, tag) == []
+    assert res.blocker == (
+        f"release-pass td{mint.root_id} is open — its deploy td{deploy} "
+        f"is held: {_REVIEW_HOLD}"
+    )
+    res = rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=61))
+    [ask] = _stuck_ask_ids(store, tag)
+    assert any(f"td{ask}" in n for n in res.notes)
+    text = _todo_text(store, ask)
+    assert f"deploy td{deploy} held: {_REVIEW_HOLD}" in text
+    assert "answer the holding lands' `release-review-wait:` asks" in text
+    rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=90))
+    assert _stuck_ask_ids(store, tag) == [ask]  # deduped
+
+
+def test_a_moved_head_leaves_the_deploy_hold_ask_available(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    _close(store, mint.ids["poll"])
+    _close(store, mint.ids["loop"])
+    deploy = mint.ids["deploy"]
+    since = NOW - timedelta(minutes=90)
+    tag = f"release-stuck:td{deploy}:deploy-hold"
+    _stamp_deploy_hold(store, deploy, _REVIEW_HOLD, since)
+    _live_deploy_refusal(monkeypatch, _REVIEW_HOLD)
+    head = "d" * 40
+    monkeypatch.setattr(rp, "release_head", lambda *_: head)
+
+    res = rp.run_pass(store, repo=REPO, now=NOW)
+    rel = R.release_of(store, mint.root_id)
+    assert rel is not None and rel["sha"] == head
+    assert any("reopened loop" in note for note in res.notes)
+    assert _stuck_ask_ids(store, tag) == []
+
+    # While the new CI poll owns reconciliation, another push can leave
+    # the validator reading the same engine-review hold on the old head.
+    monkeypatch.setattr(rp, "release_head", lambda *_: "e" * 40)
+    rp.run_pass(store, repo=REPO, now=NOW)
+    assert _stuck_ask_ids(store, tag) == []
+
+    # Even when there is no restamp this tick, the ask rechecks the live
+    # gate — a changed wording no longer vetoes it (td761357): the stamp
+    # keeps the hold's first ``since`` across a wording change, and the
+    # ask carries the live refusal.
+    current = "release_deploy not dispatched — CI verdict is not green"
+    _live_deploy_refusal(monkeypatch, current)
+    rp.run_pass(store, repo=REPO, now=NOW)
+    [ask] = _stuck_ask_ids(store, tag)
+    assert current in _todo_text(store, ask)
+
+
+@pytest.mark.parametrize("status", ["won't-do", "cancelled"])
+@pytest.mark.parametrize("review_blocked", [False, True])
+def test_a_moved_head_with_a_hand_closed_loop_still_escalates_the_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch, status: str, review_blocked: bool
+) -> None:
+    """td761357: the fix loop closed by hand is never restamped, so the
+    follow's note returns on every tick — a note ``run_pass`` must not
+    read as a done restamp, or the deploy-hold ask is suppressed
+    forever and the moved head holds the release silent past the
+    deadline. The loop stays closed, the plan stays on its sha, and the
+    one ask quotes the live refusal even when reviews mask the moved head."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    for leg in ("cut", "poll", "gate", "approval"):
+        _close(store, mint.ids[leg])
+    _todo_comment(store, mint.ids["approval"], "answer: deploy r7")
+    loop = mint.ids["loop"]
+    store.add_tag(
+        loop, Tag.closed("STATUS", status), set_by="agent", replace_prefix=True
+    )
+    deploy = mint.ids["deploy"]
+    since = NOW - timedelta(minutes=90)
+    head = "d" * 40
+    blockers = ["engine land td43 has no reviewer"] if review_blocked else []
+    monkeypatch.setattr(rp, "deploy_review_blockers", lambda *_: blockers)
+    reason = (
+        _REVIEW_HOLD.replace("— r7", "— release_deploy: r7")
+        if review_blocked
+        else "release_deploy not dispatched — release_deploy: release/r7 head "
+        "ddddddddd is not the recorded ccccccccc — the pass polls the new head first"
+    )
+    _stamp_deploy_hold(store, deploy, reason, since)
+    monkeypatch.setattr(rp, "release_head", lambda *_: head)
+    tag = f"release-stuck:td{deploy}:deploy-hold"
+
+    res = rp.run_pass(store, repo=REPO, now=NOW)
+    assert any(f"loop td{loop} {rp._LOOP_CLOSED_REFUSAL}" in n for n in res.notes)
+    [ask] = _stuck_ask_ids(store, tag)
+    text = _todo_text(store, ask)
+    assert reason in text
+    if review_blocked:
+        assert "release/r7 also moved to ddddddddd" in text
+        assert f"Fix loop td{loop} is {status}" in text
+    # The follow still refuses to reopen the loop or restamp.
+    assert _status(store, loop) == status
+    rel = R.release_of(store, mint.root_id)
+    assert rel is not None and rel["sha"] == "c" * 40
+    # Deduped: the next tick files nothing more.
+    rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=20))
+    assert _stuck_ask_ids(store, tag) == [ask]
+
+
+_REVIEW_VERBS = "answer the holding lands' `release-review-wait:` asks"
+_FLIGHT_VERBS = "finish or wait out the release the hold names"
+_NEXT_VERBS = "follow the refusal's recorded next step: "
+_OPEN_REVIEW = "engine review td43 on the abc123 land is open; the release waits"
+_LONG_STEP = "x" * 210
+
+
+@pytest.mark.parametrize(
+    "refusal,expected",
+    [
+        pytest.param(
+            "not approved — no approval ask blocks td42; a deploy needs one",
+            _CLEAR_VERBS,
+            id="missing-approval",
+        ),
+        pytest.param(
+            "not approved — approval td42 answered 'backup window; next: deploy', not "
+            "'deploy r7'; nothing deploys",
+            _CLEAR_VERBS,
+            id="invalid-approval",
+        ),
+        pytest.param(
+            f"r7 waits on its engine reviews — {_OPEN_REVIEW} — "
+            "next: let td43 finish or close it",
+            _REVIEW_VERBS + "; also " + _NEXT_VERBS + "let td43 finish or close it",
+            id="engine-review",
+        ),
+        pytest.param(
+            f"r7 waits on its engine reviews — {_OPEN_REVIEW} — "
+            "next: let td43 finish or close it; engine review td44 on the "
+            "def456 land is open; the release waits — next: let td44 finish or close it",
+            _REVIEW_VERBS
+            + "; also "
+            + _NEXT_VERBS
+            + "let td43 finish or close it | let td44 finish or close it",
+            id="two-engine-reviews",
+        ),
+        pytest.param(
+            "the cut ran on 'build-1', not 'worker-2'; next: run the deploy "
+            "on 'build-1' (params.target_node='build-1')",
+            "correct the dispatch pin",
+            id="host-pin",
+        ),
+        pytest.param(
+            "the cut ran on 'build-1', not 'worker-2'; next: run the deploy "
+            "on 'build-1' (params.target_node='build-1'); second blocker — "
+            "next: set release.repo",
+            "node retries itself; also " + _NEXT_VERBS + "set release.repo",
+            id="host-pin-with-another-step",
+        ),
+        pytest.param(
+            "the cut ran in checkout '/cut', not '/worker'; "
+            "next: point PRECIS_SLICE_ROOT at '/cut' on 'build-1'",
+            _NEXT_VERBS + "point PRECIS_SLICE_ROOT at '/cut' on 'build-1'",
+            id="checkout-pin",
+        ),
+        pytest.param(
+            "held — inside the backup window 03:00-04:20Z "
+            "(release.no_release_windows); dispatches once it ends",
+            None,
+            id="backup-window",
+        ),
+        pytest.param("release-pass td42 is open", _FLIGHT_VERBS, id="open-pass"),
+        pytest.param("release/r8 is in flight", _FLIGHT_VERBS, id="open-branch"),
+        pytest.param(
+            "release round r8 in flight (cut)", _FLIGHT_VERBS, id="open-round"
+        ),
+        pytest.param(
+            "release round r8 in flight (green) but pass td42 is done — nothing "
+            "will move the row; next: `scripts/round supersede r8` run where the publish works",
+            _FLIGHT_VERBS + "; also " + _NEXT_VERBS + "`scripts/round supersede r8`",
+            id="terminal-pass",
+        ),
+        pytest.param(
+            "release.round is unparsable: nothing minted",
+            _CLEAR_VERBS,
+            id="bad-round-record",
+        ),
+        pytest.param(
+            "no GitHub owner/repo; next: set release.repo",
+            _NEXT_VERBS + "set release.repo",
+            id="missing-repo",
+        ),
+        pytest.param(
+            "prod has commits main lacks (diverged)",
+            _CLEAR_VERBS,
+            id="diverged-prod",
+        ),
+        pytest.param("no cut recorded (meta.release)", _CLEAR_VERBS, id="no-cut"),
+        pytest.param(
+            "release/r7 head unreadable; next tick retries",
+            _CLEAR_VERBS,
+            id="unreadable-head",
+        ),
+        pytest.param(
+            "release/r7 head def456 is not the recorded abc123 — the pass polls the new head first",
+            _CLEAR_VERBS,
+            id="moved-head",
+        ),
+        pytest.param("CI verdict is not green on abc123", _CLEAR_VERBS, id="ci"),
+        pytest.param(
+            "GitHub unreadable (expected an object); nothing minted, next tick retries",
+            _CLEAR_VERBS,
+            id="unreadable-github",
+        ),
+        pytest.param(
+            "release gate unreadable (ValueError); next tick retries",
+            _CLEAR_VERBS,
+            id="unreadable-gate",
+        ),
+        pytest.param(
+            "the factory is off (PRECIS_FACTORY=off); next: unset it on the worker host "
+            "to run release ops",
+            _NEXT_VERBS + "unset it on the worker host to run release ops",
+            id="factory-off",
+        ),
+        pytest.param(
+            "params.todo_id must be a positive integer (the plan node)",
+            _CLEAR_VERBS,
+            id="bad-todo",
+        ),
+        pytest.param(
+            "todo 42 not found; next: pass a live plan node id",
+            _NEXT_VERBS + "pass a live plan node id",
+            id="missing-todo",
+        ),
+        pytest.param(
+            "no GitHub owner/repo; next: set release.repo; second blocker — NEXT: fix it",
+            _NEXT_VERBS + "set release.repo | fix it",
+            id="two-next-clauses",
+        ),
+        pytest.param(
+            f"r7 waits on its engine reviews — {_OPEN_REVIEW} — next: {_LONG_STEP}; "
+            "engine land td44 still holds — next: answer the review-wait ask",
+            _REVIEW_VERBS
+            + "; also "
+            + _NEXT_VERBS
+            + "x" * 199
+            + "… | answer the review-wait ask",
+            id="long-first-step",
+        ),
+    ],
+)
+def test_a_held_deploy_ask_verbs_match_the_refusal(
+    store: Store, monkeypatch: pytest.MonkeyPatch, refusal: str, expected: str | None
+) -> None:
+    """Each blocker supplies its own ask guidance or is already owned."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    reason = f"release_deploy not dispatched — release_deploy: {refusal}"
+    _stamp_deploy_hold(store, deploy, reason, NOW - timedelta(minutes=90))
+    _live_deploy_refusal(monkeypatch, reason)
+    res = rp.run_pass(store, repo=REPO, now=NOW)
+    asks = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    if expected is None:
+        assert asks == []
+        assert res.blocker == (
+            f"release-pass td{mint.root_id} is open — its deploy td{deploy} "
+            f"is held: {reason}"
+        )
+        return
+    [ask] = asks
+    text = _todo_text(store, ask)
+    if expected.startswith(_REVIEW_VERBS):
+        expected = expected.replace(_REVIEW_VERBS, rp._DEPLOY_REVIEW_VERBS, 1)
+    if expected.startswith(_FLIGHT_VERBS):
+        expected = expected.replace(_FLIGHT_VERBS, rp._DEPLOY_FLIGHT_VERBS, 1)
+    assert expected in text
+
+
+@pytest.mark.parametrize(
+    "case,close,files",
+    [
+        ("unanswered", False, False),
+        ("unanswered", True, True),
+        ("hold", True, False),
+        ("stale", True, True),
+        ("invalid", True, True),
+        ("no-ask", False, True),
+    ],
+)
+def test_an_unapproved_hold_files_unless_a_human_still_owns_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch, case: str, close: bool, files: bool
+) -> None:
+    """Review td761357: a live approval ask nobody answered, or the
+    refusing ask's explicit ``hold`` answer, is the human's item and
+    files nothing; a closed ask answered anything else — a stale
+    ``deploy r6`` for r7, an option that does not exist — can never
+    clear and escalates, as does a closed unanswered ask (stranded
+    deploy) and no ask at all."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    asks = R._approval_asks(store, deploy)
+    assert asks
+    ask = asks[0]
+    if close:
+        for a in asks:
+            _close(store, a)
+    if case == "hold":
+        _todo_comment(store, ask, "answer: hold")
+        reason = f"approval td{ask} answered 'hold', not 'deploy r7'; nothing deploys"
+    elif case == "stale":
+        _todo_comment(store, ask, "answer: deploy r6")
+        reason = (
+            f"approval td{ask} answered 'deploy r6', not 'deploy r7'; nothing deploys"
+        )
+    elif case == "invalid":
+        _todo_comment(store, ask, "answer: deply r7")
+        reason = (
+            f"approval td{ask} answered 'deply r7', not 'deploy r7'; nothing deploys"
+        )
+    elif case == "no-ask":
+        with store.pool.connection() as conn:
+            conn.execute("DELETE FROM links WHERE src_ref_id = %s", (deploy,))
+        reason = f"no approval ask blocks td{deploy}; a deploy needs one"
+    else:
+        reason = f"approval td{ask} has no answer: comment yet"
+    text = f"release_deploy not dispatched — release_deploy: not approved — {reason}"
+    _stamp_deploy_hold(store, deploy, text, NOW - timedelta(minutes=90))
+    _live_deploy_refusal(monkeypatch, text)
+    rp.run_pass(store, repo=REPO, now=NOW)
+    tag = f"release-stuck:td{deploy}:deploy-hold"
+    assert bool(_stuck_ask_ids(store, tag)) is files
+
+
+@pytest.mark.parametrize("still_blocked", [True, False])
+@pytest.mark.parametrize("first_held_in_window", [True, False])
+def test_a_deploy_hold_files_inside_the_backup_window(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    still_blocked: bool,
+    first_held_in_window: bool,
+) -> None:
+    """A dispatcher tick inside the window masks a review refusal.
+    The watchdog asks once only if that refusal still applies."""
+    from precis.plans.nodes import DISPATCH_HOLD_KEY
+    from precis.workers.job_types import release_deploy
+
+    _fake_github(monkeypatch)
+    window = "10:00-13:00" if first_held_in_window else "12:00-13:00"
+    psettings.set_setting(rp.WINDOWS_SETTING, window, store=store)
+    mint = T.mint_release_pass(store)
+    sha = "c" * 40
+    rng = f"{'b' * 12}..{sha[:12]}"
+    R.record_cut(store, mint.ids["cut"], "r7", sha, rng, repo=REPO)
+    R.record_ci_verdict(store, sha, rng, "green", "42")
+    for leg in ("cut", "poll", "gate", "loop", "approval"):
+        _close(store, mint.ids[leg])
+    _todo_comment(store, mint.ids["approval"], "answer: deploy r7")
+    deploy = mint.ids["deploy"]
+    blockers = ["engine land td43 has no reviewer"]
+    monkeypatch.setattr(rp, "deploy_review_blockers", lambda *_: blockers)
+    monkeypatch.setattr(rp, "release_head", lambda *_: sha)
+    since = NOW - timedelta(minutes=90)
+    monkeypatch.setattr(release_deploy, "_utcnow", lambda: since)
+    first = pd.run_pass(store, now=since)
+    if first_held_in_window:
+        assert "inside the backup window" in first.dispatch_holds[deploy]
+    else:
+        assert first.dispatch_holds[deploy] == _REVIEW_HOLD.replace(
+            "— r7", "— release_deploy: r7"
+        )
+
+    monkeypatch.setattr(release_deploy, "_utcnow", lambda: NOW)
+    inside = pd.run_pass(store, now=NOW)
+    assert "inside the backup window" in inside.dispatch_holds[deploy]
+    ref = store.get_ref(kind="todo", id=deploy)
+    assert ref is not None
+    assert (ref.meta or {})[DISPATCH_HOLD_KEY]["since"] == pd._iso(since)
+    if not still_blocked:
+        blockers.clear()
+    tag = f"release-stuck:td{deploy}:deploy-hold"
+    rp.run_pass(store, repo=REPO, now=NOW)
+    asks = _stuck_ask_ids(store, tag)
+    if still_blocked:
+        [ask] = asks
+        assert "engine land td43 has no reviewer" in _todo_text(store, ask)
+    else:
+        assert asks == []
+    rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=1))
+    assert _stuck_ask_ids(store, tag) == asks
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_deploy_hold_rechecks_dispatch_params(
+    store: Store, monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    for leg in ("cut", "poll", "gate", "loop", "approval"):
+        _close(store, mint.ids[leg])
+    deploy = mint.ids["deploy"]
+    params = {} if missing else {"todo_id": deploy, "extra": True}
+    store.stamp_ref_meta(deploy, {"op": {"type": "release_deploy", "params": params}})
+
+    res = pd.run_pass(store, now=NOW - timedelta(minutes=90))
+    reason = res.dispatch_holds[deploy]
+    problem = (
+        "params miss ['todo_id']" if missing else "params carry unknown keys ['extra']"
+    )
+    assert reason == f"release_deploy not dispatched — {problem}"
+
+    rp.run_pass(store, repo=REPO, now=NOW)
+    [ask] = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    assert reason in _todo_text(store, ask)
+
+
+def test_a_pass_with_no_deploy_hold_blocks_as_before(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ``meta.dispatch_hold`` — the blocker stays the bare
+    ``release-pass td<N> is open`` line and nothing asks."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    res = rp.run_pass(store, repo=REPO, now=NOW + timedelta(hours=2))
+    assert res.blocker == f"release-pass td{mint.root_id} is open"
+    assert (
+        _stuck_ask_ids(store, f"release-stuck:td{mint.ids['deploy']}:deploy-hold") == []
+    )
+
+
+def test_an_unparsable_window_still_escalates_a_held_deploy(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """td761357: an unparsable windows setting returns the pass before
+    the head-follow and deploy-hold block — a deploy still validated
+    and held under it never escalated. The check now runs on that path
+    too: one ask quoting the live hold, the cut still blocked on the
+    unparsable line, and no reviewers or cut-hold ask."""
+    _fake_github(monkeypatch)
+    psettings.set_setting(rp.WINDOWS_SETTING, "25:00-26:00", store=store)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    _stamp_deploy_hold(store, deploy, _REVIEW_HOLD, NOW - timedelta(minutes=90))
+    _live_deploy_refusal(monkeypatch, _REVIEW_HOLD)
+    seen: list[str] = []
+    monkeypatch.setattr(
+        rp, "_mint_reviewers_only", lambda *a, **k: seen.append("reviewers")
+    )
+    monkeypatch.setattr(rp, "_cut_hold_ask", lambda *a, **k: seen.append("cut-hold"))
+    res = rp.run_pass(store, repo=REPO, now=NOW)
+    assert res.blocker == ("release.no_release_windows is unparsable: nothing minted")
+    assert res.minted is None
+    [ask] = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    assert _REVIEW_HOLD in _todo_text(store, ask)
+    assert seen == []
+    rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=20))
+    assert _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold") == [ask]
+
+
+def test_a_deploy_hold_ask_quotes_the_live_refusal_not_the_stamp(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """td761357: the stamp's wording can lag the live refusal — a
+    restamp keeps the hold's first ``since`` across a wording change —
+    so a different recorded text no longer vetoes the ask; the filed
+    ask carries the live refusal the recheck just confirmed."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    recorded = (
+        "release_deploy not dispatched — release_deploy: CI verdict is "
+        "not green on ccccccccc"
+    )
+    _stamp_deploy_hold(store, deploy, recorded, NOW - timedelta(minutes=90))
+    _live_deploy_refusal(monkeypatch, _REVIEW_HOLD)
+    rp.run_pass(store, repo=REPO, now=NOW)
+    [ask] = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    text = _todo_text(store, ask)
+    assert _REVIEW_HOLD in text
+    assert "CI verdict is not green" not in text
+
+
+def test_a_deploy_hold_that_cleared_between_ticks_files_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """td761357: the stamp survives until the next dispatch tick clears
+    it, so the recheck — not the stamp — decides: no live refusal, no
+    ask."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    _stamp_deploy_hold(store, deploy, _REVIEW_HOLD, NOW - timedelta(minutes=90))
+    _live_deploy_refusal(monkeypatch, None)
+    rp.run_pass(store, repo=REPO, now=NOW)
+    assert _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold") == []
+
+
+@pytest.mark.parametrize("poll_status", ["open", "done", "paused"])
+def test_a_moved_head_with_no_fix_loop_escalates_only_unowned(
+    store: Store, monkeypatch: pytest.MonkeyPatch, poll_status: str
+) -> None:
+    """td761357: a moved head with no release-fix loop is owned only
+    while a live ``ci_verdict_poll`` is open — it adopts the head
+    itself (``record_head`` on "superseded by"), so nothing asks; with
+    no poll and no loop nobody follows the head, and the hold's ask
+    carries the manual head-reconciliation sentence."""
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    store.add_tag(
+        mint.ids["poll"],
+        Tag.closed("STATUS", poll_status),
+        set_by="agent",
+        replace_prefix=True,
+    )
+    store.stamp_ref_meta(mint.ids["loop"], {"loop": None})
+    deploy = mint.ids["deploy"]
+    _stamp_deploy_hold(store, deploy, _REVIEW_HOLD, NOW - timedelta(minutes=90))
+    _live_deploy_refusal(monkeypatch, _REVIEW_HOLD)
+    monkeypatch.setattr(rp, "release_head", lambda *_: "d" * 40)
+    rp.run_pass(store, repo=REPO, now=NOW)
+    asks = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    if poll_status == "open":
+        assert asks == []
+        # The poll closing leaves nobody reconciling the head: the next
+        # tick files the ask after all.
+        _close(store, mint.ids["poll"])
+        rp.run_pass(store, repo=REPO, now=NOW + timedelta(minutes=5))
+        asks = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    [ask] = asks
+    text = _todo_text(store, ask)
+    assert "release/r7 also moved to ddddddddd" in text
+    if poll_status == "paused":
+        assert "Its CI poll is paused" in text
+    else:
+        assert "has no release-fix loop" in text
+    assert "manual head reconciliation before deploy" in text
+
+
+def test_an_unreadable_head_still_escalates_a_confirmed_review_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_github(monkeypatch)
+    mint = T.mint_release_pass(store)
+    R.record_cut(store, mint.ids["cut"], "r7", "c" * 40, "p..c", repo=REPO)
+    deploy = mint.ids["deploy"]
+    _stamp_deploy_hold(store, deploy, _REVIEW_HOLD, NOW - timedelta(hours=1))
+    _live_deploy_refusal(monkeypatch, _REVIEW_HOLD)
+    monkeypatch.setattr(rp, "release_head", lambda *_: None)
+
+    rp.run_pass(store, repo=REPO, now=NOW)
+
+    [ask] = _stuck_ask_ids(store, f"release-stuck:td{deploy}:deploy-hold")
+    assert _REVIEW_HOLD in _todo_text(store, ask)
+
+
 # ── gr651885: the hold keeps its holders ───────────────────────────
 
 
