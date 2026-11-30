@@ -491,6 +491,14 @@ def _fmt_bytes(n: int) -> str:
     return f"{size:.1f} TiB"
 
 
+#: The DB-node backup legs that stamp the failure contract, named by the
+#: ``backup.last_kind`` value each writes. The writers are the templates
+#: (``deploy/roles/backups/templates/pg_backup.sh.j2`` /
+#: ``pg_backup_dir.sh.j2``); ``precis.workers.conditions`` mirrors this
+#: tuple for the backup-failed probe.
+_BACKUP_LEG_KINDS = ("pg-dump-tar-zst", "pg-dump-dir")
+
+
 def _fmt_interval(seconds: int) -> str:
     """``300`` → ``5m``; whole hours/days collapse, else ``<n>s``."""
     s = int(seconds)
@@ -1904,7 +1912,11 @@ class JobHandler(NumericRefHandler):
         ``backup.last_kind``) both DB-node nightly legs stamp after a
         completed run (``deploy/roles/backups/templates/pg_backup.sh.j2``
         and ``pg_backup_dir.sh.j2``), and says plainly when nothing has written it yet instead of
-        printing a stale figure from memory.
+        printing a stale figure from memory. A leg whose last run FAILED
+        stamps ``backup.<kind>.failed_at`` / ``.error`` from its EXIT
+        trap instead (gr814304) and clears them on its next completed
+        run; each present failure key gets its own line, so a failed
+        night reads differently from a good one.
         """
         params = dict(parse_qsl(query_string, keep_blank_values=True))
         if params:
@@ -2025,6 +2037,16 @@ class JobHandler(NumericRefHandler):
             except ValueError:
                 size = f"unparseable size {backup_bytes!r}"
             lines.append(f"backup: {size} — last dump {when}")
+        for kind in _BACKUP_LEG_KINDS:
+            failed_at = self.store.get_setting(f"backup.{kind}.failed_at")
+            if failed_at is None:
+                continue
+            error = self.store.get_setting(f"backup.{kind}.error")
+            lines.append(
+                f"backup: {kind} FAILED at {failed_at} — "
+                f"{error or 'no error recorded'} (the backup-failed condition "
+                "holds an alert open until this leg completes)"
+            )
         lines.append("")
         lines.append(
             render_next_section(

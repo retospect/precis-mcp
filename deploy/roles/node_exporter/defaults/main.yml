@@ -1,8 +1,10 @@
 ---
-# node_exporter textfile collector (macOS, brew): drop-in *.prom files here
-# are served on :9100. node_exporter runs as root, so the directory must be
-# world-readable and writable by the producing user.
-node_exporter_textfile_dir: /opt/homebrew/var/node_exporter/textfile
+# node_exporter textfile collector: drop-in *.prom files here are served on
+# :9100. node_exporter runs as root, so the directory must be world-readable
+# and writable by the producing user. The Linux value is the distro
+# package's conventional dir — the same one group_vars' nas_restic_textfile_dir
+# and the backups role's backup_prom_dir resolve to (keep the three in step).
+node_exporter_textfile_dir: "{{ '/opt/homebrew/var/node_exporter/textfile' if os_family == 'darwin' else nas_restic_textfile_dir | default('/var/lib/prometheus/node-exporter') }}"
 node_exporter_args_file: /opt/homebrew/etc/node_exporter.args
 
 # colima Docker-VM disk metric. The VM's /var/lib/docker is a separate disk

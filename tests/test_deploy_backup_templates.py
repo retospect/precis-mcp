@@ -19,8 +19,10 @@ from typing import Any
 
 import jinja2
 import pytest
+import yaml
 
 _ROLES = Path(__file__).resolve().parent.parent / "deploy" / "roles"
+_DEPLOY = _ROLES.parent
 _VARS: dict[str, object] = {
     "ansible_managed": "managed",
     "shared_mount": "/mnt/cluster",
@@ -121,6 +123,12 @@ def _run_pg_backup(
     last_dump_kb: str | None = None,
     tar_fail: bool = False,
     zstd_test_fail_at: int = 0,
+    pg_dump_exit: int = 0,
+    prom_dir: Path | None = None,
+    create_prom_dir: bool = True,
+    broken_root: bool = False,
+    psql_fail_at: int = 0,
+    stderr_full: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     """Run the rendered nightly script against a fake volume.
 
@@ -138,6 +146,14 @@ def _run_pg_backup(
     ``.last_dump_kb``. ``psql_exit`` is the stub psql's exit status (it logs
     ``psql <args>`` on one line). ``keep_verified_only`` renders the flag
     (default False here: the guard tests need local dumps to accumulate).
+    ``prom_dir`` renders ``backup_prom_dir`` at that dir so the
+    textfile drop lands in the tmp tree (``create_prom_dir=False`` leaves it
+    unmade — the dir-existence warning path); ``psql_fail_at=N`` fails only
+    the Nth psql call of the run; ``broken_root`` makes the local
+    root a file, so the startup mkdir fails before anything else can run;
+    ``stderr_full`` sends stderr to /dev/full, so every log line dies ENOSPC
+    like the real full log volume — its writes must not abort reporting
+    (gr814304 review).
     Returns the result, the backup dir and the stub-call log; the NAS dir is
     ``tmp_path / "nas" / "backups" / "postgres"``.
     """
@@ -145,7 +161,12 @@ def _run_pg_backup(
         pytest.skip("POSIX-only: runs the rendered bash backup script")
     local_root = tmp_path / "local"
     backup = local_root / "backups" / "postgres"
-    backup.mkdir(parents=True)
+    if broken_root:
+        local_root.write_text("x\n", encoding="utf-8")
+    else:
+        backup.mkdir(parents=True)
+    if prom_dir is not None and create_prom_dir:
+        prom_dir.mkdir(parents=True, exist_ok=True)
     nas = tmp_path / "nas" / "backups" / "postgres"
     nas.mkdir(parents=True)
     now = time.time()
@@ -206,7 +227,8 @@ fi""",
 mkdir -p "$out"
 printf "toc\\n" > "$out/toc.dat"
 printf "%s\\n" "$TEST_NEW_KB" > "$out/.size_kb"
-echo "pg_dump $out" >> "$TEST_LOG\"""",
+echo "pg_dump $out" >> "$TEST_LOG"
+exit "$TEST_PG_DUMP_EXIT\"""",
         "logger": 'echo "logger $*" >> "$TEST_LOG"',
         "tar": """case "$1" in
     -cf) printf "tar-of %s\\n" "${@: -1}"; exit "${TEST_TAR_EXIT:-0}" ;;
@@ -223,7 +245,10 @@ case "$mode" in
        echo "zstd -t $n" >> "$TEST_LOG"
        [ "$n" != "${TEST_ZSTD_T_FAIL_AT:-0}" ] ;;
 esac""",
-        "psql": """echo "psql $(printf '%s ' "$@" | tr '\\n' ' ')<<< $(tr '\\n' ' ')" >> "$TEST_LOG"
+        "psql": """n=$(( $(cat "$TEST_PSQL_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$TEST_PSQL_COUNT"
+echo "psql $n $(printf '%s ' "$@" | tr '\\n' ' ')<<< $(tr '\\n' ' ')" >> "$TEST_LOG"
+if [ "$n" = "${TEST_PSQL_FAIL_AT:-0}" ]; then exit 2; fi
 exit "${TEST_PSQL_EXIT:-0}\"""",
     }
     for name, body in commands.items():
@@ -237,12 +262,12 @@ exit "${TEST_PSQL_EXIT:-0}\"""",
             host_local_root=str(local_root),
             nas_root=str(tmp_path / "nas"),
             pg_backup_local_keep_verified_only=keep_verified_only,
+            **({"backup_prom_dir": str(prom_dir)} if prom_dir is not None else {}),
         ),
         encoding="utf-8",
     )
-    result = subprocess.run(
-        ["bash", str(script)],
-        env={
+    run_kw: dict[str, Any] = {
+        "env": {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
             "TEST_BACKUP": str(backup),
@@ -255,13 +280,23 @@ exit "${TEST_PSQL_EXIT:-0}\"""",
             "TEST_ZSTD_T_FAIL_AT": str(zstd_test_fail_at),
             "TEST_TAR_EXIT": "1" if tar_fail else "0",
             "TEST_PSQL_EXIT": str(psql_exit),
+            "TEST_PSQL_COUNT": str(tmp_path / "psql.count"),
+            "TEST_PSQL_FAIL_AT": str(psql_fail_at),
+            "TEST_PG_DUMP_EXIT": str(pg_dump_exit),
         },
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-        check=False,
-    )
+        "stdout": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "timeout": 30,
+        "check": False,
+    }
+    if stderr_full:
+        if not Path("/dev/full").exists():
+            pytest.skip("/dev/full is the full-log-volume stub (Linux only)")
+        with open("/dev/full", "wb") as sink:
+            result = subprocess.run(["bash", str(script)], stderr=sink, **run_kw)
+    else:
+        result = subprocess.run(["bash", str(script)], stderr=subprocess.PIPE, **run_kw)
     return result, backup, log
 
 
@@ -462,10 +497,33 @@ def _psql_calls(log: Path) -> list[str]:
     return [line for line in lines if line.startswith("psql ")]
 
 
+def _success_calls(log: Path) -> list[str]:
+    """The completed-run stamp (it carries the backup.last_run_at INSERT)."""
+    return [c for c in _psql_calls(log) if "backup.last_run_at" in c]
+
+
+def _failure_calls(log: Path) -> list[str]:
+    """The EXIT trap's failure record (gr814304) — never the success stamp
+    and never the completed run's standalone failure-key DELETE (which also
+    names the keys but carries no -v failed_at=)."""
+    return [c for c in _psql_calls(log) if "-v failed_at=" in c]
+
+
+def _clear_calls(log: Path) -> list[str]:
+    """The completed run's standalone failure-key DELETE (gr814304)."""
+    return [c for c in _psql_calls(log) if "DELETE FROM app_state" in c]
+
+
+def _prom_text(prom_dir: Path, leg: str) -> str:
+    """The leg's node_exporter textfile drop ("" when never written)."""
+    f = prom_dir / f"pg_backup_{leg}.prom"
+    return f.read_text(encoding="utf-8") if f.exists() else ""
+
+
 def test_pg_backup_success_stamps_the_in_db_backup_contract(tmp_path: Path) -> None:
     result, _, log = _run_pg_backup(tmp_path, total_gb=200, dumps=[], new_dump_gb=3)
     assert result.returncode == 0, result.stdout + result.stderr
-    (call,) = _psql_calls(log)  # exactly once
+    (call,) = _success_calls(log)  # the stamp, exactly once
     # same flags and user as pg_backup_dir.sh's stamp
     assert "-U postgres -d precis_prod -q -v ON_ERROR_STOP=1" in call
     assert re.search(r"-v run_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ", call)
@@ -480,6 +538,91 @@ def test_pg_backup_success_stamps_the_in_db_backup_contract(tmp_path: Path) -> N
     assert "INSERT INTO app_state" in stdin and "INSERT" not in args
 
 
+def test_pg_backup_success_clears_the_failure_record(tmp_path: Path) -> None:
+    # gr814304: the completed run is the only thing that closes the
+    # backup-failed alert — the run deletes this leg's keys and the
+    # textfile drop goes back to 0. The DELETE is its own statement, not
+    # folded into the stamp (gr814304 review: a failed stamp would take it
+    # down under ON_ERROR_STOP and leave the keys open after a good night).
+    prom = tmp_path / "prom"
+    result, _, log = _run_pg_backup(tmp_path, total_gb=200, dumps=[], prom_dir=prom)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (stamp,) = _success_calls(log)
+    assert "DELETE FROM app_state" not in stamp
+    (clear,) = _clear_calls(log)
+    assert "'backup.pg-dump-tar-zst.failed_at'" in clear
+    assert "'backup.pg-dump-tar-zst.error'" in clear
+    assert "backup.last_run_at" not in clear
+    assert _failure_calls(log) == []
+    assert _prom_text(prom, "pg-dump-tar-zst").endswith("} 0\n")
+
+
+def test_pg_backup_failed_stamp_still_clears_the_failure_keys(
+    tmp_path: Path,
+) -> None:
+    # gr814304 review: when the stamp's psql fails on a good night the clear
+    # still runs on its own — otherwise the leg's keys survive and
+    # backup-failed keeps reporting the good night as failed.
+    prom = tmp_path / "prom"
+    result, _, log = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], prom_dir=prom, psql_fail_at=1
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[WARN] app_state backup.* stamp failed" in result.stderr
+    assert "could not clear the backup failure record" not in result.stderr
+    (stamp, clear) = _psql_calls(log)  # failed stamp, then the standalone clear
+    assert "backup.last_run_at" in stamp
+    assert "'backup.pg-dump-tar-zst.failed_at'" in clear
+    assert _prom_text(prom, "pg-dump-tar-zst").endswith("} 0\n")
+
+
+def test_pg_backup_missing_prom_dir_warns_instead_of_failing_silently(
+    tmp_path: Path,
+) -> None:
+    # gr814304 review: the unprovisioned textfile dir is the same silent hole
+    # the gripe reported — every prom_write costs a [WARN] until the dir is
+    # there, on the failure drop and on the success clear alike.
+    missing = tmp_path / "prom-not-provisioned"
+    result, _, _ = _run_pg_backup(
+        tmp_path / "a",
+        total_gb=200,
+        dumps=[],
+        pg_dump_exit=1,
+        prom_dir=missing,
+        create_prom_dir=False,
+    )
+    assert result.returncode == 1
+    assert f"[WARN] {missing} is missing" in result.stderr
+
+    ok, _, _ = _run_pg_backup(
+        tmp_path / "b",
+        total_gb=200,
+        dumps=[],
+        prom_dir=missing,
+        create_prom_dir=False,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert f"[WARN] {missing} is missing" in ok.stderr
+
+
+def test_pg_backup_unwritable_prom_dir_warns_instead_of_failing_silently(
+    tmp_path: Path,
+) -> None:
+    prom = tmp_path / "prom"
+    prom.mkdir()
+    prom.chmod(0o555)
+    try:
+        result, _, _ = _run_pg_backup(
+            tmp_path, total_gb=200, dumps=[], pg_dump_exit=1, prom_dir=prom
+        )
+    finally:
+        prom.chmod(0o755)
+    assert result.returncode == 1
+    assert f"[WARN] could not write {prom}/pg_backup_pg-dump-tar-zst.prom" in (
+        result.stderr
+    )
+
+
 @pytest.mark.parametrize("template", ["pg_backup.sh.j2", "pg_backup_dir.sh.j2"])
 def test_backup_stamp_sql_is_never_a_dash_c_string(template: str) -> None:
     # psql expands :'var' only in input it lexes itself (stdin, -f). Inside a
@@ -489,21 +632,103 @@ def test_backup_stamp_sql_is_never_a_dash_c_string(template: str) -> None:
     out = _render(template)
     assert ":'run_at'" in out and ":'size_bytes'" in out
     assert not re.search(r"""-c\s+"[^"]*:'""", out)
-    stamp = out[out.index("-v run_at=") : out.index("INSERT INTO app_state")]
-    assert "<<'SQL'" in stamp and "-c " not in stamp
+    # Both stamps — the EXIT trap's failure record (gr814304) and the
+    # completed-run stamp — put their SQL on stdin, never in argv.
+    inserts = [m.start() for m in re.finditer("INSERT INTO app_state", out)]
+    assert len(inserts) == 2
+    for at in inserts:
+        segment = out[out.rindex("psql ", 0, at) : at]
+        assert "<<'SQL'" in segment and "-c " not in segment
 
 
-def test_pg_backup_skip_by_the_guard_does_not_stamp(tmp_path: Path) -> None:
+def test_pg_backup_skip_by_the_guard_stamps_the_failure_not_the_success(
+    tmp_path: Path,
+) -> None:
     result, _, log = _run_pg_backup(tmp_path, total_gb=24, dumps=[])
     assert result.returncode == 1 and "SKIPPING dump" in result.stdout
-    assert _psql_calls(log) == []
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "'backup.pg-dump-tar-zst.failed_at'" in call
+    assert "exit 1 during free-space guard" in call
 
 
-def test_pg_backup_failed_nas_archive_does_not_stamp(tmp_path: Path) -> None:
+def test_pg_backup_failed_nas_archive_stamps_the_failure_not_the_success(
+    tmp_path: Path,
+) -> None:
     result, _, log = _run_pg_backup(tmp_path, total_gb=200, dumps=[], zstd_fail=True)
     assert result.returncode != 0
     assert _dump_ran(log)  # the dump ran; only the archive step failed
-    assert _psql_calls(log) == []
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "exit 1 during NAS archive" in call
+
+
+def test_pg_backup_pg_dump_failure_stamps_the_failure_and_reclaims(
+    tmp_path: Path,
+) -> None:
+    # gr814304's failing nights: pg_dump itself died (No space left on
+    # device). The partial dir is reclaimed AND the failure record lands.
+    result, backup, log = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], pg_dump_exit=1
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert _dump_ran(log)
+    assert _tonights(backup) == []  # the partial dir is gone
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "'backup.pg-dump-tar-zst.failed_at'" in call
+    assert "'backup.pg-dump-tar-zst.error'" in call
+    assert "exit 1 during pg_dump" in call
+    assert re.search(r"-v failed_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ", call)
+
+
+def test_pg_backup_failing_failure_stamp_keeps_the_runs_exit_status(
+    tmp_path: Path,
+) -> None:
+    # The failure record is best-effort: a psql failure there must not mask
+    # the run's own status (nor turn a failed run into a "success").
+    result, _, log = _run_pg_backup(tmp_path, total_gb=24, dumps=[], psql_exit=2)
+    assert result.returncode == 1
+    assert "SKIPPING dump" in result.stdout
+    assert "[WARN] app_state backup failure stamp failed" in result.stderr
+    assert len(_failure_calls(log)) == 1
+
+
+@pytest.mark.parametrize("template", ["pg_backup.sh.j2", "pg_backup_dir.sh.j2"])
+def test_backup_trap_is_armed_before_the_first_fallible_step(template: str) -> None:
+    # gr814304 review: a run that dies in setup (the backup-dir mkdir) is
+    # still a failed backup night and must report, so the EXIT trap comes
+    # before every fallible step.
+    out = _render(template)
+    assert out.index("trap on_exit EXIT") < out.index('mkdir -p "${LOCAL_BACKUP_DIR}"')
+
+
+def test_pg_backup_setup_failure_still_reports(tmp_path: Path) -> None:
+    # The mkdir is the first fallible step: with the trap armed before it, a
+    # broken root is a reported failed night, not a silent one.
+    prom = tmp_path / "prom"
+    result, _, log = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], broken_root=True, prom_dir=prom
+    )
+    assert result.returncode != 0
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "'backup.pg-dump-tar-zst.failed_at'" in call
+    assert "exit 1 during startup" in call
+    assert _prom_text(prom, "pg-dump-tar-zst").endswith("} 1\n")
+
+
+def test_pg_backup_failure_drops_the_textfile_metric(tmp_path: Path) -> None:
+    # The .prom write is the alert path that survives Postgres being
+    # unwritable (gr814304): it needs no DB at all.
+    prom = tmp_path / "prom"
+    result, _, _ = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], pg_dump_exit=1, prom_dir=prom
+    )
+    assert result.returncode == 1
+    assert _prom_text(prom, "pg-dump-tar-zst") == (
+        'precis_pg_backup_failed{leg="pg-dump-tar-zst"} 1\n'
+    )
 
 
 def test_pg_backup_failing_stamp_warns_but_does_not_fail_the_backup(
@@ -513,7 +738,62 @@ def test_pg_backup_failing_stamp_warns_but_does_not_fail_the_backup(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Backup done." in result.stdout
     assert "[WARN] app_state backup.* stamp failed" in result.stderr
-    assert len(_psql_calls(log)) == 1
+    # The failure-key clear runs on its own statement and warns too when the
+    # DB is fully unreachable — the night stays good, the alert may lag.
+    assert "could not clear the backup failure record" in result.stderr
+    assert len(_psql_calls(log)) == 2
+
+
+def test_pg_backup_failure_reports_when_the_log_volume_is_full(
+    tmp_path: Path,
+) -> None:
+    # gr814304 review: the log lives on the same volume the failure fills —
+    # stderr -> /dev/full makes every >&2 write die ENOSPC, and one dead
+    # log line must not end the EXIT trap before the metric and the stamp
+    # publish.
+    prom = tmp_path / "prom"
+    result, _, log = _run_pg_backup(
+        tmp_path,
+        total_gb=200,
+        dumps=[],
+        pg_dump_exit=1,
+        prom_dir=prom,
+        stderr_full=True,
+    )
+    assert result.returncode == 1
+    assert _prom_text(prom, "pg-dump-tar-zst").endswith("} 1\n")
+    (call,) = _failure_calls(log)
+    assert "exit 1 during pg_dump" in call
+
+
+def test_pg_backup_success_when_the_log_volume_is_full(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    result, _, log = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], prom_dir=prom, stderr_full=True
+    )
+    assert result.returncode == 0, result.stdout
+    assert _prom_text(prom, "pg-dump-tar-zst").endswith("} 0\n")
+    assert _failure_calls(log) == []
+
+
+def test_pg_backup_missing_prom_dir_under_a_full_log_stays_a_good_night(
+    tmp_path: Path,
+) -> None:
+    # The WARN a missing prom dir costs dies on the full log — prom_write
+    # must still return 0 or the completed run's `prom_write 0` would exit
+    # non-zero under `set -e` and turn a good night into a reported failure.
+    missing = tmp_path / "no-prom"
+    result, _, log = _run_pg_backup(
+        tmp_path,
+        total_gb=200,
+        dumps=[],
+        prom_dir=missing,
+        create_prom_dir=False,
+        stderr_full=True,
+    )
+    assert result.returncode == 0
+    assert _success_calls(log) != []
+    assert _failure_calls(log) == []
 
 
 # ── No local copy kept (pg_backup_local_keep_verified_only, gr750240) ──
@@ -548,7 +828,7 @@ def test_pg_backup_verified_only_success_leaves_no_local_dump(
     assert "zstd -t 1" in _logged(log) and "zstd -t 2" in _logged(log)
     # the size survives the dump for the next run's guard and the restore test
     assert (backup / ".last_dump_kb").read_text(encoding="utf-8") == f"{3 * _GB}\n"
-    assert len(_psql_calls(log)) == 1
+    assert len(_psql_calls(log)) == 2  # stamp + standalone failure-key clear
 
 
 def test_pg_backup_same_day_rerun_replaces_the_archive_only_once_verified(
@@ -594,7 +874,8 @@ def test_pg_backup_failed_same_day_rerun_keeps_old_archive_and_local_dump(
     assert _nas_files(tmp_path) == [_TODAY_ARCHIVE]  # the temp file is gone
     assert _tonights(backup) == [_TONIGHT]  # and tonight's dump is kept
     assert (backup / _TONIGHT / "toc.dat").exists()
-    assert _psql_calls(log) == []
+    assert _success_calls(log) == []
+    assert len(_failure_calls(log)) == 1  # gr814304: the failure is recorded
 
 
 def test_pg_backup_failed_recheck_after_rename_keeps_the_local_dump(
@@ -606,7 +887,9 @@ def test_pg_backup_failed_recheck_after_rename_keeps_the_local_dump(
     assert result.returncode != 0
     assert "NAS archive failed zstd -t; keeping local dump" in result.stderr
     assert _tonights(backup) == [_TONIGHT]
-    assert _psql_calls(log) == []
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "exit 1 during NAS archive recheck" in call
 
 
 def test_pg_backup_guard_sizes_from_the_recorded_dump_when_none_is_kept(
@@ -858,31 +1141,61 @@ def _run_backup_dir(
     pidless_lock: bool = False,
     dump_exit: int = 0,
     rsync_exit: int = 0,
+    psql_exit: int = 0,
     replace_lock: bool = False,
     successor_on_release: bool = False,
     lock_age_minutes: float | None = None,
-) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    prom_dir: Path | None = None,
+    create_prom_dir: bool = True,
+    broken_root: bool = False,
+    psql_fail_at: int = 0,
+    stderr_full: bool = False,
+    lock_unwritable: bool = False,
+    lock_mkdir_fails: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path, Path]:
     if sys.platform == "win32":
         pytest.skip("POSIX-only: runs the rendered bash backup script")
     local_root = tmp_path / "local"
     mount = tmp_path / "nas"
     staging = local_root / "backups" / "postgres" / "precis_prod_current"
     lock = staging.parent / "pg_backup_dir.lock"
-    staging.mkdir(parents=True)
-    (staging / "original").write_text("another run", encoding="utf-8")
-    if held_lock is not None or pidless_lock:
-        lock.mkdir()
-        if held_lock is not None:
-            (lock / "pid").write_text(held_lock, encoding="utf-8")
-        if lock_age_minutes is not None:
-            old = time.time() - lock_age_minutes * 60
-            os.utime(lock, (old, old))
+    if broken_root:
+        local_root.write_text("x\n", encoding="utf-8")
+    else:
+        staging.mkdir(parents=True)
+        (staging / "original").write_text("another run", encoding="utf-8")
+        if held_lock is not None or pidless_lock:
+            lock.mkdir()
+            if held_lock is not None:
+                (lock / "pid").write_text(held_lock, encoding="utf-8")
+            if lock_age_minutes is not None:
+                old = time.time() - lock_age_minutes * 60
+                os.utime(lock, (old, old))
+    if prom_dir is not None and create_prom_dir:
+        prom_dir.mkdir(parents=True, exist_ok=True)
 
+    log = tmp_path / "calls.log"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     real_rm = shutil.which("rm")
-    assert real_rm is not None
+    real_mkdir = shutil.which("mkdir")
+    assert real_rm is not None and real_mkdir is not None
     commands = {
+        # lock_unwritable: the lock's own mkdir lands 0555, so the
+        # `echo $$ > pid` right after fails — the gr814304-review case
+        # where LOCKED=1 stood with no pid in the lock.
+        "mkdir": f"""last=""
+for a; do last="$a"; done
+if [ "$TEST_LOCK_MKDIR_FAILS" = 1 ] && [ "$last" = "$TEST_LOCK" ]; then
+    printf '%s\n' 'mkdir: No space left on device' >&2
+    exit 73
+fi
+{shlex.quote(real_mkdir)} "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$TEST_LOCK_UNWRITABLE" = 1 ] && [ "$last" = "$TEST_LOCK" ]; then
+    chmod 0555 "$last"
+fi
+exit "$rc\"""",
         "mount": 'printf "test on %s type test\\n" "$TEST_MOUNT"',
         "df": '''printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n"
 printf "test 209715200 0 209715200 0%% /\\n"''',
@@ -896,6 +1209,14 @@ if [ "$TEST_REPLACE_LOCK" = 1 ]; then
 fi
 exit "$TEST_DUMP_EXIT"''',
         "rsync": 'exit "$TEST_RSYNC_EXIT"',
+        # Records whether the lock was still held when psql ran: the failure
+        # record must publish BEFORE the lock is released (gr814304 review).
+        "psql": """if [ -d "$TEST_LOCK" ]; then held=yes; else held=no; fi
+n=$(( $(cat "$TEST_PSQL_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$TEST_PSQL_COUNT"
+echo "psql lock=$held n=$n $(printf '%s ' "$@" | tr '\\n' ' ')<<< $(tr '\\n' ' ')" >> "$TEST_LOG"
+if [ "$n" = "${TEST_PSQL_FAIL_AT:-0}" ]; then exit 2; fi
+exit "${TEST_PSQL_EXIT:-0}\"""",
         "rm": f"""{shlex.quote(real_rm)} "$@"
 if [ "$TEST_SUCCESSOR_ON_RELEASE" = 1 ] && [ "${{@: -1}}" = "$TEST_LOCK" ]; then
     mkdir -p "$TEST_LOCK" "$TEST_STAGING"
@@ -913,12 +1234,12 @@ fi""",
             "pg_backup_dir.sh.j2",
             host_local_root=str(local_root),
             dbbackup_mount=str(mount),
+            **({"backup_prom_dir": str(prom_dir)} if prom_dir is not None else {}),
         ),
         encoding="utf-8",
     )
-    result = subprocess.run(
-        ["bash", str(script)],
-        env={
+    run_kw: dict[str, Any] = {
+        "env": {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
             "TEST_MOUNT": str(mount),
@@ -926,16 +1247,29 @@ fi""",
             "TEST_LOCK": str(lock),
             "TEST_DUMP_EXIT": str(dump_exit),
             "TEST_RSYNC_EXIT": str(rsync_exit),
+            "TEST_PSQL_EXIT": str(psql_exit),
+            "TEST_PSQL_COUNT": str(tmp_path / "psql.count"),
+            "TEST_PSQL_FAIL_AT": str(psql_fail_at),
             "TEST_REPLACE_LOCK": str(int(replace_lock)),
             "TEST_SUCCESSOR_ON_RELEASE": str(int(successor_on_release)),
+            "TEST_LOCK_UNWRITABLE": str(int(lock_unwritable)),
+            "TEST_LOCK_MKDIR_FAILS": str(int(lock_mkdir_fails)),
+            "TEST_LOG": str(log),
         },
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=10,
-        check=False,
-    )
-    return result, staging, lock
+        "stdout": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "timeout": 10,
+        "check": False,
+    }
+    if stderr_full:
+        if not Path("/dev/full").exists():
+            pytest.skip("/dev/full is the full-log-volume stub (Linux only)")
+        with open("/dev/full", "wb") as sink:
+            result = subprocess.run(["bash", str(script)], stderr=sink, **run_kw)
+    else:
+        result = subprocess.run(["bash", str(script)], stderr=subprocess.PIPE, **run_kw)
+    return result, staging, lock, log
 
 
 @pytest.mark.parametrize("pidless", [False, True])
@@ -943,7 +1277,7 @@ def test_pg_backup_dir_contender_preserves_holder_staging(
     tmp_path: Path, pidless: bool
 ) -> None:
     pid = None if pidless else str(os.getpid())
-    result, staging, lock = _run_backup_dir(
+    result, staging, lock, log = _run_backup_dir(
         tmp_path, held_lock=pid, pidless_lock=pidless
     )
     assert result.returncode == 0, result.stderr
@@ -953,13 +1287,15 @@ def test_pg_backup_dir_contender_preserves_holder_staging(
         assert (lock / "pid").read_text(encoding="utf-8") == pid
     else:
         assert not (lock / "pid").exists()
+    # A lock-held exit is 0 by design — not a failed run, nothing to stamp.
+    assert _psql_calls(log) == []
 
 
 def test_pg_backup_dir_waits_on_an_old_but_alive_lock(tmp_path: Path) -> None:
     # The lock-holder.sh defect, ported here: a lock older than the old
     # 20 h age threshold must still be waited on, not stolen, as long as
     # its pid is alive. An NFS hang mid-rsync easily clears 20 h.
-    result, staging, lock = _run_backup_dir(
+    result, staging, lock, _log = _run_backup_dir(
         tmp_path, held_lock=str(os.getpid()), lock_age_minutes=2000
     )
     assert result.returncode == 0, result.stderr
@@ -969,34 +1305,206 @@ def test_pg_backup_dir_waits_on_an_old_but_alive_lock(tmp_path: Path) -> None:
     assert (lock / "pid").read_text(encoding="utf-8") == str(os.getpid())
 
 
-@pytest.mark.parametrize(("dump_exit", "rsync_exit"), [(17, 0), (0, 23)])
+@pytest.mark.parametrize(
+    ("dump_exit", "rsync_exit", "step"),
+    [(17, 0, "pg_dump"), (0, 23, "rsync to dbbackup")],
+)
 def test_pg_backup_dir_failure_reclaims_owned_staging_and_keeps_status(
-    tmp_path: Path, dump_exit: int, rsync_exit: int
+    tmp_path: Path, dump_exit: int, rsync_exit: int, step: str
 ) -> None:
-    result, staging, lock = _run_backup_dir(
-        tmp_path, dump_exit=dump_exit, rsync_exit=rsync_exit
+    prom = tmp_path / "prom"
+    result, staging, lock, log = _run_backup_dir(
+        tmp_path, dump_exit=dump_exit, rsync_exit=rsync_exit, prom_dir=prom
     )
     assert result.returncode == (dump_exit or rsync_exit), result.stderr
     assert not staging.exists()
     assert not lock.exists()
+    # gr814304: the failure record names the step that died, and no
+    # success stamp lands.
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "'backup.pg-dump-dir.failed_at'" in call
+    assert "'backup.pg-dump-dir.error'" in call
+    assert f"exit {dump_exit or rsync_exit} during {step}" in call
+    # gr814304 review: the failure publishes BEFORE the lock is released —
+    # outcome publication is serialized under the lock, so a successor's
+    # completed run can never clear the keys and then have this older run
+    # recreate them behind it.
+    assert "lock=yes" in call
+    # ...and the DB-independent textfile metric went out at the same time.
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 1\n")
+
+
+def test_pg_backup_dir_success_stamps_and_clears_the_failure_record(
+    tmp_path: Path,
+) -> None:
+    prom = tmp_path / "prom"
+    result, staging, lock, log = _run_backup_dir(tmp_path, prom_dir=prom)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not staging.exists() and not lock.exists()
+    (stamp,) = _success_calls(log)
+    assert "-U postgres -d precis_prod -q -v ON_ERROR_STOP=1" in stamp
+    assert "'backup.last_kind', 'pg-dump-dir'" in stamp
+    # The clear is its own statement (gr814304 review): folded into the
+    # stamp it would die with it under ON_ERROR_STOP and leave this leg's
+    # keys — and the open alert — behind after a good night.
+    assert "DELETE FROM app_state" not in stamp
+    (clear,) = _clear_calls(log)
+    assert "'backup.pg-dump-dir.failed_at'" in clear
+    assert "'backup.pg-dump-dir.error'" in clear
+    assert "lock=yes" in clear  # the clear publishes under the lock too
+    assert _failure_calls(log) == []
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 0\n")
+
+
+def test_pg_backup_dir_failed_stamp_still_clears_the_failure_keys(
+    tmp_path: Path,
+) -> None:
+    result, _, _, log = _run_backup_dir(tmp_path, psql_fail_at=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[WARN] app_state backup.* stamp failed" in result.stderr
+    assert "could not clear the backup failure record" not in result.stderr
+    (stamp, clear) = _psql_calls(log)  # failed stamp, then the standalone clear
+    assert "backup.last_run_at" in stamp
+    assert "'backup.pg-dump-dir.failed_at'" in clear
+
+
+def test_pg_backup_dir_missing_prom_dir_warns_instead_of_failing_silently(
+    tmp_path: Path,
+) -> None:
+    # gr814304 review: a missing textfile dir costs a [WARN], not silence.
+    missing = tmp_path / "prom-not-provisioned"
+    result, _, _, _ = _run_backup_dir(
+        tmp_path / "a",
+        dump_exit=17,
+        prom_dir=missing,
+        create_prom_dir=False,
+    )
+    assert result.returncode == 17
+    assert f"[WARN] {missing} is missing" in result.stderr
+
+    ok, _, _, _ = _run_backup_dir(
+        tmp_path / "b", prom_dir=missing, create_prom_dir=False
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert f"[WARN] {missing} is missing" in ok.stderr
 
 
 def test_pg_backup_dir_replaced_lock_preserves_successor_staging(
     tmp_path: Path,
 ) -> None:
-    result, staging, lock = _run_backup_dir(tmp_path, dump_exit=17, replace_lock=True)
+    prom = tmp_path / "prom"
+    result, staging, lock, log = _run_backup_dir(
+        tmp_path, dump_exit=17, replace_lock=True, prom_dir=prom
+    )
     assert result.returncode == 17, result.stderr
     assert (staging / "successor").read_text(encoding="utf-8") == "successor\n"
     assert (lock / "pid").read_text(encoding="utf-8") == "successor\n"
+    # gr814304 review: the lock is no longer ours, so a successor owns the
+    # leg's state — stamping here could only land after its clear and
+    # resurrect a closed alert. The older run stays quiet on both sinks.
+    assert _failure_calls(log) == []
+    assert _prom_text(prom, "pg-dump-dir") == ""
+
+
+def test_pg_backup_dir_setup_failure_reports_without_the_lock(
+    tmp_path: Path,
+) -> None:
+    # The startup mkdir is the first fallible step: the armed trap still
+    # reports it — no lock was ever taken, so there is no peer to race.
+    prom = tmp_path / "prom"
+    result, _, _, log = _run_backup_dir(tmp_path, broken_root=True, prom_dir=prom)
+    assert result.returncode != 0
+    (call,) = _failure_calls(log)
+    assert "'backup.pg-dump-dir.failed_at'" in call
+    assert "exit 1 during startup" in call
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 1\n")
+
+
+@pytest.mark.parametrize("stale_lock", [False, True])
+def test_pg_backup_dir_failed_lock_mkdir_reports_failure(
+    tmp_path: Path, stale_lock: bool
+) -> None:
+    prom = tmp_path / "prom"
+    result, staging, lock, log = _run_backup_dir(
+        tmp_path,
+        pidless_lock=stale_lock,
+        lock_age_minutes=10,
+        lock_mkdir_fails=True,
+        prom_dir=prom,
+    )
+    assert result.returncode == 73, result.stdout + result.stderr
+    assert "No space left on device" in result.stderr
+    assert not lock.exists()
+    assert (staging / "original").exists()
+    assert _success_calls(log) == []
+    (call,) = _failure_calls(log)
+    assert "exit 73 during startup" in call
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 1\n")
 
 
 def test_pg_backup_dir_releases_lock_after_staging_cleanup(tmp_path: Path) -> None:
-    result, staging, lock = _run_backup_dir(
+    result, staging, lock, _log = _run_backup_dir(
         tmp_path, dump_exit=17, successor_on_release=True
     )
     assert result.returncode == 17, result.stderr
     assert (staging / "successor").read_text(encoding="utf-8") == "successor\n"
     assert (lock / "pid").read_text(encoding="utf-8") == "successor\n"
+
+
+def test_pg_backup_dir_failure_reports_when_the_log_volume_is_full(
+    tmp_path: Path,
+) -> None:
+    # gr814304 review: stderr -> /dev/full — a dead log line must not end
+    # the EXIT trap before the metric and the stamp publish.
+    prom = tmp_path / "prom"
+    result, _, lock, log = _run_backup_dir(
+        tmp_path, dump_exit=17, prom_dir=prom, stderr_full=True
+    )
+    assert result.returncode == 17
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 1\n")
+    (call,) = _failure_calls(log)
+    assert "exit 17 during pg_dump" in call
+    assert not lock.exists()
+
+
+def test_pg_backup_dir_success_when_the_log_volume_is_full(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    result, _, lock, log = _run_backup_dir(tmp_path, prom_dir=prom, stderr_full=True)
+    assert result.returncode == 0, result.stdout
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 0\n")
+    assert _failure_calls(log) == []
+    assert not lock.exists()
+
+
+def test_pg_backup_dir_pid_write_failure_reports_and_releases(
+    tmp_path: Path,
+) -> None:
+    # gr814304 review: LOCKED=1 stood before `echo $$ > pid` — when that
+    # write fails (full volume, perms) the old code exited with neither
+    # ownership nor LOCKED=0, so the night went unreported and the pidless
+    # lock stood until a successor's grace broke it. Now the failed night
+    # reports and the lock we made goes.
+    prom = tmp_path / "prom"
+    result, staging, lock, log = _run_backup_dir(
+        tmp_path, lock_unwritable=True, prom_dir=prom
+    )
+    assert result.returncode == 1
+    (call,) = _failure_calls(log)
+    assert "exit 1 during startup" in call
+    assert _prom_text(prom, "pg-dump-dir").endswith("} 1\n")
+    assert not lock.exists()
+    # the exit precedes the staging cleanup — another run's files survive
+    assert (staging / "original").exists()
+
+
+def test_pg_backup_dir_pid_write_failure_never_drops_a_foreign_lock() -> None:
+    # The rm is gated on the lock carrying no foreign pid: a successor's —
+    # however unlikely inside the grace — must never be removed here.
+    out = _render("pg_backup_dir.sh.j2")
+    assert 'if ! echo $$ > "${LOCK_DIR}/pid"' in out
+    assert 'case "$(cat "${LOCK_DIR}/pid"' in out
+    assert '""|"$$") rm -rf "${LOCK_DIR}"' in out
 
 
 def test_restic_dbdump_snapshot_copy_forget_and_stamps() -> None:
@@ -1037,10 +1545,118 @@ def test_pg_backup_dir_stamps_facts_backup_contract() -> None:
     # leg) but before the local staging dir goes (it measures it).
     assert "if ! psql" in out
     assert "[WARN] app_state backup.* stamp failed" in out
+    # the completed-run stamp (the failure record lives in the EXIT trap,
+    # earlier in the file) runs after the sync-ok write, before staging goes
+    sync_ok_at = out.index('> "${SYNC_OK}"')
+    success_insert = out.index("INSERT INTO app_state", sync_ok_at)
+    assert sync_ok_at < success_insert < out.rindex('rm -rf "${LOCAL_DUMP_DIR}"')
+
+
+# ── The .prom drop dir is the dir node_exporter is pointed at (gr814304) ──
+
+
+def _jinja() -> jinja2.Environment:
+    return jinja2.Environment(undefined=jinja2.ChainableUndefined)
+
+
+def test_backup_prom_dir_defaults_to_node_exporters_textfile_dir() -> None:
+    # gr814304 review: the rendered BACKUP_PROM_DIR must equal the directory
+    # the node_exporter role configures for the node's OS, or the failure
+    # drop is written where nothing scrapes it. One variable carries it:
+    # backups' backup_prom_dir defaults to node_exporter_textfile_dir, whose
+    # per-OS value is what node_exporter is actually pointed at.
+    for name in ("pg_backup.sh.j2", "pg_backup_dir.sh.j2"):
+        src = (_ROLES / "backups" / "templates" / name).read_text(encoding="utf-8")
+        assert 'BACKUP_PROM_DIR="{{ backup_prom_dir }}"' in src, name
+        for literal in (
+            "/opt/homebrew/var/node_exporter/textfile",
+            "/var/lib/prometheus/node-exporter",
+        ):
+            assert literal not in src, f"{name} re-states the dir literal"
+
+    env = _jinja()
+    backup_defaults = yaml.safe_load(
+        (_ROLES / "backups/defaults/main.yml").read_text(encoding="utf-8")
+    )
+    ne_defaults = yaml.safe_load(
+        (_ROLES / "node_exporter/defaults/main.yml").read_text(encoding="utf-8")
+    )
+    expected = {
+        "darwin": "/opt/homebrew/var/node_exporter/textfile",
+        # group_vars' nas_restic_textfile_dir — the dir the Linux ARGS render
+        # points the collector at for both the monitoring and data groups.
+        "linux": "/var/lib/prometheus/node-exporter",
+    }
+    assert "node_exporter_textfile_dir" in backup_defaults["backup_prom_dir"]
+    for os_family, want in expected.items():
+        got = env.from_string(str(ne_defaults["node_exporter_textfile_dir"])).render(
+            os_family=os_family
+        )
+        assert got == want, f"{os_family}: node_exporter configures {got!r}"
+        # the backups-only fallback (node_exporter never applied) agrees
+        prom = env.from_string(str(backup_defaults["backup_prom_dir"])).render(
+            os_family=os_family
+        )
+        assert prom == want, f"{os_family}: the backup drop would land in {prom!r}"
+    gv = yaml.safe_load((_DEPLOY / "group_vars/all.yml").read_text(encoding="utf-8"))
+    assert gv["nas_restic_textfile_dir"] == expected["linux"]
+
+
+def test_backups_role_provisions_the_prom_dir_for_pg_user() -> None:
+    # gr814304 review: the cron runs as pg_user, so the role itself must make
+    # the dir exist and be writable by it — node_exporter's own dir task only
+    # fires for its colima/overlay metrics.
+    tasks = yaml.safe_load(
+        (_ROLES / "backups/tasks/main.yml").read_text(encoding="utf-8")
+    )
+    (dir_task,) = [
+        t
+        for t in tasks
+        if (t.get("ansible.builtin.file") or {}).get("path") == "{{ backup_prom_dir }}"
+    ]
+    f = dir_task["ansible.builtin.file"]
+    assert f["state"] == "directory"
+    assert f["owner"] == "{{ pg_user }}"
+
+    # macOS: the role also points node_exporter's args at the dir — the
+    # colima/overlay gates that write this flag on other hosts may both be
+    # off on the data node, leaving the drop unscraped.
+    (args_task,) = [
+        t
+        for t in tasks
+        if "textfile.directory" in str(t.get("ansible.builtin.lineinfile", ""))
+    ]
+    assert args_task["when"] == 'os_family == "darwin"'
+    li = args_task["ansible.builtin.lineinfile"]
+    assert "node_exporter_args_file" in li["path"]
+    assert li["line"] == "--collector.textfile.directory={{ backup_prom_dir }}"
+    assert args_task.get("notify") == "restart node_exporter"
+    # ...and a backups-only run still has a handler that resolves the notify
+    handlers = yaml.safe_load(
+        (_ROLES / "backups/handlers/main.yml").read_text(encoding="utf-8")
+    )
+    assert any(h.get("listen") == "restart node_exporter" for h in handlers), (
+        "no restart node_exporter listener in the backups role"
+    )
+
+    # Linux: the flag lives in the rendered /etc/default instead — the
+    # node_exporter role's ARGS template adds it for the data group.
+    args_template = (
+        _ROLES / "node_exporter/templates/prometheus-node-exporter.default.j2"
+    ).read_text(encoding="utf-8")
+    rendered = (
+        _jinja()
+        .from_string(args_template)
+        .render(
+            ansible_managed="x",
+            node_exporter_extra_args=[],
+            node_exporter_fs_mount_exclude="^/proc$",
+            node_exporter_textfile_dir="/var/lib/prometheus/node-exporter",
+            group_names=["data"],
+        )
+    )
     assert (
-        out.index('> "${SYNC_OK}"')
-        < out.index("INSERT INTO app_state")
-        < out.rindex('rm -rf "${LOCAL_DUMP_DIR}"')
+        "--collector.textfile.directory=/var/lib/prometheus/node-exporter" in rendered
     )
 
 

@@ -40,7 +40,7 @@ from typing import Any
 
 import discord
 
-from asa_bot import attachments, identity, preamble, slash
+from asa_bot import attachments, identity, ops_spool, preamble, slash
 from asa_bot.briefing_buffer import BriefingBuffer
 from asa_bot.capture_shim import CaptureShim
 from asa_bot.claude_invoke import (
@@ -54,6 +54,7 @@ from asa_bot.config import Config, LLMConfig, load_discord_token
 from asa_bot.conv_slug import compute_slug
 from asa_bot.pg_listen import PgListener
 from asa_bot.precis_client import PrecisClient, bind_run, health_loop
+from precis.alerts import _ops_alert_target
 from precis.utils.msgsplit import split_message
 from precis.utils.secret_scan import mask_secrets
 
@@ -110,6 +111,7 @@ class AsaBot(discord.Client):
         self._tool_hints = _read_or_empty(self._cfg.preamble.tool_hints_path)
         asyncio.create_task(self._consume_cron())
         asyncio.create_task(self._consume_messages())
+        asyncio.create_task(self._drain_ops_spool())
 
     async def on_ready(self) -> None:
         log.info("asa-bot connected as %s", self.user)
@@ -648,6 +650,53 @@ class AsaBot(discord.Client):
             except Exception:
                 log.exception("outbound message handler failed")
 
+    async def _drain_ops_spool(self) -> None:
+        """Post ops-alert spool drops — the DB-free lane (gr814304).
+
+        The monitoring node's receiver spools a group here only when the
+        ops-message DB write failed, so this drain rides the NAS mount and
+        the Discord socket alone: a down Postgres cannot hold the alert.
+        Inert when the host wires no spool dir."""
+        await self.wait_until_ready()
+        spool = ops_spool.spool_dir()
+        if spool is None:
+            return
+        if not _ops_alert_target().strip():
+            log.warning("ops spool drain disabled: PRECIS_OPS_ALERT_TARGET is unset")
+            return
+        log.info("ops spool drain watching %s", spool)
+        attempts: dict[str, int] = {}
+        while True:
+            try:
+                posted = await ops_spool.drain_once(
+                    spool, self._post_spooled, attempts=attempts
+                )
+                if posted:
+                    log.info("ops spool: posted %d alert group(s)", posted)
+            except Exception:
+                log.exception("ops spool drain pass failed")
+            await asyncio.sleep(ops_spool.POLL_SECONDS)
+
+    async def _post_spooled(self, target: str, body: str) -> None:
+        """One spool drop → the ops channel; no ref, so no delivery stamp.
+
+        A ``discord`` slug that resolves to nothing is permanent — the drop
+        retires instead of retrying forever (``ops_spool.Undeliverable``).
+        Send failures propagate for the drain's bounded retry."""
+        configured_target = _ops_alert_target().strip()
+        if not configured_target or target != configured_target:
+            raise ops_spool.Undeliverable(
+                "drop target differs from the ops destination"
+            )
+        channel = await self._channel_from_slug(configured_target)
+        if channel is None:
+            raise ops_spool.Undeliverable(f"no channel for target {target!r}")
+        text = mask_secrets(body)
+        for c in _split_for_discord(text, self._cfg.discord.max_message_chars):
+            await channel.send(
+                content=c, allowed_mentions=discord.AllowedMentions.none()
+            )
+
     async def _handle_outbound(self, data: dict[str, Any]) -> None:
         ref_id = data.get("ref_id")
         target = data.get("target")
@@ -810,7 +859,7 @@ class AsaBot(discord.Client):
 
     async def _channel_from_slug(self, slug: str) -> Any:
         """Resolve a conv slug to a discord channel / thread object."""
-        # Accept both `discord/G/C/T` and `conv:discord/G/C/T`.
+        # Accept a channel or thread slug, with an optional conv: prefix.
         s = slug.replace("conv:", "", 1)
         parts = s.split("/")
         if len(parts) < 2 or parts[0] != "discord":
@@ -822,11 +871,11 @@ class AsaBot(discord.Client):
                 return None
             user = await self.fetch_user(user_id)
             return await user.create_dm()
-        if len(parts) < 4:
+        if len(parts) < 3:
             return None
         try:
             channel_id = int(parts[2])
-            thread_id = int(parts[3])
+            thread_id = int(parts[3]) if len(parts) >= 4 else channel_id
         except ValueError:
             return None
         if thread_id == channel_id:

@@ -229,15 +229,16 @@ TTL).
 get(kind='job', id='/facts')
 # → served code stamp, refs per kind (live), chunks + exact embedding
 #   counts with coverage %, PDF count/bytes per role (paper, pres,
-#   datasheet, ...), DB size, and the newest backup's size + age (the
-#   nightly DB-node dir-dump leg stamps app_state backup.last_run_at /
-#   backup.last_size_bytes after each run).
+#   datasheet, ...), DB size, and the newest backup's size + age (both
+#   nightly DB-node legs stamp app_state backup.last_run_at /
+#   backup.last_size_bytes after each completed run; a leg whose last run
+#   failed shows its own FAILED line from backup.<kind>.failed_at).
 ```
 
 The "how big is the corpus" block the weekly report's quick-facts line
 reads (gr593053) — one call, read-only, no Bash. Everything is SQL over
 tables this server owns; the backup line says `no in-DB record` until
-the dir-dump leg stamps it, never a stale figure. Pair with
+a leg stamps it, never a stale figure. Pair with
 `get(kind='skill', id='precis-status')` for build staleness and
 `search(kind=K, view='count')` for one-kind totals.
 

@@ -69,6 +69,37 @@
     mode: "0755"
   become: true
 
+# gr814304: each backup leg drops pg_backup_<leg>.prom here on failure, and
+# the cron runs as pg_user, so the dir must exist and be writable by it. The
+# node_exporter role creates this same dir for its own metrics only when the
+# colima/overlay gates apply (the overlay gate needs 'gateway', which the
+# data node never is); the colima gate's owner IS pg_user on darwin, so the
+# two roles' states agree and neither flaps.
+- name: Ensure the backup failure-metric dir is writable by pg_user
+  ansible.builtin.file:
+    path: "{{ backup_prom_dir }}"
+    state: directory
+    owner: "{{ pg_user }}"
+    mode: "0755"
+  become: true
+
+# The colima/overlay gates write this flag on their own hosts; a data node
+# with neither gate would drop the .prom into a dir node_exporter never
+# scrapes and PgBackupLegFailed could never fire. Same regexp+line as the
+# node_exporter role's task, so when both apply they are the same edit. On
+# Linux the flag lives in the rendered /etc/default instead — the
+# node_exporter role's ARGS template adds it for the data group.
+- name: Point node_exporter at the backup textfile dir (macOS)
+  when: os_family == "darwin"
+  ansible.builtin.lineinfile:
+    path: "{{ node_exporter_args_file | default('/opt/homebrew/etc/node_exporter.args') }}"
+    regexp: '^--collector\.textfile\.directory='
+    line: "--collector.textfile.directory={{ backup_prom_dir }}"
+    create: true
+    mode: "0644"
+  become: true
+  notify: restart node_exporter
+
 - name: Deploy pg_dump backup script
   ansible.builtin.template:
     src: pg_backup.sh.j2

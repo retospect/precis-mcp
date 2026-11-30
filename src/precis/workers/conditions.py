@@ -104,6 +104,17 @@ was invisible for 4 days):
   run was skipped by its free-space guard or failed. The DB node runs no
   precis worker, so this is the one place that skip becomes visible.
   No record is no finding.
+* ``backup-failed`` — gr814304: a DB-node backup leg's EXIT trap stamped
+  ``app_state`` ``backup.<kind>.failed_at`` / ``.error`` on a non-zero
+  exit (pg_dump on a full disk, the free-space guard's skip, a failed
+  archive/sync) and that leg has not completed since — its next success
+  deletes the keys. The same-morning signal ``backup-stale`` cannot give:
+  with two legs stamping the shared ``last_run_at``, one leg can fail for
+  weeks without the stamp ever going 36 h stale (3 lost nights in 13).
+  The stamp needs Postgres writable — exactly what a full data volume can
+  break — so the trap also drops a node_exporter textfile metric on the
+  system volume: the Prometheus ``PgBackupLegFailed`` rule is the
+  DB-independent backstop for the nights this probe cannot see.
 
 Heal arm: ``pass-dead-on-host`` / ``pass-wedged`` findings on the
 ``precis-worker`` process request **restart-once** — ssh + a sudoers
@@ -1027,6 +1038,48 @@ def _probe_backup_stale(store: Store) -> list[ConditionFinding]:
     ]
 
 
+#: The DB-node backup legs that stamp the failure contract, named by the
+#: ``backup.last_kind`` value each writes. The writers are the templates
+#: (``deploy/roles/backups/templates/pg_backup.sh.j2`` /
+#: ``pg_backup_dir.sh.j2``); ``precis.handlers.job`` mirrors this tuple for
+#: the /facts failure lines.
+_BACKUP_LEG_KINDS = ("pg-dump-tar-zst", "pg-dump-dir")
+
+
+def _probe_backup_failed(store: Store) -> list[ConditionFinding]:
+    """A DB-node backup leg's last run failed and it has not completed since
+    (gr814304).
+
+    Each nightly leg's EXIT trap stamps ``app_state``
+    ``backup.<kind>.failed_at`` / ``.error`` on any non-zero exit — pg_dump
+    dying on a full disk, the free-space guard's skip, a failed NAS
+    archive/rsync — and the leg's next completed run deletes the keys, so a
+    key's presence means "this leg is down" and the alert auto-closes on
+    that leg's next success. This is the same-morning signal
+    ``backup-stale`` cannot give: with two legs stamping the shared
+    ``backup.last_run_at`` nightly, one leg failing (3 nights in 13) never
+    moved the shared stamp past its 36 h threshold.
+    """
+    out: list[ConditionFinding] = []
+    for kind in _BACKUP_LEG_KINDS:
+        failed_at = store.get_setting(f"backup.{kind}.failed_at")
+        if failed_at is None:
+            continue
+        error = store.get_setting(f"backup.{kind}.error") or "no error recorded"
+        out.append(
+            ConditionFinding(
+                key=f"backup-failed:{kind}",
+                detail=(
+                    f"the {kind} nightly Postgres backup leg failed at "
+                    f"{failed_at} ({error}) and has not completed since — "
+                    "read the backup log on the DB node (backup-pg.log / "
+                    "backup-pg-dir.log) and free space on the backup volume"
+                ),
+            )
+        )
+    return out
+
+
 #: ``external_rate_limits`` provider -> the ``ref_events.source`` of the
 #: fetch_oa leg that must take a token from it before every call.
 _LIMITER_FETCHERS: dict[str, str] = {
@@ -1709,6 +1762,7 @@ CONDITIONS: tuple[Condition, ...] = (
     Condition("llm-tier-regression", "warn", _probe_llm_tier_regression),
     Condition("analysis-stale", "warn", _probe_analysis_stale),
     Condition("backup-stale", "warn", _probe_backup_stale),
+    Condition("backup-failed", "warn", _probe_backup_failed),
     Condition("pass-dead-on-host", "warn", _probe_pass_dead),
     Condition("rescue-pass-cadence", "warn", _probe_rescue_cadence),
     Condition("quest-tick-stalled", "warn", _probe_quest_tick_stalled),

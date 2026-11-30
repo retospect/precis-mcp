@@ -255,6 +255,51 @@ def test_node_exporter_collects_restic_metric_on_monitoring_host_only() -> None:
     )
 
 
+def test_pg_backup_leg_failed_rule_backstops_the_in_db_condition() -> None:
+    # gr814304: the nightly legs drop pg_backup_<leg>.prom into node_exporter's
+    # textfile dir on failure — the same-morning alert that survives the DB
+    # being unwritable. Ungated: a host that never writes the file simply has
+    # no series, like the deploy-overlay rules.
+    rules = {
+        r["alert"]: r
+        for g in yaml.safe_load(_render("alert_rules.yml.j2"))["groups"]
+        for r in g["rules"]
+    }
+    rule = rules["PgBackupLegFailed"]
+    assert rule["expr"] == "precis_pg_backup_failed == 1"
+    assert rule["labels"]["severity"] == "warning"
+    assert "{{ $labels.leg }}" in rule["annotations"]["summary"]
+
+
+def test_ops_spool_dir_is_provisioned_and_wired_on_both_ends() -> None:
+    # gr814304 review: the receiver's DB-free fallback is a shared dir the
+    # monitoring role provisions (receiver drops, asa_bot's drain posts) —
+    # the same path must reach both ends. linux.yml makes it; asa_common's
+    # plist env carries PRECIS_OPS_SPOOL_DIR to the bridge with the same
+    # papers-parent formula the receiver derives from PRECIS_UPLOAD_STAGING.
+    linux = (_ROLE / "tasks" / "linux.yml").read_text(encoding="utf-8")
+    (spool_task,) = [
+        task
+        for task in yaml.safe_load(linux)
+        if task["name"] == "Ensure the shared ops-alert spool dir"
+    ]
+    directory = spool_task["ansible.builtin.file"]
+    assert directory["path"].endswith("/ops-alert-spool")
+    assert directory["owner"] == "{{ monitoring_receiver_user }}"
+    assert "system_users" in directory["group"] and "'hermes'" in directory["group"]
+    assert directory["mode"] == "2770"
+    common = yaml.safe_load(
+        (_DEPLOY / "roles" / "asa_common" / "defaults" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    spool = common["asa_common_env"]["PRECIS_OPS_SPOOL_DIR"]
+    assert "papers_inbox_path" in spool and "dirname" in spool
+    assert spool.endswith("/ops-alert-spool")
+    target = common["asa_common_env"]["PRECIS_OPS_ALERT_TARGET"]
+    assert "precis_shared_env" in target and "precis_identity_env" in target
+
+
 def test_receiver_unit_is_loopback_and_carries_the_ops_target() -> None:
     text = _render("precis-alertmanager-receiver.service.j2")
     assert "alertmanager-receiver \\\n  --host 127.0.0.1 --port 9095" in text

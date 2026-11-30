@@ -130,7 +130,11 @@ Derived groups name their check after the thing they watch:
   `settings-env-shadowed`; `analysis-stale`; `backup-stale` (no backup
   completion stamped in `app_state` `backup.last_run_at` for 36 h: the
   DB-node nightly was skipped by its free-space guard or failed; no record
-  is no finding); `limiter-bypassed` (fetcher
+  is no finding); `backup-failed` → `backup-failed:<kind>` (a DB-node
+  backup leg's last run exited non-zero — full disk, guard skip, failed
+  archive/sync — and it has not completed since; the leg stamps `app_state`
+  `backup.<kind>.failed_at`/`.error` from its EXIT trap and its next
+  success deletes them, closing the alert; gr814304); `limiter-bypassed` (fetcher
   traffic but no limiter consume in 24h: failing open); `limiter-cap-full`
   (`host:` rows at the seeding cap, none idle to evict: new hosts run
   unpaced); `limiter-refusing` → `limiter-refusing:<provider>` (a

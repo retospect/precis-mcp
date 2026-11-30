@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from threading import Lock
 
 from precis.cli._common import resolve_dsn
 
@@ -37,17 +38,46 @@ def run(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
+    from psycopg.conninfo import make_conninfo
+
     from precis.store import Store
     from precis.store.migrate import check_schema_at_startup
+    from precis.store.pool import create_pool
     from precis.workers.alertmanager_receiver import serve
 
-    # Long-running receiver — same startup schema gate as serve/worker.
-    check_schema_at_startup(resolve_dsn(getattr(args, "database_url", None)))
-    store = Store.connect(resolve_dsn(getattr(args, "database_url", None)))
+    dsn = make_conninfo(
+        resolve_dsn(getattr(args, "database_url", None)), connect_timeout=5
+    )
+    store: Store | None = None
+    initializing = Lock()
+
+    def get_store() -> Store:
+        nonlocal store
+        if store is not None:
+            return store
+        if not initializing.acquire(blocking=False):
+            raise RuntimeError("receiver database setup is already in progress")
+        try:
+            if store is None:
+                try:
+                    check_schema_at_startup(dsn)
+                except SystemExit as exc:
+                    raise RuntimeError(
+                        "receiver database schema check refused"
+                    ) from exc
+                store = Store(create_pool(dsn, min_size=0, timeout=5.0), dsn=dsn)
+            return store
+        finally:
+            initializing.release()
+
+    # Bind before touching Postgres. A failed check routes this webhook to
+    # the spool, and a later webhook can retry setup after recovery.
     try:
-        serve(store, args.host, args.port)
+        serve(get_store, args.host, args.port)
     finally:
-        store.close()
+        with initializing:
+            if store is not None:
+                store.close()
 
 
 __all__ = ["add_parser", "run"]

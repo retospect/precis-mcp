@@ -59,8 +59,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from precis import alert_ids
@@ -995,6 +998,96 @@ def queue_ops_message(
     return True
 
 
+#: Ops-alert spool — the DB-free fallback lane (gr814304 review).
+#: ``queue_ops_message`` needs a Postgres write, so a full data volume (the
+#: exact failure the backup alerts report) takes the whole path down: the
+#: Alertmanager receiver's 500 only makes Alertmanager retry a queue that
+#: cannot accept. When the DB write fails the receiver instead drops one
+#: JSON file per alert group onto a share every node mounts; asa_bot's
+#: spool drain posts it to the ops channel — NAS mount in, Discord socket
+#: out, no DB anywhere. ``PRECIS_OPS_SPOOL_DIR`` names the dir; unset, it
+#: derives from ``PRECIS_UPLOAD_STAGING`` (already in the receiver unit's
+#: env via precis_identity_env) as a sibling dir on the same share. The
+#: asa_common plist env wires the same path for the drain side.
+OPS_SPOOL_DIR_ENV = "PRECIS_OPS_SPOOL_DIR"
+
+#: Sibling of the upload staging dir, same share — keep the name in step
+#: with ``deploy/roles/asa_common/defaults/main.yml`` (the drain side) and
+#: the monitoring role's provisioning task.
+_OPS_SPOOL_DIRNAME = "ops-alert-spool"
+
+
+def ops_spool_dir() -> Path | None:
+    """The ops-alert spool dir, or ``None`` when nothing names one.
+
+    ``PRECIS_OPS_SPOOL_DIR`` wins; else the dir derives from
+    ``PRECIS_UPLOAD_STAGING`` so the lane works wherever the identity env
+    already lands, with no extra wiring.
+    """
+    explicit = os.environ.get(OPS_SPOOL_DIR_ENV, "").strip()
+    if explicit:
+        return Path(explicit)
+    staging = os.environ.get("PRECIS_UPLOAD_STAGING", "").strip()
+    if staging:
+        return Path(staging.rstrip("/")).parent / _OPS_SPOOL_DIRNAME
+    return None
+
+
+def _ops_spool_file(spool: Path, key: str) -> Path:
+    """One file per alert-group dedupe key: an Alertmanager retry rewrites
+    in place instead of doubling the drop."""
+    safe = "".join(c for c in key if c.isalnum() or c in "-_")[:64] or "group"
+    return spool / f"{safe}.json"
+
+
+def spool_ops_message(title: str, body: str, *, target: str, key: str) -> Path:
+    """Drop one alert group on the shared spool for asa_bot's drain.
+
+    ``body`` is posted verbatim — callers wrap it with
+    :func:`_ops_post_body` first so the spooled message reads exactly like a
+    queued one. Atomic tmp+rename: the drain only ever sees complete files.
+    The monitoring role provisions a setgid directory so drops inherit the
+    bridge's group. Raises on failure so Alertmanager retries.
+    """
+    spool = ops_spool_dir()
+    if spool is None:
+        raise RuntimeError(f"{OPS_SPOOL_DIR_ENV} unset and not derivable")
+    payload = {
+        "v": 1,
+        "key": key,
+        "title": title,
+        "body": body,
+        "target": target,
+        "queued_at": time.time(),
+    }
+    final = _ops_spool_file(spool, key)
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=spool, prefix=".", delete=False
+    ) as drop:
+        tmp = Path(drop.name)
+        try:
+            json.dump(payload, drop, ensure_ascii=False)
+            drop.close()
+            tmp.chmod(0o640)
+            tmp.replace(final)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return final
+
+
+def remove_spooled_ops_message(key: str) -> None:
+    """Drop ``key``'s spool file when the DB queue accepted the group —
+    else the drain would post it a second time. Best-effort and silent on
+    a missing dir/file."""
+    spool = ops_spool_dir()
+    if spool is None:
+        return
+    try:
+        _ops_spool_file(spool, key).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def notify_critical_alert(
     store: Store, title: str, detail: str = "", *, fingerprint: str = ""
 ) -> bool:
@@ -1024,6 +1117,7 @@ __all__ = [
     "ALERT_RERAISE_THROTTLE_ENV",
     "OPS_ALERT_TARGET_ENV",
     "OPS_POST_DIVIDER",
+    "OPS_SPOOL_DIR_ENV",
     "SEVERITIES",
     "STATE_OPEN",
     "STATE_RESOLVED",
@@ -1032,10 +1126,13 @@ __all__ = [
     "list_open_alerts",
     "notify_critical_alert",
     "open_alert_severity",
+    "ops_spool_dir",
     "queue_ops_message",
     "raise_alert",
+    "remove_spooled_ops_message",
     "resolve_alert",
     "resolve_stale_alerts",
+    "spool_ops_message",
     "sync_resolved_at_with_tags",
     "unack_alert",
 ]

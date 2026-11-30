@@ -397,6 +397,15 @@ ALERT_RULES: tuple[AlertRule, ...] = (
     ),
     _watchdog(
         "condition",
+        "backup-failed:{kind}",
+        "A DB-node nightly Postgres backup leg's last run exited non-zero "
+        "(full disk, free-space guard skip, or a failed archive/sync) and "
+        "it has not completed since.",
+        budget="per probe",
+        service="health_digest",
+    ),
+    _watchdog(
+        "condition",
         "limiter-bypassed:{provider}",
         "A fetcher calls a provider but its external_rate_limits row has not "
         "been consumed in 24h (the limiter is failing open).",

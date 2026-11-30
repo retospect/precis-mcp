@@ -37,3 +37,12 @@ asa_common_env:
   # use. Without it, an un-served rung builds a client at url="" and that
   # rung of the chain fails.
   PRECIS_LLM_BASE_URL: https://openrouter.ai/api/v1
+  # Ops-alert spool, the DB-free lane (gr814304): the monitoring node's
+  # alertmanager receiver drops <key>.json here when the ops-message DB
+  # write fails — a full data volume takes Postgres down on exactly the
+  # nights the backup alerts matter — and the bridge's spool drain posts
+  # each drop to the ops channel. Same dir the receiver derives from
+  # PRECIS_UPLOAD_STAGING: a sibling of the inbox on the share every node
+  # mounts. precis.alerts / asa_bot.ops_spool read it.
+  PRECIS_OPS_SPOOL_DIR: "{{ papers_inbox_path | regex_replace('/+$','') | dirname }}/ops-alert-spool"
+  PRECIS_OPS_ALERT_TARGET: "{{ (precis_shared_env | default({}) | combine(precis_identity_env | default({}))).get('PRECIS_OPS_ALERT_TARGET', '') }}"

@@ -3,4 +3,8 @@
 # the NFSMount* rules watch, so this list keeps the packaged default minus
 # `mnt` (gr465126). Host-specific flags ride in node_exporter_extra_args and
 # are appended ahead of it — never replaced.
-ARGS="{{ (node_exporter_extra_args + (['--collector.textfile.directory=' + nas_restic_textfile_dir] if 'monitoring' in (group_names | default([])) else []) + ['--collector.filesystem.mount-points-exclude=' + node_exporter_fs_mount_exclude]) | join(' ') }}"
+# Textfile collector: the monitoring node reads the NAS restic probes from
+# nas_restic_textfile_dir; the data node reads the backup legs' failure drops
+# from node_exporter_textfile_dir (gr814304 — same packaged dir by default).
+{% set _textfile_dir = nas_restic_textfile_dir if 'monitoring' in (group_names | default([])) else (node_exporter_textfile_dir if 'data' in (group_names | default([])) else '') -%}
+ARGS="{{ (node_exporter_extra_args + (['--collector.textfile.directory=' + _textfile_dir] if _textfile_dir else []) + ['--collector.filesystem.mount-points-exclude=' + node_exporter_fs_mount_exclude]) | join(' ') }}"

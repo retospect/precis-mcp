@@ -55,7 +55,19 @@
 # the dump being written never is. Every deletion is logged with its reason.
 # A skip is otherwise only a log line, so a run that completes with a verified
 # NAS archive stamps the in-DB backup.* contract (as pg_backup_dir.sh does);
-# the product's backup-stale condition raises when the stamp goes old.
+# the product's backup-stale condition raises when the stamp goes old. A run
+# that FAILS (pg_dump dying on a full disk, the guard's skip, a failed
+# archive, even setup dying before the dump exists) stamps
+# backup.pg-dump-tar-zst.failed_at / .error from the EXIT trap instead
+# (gr814304): the backup-failed condition raises the same
+# morning — backup-stale alone stayed silent while the dir leg kept
+# last_run_at fresh — and the next completed run of this leg deletes the
+# keys, closing the alert. The trap is armed before any fallible setup, and
+# each failure also drops a node_exporter textfile metric: the volume this
+# fills is the Postgres data volume, so DiskFull can make the app_state
+# stamp unwritable on exactly the nights it matters — the .prom write lives
+# on the system volume and reaches Prometheus → Alertmanager → the ops
+# channel with no DB anywhere in the path.
 
 set -euo pipefail
 
@@ -79,6 +91,16 @@ NAS_ARCHIVE="${NAS_BACKUP_DIR}/precis_prod_${DATE_TAG}.tar.zst"
 # weekly restore test once no local dump is kept (gr750240).
 LAST_DUMP_KB_FILE="${LOCAL_BACKUP_DIR}/.last_dump_kb"
 
+# This leg's name in the failure contract (backup.<kind>.* keys,
+# precis_pg_backup_failed{leg="<kind>"}).
+BACKUP_LEG="pg-dump-tar-zst"
+# node_exporter's textfile dir on this node — the alert path that survives
+# Postgres being unwritable (gr814304). backup_prom_dir defaults to the
+# node_exporter role's node_exporter_textfile_dir; the role's tasks keep it
+# writable by the backup user and point the collector at it.
+BACKUP_PROM_DIR="{{ backup_prom_dir }}"
+BACKUP_PROM_FILE="${BACKUP_PROM_DIR}/pg_backup_${BACKUP_LEG}.prom"
+
 # `find -mtime +N` rounds age down to whole days, so +2 keeps ~3 nightly dumps
 # (today + the prior two) — a small, bounded local footprint (~3× one dump);
 # the NAS holds the real 90-day history.
@@ -90,8 +112,6 @@ NAS_RETENTION_DAYS=90
 # free AFTER a dump; the guard below adds the largest recent dump's size
 # (gripe 738880).
 MIN_FREE_GB=25
-
-mkdir -p "${LOCAL_BACKUP_DIR}" "${NAS_BACKUP_DIR}"
 
 # ── Local retention sweep (runs up-front AND on EXIT) ──
 # Placed before pg_dump and armed as an EXIT trap so it ALWAYS runs, even if a
@@ -123,17 +143,89 @@ prune_local() {
 # Track completion and, on any abnormal exit, delete the partial dir. Then
 # always prune. Both run on success, failure, or the free-space guard's exit.
 DUMP_OK=0
+# Which phase is running, for the failure record below — updated at each
+# phase boundary so the stamp can say where the run died.
+STEP="startup"
+
+# gr814304: a failed night must not stay a log line, and it must report even
+# when the same failure broke Postgres — the volume this fills IS the data
+# volume, so DiskFull can make the app_state stamp unwritable on exactly the
+# nights it matters. Two sinks, both best-effort (neither may change the
+# run's exit status): the .prom write feeds node_exporter → the
+# PgBackupLegFailed rule → Alertmanager → the ops channel, no DB anywhere;
+# the app_state keys are what /facts and the backup-failed condition read.
+# The next COMPLETED run of this leg deletes the keys and writes 0.
+prom_write() {
+  local value="$1" tmp="${BACKUP_PROM_FILE}.tmp.$$"
+  # Never silent: a missing/unwritable dir is exactly the unalerted-failure
+  # hole gr814304 reported, so it costs a [WARN] line every run. The WARN
+  # itself is `|| true`: on a full log volume the echo dies ENOSPC and a
+  # bare failure here would abort the caller under `set -e`.
+  if [ ! -d "${BACKUP_PROM_DIR}" ]; then
+    echo "[$(date -u)] [WARN] ${BACKUP_PROM_DIR} is missing — the backup failure metric cannot reach node_exporter (PgBackupLegFailed stays dark)" >&2 || true
+    return 0
+  fi
+  # Atomic tmp+rename: the collector reads whole files, and a half-written
+  # .prom turns into a scrape error for every metric in the directory.
+  if printf 'precis_pg_backup_failed{leg="%s"} %s\n' "${BACKUP_LEG}" "${value}" \
+    > "${tmp}" 2>/dev/null \
+    && mv -f "${tmp}" "${BACKUP_PROM_FILE}" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "${tmp}" 2>/dev/null || true
+  echo "[$(date -u)] [WARN] could not write ${BACKUP_PROM_FILE} — the backup failure metric cannot reach node_exporter (PgBackupLegFailed stays dark)" >&2 || true
+  # Always 0: the call sites run under `set -e` (the completed run's
+  # `prom_write 0` is a plain statement), and a failed WARN echo on a full
+  # log volume must not read as a failed run.
+  return 0
+}
+report_failure() {
+  local status="$1"
+  echo "[$(date -u)] [ERROR] run failed (exit ${status}) during ${STEP} — recording the backup failure" >&2
+  prom_write 1
+  if psql -U {{ pg_user }} -d precis_prod -q -v ON_ERROR_STOP=1 \
+    -v failed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    -v error="exit ${status} during ${STEP}" <<'SQL'
+INSERT INTO app_state (key, value) VALUES
+  ('backup.pg-dump-tar-zst.failed_at', :'failed_at'),
+  ('backup.pg-dump-tar-zst.error', :'error')
+ON CONFLICT (key) DO UPDATE SET
+  value = EXCLUDED.value, updated_at = now();
+SQL
+  then
+    echo "[$(date -u)] Stamped app_state backup failure record (pg-dump-tar-zst)"
+  else
+    echo "[$(date -u)] [WARN] app_state backup failure stamp failed (the run itself had already failed)" >&2
+  fi
+}
 on_exit() {
+  # The first trap fires as `trap on_exit EXIT`, so $? is still the run's
+  # status at function entry; the NAS-phase trap passes the status explicitly
+  # because its partial-file rm would clobber $? before this function runs.
+  local status="${1:-$?}"
+  # Nothing below may re-abort the trap: the log lives on the same volume
+  # the failure fills, so a WARN/ERROR echo can itself die ENOSPC — and
+  # under `set -e` one dead log line would end the trap before the metric
+  # and the stamp publish (gr814304 review). Everything here is already
+  # best-effort; this makes that structural.
+  set +e
   if [ "${DUMP_OK}" -eq 0 ] && [ -n "${LOCAL_DUMP_DIR:-}" ] && [ -d "${LOCAL_DUMP_DIR}" ]; then
     echo "[$(date -u)] Reclaiming partial/aborted dump dir ${LOCAL_DUMP_DIR}"
     rm -rf "${LOCAL_DUMP_DIR}" 2>/dev/null || true
   fi
   prune_local
+  if [ "${status}" -ne 0 ]; then
+    report_failure "${status}"
+  fi
 }
+# Armed before the first fallible step (the mkdir right below): a run that
+# dies in setup is still a failed backup night and must report (gr814304).
 trap on_exit EXIT
+mkdir -p "${LOCAL_BACKUP_DIR}" "${NAS_BACKUP_DIR}"
 echo "[$(date -u)] Pruning local dumps older than ${LOCAL_RETENTION_DAYS} days (pre-flight)..."
 prune_local
 
+STEP="free-space guard"
 # ── Pre-flight free-space guard, sized to the dump (gripe 738880) ──
 # POSIX `df -Pk` / `du -sk` (portable across macOS/Linux): sizes in 1K-blocks,
 # kept in KB until they are printed so the comparison does not round.
@@ -238,6 +330,7 @@ if [ "${AVAIL_KB:-0}" -lt "${REQUIRED_KB}" ]; then
   exit 1
 fi
 
+STEP="pg_dump"
 echo "[$(date -u)] Starting pg_dump (directory format, 4 parallel workers, zlib level 6)..."
 # precis_prod is the live primary DB (24 GB+, self-migrated by precis-mcp). The
 # old `cluster` monolith was renamed to `openclaw` and is slated for retirement;
@@ -268,9 +361,10 @@ DUMP_BYTES=$(( DUMP_KB * 1024 ))
 if [ "${DUMP_KB}" -gt 0 ]; then
   echo "${DUMP_KB}" > "${LAST_DUMP_KB_FILE}.tmp.$$" \
     && mv -f "${LAST_DUMP_KB_FILE}.tmp.$$" "${LAST_DUMP_KB_FILE}" \
-    || echo "[$(date -u)] [WARN] could not record the dump size in ${LAST_DUMP_KB_FILE}" >&2
+    || echo "[$(date -u)] [WARN] could not record the dump size in ${LAST_DUMP_KB_FILE}" >&2 || true
 fi
 
+STEP="NAS archive"
 echo "[$(date -u)] Archiving to NAS (tar+zstd)..."
 # Write to a temp name and only rename over NAS_ARCHIVE once it verifies. The
 # archive is named by DATE only, so a same-day re-run used to truncate the
@@ -282,7 +376,9 @@ echo "[$(date -u)] Archiving to NAS (tar+zstd)..."
 # tonight's dump stays local (DUMP_OK=1), so there is always one good copy.
 NAS_TMP="${NAS_ARCHIVE}.partial.$$"
 rm -f "${NAS_BACKUP_DIR}"/precis_prod_*.tar.zst.partial.* 2>/dev/null || true
-trap 'rm -f "${NAS_TMP}" 2>/dev/null || true; on_exit' EXIT
+# Re-armed with the partial-file cleanup; capture the run's status FIRST —
+# the rm would clobber $? and on_exit would read a failed run as a success.
+trap 'exit_status=$?; rm -f "${NAS_TMP}" 2>/dev/null || true; on_exit "${exit_status}"' EXIT
 # zstd only ever sees stdin/stdout: the shell opens the NAS file. Since the
 # 2026-10-12 brew upgrade, macOS TCC denies the ad-hoc-signed Homebrew zstd
 # access to the network volume ("Operation not permitted" on the .partial,
@@ -302,6 +398,7 @@ echo "[$(date -u)] NAS archive complete and verified: ${NAS_ARCHIVE} (${NAS_SIZE
 # them on the nas"): once the renamed NAS archive passes `zstd -t` once more,
 # drop tonight's local dir. On a failed test the dir is KEPT (and the script
 # aborts under `set -e`), so a bad archive never costs the only good copy.
+STEP="NAS archive recheck"
 if zstd -tq < "${NAS_ARCHIVE}"; then
   rm -rf "${LOCAL_DUMP_DIR}"
   echo "[$(date -u)] NAS archive verified (zstd -t); removed local dump ${LOCAL_DUMP_DIR}"
@@ -314,6 +411,7 @@ echo "[$(date -u)] Keeping local dump ${LOCAL_DUMP_DIR} (pg_backup_local_keep_ve
 {% endif %}
 
 # ── NAS retention sweep ── (local prune already ran up-front + on EXIT trap)
+STEP="NAS retention"
 echo "[$(date -u)] Pruning NAS archives older than ${NAS_RETENTION_DAYS} days..."
 find "${NAS_BACKUP_DIR}" -maxdepth 1 -name "precis_prod_*.tar.zst" \
   -mtime "+${NAS_RETENTION_DAYS}" -delete
@@ -325,7 +423,8 @@ echo "[$(date -u)] Backup done."
 # when the dump completed AND the NAS archive verified (every failure or
 # free-space skip exits above under `set -e`), so the product's backup-stale
 # condition fires when this goes quiet: a skipped night is otherwise just a log
-# line. It warns instead of failing: the backup itself already succeeded.
+# line. The stamp warns instead of failing: the backup itself already
+# succeeded.
 # The SQL goes in on stdin: psql does not expand :'var' inside a -c string
 # (the server gets the colon and answers "syntax error at or near :").
 if psql -U {{ pg_user }} -d precis_prod -q -v ON_ERROR_STOP=1 \
@@ -343,3 +442,17 @@ then
 else
   echo "[$(date -u)] [WARN] app_state backup.* stamp failed (the backup itself completed)" >&2
 fi
+# The completed run is the only thing that closes the backup-failed alert
+# (gr814304). The DELETE is its own statement — folded into the stamp it died
+# with it under ON_ERROR_STOP and left this leg's failure keys (and the open
+# alert) behind after a good night.
+if ! psql -U {{ pg_user }} -d precis_prod -q -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM app_state WHERE key IN
+  ('backup.pg-dump-tar-zst.failed_at', 'backup.pg-dump-tar-zst.error');
+SQL
+then
+  echo "[$(date -u)] [WARN] could not clear the backup failure record — backup-failed may still report a good night as failed until a run stamps cleanly" >&2
+fi
+# The completed run also closes the infra-level alert: overwrite this leg's
+# textfile drop with a clear reading (paired with the app_state DELETE above).
+prom_write 0

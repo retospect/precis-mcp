@@ -68,7 +68,9 @@ Schema evolves **forward-only** (dual-track baseline; see `store/migrate.py`): n
 `migrations/NNNN_<slug>.sql`, never edit a sealed file; a fresh DB loads the
 `migrations/baseline/schema.sql` snapshot then applies the tail.
 `store/migrate.py::check_schema_at_startup` gates every long-running
-entrypoint (serve/web/worker/ingest-watch/alertmanager) —
+entrypoint (serve/web/worker/ingest-watch/alertmanager). The Alertmanager
+receiver checks on first database use so HTTP and the shared spool remain
+available during a database outage.
 `PRECIS_SCHEMA_GATE` picks the mode: `refuse` on pending migrations
 (default), `warn` for read-mostly clients of a DB another host migrates
 (the session MCP sets it), `off`; warn-and-continue when the DB is

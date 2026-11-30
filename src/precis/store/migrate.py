@@ -786,10 +786,11 @@ def check_schema_at_startup(
 ) -> None:
     """Refuse (or self-heal) when the DB is behind this package's migrations.
 
-    Called once at the top of every long-running entrypoint —
+    Called during startup by the long-running entrypoints —
     ``precis serve`` (all transports), ``precis web``, ``precis worker``,
-    the ingest watcher, the alertmanager receiver — so a
-    ``pip install -U`` can never silently run new code on an old schema.
+    and the ingest watcher, or before the alertmanager receiver first uses
+    the DB. This keeps a ``pip install -U`` from silently running new code
+    on an old schema.
     One-shot subcommands and ``precis migrate`` itself never call it.
 
     * ``PRECIS_SKIP_SCHEMA_CHECK`` truthy → loud warning, return.

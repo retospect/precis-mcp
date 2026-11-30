@@ -1,0 +1,17 @@
+---
+# The "Point node_exporter at the backup textfile dir" task notifies the
+# shared topic (gr814304). This listener is the darwin bounce for a
+# playbooks/11-backups-only run, where the node_exporter role — and its own
+# handlers — never applies. In a site run both listeners fire on the topic:
+# a second `brew services restart` is harmless.
+- name: restart node_exporter (backups)
+  listen: restart node_exporter
+  when: os_family == "darwin"
+  ansible.builtin.command: /opt/homebrew/bin/brew services restart node_exporter
+  become: true
+  environment:
+    HOME: /Users/deploy
+    USER: deploy
+  # Tolerated like the node_exporter role's own restart; the alert rule and
+  # the .prom drop's presence are what gate.
+  failed_when: false

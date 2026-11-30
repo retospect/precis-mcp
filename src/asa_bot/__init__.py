@@ -79,6 +79,10 @@ reassembled and posted in order by
 :mod:`asa_bot.briefing_buffer`, with a per-set timeout so a dropped part cannot
 stall delivery.
 
+The ops-alert spool is drained off the event loop because a stalled NFS
+mount can block filesystem calls. Drops can post only to the configured
+ops destination.
+
 **Seams.** :mod:`asa_bot.config` (defaults, then YAML at ``$ASA_CONFIG``, then
 selected ``ASA_*`` env overrides; frozen). :mod:`asa_bot.secrets` reveals
 secrets from the precis DB vault over the DSN the NOTIFY listener already

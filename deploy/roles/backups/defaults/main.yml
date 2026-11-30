@@ -62,3 +62,15 @@ backup_dir_window_end_utc: "23:30"
 # The DB node's mount of the dbbackup share. Mirrors the nfs_client role's
 # default — an overlay override lands on both, keep the two in step.
 dbbackup_mount: /mnt/dbbackup
+
+# node_exporter's textfile dir on this node — where each backup leg drops
+# pg_backup_<leg>.prom on failure and a 0 on the next success (gr814304).
+# Defaults to the node_exporter role's node_exporter_textfile_dir when that
+# role ran in the same play; a 11-backups-only run never applies it, so the
+# fallback repeats its per-OS defaults (Linux's is group_vars'
+# nas_restic_textfile_dir — the distro package's conventional dir). Override
+# the two together, never one alone, or the drop and the collector disagree.
+# The role's tasks keep the dir writable by pg_user and point the collector
+# at it; on Linux that also needs the node_exporter role's ARGS render for
+# the data group.
+backup_prom_dir: "{{ node_exporter_textfile_dir | default('/opt/homebrew/var/node_exporter/textfile' if os_family == 'darwin' else nas_restic_textfile_dir | default('/var/lib/prometheus/node-exporter')) }}"

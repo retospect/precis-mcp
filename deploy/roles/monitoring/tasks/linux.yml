@@ -19,6 +19,23 @@
     mode: "0755"
   become: true
 
+# The receiver's DB-free fallback lane (gr814304): when queue_ops_message's
+# Postgres write fails it drops <key>.json here and asa_bot's drain posts it
+# to the ops channel — no DB anywhere in the path. A sibling of the papers
+# inbox on the share every node mounts (the receiver derives the same path
+# from PRECIS_UPLOAD_STAGING when PRECIS_OPS_SPOOL_DIR is unset; asa_common's
+# plist env wires it on the bridge side). Use the bridge's pinned numeric
+# group across NFS. Setgid gives each drop that group, and group write
+# lets the bridge retire or remove drops owned by the receiver.
+- name: Ensure the shared ops-alert spool dir
+  ansible.builtin.file:
+    path: "{{ papers_inbox_path | regex_replace('/+$','') | dirname }}/ops-alert-spool"
+    state: directory
+    owner: "{{ monitoring_receiver_user }}"
+    group: "{{ (system_users | selectattr('name', 'equalto', 'hermes') | first).gid }}"
+    mode: "2770"
+  become: true
+
 - name: Deploy NAS restic heartbeat probe
   ansible.builtin.template:
     src: nas-restic-heartbeat-metrics.sh.j2

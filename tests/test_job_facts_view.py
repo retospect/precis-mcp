@@ -20,7 +20,15 @@ from precis.handlers.job import JobHandler
 from precis.store import Store
 from precis.store.types import ChunkInsert
 
-_BACKUP_KEYS = ("backup.last_run_at", "backup.last_size_bytes", "backup.last_kind")
+_BACKUP_KEYS = (
+    "backup.last_run_at",
+    "backup.last_size_bytes",
+    "backup.last_kind",
+    "backup.pg-dump-tar-zst.failed_at",
+    "backup.pg-dump-tar-zst.error",
+    "backup.pg-dump-dir.failed_at",
+    "backup.pg-dump-dir.error",
+)
 
 
 @pytest.fixture
@@ -179,6 +187,42 @@ def test_facts_renders_recorded_backup(jobs: JobHandler, store: Store) -> None:
         assert "backup: 22.0 GiB" in body
         assert "2026-11-09T03:30:00Z" in body
         assert "no in-DB record" not in body
+    finally:
+        _drop_backup_keys(store)
+
+
+def test_facts_renders_a_failed_backup_leg(jobs: JobHandler, store: Store) -> None:
+    """gr814304: a leg whose last run failed must read differently from a
+    good night — the failure record gets its own line next to the success
+    contract (here: the dir leg completed, the tar.zst leg is down)."""
+    _drop_backup_keys(store)
+    try:
+        store.set_setting("backup.last_run_at", "2026-11-29T05:45:00Z")
+        store.set_setting("backup.last_size_bytes", str(42 * 1024**3))
+        store.set_setting("backup.pg-dump-tar-zst.failed_at", "2026-11-26T04:59:48Z")
+        store.set_setting("backup.pg-dump-tar-zst.error", "exit 1 during pg_dump")
+        body = jobs.get(id="/facts").body
+        assert "backup: 42.0 GiB" in body  # the good leg still shows
+        assert (
+            "backup: pg-dump-tar-zst FAILED at 2026-11-26T04:59:48Z — "
+            "exit 1 during pg_dump" in body
+        )
+        assert "pg-dump-dir FAILED" not in body  # only the stamped leg
+        assert "no in-DB record" not in body
+    finally:
+        _drop_backup_keys(store)
+
+
+def test_facts_failed_leg_shows_even_without_a_success_record(
+    jobs: JobHandler, store: Store
+) -> None:
+    _drop_backup_keys(store)
+    try:
+        store.set_setting("backup.pg-dump-dir.failed_at", "2026-11-26T05:10:00Z")
+        body = jobs.get(id="/facts").body
+        assert "no in-DB record" in body  # no completed run yet
+        assert "backup: pg-dump-dir FAILED at 2026-11-26T05:10:00Z" in body
+        assert "no error recorded" in body  # the .error key is absent
     finally:
         _drop_backup_keys(store)
 

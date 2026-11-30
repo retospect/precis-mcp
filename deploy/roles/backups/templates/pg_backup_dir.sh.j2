@@ -25,7 +25,19 @@
 #      (gr593053): app_state backup.last_run_at / .last_size_bytes /
 #      .last_kind. The server never sees the dump or the restic stamps,
 #      so the DB-node leg — the only part of the chain that can both
-#      measure the dump and reach the DB — writes them.
+#      measure the dump and reach the DB — writes them. A run that FAILS
+#      stamps backup.pg-dump-dir.failed_at / .error from the EXIT trap
+#      instead (gr814304): the backup-failed condition raises an alert
+#      the same morning, and the next completed run of this leg deletes
+#      the keys, closing it. The trap is armed before any fallible setup,
+#      failure is published while this run still holds the lock (a
+#      successor's success can never clear the keys and then have this
+#      older run recreate them), and each failure also drops a
+#      node_exporter textfile metric — the volume this fills is the
+#      Postgres data volume, so DiskFull can make the app_state stamp
+#      unwritable on exactly the nights it matters; the .prom write
+#      reaches Prometheus → Alertmanager → the ops channel with no DB
+#      anywhere in the path.
 #   5. Delete the local staging dir (cluster-fileserver-move 4a: no
 #      retained backups on the DB node). A run that dies before the stamp
 #      leaves the NAS dir mixed old/new — unsnapshotable by construction.
@@ -53,26 +65,112 @@ LOCK_DIR="${LOCAL_BACKUP_DIR}/pg_backup_dir.lock"
 # keep a wider margin than pg_backup.sh's 25 GB, same gripe-191008 logic.
 MIN_FREE_GB=70
 
-mkdir -p "${LOCAL_BACKUP_DIR}"
+# This leg's name in the failure contract (backup.<kind>.* keys,
+# precis_pg_backup_failed{leg="<kind>"}).
+BACKUP_LEG="pg-dump-dir"
+# node_exporter's textfile dir on this node — the alert path that survives
+# Postgres being unwritable (gr814304). backup_prom_dir defaults to the
+# node_exporter role's node_exporter_textfile_dir; the role's tasks keep it
+# writable by the backup user and point the collector at it.
+BACKUP_PROM_DIR="{{ backup_prom_dir }}"
+BACKUP_PROM_FILE="${BACKUP_PROM_DIR}/pg_backup_${BACKUP_LEG}.prom"
 
 LOCKED=0
+# Which phase is running, for the failure record below — updated at each
+# phase boundary so the stamp can say where the run died.
+STEP="startup"
+
+# gr814304: a failed night must not stay a log line, and it must report even
+# when the same failure broke Postgres — the volume this fills IS the data
+# volume, so DiskFull can make the app_state stamp unwritable on exactly the
+# nights it matters. Two sinks, both best-effort (neither may change the
+# run's exit status): the .prom write feeds node_exporter → the
+# PgBackupLegFailed rule → Alertmanager → the ops channel, no DB anywhere;
+# the app_state keys are what /facts and the backup-failed condition read.
+# The next COMPLETED run of this leg deletes the keys and writes 0.
+prom_write() {
+    local value="$1" tmp="${BACKUP_PROM_FILE}.tmp.$$"
+    # Never silent: a missing/unwritable dir is exactly the unalerted-failure
+    # hole gr814304 reported, so it costs a [WARN] line every run. The WARN
+    # itself is `|| true`: on a full log volume the echo dies ENOSPC and a
+    # bare failure here would abort the caller under `set -e`.
+    if [ ! -d "${BACKUP_PROM_DIR}" ]; then
+        echo "[$(date -u)] [WARN] ${BACKUP_PROM_DIR} is missing — the backup failure metric cannot reach node_exporter (PgBackupLegFailed stays dark)" >&2 || true
+        return 0
+    fi
+    # Atomic tmp+rename: the collector reads whole files, and a half-written
+    # .prom turns into a scrape error for every metric in the directory.
+    if printf 'precis_pg_backup_failed{leg="%s"} %s\n' "${BACKUP_LEG}" "${value}" \
+      > "${tmp}" 2>/dev/null \
+      && mv -f "${tmp}" "${BACKUP_PROM_FILE}" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "${tmp}" 2>/dev/null || true
+    echo "[$(date -u)] [WARN] could not write ${BACKUP_PROM_FILE} — the backup failure metric cannot reach node_exporter (PgBackupLegFailed stays dark)" >&2 || true
+    # Always 0: the call sites run under `set -e` (the completed run's
+    # `prom_write 0` is a plain statement), and a failed WARN echo on a full
+    # log volume must not read as a failed run.
+    return 0
+}
+report_failure() {
+    local status="$1"
+    echo "[$(date -u)] [ERROR] run failed (exit ${status}) during ${STEP} — recording the backup failure" >&2
+    prom_write 1
+    if psql -U {{ pg_user }} -d precis_prod -q -v ON_ERROR_STOP=1 \
+      -v failed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      -v error="exit ${status} during ${STEP}" <<'SQL'
+INSERT INTO app_state (key, value) VALUES
+  ('backup.pg-dump-dir.failed_at', :'failed_at'),
+  ('backup.pg-dump-dir.error', :'error')
+ON CONFLICT (key) DO UPDATE SET
+  value = EXCLUDED.value, updated_at = now();
+SQL
+    then
+        echo "[$(date -u)] Stamped app_state backup failure record (pg-dump-dir)"
+    else
+        echo "[$(date -u)] [WARN] app_state backup failure stamp failed (the run itself had already failed)" >&2
+    fi
+}
 on_exit() {
     local status=$?
-    # Only the lock WE took — an early exit on a held lock must not break
-    # the holder's mutual exclusion, and a wedged run that outlived its
-    # reclaimed lock must not steal the next run's.
+    # Nothing below may re-abort the trap: the log lives on the same volume
+    # the failure fills, so a WARN/ERROR echo can itself die ENOSPC — and
+    # under `set -e` one dead log line would end the trap before the metric
+    # and the stamp publish (gr814304 review). Everything here is already
+    # best-effort; this makes that structural.
+    set +e
+    # Only the lock WE took counts as held — an early exit on a held lock
+    # must not break the holder's mutual exclusion, and a wedged run that
+    # outlived its reclaimed lock must not steal the next run's.
+    local own_lock=0
     if [ "${LOCKED}" -eq 1 ] && [ "$(cat "${LOCK_DIR}/pid" 2>/dev/null)" = "$$" ]; then
+        own_lock=1
         # Reclaim complete or partial staging before releasing the lock:
         # after release the next run may already be writing the same path.
         if [ -d "${LOCAL_DUMP_DIR}" ]; then
             echo "[$(date -u)] Reclaiming unsynced dump dir ${LOCAL_DUMP_DIR}"
             rm -rf "${LOCAL_DUMP_DIR}" 2>/dev/null || true
         fi
+    fi
+    # gr814304: publish the failure BEFORE releasing the lock — outcome
+    # publication is serialized under the lock, so a successor's completed
+    # run can never delete the failure keys and then have this older run
+    # recreate them behind it. When the lock is no longer ours a successor
+    # already owns the leg's state: its own outcome is the record, and a
+    # stamp here could only land over its clear. A run that never took the
+    # lock (setup failed) has no peer to race and reports normally.
+    if [ "${status}" -ne 0 ] && { [ "${own_lock}" -eq 1 ] || [ "${LOCKED}" -eq 0 ]; }; then
+        report_failure "${status}"
+    fi
+    if [ "${own_lock}" -eq 1 ]; then
         rm -rf "${LOCK_DIR}" 2>/dev/null || true
     fi
     return "${status}"
 }
+# Armed before the first fallible step (the mkdir right below): a run that
+# dies in setup is still a failed backup night and must report (gr814304).
 trap on_exit EXIT
+mkdir -p "${LOCAL_BACKUP_DIR}"
 
 # ── No self-overlap ──
 # mkdir is the atomic primitive available everywhere (macOS ships no
@@ -87,37 +185,63 @@ trap on_exit EXIT
 # no pid yet (crashed between mkdir and the pid write) gets a short grace
 # period before being treated as dead.
 if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
-    LOCK_PID=$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)
-    if [ -n "${LOCK_PID}" ]; then
-        if kill -0 "${LOCK_PID}" 2>/dev/null; then
-            echo "[$(date -u)] another pg_backup_dir run holds ${LOCK_DIR} (pid ${LOCK_PID}); exiting"
+    if [ -d "${LOCK_DIR}" ]; then
+        LOCK_PID=$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)
+        if [ -n "${LOCK_PID}" ]; then
+            if kill -0 "${LOCK_PID}" 2>/dev/null; then
+                echo "[$(date -u)] another pg_backup_dir run holds ${LOCK_DIR} (pid ${LOCK_PID}); exiting"
+                exit 0
+            fi
+            echo "[$(date -u)] breaking dead-pid lock ${LOCK_DIR} (pid ${LOCK_PID} no longer running)"
+        elif [ -n "$(find "${LOCK_DIR}" -maxdepth 0 -mmin -2 2>/dev/null)" ]; then
+            echo "[$(date -u)] fresh lock without pid; leaving it to the holder"
+            exit 0
+        else
+            echo "[$(date -u)] breaking stale pidless lock ${LOCK_DIR}"
+        fi
+        rm -rf "${LOCK_DIR}"
+    fi
+    if mkdir "${LOCK_DIR}"; then
+        : # We own the lock; initialize its pid below.
+    else
+        LOCK_STATUS=$?
+        if [ -d "${LOCK_DIR}" ]; then
+            echo "[$(date -u)] lost the lock race; exiting"
             exit 0
         fi
-        echo "[$(date -u)] breaking dead-pid lock ${LOCK_DIR} (pid ${LOCK_PID} no longer running)"
-    elif [ -n "$(find "${LOCK_DIR}" -maxdepth 0 -mmin -2 2>/dev/null)" ]; then
-        # Holder is between mkdir and writing its pid — leave it to them.
-        echo "[$(date -u)] fresh lock without pid; leaving it to the holder"
-        exit 0
-    else
-        echo "[$(date -u)] breaking stale pidless lock ${LOCK_DIR}"
+        exit "${LOCK_STATUS}"
     fi
-    rm -rf "${LOCK_DIR}"
-    mkdir "${LOCK_DIR}" 2>/dev/null || { echo "[$(date -u)] lost the lock race; exiting"; exit 0; }
 fi
 LOCKED=1
-echo $$ > "${LOCK_DIR}/pid"
+if ! echo $$ > "${LOCK_DIR}/pid" 2>/dev/null; then
+    # A failed pid write (full volume, perms) used to exit under `set -e`
+    # with LOCKED=1 but no pid in the lock: on_exit then saw neither
+    # ownership nor LOCKED=0, so the failed night went unreported AND the
+    # pidless lock stood until a successor's 2-minute grace broke it
+    # (gr814304 review). Drop only the lock that still carries no foreign
+    # pid — we created it a line ago, so it is ours alone; a successor can
+    # only have claimed it after the grace, which microseconds cannot have
+    # crossed. LOCKED=0 then lets the EXIT trap report the failed night.
+    case "$(cat "${LOCK_DIR}/pid" 2>/dev/null)" in
+        ""|"$$") rm -rf "${LOCK_DIR}" 2>/dev/null || true ;;
+    esac
+    LOCKED=0
+    exit 1
+fi
 
 # ── Pre-flight: the dbbackup share must actually be mounted ──
 # Without this, rsync would happily write into the empty mount-point dir on
 # the root disk — a silent "backup" that never leaves the node. The mount
 # is provisioned by the nfs_client dbbackup play once the overlay defines
 # nas_dbbackup_export / nas_lan_name / nas_lan_ip.
+STEP="dbbackup mount check"
 if ! mount | grep -q " on ${DBBACKUP_MOUNT} "; then
     echo "[$(date -u)] [ERROR] ${DBBACKUP_MOUNT} is not mounted — run the 01-nfs dbbackup play (overlay: nas_dbbackup_export + nas_lan_*)" >&2
     exit 1
 fi
 
 # ── Pre-flight free-space guard (gripe 191008) ──
+STEP="free-space guard"
 AVAIL_GB=$(df -Pk "${LOCAL_BACKUP_DIR}" | awk 'NR==2 {print int($4/1024/1024)}')
 if [ "${AVAIL_GB:-0}" -lt "${MIN_FREE_GB}" ]; then
     echo "[$(date -u)] [ERROR] only ${AVAIL_GB}GB free on backup volume (< ${MIN_FREE_GB}GB) — SKIPPING dump to avoid DiskFull"
@@ -130,6 +254,7 @@ fi
 # pg_dump supersedes it anyway.
 rm -rf "${LOCAL_DUMP_DIR}"
 
+STEP="pg_dump"
 echo "[$(date -u)] Starting pg_dump (directory format, 4 parallel workers, uncompressed)..."
 # precis_prod only, same coverage decision as pg_backup.sh.
 # vault._key (migration 0239) holds the vault's pgcrypto passphrase — a
@@ -148,11 +273,13 @@ pg_dump -U {{ pg_user }} -d precis_prod \
 LOCAL_SIZE=$(du -sh "${LOCAL_DUMP_DIR}" | cut -f1)
 echo "[$(date -u)] Local dump complete: ${LOCAL_DUMP_DIR} (${LOCAL_SIZE})"
 
+STEP="rsync to dbbackup"
 echo "[$(date -u)] Syncing to ${NAS_DUMP_DIR} (checksum diff, in-place)..."
 mkdir -p "${NAS_DUMP_DIR}"
 rsync -rt --delete --inplace --checksum "${LOCAL_DUMP_DIR}/" "${NAS_DUMP_DIR}/"
 
 # Stamp LAST: it must be the newest write under the share (see header).
+STEP="sync-ok stamp"
 date -u +%Y-%m-%dT%H:%M:%SZ > "${SYNC_OK}"
 
 # In-DB stamp for /facts (see header step 4). psql is on the pinned PATH
@@ -176,6 +303,21 @@ SQL
 then
   echo "[$(date -u)] [WARN] app_state backup.* stamp failed (the backup itself completed)" >&2
 fi
+# The completed run is the only thing that closes the backup-failed alert
+# (gr814304). The DELETE is its own statement — folded into the stamp it
+# died with it under ON_ERROR_STOP and left this leg's failure keys (and
+# the open alert) behind after a good night.
+if ! psql -U {{ pg_user }} -d precis_prod -q -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM app_state WHERE key IN
+  ('backup.pg-dump-dir.failed_at', 'backup.pg-dump-dir.error');
+SQL
+then
+  echo "[$(date -u)] [WARN] could not clear the backup failure record — backup-failed may still report a good night as failed until a run stamps cleanly" >&2
+fi
+# The completed run also closes the infra-level alert: overwrite this leg's
+# textfile drop with a clear reading (paired with the app_state DELETE
+# above, still under the lock so the two sinks publish as one outcome).
+prom_write 0
 
 rm -rf "${LOCAL_DUMP_DIR}"
 echo "[$(date -u)] rsync verified by exit status; local staging dir removed"

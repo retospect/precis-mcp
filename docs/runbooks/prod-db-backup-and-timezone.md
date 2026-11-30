@@ -129,7 +129,42 @@ that finishes with a verified NAS archive also stamps the in-DB backup record
 The hourly health digest's `backup-stale` condition raises a warn alert, pushed
 to the ops channel, when that stamp is older than 36 h
 (`PRECIS_COND_BACKUP_STALE_H`), i.e. the nightly was skipped by the guard or
-failed; no record at all is no finding. The DB
+failed; no record at all is no finding. A run that exits non-zero (pg_dump on
+a full disk, the guard's skip, a failed archive/rsync) stamps
+`backup.<kind>.failed_at` / `.error` from its EXIT trap instead (kind
+`pg-dump-tar-zst` or `pg-dump-dir`): the digest's `backup-failed` condition
+raises a warn alert on the next hourly eval — the same morning, where
+`backup-stale` alone stayed silent while the other leg kept `last_run_at`
+fresh (gr814304, 3 lost nights in 13) — `/facts` shows the FAILED line, and
+the leg's next completed run deletes the keys, which auto-closes the alert.
+The EXIT trap is armed before any fallible step, and in `pg_backup_dir.sh`
+the failure is published while the run still holds its lock — a successor's
+completed run can never clear the keys and then have the older run recreate
+them behind it. The stamp itself needs Postgres writable — and the volume
+these fills IS the data volume, so DiskFull can break the app_state write on
+exactly the nights it matters — so each failure also drops
+`pg_backup_<leg>.prom` (`precis_pg_backup_failed{leg=...} 1`) into
+node_exporter's textfile dir on the system volume: the Prometheus
+`PgBackupLegFailed` rule fires via Alertmanager → the ops channel with no DB
+in the path, and the leg's next completed run rewrites it to 0. The backups
+role provisions that dir (`backup_prom_dir`, defaulting to
+`node_exporter_textfile_dir`) writable by the backup user and points the
+collector at it — on macOS via `node_exporter.args`, on Linux via the
+`/etc/default` ARGS render for the `data` group — and a missing or
+unwritable dir costs a `[WARN]` line every run rather than silence. The
+completed run's failure-key `DELETE` is its own statement, so a failed stamp
+cannot leave the alert open after a good night. The last hop has its own
+DB-free fallback: the Alertmanager receiver queues each alert group through
+`queue_ops_message` — a Postgres write — so when that fails (again, exactly
+the full-volume nights) it drops the group as `<key>.json` on the shared
+ops-alert spool (`<papers>/ops-alert-spool`, sibling of the papers inbox on
+the share every node mounts; `PRECIS_OPS_SPOOL_DIR` on both sides, derived
+from `PRECIS_UPLOAD_STAGING` when unset). The receiver can start during a
+database outage and retries DB setup on later webhooks. The monitoring role
+provisions the spool with the receiver as owner and the Discord bridge's
+pinned group. The bridge posts only drops matching its configured
+`PRECIS_OPS_ALERT_TARGET`, and drains the spool when both the bridge and
+the share are available. The DB
 node runs no precis worker, so `disk_check` does not watch it; the Prometheus
 `HighDiskUsage` (85%) and `DiskNearlyFull` (93%) rules are the only disk alert
 on that volume.

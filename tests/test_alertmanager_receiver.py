@@ -3,16 +3,26 @@ direction (anything not queued answers non-2xx so Alertmanager retries)."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import stat
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from precis import alerts
+from precis.cli import alertmanager_receiver as cli
+from precis.store import Store, migrate
 from precis.workers import alertmanager_receiver as rcv
+
+
+def _store() -> Store:
+    return cast(Store, object())
 
 
 def _group(
@@ -81,7 +91,7 @@ def test_mentions_are_defanged_and_lines_capped() -> None:
 
 
 def test_handler_has_socket_timeout() -> None:
-    server = rcv.make_server(object(), "127.0.0.1", 0)
+    server = rcv.make_server(_store, "127.0.0.1", 0)
     try:
         handler_cls: Any = server.RequestHandlerClass
         assert handler_cls.timeout == rcv.REQUEST_TIMEOUT_S
@@ -93,18 +103,18 @@ def test_handler_has_socket_timeout() -> None:
     "bad", [[], "x", {}, {"alerts": []}, {"alerts": ["x"]}, {"alerts": None}]
 )
 def test_non_groups_are_400(bad: Any, sent: list) -> None:
-    code, _ = rcv.handle_payload(object(), bad, rcv.Deduper())
+    code, _ = rcv.handle_payload(_store, bad, rcv.Deduper())
     assert code == 400 and sent == []
 
 
 def test_queue_success_and_repeat_dedupe(sent: list) -> None:
     d = rcv.Deduper()
-    assert rcv.handle_payload(object(), _group(), d) == (200, "queued")
-    assert rcv.handle_payload(object(), _group(), d)[0] == 200
+    assert rcv.handle_payload(_store, _group(), d) == (200, "queued")
+    assert rcv.handle_payload(_store, _group(), d)[0] == 200
     assert len(sent) == 1, "identical group inside the TTL queues once"
     assert sent[0][2] is True, "receiver must ask queue_ops_message to raise"
     # resolved is a different message, not a duplicate
-    rcv.handle_payload(object(), _group("resolved"), d)
+    rcv.handle_payload(_store, _group("resolved"), d)
     assert len(sent) == 2
 
 
@@ -122,10 +132,10 @@ def test_no_target_is_503_and_not_marked_delivered(
 ) -> None:
     monkeypatch.delenv(alerts.OPS_ALERT_TARGET_ENV)
     d = rcv.Deduper()
-    assert rcv.handle_payload(object(), _group(), d)[0] == 503
+    assert rcv.handle_payload(_store, _group(), d)[0] == 503
     assert sent == []
     monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
-    assert rcv.handle_payload(object(), _group(), d)[0] == 200, "retry not suppressed"
+    assert rcv.handle_payload(_store, _group(), d)[0] == 200, "retry not suppressed"
 
 
 def test_queue_failure_is_500_and_retry_is_not_deduped(
@@ -141,9 +151,111 @@ def test_queue_failure_is_500_and_retry_is_not_deduped(
 
     monkeypatch.setattr(rcv, "queue_ops_message", flaky)
     d = rcv.Deduper()
-    assert rcv.handle_payload(object(), _group(), d)[0] == 500
+    assert rcv.handle_payload(_store, _group(), d)[0] == 500
     boom[0] = False
-    assert rcv.handle_payload(object(), _group(), d) == (200, "queued")
+    assert rcv.handle_payload(_store, _group(), d) == (200, "queued")
+
+
+def _no_spool_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No spool configured by either channel."""
+    monkeypatch.delenv(alerts.OPS_SPOOL_DIR_ENV, raising=False)
+    monkeypatch.delenv("PRECIS_UPLOAD_STAGING", raising=False)
+
+
+def test_queue_failure_spools_to_the_ops_spool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # gr814304 review: the DB write needs Postgres — the resource a
+    # full-volume alert reports on — so a queue failure drops the group on
+    # the shared spool for asa_bot's drain instead of answering 500.
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    spool = tmp_path / "spool"
+    spool.mkdir(mode=0o750)
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(spool))
+
+    def down(store, title, body, *, reason="", raise_on_error=False):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(rcv, "queue_ops_message", down)
+    d = rcv.Deduper()
+    code, reason = rcv.handle_payload(_store, _group(), d)
+    assert code == 200 and "spool" in reason
+    (drop,) = list((tmp_path / "spool").glob("*.json"))
+    assert stat.S_IMODE(drop.stat().st_mode) == 0o640
+    assert stat.S_IMODE(spool.stat().st_mode) == 0o750
+    data = json.loads(drop.read_text(encoding="utf-8"))
+    assert data["target"] == "discord/1/2/2"
+    assert data["title"].startswith("🔥 FIRING")
+    # the posted body carries the same divider + timestamp wrap a queued
+    # message gets, so the drain posts it verbatim
+    assert data["body"].startswith(alerts.OPS_POST_DIVIDER)
+    assert "<t:" in data["body"] and "PostgresDown" in data["body"]
+    # a repeat inside the dedupe window is acknowledged, not re-spooled
+    assert rcv.handle_payload(_store, _group(), d)[0] == 200
+    assert list((tmp_path / "spool").glob("*.json")) == [drop]
+
+
+def test_spool_dir_derives_from_upload_staging(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    monkeypatch.delenv(alerts.OPS_SPOOL_DIR_ENV, raising=False)
+    monkeypatch.setenv(
+        "PRECIS_UPLOAD_STAGING", str(tmp_path / "papers" / "precis-upload-staging")
+    )
+    monkeypatch.setattr(
+        rcv,
+        "queue_ops_message",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
+    )
+    spool = tmp_path / "papers" / "ops-alert-spool"
+    assert alerts.ops_spool_dir() == spool
+    spool.mkdir(parents=True)
+    assert rcv.handle_payload(_store, _group(), rcv.Deduper())[0] == 200
+    assert list((tmp_path / "papers" / "ops-alert-spool").glob("*.json"))
+
+
+def test_queue_and_spool_failures_are_500(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(blocker / "spool"))
+    monkeypatch.setattr(
+        rcv,
+        "queue_ops_message",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
+    )
+    assert rcv.handle_payload(_store, _group(), rcv.Deduper())[0] == 500
+
+
+def test_queue_failure_without_any_spool_stays_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    _no_spool_env(monkeypatch)
+    monkeypatch.setattr(
+        rcv,
+        "queue_ops_message",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
+    )
+    assert rcv.handle_payload(_store, _group(), rcv.Deduper())[0] == 500
+
+
+def test_successful_queue_removes_a_stale_spool_drop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A group that spooled during the outage then queued on the retry must
+    # not also post from the drain — the queue win deletes the drop.
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path))
+    key = rcv.format_group(_group())[2]
+    stale = tmp_path / f"{key}.json"
+    stale.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(rcv, "queue_ops_message", lambda *a, **k: True)
+    assert rcv.handle_payload(_store, _group(), rcv.Deduper()) == (200, "queued")
+    assert not stale.exists()
 
 
 class _BrokenStore:
@@ -173,7 +285,7 @@ def _post(port: int, data: bytes, path: str = "/alerts") -> int:
 
 
 def test_http_round_trip(sent: list) -> None:
-    server = rcv.make_server(object(), "127.0.0.1", 0)
+    server = rcv.make_server(_store, "127.0.0.1", 0)
     port = server.server_address[1]
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
@@ -191,10 +303,6 @@ def test_http_round_trip(sent: list) -> None:
 
 
 def test_cli_refuses_routable_bind(capsys: pytest.CaptureFixture[str]) -> None:
-    import argparse
-
-    from precis.cli import alertmanager_receiver as cli
-
     with pytest.raises(SystemExit) as exc:
         cli.run(argparse.Namespace(host="::1", port=1, database_url=None))
     assert exc.value.code == 2
@@ -235,3 +343,64 @@ def test_host_label_is_defanged_and_line_capped() -> None:
     _, body, _ = rcv.format_group(g)
     assert "@everyone" not in body and "@​everyone" in body
     assert all(len(line) <= rcv.MAX_LINE_CHARS for line in body.splitlines()[1:])
+
+
+@pytest.mark.parametrize("startup_error", [ConnectionError("db down"), SystemExit(1)])
+def test_cli_serves_during_database_startup_failure_and_recovers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, startup_error: BaseException
+) -> None:
+    from precis.store import pool
+
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path))
+    checks: list[str] = []
+    queued: list[str] = []
+    closed: list[bool] = []
+
+    def check_schema(dsn: str) -> None:
+        checks.append(dsn)
+        if len(checks) == 1:
+            raise startup_error
+
+    class FakeStore:
+        def __init__(self, pool: object, *, dsn: str) -> None:
+            pass
+
+        def close(self) -> None:
+            closed.append(True)
+
+    def queue(
+        store: Store, title: str, body: str, *, reason: str, raise_on_error: bool
+    ) -> bool:
+        queued.append(title)
+        return True
+
+    def serve(get_store: Callable[[], Store], host: str, port: int) -> None:
+        server = rcv.make_server(get_store, host, port)
+        bound_port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{bound_port}/healthz", timeout=5
+            ) as response:
+                assert response.status == 200
+            assert checks == []
+            assert _post(bound_port, json.dumps(_group()).encode()) == 200
+            assert len(list(tmp_path.glob("*.json"))) == 1
+            assert queued == []
+            assert _post(bound_port, json.dumps(_group("resolved")).encode()) == 200
+            assert len(checks) == 2
+            assert len(queued) == 1
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    monkeypatch.setattr(migrate, "check_schema_at_startup", check_schema)
+    monkeypatch.setattr(pool, "create_pool", lambda *a, **kw: object())
+    monkeypatch.setattr("precis.store.Store", FakeStore)
+    monkeypatch.setattr(rcv, "queue_ops_message", queue)
+    monkeypatch.setattr(rcv, "serve", serve)
+    cli.run(argparse.Namespace(host="127.0.0.1", port=0, database_url="dbname=test"))
+    assert closed == [True]

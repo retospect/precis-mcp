@@ -11,14 +11,23 @@ secret (Reto, 2026-10-04; thread monitors-that-go-quiet, Do-next 1).
 the monitoring role runs it beside Alertmanager, so only that host's processes
 can post. Do not bind it to a routable address.
 
-**Failure direction.** Anything that stops a message being queued answers
-non-2xx, and Alertmanager retries a non-2xx webhook. 503 = no
+**Failure direction.** Anything that stops a message being *accepted*
+answers non-2xx, and Alertmanager retries a non-2xx webhook. 503 = no
 ``PRECIS_OPS_ALERT_TARGET`` (queueing would be a silent no-op, which must not
-read as delivered); 500 = the DB write failed; 400 = a body that is not an
-Alertmanager group. A repeat of an already-queued group inside
-:data:`DEDUPE_TTL_S` is acknowledged 200 without a second message. Accepted
-trade-off: while Postgres or asa_bot is down these alerts do not arrive,
-PostgresDown included.
+read as delivered); 500 = the DB write failed AND the spool fallback failed;
+400 = a body that is not an Alertmanager group. A repeat of an
+already-accepted group inside :data:`DEDUPE_TTL_S` is acknowledged 200
+without a second message.
+
+**DB-free fallback (gr814304 review).** The queue write is Postgres — and a
+full data volume is exactly the failure these alerts report — so on a
+queue failure the group drops onto the ops-alert spool instead
+(:func:`precis.alerts.spool_ops_message`): a shared dir every node mounts,
+drained to the ops channel by asa_bot's spool drain with no DB anywhere in
+the path. The HTTP listener binds before the database schema check so
+startup during a database outage still admits these drops. A spooled group
+counts as accepted (Alertmanager need not retry).
+Remaining dark window: while asa_bot or the shared mount itself is down.
 """
 
 from __future__ import annotations
@@ -32,7 +41,14 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from precis.alerts import _ops_alert_target, queue_ops_message
+from precis.alerts import (
+    _ops_alert_target,
+    _ops_post_body,
+    queue_ops_message,
+    remove_spooled_ops_message,
+    spool_ops_message,
+)
+from precis.store import Store
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +155,9 @@ class Deduper:
             self._seen[key] = self._clock()
 
 
-def handle_payload(store: Any, payload: Any, dedupe: Deduper) -> tuple[int, str]:
+def handle_payload(
+    get_store: Callable[[], Store], payload: Any, dedupe: Deduper
+) -> tuple[int, str]:
     """Queue one webhook group; return ``(http_status, reason)``."""
     try:
         title, body, key = format_group(payload)
@@ -147,20 +165,39 @@ def handle_payload(store: Any, payload: Any, dedupe: Deduper) -> tuple[int, str]
         return 400, str(exc)
     if dedupe.seen(key):
         return 200, "duplicate group, already queued"
-    if not _ops_alert_target().strip():
+    target = _ops_alert_target().strip()
+    if not target:
         return 503, "PRECIS_OPS_ALERT_TARGET unset: nothing would be delivered"
     try:
         queue_ops_message(
-            store, title, body, reason=f"prometheus {key[:12]}", raise_on_error=True
+            get_store(),
+            title,
+            body,
+            reason=f"prometheus {key[:12]}",
+            raise_on_error=True,
         )
     except Exception:
         log.exception("alertmanager receiver: queue failed")
-        return 500, "queueing the ops message failed"
+        # Postgres is the exact resource a full-volume alert reports on, so
+        # the DB write can fail on the nights the alert matters most — drop
+        # the group on the shared spool for asa_bot's DB-free drain instead.
+        try:
+            spool_ops_message(title, _ops_post_body(body), target=target, key=key)
+        except Exception:
+            log.exception("alertmanager receiver: spool fallback failed")
+            return 500, "queueing the ops message failed"
+        dedupe.mark(key)
+        return 200, "spooled to the ops-alert spool (db queue failed)"
     dedupe.mark(key)
+    # The group reached the DB queue: any spool drop an earlier failed
+    # window left for this key would otherwise be posted a second time.
+    remove_spooled_ops_message(key)
     return 200, "queued"
 
 
-def make_server(store: Any, host: str, port: int) -> ThreadingHTTPServer:
+def make_server(
+    get_store: Callable[[], Store], host: str, port: int
+) -> ThreadingHTTPServer:
     """Build (not start) the receiver HTTP server."""
     dedupe = Deduper()
 
@@ -197,7 +234,7 @@ def make_server(store: Any, host: str, port: int) -> ThreadingHTTPServer:
             except (ValueError, UnicodeDecodeError):
                 self._reply(400, "body is not JSON")
                 return
-            self._reply(*handle_payload(store, payload, dedupe))
+            self._reply(*handle_payload(get_store, payload, dedupe))
 
         def log_message(self, format: str, *args: Any) -> None:
             log.info("alertmanager receiver: " + format, *args)
@@ -205,9 +242,9 @@ def make_server(store: Any, host: str, port: int) -> ThreadingHTTPServer:
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(store: Any, host: str, port: int) -> None:
+def serve(get_store: Callable[[], Store], host: str, port: int) -> None:
     """Run the receiver until interrupted."""
-    server = make_server(store, host, port)
+    server = make_server(get_store, host, port)
     log.info("alertmanager receiver listening on %s:%s", host, port)
     try:
         server.serve_forever()

@@ -33,6 +33,7 @@ from precis.workers.conditions import (
     HealRequest,
     _handler_service,
     _liveness_handler_names,
+    _probe_backup_failed,
     _probe_backup_stale,
     _probe_dead_generation_claims,
     _probe_deploy_fleet,
@@ -2063,3 +2064,91 @@ def test_backup_stale_is_registered_and_resolves_on_restamp(
     assert [c.status for c in checks if c.name == "backup-stale"] == ["ok"]
     assert findings == []
     assert any(r.subject == "backup-stale" for r in ALERT_RULES)
+
+
+# ── backup-failed (gr814304) ─────────────────────────────────────────────
+#
+# Each DB-node backup leg's EXIT trap stamps app_state backup.<kind>.failed_at
+# / .error on a non-zero exit and its next completed run deletes the keys, so
+# a present key is "this leg is down" — the same-morning signal backup-stale
+# cannot give while the other leg keeps the shared last_run_at fresh.
+
+
+def _stamp_backup_failure(
+    store: Store,
+    *,
+    kind: str = "pg-dump-tar-zst",
+    failed_at: str | None = "2026-11-26T04:59:48Z",
+    error: str | None = "exit 1 during pg_dump",
+) -> None:
+    with store.pool.connection() as conn:
+        conn.execute("DELETE FROM app_state WHERE key LIKE 'backup.%'")
+        if failed_at is not None:
+            conn.execute(
+                "INSERT INTO app_state (key, value) VALUES (%s, %s), (%s, %s)",
+                (
+                    f"backup.{kind}.failed_at",
+                    failed_at,
+                    f"backup.{kind}.error",
+                    error or "exit 1 during pg_dump",
+                ),
+            )
+        conn.commit()
+
+
+@pytest.fixture
+def backup_failure(store: Store) -> Iterator[None]:
+    yield
+    _stamp_backup_failure(store, failed_at=None)
+
+
+def test_backup_failed_no_record_is_no_finding(store: Store, backup_failure) -> None:
+    """A leg that never failed (or a prod whose scripts predate the failure
+    stamp) must not alert — even with a fresh success stamp present."""
+    _stamp_backup_failure(store, failed_at=None)
+    _stamp_backup(store, run_at=_iso_ago(1))
+    assert _probe_backup_failed(store) == []
+
+
+def test_backup_failed_present_key_fires_one_finding_per_leg(
+    store: Store, backup_failure
+) -> None:
+    _stamp_backup_failure(store)
+    (finding,) = _probe_backup_failed(store)
+    assert finding.key == "backup-failed:pg-dump-tar-zst"
+    assert "pg-dump-tar-zst" in finding.detail
+    assert "2026-11-26T04:59:48Z" in finding.detail
+    assert "exit 1 during pg_dump" in finding.detail
+    assert finding.heal is None
+    # a second leg down at the same time is its own finding
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES "
+            "('backup.pg-dump-dir.failed_at', '2026-11-26T05:10:00Z'), "
+            "('backup.pg-dump-dir.error', 'exit 1 during free-space guard')"
+        )
+        conn.commit()
+    findings = _probe_backup_failed(store)
+    assert [f.key for f in findings] == [
+        "backup-failed:pg-dump-tar-zst",
+        "backup-failed:pg-dump-dir",
+    ]
+
+
+def test_backup_failed_is_registered_and_resolves_when_the_leg_recovers(
+    store: Store, backup_failure
+) -> None:
+    """Through the registry: a failure record → a ``stale`` row named by the
+    per-leg key (warn), the leg's next completed run deleting the keys → the
+    ``ok`` row that auto-closes the alert."""
+    cond = next(c for c in CONDITIONS if c.name == "backup-failed")
+    assert cond.severity == "warn"
+    _stamp_backup_failure(store)
+    checks, findings = run_condition_checks(store, conditions=(cond,))
+    stale = [c for c in checks if c.name == "backup-failed:pg-dump-tar-zst"]
+    assert len(stale) == 1 and stale[0].status == "stale" and len(findings) == 1
+    _stamp_backup_failure(store, failed_at=None)  # the leg's success DELETE
+    checks, findings = run_condition_checks(store, conditions=(cond,))
+    assert [c.status for c in checks if c.name == "backup-failed"] == ["ok"]
+    assert findings == []
+    assert any(r.subject == "backup-failed:{kind}" for r in ALERT_RULES)

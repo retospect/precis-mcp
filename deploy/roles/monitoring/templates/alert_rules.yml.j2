@@ -103,6 +103,22 @@ groups:
           severity: warning
         annotations:
           summary: "{% raw %}colima docker-fs metric file not refreshed for 15m on {{ $labels.instance }}{% endraw %}"
+
+      # The same-morning backup-failure alert that bypasses Postgres entirely
+      # (gr814304 — three nightly dumps died on a full volume and no alert
+      # fired): each DB-node backup leg's EXIT trap drops pg_backup_<leg>.prom
+      # into node_exporter's textfile dir, so a night where the full data
+      # volume also makes the app_state stamp unwritable still alerts. The
+      # leg's next completed run rewrites the file with 0, which resolves it.
+      # The in-DB backup-failed condition is the primary; this is the
+      # infra-level backstop, same pattern as the disk rules.
+      - alert: PgBackupLegFailed
+        expr: precis_pg_backup_failed == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Nightly Postgres backup leg {{ $labels.leg }} failed on {{ $labels.instance }} and has not completed since{% endraw %}"
 {% if 'monitoring' in (group_names | default([])) %}
       # The Linux monitoring node probes the NAS marker hourly; a failed
       # backup, missing marker, dead probe, or missing collector all alert.
