@@ -16,11 +16,11 @@ no successor for manual regrounding.
 matches the shared bracketed-``fi`` cite shape. Every ``fi`` element of
 every matched handle list is classified against ``refs``:
 
-* **live finding** — healthy, untouched (the census must not churn
-  grounded prose);
+* **live finding** — healthy and requires no repair on its own;
 * **retired with a recorded successor** — repointed via the merge's
-  :func:`~precis.taproot.hub.rewrite_fi_cites` (collapsing a doubled
-  winner cite), written through the draft edit primitive on one
+  :func:`~precis.taproot.hub.rewrite_fi_cites`, which also collapses
+  pre-existing successor duplicates within each run of adjacent citation
+  groups in the repaired chunk. The repair uses the draft edit primitive in one
   transaction (:func:`apply_cite_repairs`), exactly as ``merge_hubs``
   writes its cite rewrites — each move's target re-resolved and locked
   at write time so a winner retired since the plan cannot be written in
@@ -202,8 +202,9 @@ def plan_cite_repairs(
     store: Store, *, draft_ref_id: int | None = None
 ) -> CiteRepairPlan:
     """Scan live draft prose for dangling ``[fi]`` cites and plan the
-    repair: repoints to recorded live successors, plus the leftovers no
-    record covers. Read-only — the same plan an ``--apply`` run writes."""
+    repair. Repoint to recorded live successors and collapse their duplicates
+    within adjacent citation groups in each repaired chunk. Report cites with
+    no recorded successor. Read-only, with the same plan an ``--apply`` run writes."""
     with store.tx() as conn:
         chunks = _candidate_chunks(conn, draft_ref_id)
         cited = sorted({fid for *_, text in chunks for fid in _chunk_fi_ids(text)})

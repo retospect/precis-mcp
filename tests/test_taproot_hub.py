@@ -1699,10 +1699,9 @@ def _draft_chunk_text(store: Any, chunk_id: int) -> str:
 
 def test_merge_hubs_repoints_loser_cites_in_draft_prose(store: Any) -> None:
     """gr265228: live draft chunks citing the loser are rewritten to the
-    winner with an `edited` event; the dry run reports them and writes
-    nothing. td768465's contract: only doubled winner cites inside a
-    rewritten group collapse — a doubled winner cite elsewhere in the
-    chunk is preserved (`see also [fi<winner>, fi<winner>]`)."""
+    winner (collapsing a doubled winner cite) with an `edited` event; the
+    dry run reports them and writes nothing. gr782142: pre-existing
+    winner duplicates also collapse within adjacent citation groups."""
     loser = mint_hub(store, _CLAIM)
     winner = mint_hub(store, _SHARPER_CLAIM)
     ref, _title = store.drafts.create_draft(name="citedraft", title="Cite draft")
@@ -1737,7 +1736,7 @@ def test_merge_hubs_repoints_loser_cites_in_draft_prose(store: Any) -> None:
     assert len(plan.cite_rewrites) == 2
     assert _draft_chunk_text(store, plain.chunk_id) == f"Claim [fi{winner}] stands."
     assert _draft_chunk_text(store, doubled.chunk_id) == (
-        f"Both [fi{winner}] agree; see also [fi{winner}, fi{winner}]."
+        f"Both [fi{winner}] agree; see also [fi{winner}]."
     )
     assert _draft_chunk_text(store, untouched.chunk_id) == (
         f"Other claim [fi{winner}] only."
@@ -1760,9 +1759,26 @@ def test_rewrite_fi_cites_collapses_only_winner_runs() -> None:
 
     assert rewrite_fi_cites("a [fi1] b [fi1]", 1, 2) == "a [fi2] b [fi2]"
     assert rewrite_fi_cites("[fi1][fi2] [fi3]", 1, 2) == "[fi2] [fi3]"
-    assert rewrite_fi_cites("[fi2, fi2]", 1, 2) == "[fi2, fi2]"
+    assert rewrite_fi_cites("[fi2, fi2]", 1, 2) == "[fi2]"
     assert rewrite_fi_cites("[fi1, fi2][fi2]", 1, 2) == "[fi2]"
     assert rewrite_fi_cites("[fi10]", 1, 2) == "[fi10]"
+    assert rewrite_fi_cites("[fi1][fi2, pa3]", 1, 2) == "[fi2, pa3]"
+    assert rewrite_fi_cites("[fi2, pa3] [fi1]", 1, 2) == "[fi2, pa3]"
+    assert rewrite_fi_cites("[fi1, pa3][fi2, pa4]", 1, 2) == "[fi2, pa3][pa4]"
+    assert rewrite_fi_cites("[fi1] [fi2, note]", 1, 2) == "[fi2] [fi2, note]"
+    assert rewrite_fi_cites("[fi1] [note] [fi2]", 1, 2) == "[fi2] [note] [fi2]"
+    assert rewrite_fi_cites("[fi1; pa3] [pa4 and fi2 or pa5]", 1, 2) == (
+        "[fi2; pa3] [pa4 or pa5]"
+    )
+    assert rewrite_fi_cites(
+        "Earlier [pa3]\n\n[fi1] [fi2, pa4] supports this.", 1, 2
+    ) == ("Earlier [pa3]\n\n[fi2, pa4] supports this.")
+    assert rewrite_fi_cites("[fi1]\r\n \t\r\n[fi2]", 1, 2) == "[fi2]\r\n \t\r\n[fi2]"
+    assert rewrite_fi_cites("[fi1]\n[fi2]", 1, 2) == "[fi2]"
+    assert rewrite_fi_cites("Claim [fi1]  \n[fi2, pa3] supports it.", 1, 2) == (
+        "Claim [fi2]  \n[fi2, pa3] supports it."
+    )
+    assert rewrite_fi_cites("Claim [fi1]\\\n[fi2] x", 1, 2) == "Claim [fi2]\\\n[fi2] x"
 
 
 def test_merge_hubs_unknown_set_by_lists_valid_actors(store: Any) -> None:

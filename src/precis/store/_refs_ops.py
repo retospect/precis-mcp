@@ -196,6 +196,8 @@ _LIVE_FI_CITERS_SQL = (
 )
 
 
+CITE_HANDLE = r"[a-z]{2}\d+"
+
 #: One separator of a bracketed handle list (``[fi12, fi34]``, ``[fi12 and
 #: fi34]``): the shorthand the exporters explode
 #: (``precis.export._provenance_strip._HANDLE_LIST``).
@@ -206,10 +208,9 @@ def fi_cite_pattern(ref_id: int) -> str:
     """Regex, valid for Python ``re`` and Postgres ``~`` alike, matching a
     bracket that cites ``fi<ref_id>``: alone (``[fi12]``) or as one element
     of a handle list (``[fi12, fi34]``; gr754451)."""
-    handle = r"[a-z]{2}\d+"
     return (
-        rf"\[(?:{handle}{CITE_LIST_SEP})*fi{ref_id}"
-        rf"(?:{CITE_LIST_SEP}{handle})*\]"
+        rf"\[(?:{CITE_HANDLE}{CITE_LIST_SEP})*fi{ref_id}"
+        rf"(?:{CITE_LIST_SEP}{CITE_HANDLE})*\]"
     )
 
 

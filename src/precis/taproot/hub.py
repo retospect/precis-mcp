@@ -40,7 +40,7 @@ from precis.identity import (
 from precis.ingest.provenance import check_ref_retraction
 from precis.store._draft_ops import content_sha
 from precis.store._links_ops import claim_link_door
-from precis.store._refs_ops import CITE_LIST_SEP, fi_cite_pattern
+from precis.store._refs_ops import CITE_HANDLE, CITE_LIST_SEP, fi_cite_pattern
 from precis.store.revision_context import trust_door
 from precis.store.types import ONE_PAGE_COVERAGE_NOTE, ActorSlug, ChunkInsert, Tag
 from precis.taproot.canon import (
@@ -2409,30 +2409,49 @@ class MergeCiteRewrite:
 
 
 def rewrite_fi_cites(text: str, loser_ref_id: int, winner_ref_id: int) -> str:
-    """``[fi<loser>]`` -> ``[fi<winner>]`` in ``text``, also as one element
-    of a handle list (``[fi<loser>, fi9]``), collapsing a run of identical
-    winner cites in bracket groups and adjacent runs affected by the
-    rewrite. An adjacent run can include lists that become singletons."""
-    lo, w = f"fi{loser_ref_id}", f"fi{winner_ref_id}"
-    loser_group = fi_cite_pattern(loser_ref_id)
-    pair = rf"(?:{lo}|{w})"
-    singleton = rf"(?:\[{w}\]|(?={loser_group})\[{pair}(?:{CITE_LIST_SEP}{pair})*\])"
-    adjacent = rf"{singleton}(?:\s*{singleton})+"
+    """Repoint loser cites and keep one winner per run of adjacent cite groups.
 
-    def _swap(m: re.Match[str]) -> str:
-        if m.group("adjacent") is not None:
-            run = m.group(0)
-            return f"[{w}]" if re.search(loser_group, run) else run
-        parts = re.split(rf"({CITE_LIST_SEP})", m.group(0)[1:-1])
-        kept: list[str] = []
-        for i in range(0, len(parts), 2):
-            handle = w if parts[i] == lo else parts[i]
-            if handle == w and w in kept:
-                continue
-            kept.extend(([parts[i - 1]] if kept else []) + [handle])
-        return f"[{''.join(kept)}]"
+    Prefer keeping the winner in a group with other handles so a redundant
+    singleton can be dropped. Prose and blank lines end the run.
+    """
+    loser, winner = f"fi{loser_ref_id}", f"fi{winner_ref_id}"
+    group = rf"\[{CITE_HANDLE}(?:{CITE_LIST_SEP}{CITE_HANDLE})*\]"
 
-    return re.sub(rf"(?P<adjacent>{adjacent})|{loser_group}", _swap, text)
+    def rewrite_run(match: re.Match[str]) -> str:
+        # Split out each group and retain both kinds of original separator.
+        run = re.split(rf"({group})", match.group())
+        groups = [re.split(rf"({CITE_LIST_SEP})", cite[1:-1]) for cite in run[1::2]]
+        winner_group = None
+        for index, parts in enumerate(groups):
+            handles = parts[::2]
+            if loser in handles or winner in handles:
+                if winner_group is None:
+                    winner_group = index
+                if any(handle not in (loser, winner) for handle in handles):
+                    winner_group = index
+                    break
+
+        rewritten: list[str] = []
+        for index, parts in enumerate(groups):
+            kept: list[str] = []
+            for offset in range(0, len(parts), 2):
+                handle = parts[offset]
+                if handle in (loser, winner):
+                    if index != winner_group or winner in kept:
+                        continue
+                    handle = winner
+                if kept:
+                    kept.append(parts[offset - 1])
+                kept.append(handle)
+            if kept:
+                if rewritten:
+                    rewritten.append(run[2 * index])
+                rewritten.append(f"[{''.join(kept)}]")
+        return "".join(rewritten)
+
+    # A hard break (two spaces or a backslash before the newline) ends the run.
+    gap = r"(?:[ \t]*|[ \t]?\r?\n[ \t]*)"
+    return re.sub(rf"{group}(?:{gap}{group})*", rewrite_run, text)
 
 
 def _plan_cite_rewrites(
@@ -3031,7 +3050,8 @@ def merge_hubs(
     Live draft chunks citing ``[fi<loser>]`` are rewritten to cite the
     winner in the same transaction (:class:`MergeCiteRewrite`, listed in
     ``plan.cite_rewrites``; gr265228), including cite lists. Duplicate winner
-    cites outside the rewritten groups are preserved. A chunk edited since
+    cites collapse within each run of adjacent citation groups, including
+    pre-existing duplicates. Blank lines and hard line breaks end a run. A chunk edited since
     the plan read it fails the merge rather than being overwritten.
 
     **Refusal**: either side past ``'candidate'`` in ``nanopub_publish``,

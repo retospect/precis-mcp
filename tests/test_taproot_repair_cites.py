@@ -65,11 +65,11 @@ def _chunk_text(store: Any, chunk_id: int) -> str:
         ).fetchone()[0]
 
 
-def test_rewrite_fi_cites_preserves_unrelated_duplicate_groups() -> None:
+def test_rewrite_fi_cites_collapses_unrelated_duplicate_groups() -> None:
+    """gr782142: pre-existing winner duplicates collapse within each run
+    of adjacent citation groups, even in a run with no loser cite."""
     text = "[fi2, fi2] [fi2] [fi2]. [fi2][fi1] [fi2]. [pa3; fi1 and fi2]."
-    assert rewrite_fi_cites(text, 1, 2) == (
-        "[fi2, fi2] [fi2] [fi2]. [fi2]. [pa3; fi2]."
-    )
+    assert rewrite_fi_cites(text, 1, 2) == "[fi2]. [fi2]. [pa3; fi2]."
 
 
 def test_repair_repoints_merge_loser_cite(store: Any) -> None:
