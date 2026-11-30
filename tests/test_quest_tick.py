@@ -2777,6 +2777,59 @@ class TestFrontierSummaryNamesUnevaluated:
     inside a tick couldn't see *which* of its own candidates was still
     awaiting a sim."""
 
+    def test_tick_reports_live_validation_errors_on_unevaluated_candidates(
+        self, store: Any
+    ) -> None:
+        from precis.structure.cell import Cell
+        from precis.structure.ops import apply_ops
+        from precis.structure.scene import Scene
+
+        qid = _mk_quest(store, "A dipole quest")
+        candidates: dict[str, int] = {}
+        for element in ("Al", "Ga"):
+            slug = f"dipole-{element.lower()}"
+            scene = Scene(cell=Cell(np.eye(3) * 20.0))
+            apply_ops(
+                scene,
+                [
+                    {"op": "add_atom", "element": "B", "cart": [0.0, 0.0, 0.0]},
+                    {"op": "add_atom", "element": "N", "cart": [1.42, 0.0, 0.0]},
+                    {"op": "set_element", "atom": "aB1", "element": element},
+                    {"op": "set_element", "atom": "aN1", "element": "P"},
+                ],
+            )
+            ref, _ = store.structure_save(
+                slug=slug, title=slug, scene=scene, version=1, card_text="test card"
+            )
+            store.add_link(src_ref_id=ref.id, dst_ref_id=qid, relation="serves")
+            candidates[element] = ref.id
+
+        quest = _qref(store, qid)
+        prompt = build_tick_prompt(store, quest)
+        for element, sid in candidates.items():
+            assert (
+                f"st{sid} dipole-{element.lower()} — current geometry fails validation: "
+                f"[atom_overlap] {element}1/P2 are 1.42 Å apart"
+            ) in prompt
+        assert "- awaiting a sim (" not in prompt
+        assert "Reserve `needs` for missing capabilities" in prompt
+
+        scene, _ = store.structure_load(candidates["Al"])
+        apply_ops(scene, [{"op": "displace", "atom": "P2", "vector": [0.3, 0.0, 0.0]}])
+        store.structure_save(
+            slug="dipole-al",
+            title="dipole-al",
+            scene=scene,
+            version=2,
+            card_text="test card",
+        )
+        prompt = build_tick_prompt(store, quest)
+        assert f"- awaiting a sim (1): st{candidates['Al']} dipole-al" in prompt
+        assert (
+            f"st{candidates['Ga']} dipole-ga — current geometry fails validation"
+            in prompt
+        )
+
     def test_unevaluated_candidate_handle_appears_in_the_prompt(
         self, store: Any
     ) -> None:

@@ -51,6 +51,9 @@ Invariants (details in each module):
 - **Verdicts follow geometry.** Infra failures retry once, then gripe.
   Stale relax verdicts replay their settings. Stamp the handler's saved
   version so inline results settle the retry (``compute.harvest_measures``).
+  The tick checks unevaluated candidates against the live geometry gate
+  because absent jobs alone cannot distinguish an invalid design from
+  work that still needs dispatch. Repairs appear on the next read.
 - **Seed budgets preserve full-network search.** Defaults, caps, runner margins
   and retry eligibility: ``compute._autocatpath_wall_seconds`` (gr614723).
 - **Barrier assurance separates ranking from strict credit.** PASS keeps

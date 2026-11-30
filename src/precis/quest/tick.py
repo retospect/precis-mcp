@@ -1564,7 +1564,13 @@ def _tc_tail(c: Any) -> str:
     return f" · tc: {verdict}" if verdict else ""
 
 
-def _frontier_summary(store: Store, quest_id: int, *, fr: Any | None = None) -> str:
+def _frontier_summary(
+    store: Store,
+    quest_id: int,
+    *,
+    fr: Any | None = None,
+    validation_errors: dict[int, str] | None = None,
+) -> str:
     """A compact rendering of the Pareto frontier for a review prompt.
 
     ``fr`` reuses an already-computed :class:`precis.quest.frontier.
@@ -1655,10 +1661,17 @@ def _frontier_summary(store: Store, quest_id: int, *, fr: Any | None = None) -> 
         )
     if len(provisional) > 10:
         lines.append(f"  (+{len(provisional) - 10} more provisional)")
-    if fr.unevaluated:
-        named = ", ".join(f"{c.handle} {c.name}" for c in fr.unevaluated[:5])
-        rest = f" (+{len(fr.unevaluated) - 5} more)" if len(fr.unevaluated) > 5 else ""
-        lines.append(f"- awaiting a sim ({len(fr.unevaluated)}): {named}{rest}")
+    errors = validation_errors or {}
+    pending = [c for c in fr.unevaluated if c.ref_id not in errors]
+    if pending:
+        named = ", ".join(f"{c.handle} {c.name}" for c in pending[:5])
+        rest = f" (+{len(pending) - 5} more)" if len(pending) > 5 else ""
+        lines.append(f"- awaiting a sim ({len(pending)}): {named}{rest}")
+    for c in fr.unevaluated:
+        if c.ref_id in errors:
+            lines.append(
+                f"- {c.handle} {c.name} — current geometry fails validation: {errors[c.ref_id]}"
+            )
     ruled_out = _ruled_out_handles(store, quest_id, fr=fr)
     if ruled_out:
         lines.append(f"- ruled out (do not re-propose): {', '.join(ruled_out)}")
@@ -1670,6 +1683,24 @@ def _frontier_summary(store: Store, quest_id: int, *, fr: Any | None = None) -> 
         "resolvable parent can repair the link and can also queue compute."
     )
     return "\n".join(lines)
+
+
+def _candidate_validation_errors(
+    store: Store, candidate_ids: list[int]
+) -> dict[int, str]:
+    """Read the same hard geometry rules used by cloud relax dispatch."""
+    from precis.structure.validate import display_fix, validate
+
+    errors: dict[int, str] = {}
+    for sid in candidate_ids:
+        scene, _ = store.structure_load(sid)
+        findings = validate(scene)
+        if findings:
+            first = findings[0]
+            fix = display_fix(scene, first.atoms, first.suggested_fix)
+            more = f" (+{len(findings) - 1} more)" if len(findings) > 1 else ""
+            errors[sid] = f"[{first.rule}] {fix}{more}"
+    return errors
 
 
 def _candidate_job_summary(store: Store, candidate_ids: list[int]) -> str:
@@ -2465,7 +2496,12 @@ def build_tick_prompt(
     from precis.quest.frontier import quest_frontier
 
     fr = quest_frontier(store, qid, dry_run=dry_run)
-    frontier_text = _frontier_summary(store, qid, fr=fr)
+    validation_errors = _candidate_validation_errors(
+        store, [c.ref_id for c in fr.unevaluated]
+    )
+    frontier_text = _frontier_summary(
+        store, qid, fr=fr, validation_errors=validation_errors
+    )
     frontier_text += _candidate_job_summary(
         store,
         [
@@ -2752,6 +2788,9 @@ changelog, release announcement>", "why": "<what the page would tell you>"}}
 
 If a tool, data source, simulation lane or catalog entry you need does not \
 exist, say so in `needs` instead of guessing around it. \
+Treat reported structure validation errors as geometry blockers. Before \
+retrying compute, use `read` on the named structure to inspect its geometry \
+and follow any recorded repair or hold decision. Reserve `needs` for missing capabilities. \
 `reruns` (0–{rerun_cap}) re-dispatches a NAMED existing candidate's barrier \
 sim unchanged under the current engine — a fresh run linked to the earlier \
 result so the two can be compared; one in-flight evaluation per candidate \
