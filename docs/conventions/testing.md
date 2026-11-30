@@ -106,7 +106,8 @@ the VM itself (gr514466): `min(floor((MemTotal - 16 GiB) / 4.5 GiB),
 NCPU / 2)`, min 1 — probed via `docker info`, with host sysctl/nproc as
 fallback; 6 on the 47 GiB / 12-CPU OrbStack VM (a run peaks ~4.5 GiB).
 `PRECIS_GATE_SLOTS` overrides. The slot dirs, the queue and the hold-time
-stats live in the git common dir, so every worktree of a checkout shares one
+stats live in the `precis-gate/` subdirectory of the git common dir
+(gr742453), so every worktree of a checkout shares one
 semaphore; a standalone clone (a factory attempt) has a common dir of its
 own, and `PRECIS_GATE_SLOT_ROOT=<dir>` points it at the host checkout's
 instead (the directory must exist, else the run refuses). Unset, an

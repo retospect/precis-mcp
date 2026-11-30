@@ -7263,6 +7263,17 @@ def test_gate_slot_waiting_reads_the_indented_holder_dump() -> None:
     assert land_slice.gate_slot_waiting("") is None
 
 
+def test_gate_slot_waiting_reads_the_legacy_tagged_holder_dump() -> None:
+    """td763337: a pre-move holder prints ``  gate slot N (legacy): …``;
+    it still means a queued ship, not a gating one."""
+    log = (
+        "gate slot: waiting at position 2 of 6 (1 slot ahead is busy)\n"
+        "  gate slot 0 (legacy): held 45m by slice-td97 (pid 111, alive)\n"
+    )
+    got = land_slice.gate_slot_waiting(log)
+    assert got is not None and got.startswith("gate slot 0 (legacy): held")
+
+
 def test_gate_slot_waiting_sees_through_the_scripts_test_ticker() -> None:
     """td600305: a queued ``scripts/test`` appends
     ``scripts/test: gate-slot wait … Ns`` every 10 s — each tick

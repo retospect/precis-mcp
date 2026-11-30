@@ -18,10 +18,11 @@ waiter holds no container, so a plain `kill <pid>` on it is safe.
 
 A slot is a **holder file**, not a container. `docker ps` reads backwards
 here and has misled three sessions into diagnosing a deadlock (2026-09-28).
-The authoritative read (slot dirs are numbered 0..N-1; N is the cap):
+The authoritative read (slot dirs live under `.git/precis-gate/`, numbered
+0..N-1; N is the cap):
 
 ```
-cat .git/precis-gate-slot-*.lock.d/holder
+cat .git/precis-gate/precis-gate-slot-*.lock.d/holder
   -> <worktree path> pid=<pid> host=<host>
 ps -o etime=,command= -p <pid>
 ```
@@ -88,3 +89,16 @@ an arrival ticket and only races for a slot while among the oldest
 a7dbf2e8b), so a slot-wait is bounded by queue position, not by luck. The ship
 lock is separate: under a burst, `/qland` each tree, then one `/go`, is still
 the path that lands. Slot starvation was gr343941.
+
+## Rollout of the `precis-gate/` layout (gr742453)
+
+A checkout that has not synced past that change keeps its slot dirs, queue
+tickets and stats loose in the git common dir; the new script reads those
+too, so both layouts count against one cap, one queue order and one ETA.
+Once every worktree has synced past the land and no gate is running, clear
+the loose legacy entries from the git common dir (the `PRECIS_GATE_SLOT_ROOT`
+directory for a factory host), reading each `holder` file first:
+`precis-gate-slot-*.lock.d`, `precis-gate-slot-*.lock.d.steal.*`,
+`precis-gate-queue.d` and `precis-gate-stats`. Leave `precis-gate/` alone.
+Until then a waiting gate may print `(legacy)` holder lines for stale dirs:
+noise, not a reduction of the cap.

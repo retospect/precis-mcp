@@ -150,8 +150,8 @@ def _this_host() -> str:
 
 def _hold_gate_slot(tree: Path, index: int, pid: int) -> None:
     """Occupy a gate slot in the staged repo as a live same-host holder."""
-    d = tree / ".git" / f"precis-gate-slot-{index}.lock.d"
-    d.mkdir()
+    d = tree / ".git" / "precis-gate" / f"precis-gate-slot-{index}.lock.d"
+    d.mkdir(parents=True)
     (d / "holder").write_text(
         f"{tree} pid={pid} host={_this_host()}\n", encoding="utf-8"
     )
@@ -286,7 +286,7 @@ def test_fast_run_skips_the_gate_queue(tmp_path: Path) -> None:
         )
         assert rc == 0
         assert [line.split("|")[0] for line in log] == ["run"]
-        qdir = tree / ".git" / "precis-gate-queue.d"
+        qdir = tree / ".git" / "precis-gate" / "precis-gate-queue.d"
         assert not (qdir.is_dir() and list(qdir.iterdir())), (
             "a --fast run left an arrival ticket — it entered the gate queue"
         )
@@ -323,7 +323,7 @@ def test_db_run_still_queues_for_a_gate_slot(tmp_path: Path) -> None:
                 stderr=err,
             )
             try:
-                qdir = tree / ".git" / "precis-gate-queue.d"
+                qdir = tree / ".git" / "precis-gate" / "precis-gate-queue.d"
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline and not (
                     qdir.is_dir() and list(qdir.iterdir())

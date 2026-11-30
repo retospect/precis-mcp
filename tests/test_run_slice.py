@@ -10216,10 +10216,11 @@ def test_submit_codex_argv_and_model(
     tmp_path: Path,
     model_source: str,
 ) -> None:
-    """gr570533: ``--add-dir`` grants the sandbox the shared git dir (the
-    worktree's index/refs, the object store, and the gate queue + slot
-    locks ``scripts/test`` takes) and the Docker socket's parent — a
-    codex slice can ``git commit`` and run the gate."""
+    """gr570533: ``--add-dir`` grants the sandbox the gate-state
+    subdirectory of the shared git dir (gr742453: the gate queue + slot
+    locks ``scripts/test`` takes — never the common dir itself, which
+    holds precis-hub.git and the host's refs) and the Docker socket's
+    parent — a codex slice can run the gate."""
     monkeypatch.delenv("PRECIS_RUN_SLICE_MODEL")
     monkeypatch.setenv("PRECIS_CODEX_BIN", "/vendor/codex")
     common = tmp_path / "repo.git"
@@ -10266,7 +10267,7 @@ def test_submit_codex_argv_and_model(
         "-o",
         str(tree / "scratch" / "last-message.md"),
         "--add-dir",
-        str(common),
+        str(common / "precis-gate"),
         "--add-dir",
         str(sock_dir),
     ]
@@ -10294,8 +10295,9 @@ def test_codex_add_dir_docker_fallback_and_skip(
     tmp_path: Path,
 ) -> None:
     """No DOCKER_HOST: ``~/.colima`` is the socket root when it exists; a
-    missing dir grants no phantom root. The host checkout's git common dir
-    (the gate queue and slot locks, ``PRECIS_GATE_SLOT_ROOT``) always is."""
+    missing dir grants no phantom root. The gate-state subdirectory of the
+    host checkout's git common dir (the gate queue and slot locks,
+    ``PRECIS_GATE_SLOT_ROOT`` → ``precis-gate/``, gr742453) always is."""
     monkeypatch.delenv("PRECIS_RUN_SLICE_MODEL")
     monkeypatch.setenv("PRECIS_CODEX_BIN", "/vendor/codex")
     monkeypatch.delenv("DOCKER_HOST", raising=False)
@@ -10316,7 +10318,10 @@ def test_codex_add_dir_docker_fallback_and_skip(
     assert handle is not None and ctx.failure is None
     [(argv, _kw)] = seams["launch"]
     assert argv.count("--add-dir") == 2
-    assert str(common) in argv and str(home / ".colima") in argv
+    assert str(common / "precis-gate") in argv and str(home / ".colima") in argv
+    # gr742453: the grant never names the common dir itself — it holds
+    # precis-hub.git and the host's refs.
+    assert str(common) not in argv
 
     # A missing ~/.colima grants nothing extra.
     seams["launch"].clear()
@@ -10327,7 +10332,7 @@ def test_codex_add_dir_docker_fallback_and_skip(
     assert handle2 is not None and ctx2.failure is None
     [(argv2, _kw2)] = seams["launch"]
     assert argv2.count("--add-dir") == 1
-    assert str(common) in argv2
+    assert str(common / "precis-gate") in argv2
 
 
 def test_codex_add_dir_falls_back_to_linux_system_docker(
@@ -10351,10 +10356,10 @@ def test_codex_add_dir_falls_back_to_linux_system_docker(
     (sock_dir / "docker.sock").touch()
     monkeypatch.setattr(run_slice, "_LINUX_DOCKER_SOCK", sock_dir / "docker.sock")
     roots = run_slice._codex_writable_roots(common)
-    assert roots == (common, sock_dir)
-    # Socket gone → nothing granted beyond the git common dir.
+    assert roots == (common / "precis-gate", sock_dir)
+    # Socket gone → nothing granted beyond the gate state dir.
     (sock_dir / "docker.sock").unlink()
-    assert run_slice._codex_writable_roots(common) == (common,)
+    assert run_slice._codex_writable_roots(common) == (common / "precis-gate",)
 
 
 @pytest.mark.parametrize("unsafe", ["root", "home", "home-parent"])
@@ -10368,7 +10373,7 @@ def test_codex_add_dir_never_widens_to_an_unsafe_docker_root(
     """Review 1: the Docker socket's parent is never granted when it is
     ``/``, ``$HOME`` or an ancestor of ``$HOME`` — that would widen the
     sandbox toward the worker's whole world. The unsafe root is logged
-    and skipped; the git common dir is still granted."""
+    and skipped; the gate state dir is still granted."""
     home = tmp_path / "home" / "worker"
     home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -10382,7 +10387,7 @@ def test_codex_add_dir_never_widens_to_an_unsafe_docker_root(
     seams["git_common"] = str(common)
     with caplog.at_level(logging.WARNING, "precis.workers.job_types.run_slice"):
         roots = run_slice._codex_writable_roots(common)
-    assert roots == (common,)
+    assert roots == (common / "precis-gate",)
     assert "docker" in caplog.text.lower()
 
 

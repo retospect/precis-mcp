@@ -33,13 +33,24 @@
 # (gr202363) — otherwise a release firing after a sibling steals our slot
 # (>45-min hold, or a late EXIT trap) deletes THEIR fresh slot instead.
 #
-# PRECIS_GATE_SLOT_ROOT moves the slot dirs, the queue and the stats file out
-# of this tree's git common dir into the directory it names (which must
-# exist). A factory attempt is a standalone clone whose common dir is its own
-# .git, so without it the clone would count against a one-folder semaphore;
-# the engine points every attempt at the host checkout's git common dir, the
-# same place humans' worktrees use, and all of them share one semaphore.
-# Unset or empty, the common dir is used exactly as before.
+# gr742453: the slot dirs, the queue and the stats file live in ONE
+# subdirectory of the base dir — <base>/precis-gate/ — never loose in the
+# git common dir itself. The common dir also holds precis-hub.git (attempt
+# refs, the pre-receive hook) and the host checkout's own refs, and a
+# sandboxed session (a Codex review lane's --add-dir grant) may write the
+# gate dir alone; loose entries would hand it the hub. Rollout: a checkout
+# still running the old script keeps its entries loose in the base dir, so
+# the compat reads below keep counting them (queue rank, cap, ETA) until
+# they drain — old and new on one host must not split one semaphore into
+# two.
+#
+# PRECIS_GATE_SLOT_ROOT moves the base out of this tree's git common dir
+# into the directory it names (which must exist). A factory attempt is a
+# standalone clone whose common dir is its own .git, so without it the
+# clone would count against a one-folder semaphore; the engine points every
+# attempt at the host checkout's git common dir, the same place humans'
+# worktrees use, and all of them share one semaphore. Unset or empty, the
+# common dir is used exactly as before.
 #
 # PRECIS_GATE_SLOTS overrides the cap; unset, gate_slot_default derives it
 # from the VM the containers run on (gr514466 — the flat 3 starved small runs
@@ -62,6 +73,10 @@
 
 GATE_SLOT_DIR=""
 GATE_SLOT_TICKET=""
+# gr742453: GATE_SLOT_COMMON is the gate STATE dir (<base>/precis-gate) and
+# every entry lives under it. <base> is the git common dir or
+# PRECIS_GATE_SLOT_ROOT; gate_slot_acquire keeps it local, for the legacy
+# compat reads.
 GATE_SLOT_COMMON=""
 
 # shellcheck source=scripts/lib/lock-holder.sh
@@ -98,30 +113,42 @@ _gate_dir_age() { # <dir> -> "45s" | "12m" | "3h" | "?"
 # from, so its basename is the tree/agent name), the holder pid and host, how
 # long it has been held, and whether that pid is still alive on this host.
 # A waiter can then tell a genuinely running gate from a leaked slot before
-# the pid-dead steal notices it.
-_gate_slot_holders() { # <common> <slots>
-    local common="$1" slots="$2" i d holder tree pid host age state
+# the pid-dead steal notices it. gr742453: the new rack lives under
+# <base>/precis-gate; pre-move (legacy) dirs loose in <base> are listed too,
+# tagged "(legacy)", while an old-script holder still runs.
+_gate_slot_holders() { # <base> <slots>
+    local base="$1" slots="$2" i d
     for ((i = 0; i < slots; i++)); do
-        d="${common}/precis-gate-slot-${i}.lock.d"
+        d="${base}/precis-gate/precis-gate-slot-${i}.lock.d"
         if [[ ! -d "$d" ]]; then
             printf '  gate slot %s: free\n' "$i" >&2
             continue
         fi
-        pid="$(lock_holder_pid "$d")"
-        host="$(lock_holder_host "$d")"
-        age="$(_gate_dir_age "$d")"
-        if [[ -z "$pid" ]]; then
-            printf '  gate slot %s: held %s — no usable holder file\n' "$i" "$age" >&2
-            continue
-        fi
-        holder="$(cat "$d/holder" 2>/dev/null || true)"
-        tree="${holder%% pid=*}"
-        tree="${tree##*/}"
-        state="dead"
-        lock_pid_alive "$pid" && state="alive"
-        printf '  gate slot %s: held %s by %s (pid %s on %s, %s)\n' \
-            "$i" "$age" "${tree:-?}" "$pid" "${host:-?}" "$state" >&2
+        _gate_slot_holder_line "$i" "" "$d"
     done
+    for ((i = 0; i < slots; i++)); do
+        d="${base}/precis-gate-slot-${i}.lock.d"
+        [[ -d "$d" ]] || continue
+        _gate_slot_holder_line "$i" " (legacy)" "$d"
+    done
+}
+
+_gate_slot_holder_line() { # <index> <tag> <dir>
+    local i="$1" tag="$2" d="$3" holder tree pid host age state
+    pid="$(lock_holder_pid "$d")"
+    host="$(lock_holder_host "$d")"
+    age="$(_gate_dir_age "$d")"
+    if [[ -z "$pid" ]]; then
+        printf '  gate slot %s%s: held %s — no usable holder file\n' "$i" "$tag" "$age" >&2
+        return
+    fi
+    holder="$(cat "$d/holder" 2>/dev/null || true)"
+    tree="${holder%% pid=*}"
+    tree="${tree##*/}"
+    state="dead"
+    lock_pid_alive "$pid" && state="alive"
+    printf '  gate slot %s%s: held %s by %s (pid %s on %s, %s)\n' \
+        "$i" "$tag" "$age" "${tree:-?}" "$pid" "${host:-?}" "$state" >&2
 }
 
 # Drop waiter tickets whose owner is gone: a dead pid on THIS host (authoritative
@@ -167,9 +194,11 @@ gate_slot_default() { # the derived default cap
 }
 
 # Hold-time history for the wait banner's rough ETA (gr515328): each release
-# appends its hold seconds to <common>/precis-gate-stats, one integer per
-# line, trimmed to the last 50 — enough for a median that tracks the fleet's
-# current gate cost instead of last quarter's.
+# appends its hold seconds to <base>/precis-gate/precis-gate-stats, one
+# integer per line, trimmed to the last 50 — enough for a median that tracks
+# the fleet's current gate cost instead of last quarter's. gr742453: the
+# pre-move file (<base>/precis-gate-stats) feeds the median too until the new
+# file accumulates history.
 GATE_STATS_FILE() { printf '%s\n' "${GATE_SLOT_COMMON}/precis-gate-stats"; }
 
 _gate_stats_record() { # <hold seconds> — best effort, never fails the run
@@ -184,9 +213,8 @@ _gate_stats_record() { # <hold seconds> — best effort, never fails the run
     return 0
 }
 
-_gate_stats_median() { # <file> -> median hold seconds, or nothing
-    [[ -f "$1" ]] || return 0
-    sort -n "$1" 2>/dev/null | awk '{a[NR]=$1} END { if (NR >= 3) print a[int((NR+1)/2)] }'
+_gate_stats_median() { # <file>... -> median hold seconds, or nothing
+    cat "$@" 2>/dev/null | sort -n | awk '{a[NR]=$1} END { if (NR >= 3) print a[int((NR+1)/2)] }'
 }
 
 _gate_fmt_secs() { # <s> -> "45s" | "12m" | "3h" — same buckets as _gate_dir_age
@@ -203,10 +231,11 @@ _gate_fmt_secs() { # <s> -> "45s" | "12m" | "3h" — same buckets as _gate_dir_a
 # One "median recent hold ~Ym, a slot frees ~every Zm" suffix for the wait
 # banner, or "" when there is no history yet. Zm is median/slots: with S
 # slots each running a median-length gate, a slot frees about that often —
-# coarse, and labelled rough rather than a promise.
-_gate_eta_hint() { # <common> <slots>
+# coarse, and labelled rough rather than a promise. gr742453: reads the
+# pre-move stats file too while the rollout drains it.
+_gate_eta_hint() { # <base> <slots>
     local med
-    med="$(_gate_stats_median "$1/precis-gate-stats")"
+    med="$(_gate_stats_median "${1}/precis-gate/precis-gate-stats" "${1}/precis-gate-stats")"
     [[ -n "${med:-}" ]] || return 0
     printf 'median recent hold ~%s, a slot frees ~every %s' \
         "$(_gate_fmt_secs "$med")" "$(_gate_fmt_secs $((med / $2)))"
@@ -222,7 +251,7 @@ _gate_eta_hint() { # <common> <slots>
 # the permission needed; only genuine contention reaches the wait loop.
 _gate_access_fail() { # <operation> <path> <detail>
     echo "gate slot: cannot $1 — $2${3:+: $3}" >&2
-    echo "gate slot: needs write access to ${GATE_SLOT_COMMON:-the shared git dir or PRECIS_GATE_SLOT_ROOT} — the queue ticket and slot locks live there; allow writes under it and re-run" >&2
+    echo "gate slot: needs write access to ${GATE_SLOT_COMMON:-<git-common or PRECIS_GATE_SLOT_ROOT>/precis-gate} — the queue ticket and slot locks live there; allow writes under it and re-run" >&2
 }
 
 _gate_queue_prune() { # <qdir> <max_age_min>
@@ -243,6 +272,24 @@ _gate_queue_prune() { # <qdir> <max_age_min>
     done
 }
 
+# gr742453 rollout: a checkout still running the pre-move script keeps its
+# slot dirs loose in the base dir, and they occupy the SAME cap — counting
+# only the new rack would run a gate beside every old-script gate and
+# re-create the OOM churn (gr202193). A reclaimable legacy dir (dead pid
+# here, or aged out) no longer counts: the old script's own reaper clears
+# it, and a stale dir must not shrink our cap forever. Legacy slots are
+# READ ONLY here — this script never creates, steals or removes one; the
+# old-script waiter scanning the base dir keeps owning its lifecycle.
+_gate_legacy_held() { # <base> <slots> -> count of live legacy slots
+    local base="$1" slots="$2" i d n=0
+    for ((i = 0; i < slots; i++)); do
+        d="${base}/precis-gate-slot-${i}.lock.d"
+        [[ -d "$d" ]] || continue
+        [[ -z "$(lock_holder_reclaim_reason "$d" 45)" ]] && n=$((n + 1))
+    done
+    printf '%s\n' "$n"
+}
+
 # Prints the host checkout root and returns 0 when this tree is a factory
 # attempt clone: a standalone clone (its .git is a directory) at
 # <host>/.claude/worktrees/slice-td<N>[-land]-j<M>. Returns 1 for any other
@@ -259,12 +306,13 @@ _gate_slot_attempt_host() { # -> host root on stdout
     printf '%s\n' "${parent%/.claude/worktrees}"
 }
 
-# Where the semaphore lives: PRECIS_GATE_SLOT_ROOT when set, else this tree's
-# git common dir. A set-but-missing root is a refusal (rc 1, message on
-# stderr), never a quiet fallback: a clone that fell back to its own .git
-# would run outside the shared semaphore and defeat the cap. The same goes
-# for an attempt clone run without the override: it derives its host
-# checkout's common dir from its own path, or refuses when it cannot.
+# Where the semaphore's BASE lives: PRECIS_GATE_SLOT_ROOT when set, else this
+# tree's git common dir. Every entry lives under <base>/precis-gate/
+# (gr742453, see the header). A set-but-missing root is a refusal (rc 1,
+# message on stderr), never a quiet fallback: a clone that fell back to its
+# own .git would run outside the shared semaphore and defeat the cap. The
+# same goes for an attempt clone run without the override: it derives its
+# host checkout's common dir from its own path, or refuses when it cannot.
 _gate_slot_root() { # -> path on stdout
     local host common
     if [[ -n "${PRECIS_GATE_SLOT_ROOT:-}" ]]; then
@@ -290,7 +338,7 @@ _gate_slot_root() { # -> path on stdout
 
 gate_slot_acquire() {
     local slots="${PRECIS_GATE_SLOTS:-$(gate_slot_default)}"
-    local common i d holder reason host name my_rank depth other seen_self
+    local base i d holder reason host name my_rank depth other seen_self
     local waited=0 last_rank=-1 last_announce=0
     # Bounded wait (gr515704): the queue is fair but unbounded in time — a
     # builder once sat 40+ min at position 1 of 5 behind three sibling gates.
@@ -299,14 +347,18 @@ gate_slot_acquire() {
     # instead of quietly queueing forever.
     local wait_cap="${PRECIS_GATE_WAIT_MAX_S:-1800}"
     local wait_start=$SECONDS
-    common="$(_gate_slot_root)" || return 2
-    GATE_SLOT_COMMON="$common"
+    base="$(_gate_slot_root)" || return 2
+    # gr742453: every entry lives under <base>/precis-gate/ (header), so a
+    # sandbox granted that one directory can take slots and touch nothing
+    # else in the git common dir.
+    GATE_SLOT_COMMON="${base}/precis-gate"
     host="$(lock_holder_hostname)"
-    local qdir="${common}/precis-gate-queue.d"
-    local _gerr _access_misses=0 _slot_present
-    # Registration is the first write the semaphore needs; when the shared
-    # git dir refuses it the wait below can never succeed, so refuse now
-    # instead of spinning (gr567623).
+    local qdir="${GATE_SLOT_COMMON}/precis-gate-queue.d"
+    local legacy_qdir="${base}/precis-gate-queue.d"
+    local _gerr _access_misses=0 _slot_present _legacy_held=0 _new_held=0
+    # Registration is the first write the semaphore needs; when the gate dir
+    # refuses it the wait below can never succeed, so refuse now instead of
+    # spinning (gr567623). mkdir -p also creates the gr742453 subdirectory.
     if ! _gerr="$(mkdir -p "$qdir" 2>&1)"; then
         _gate_access_fail "create the gate-queue dir" "$qdir" "$_gerr"
         return 2
@@ -325,9 +377,17 @@ gate_slot_acquire() {
     fi
     while :; do
         _gate_queue_prune "$qdir" 45
+        # gr742453 rollout: legacy tickets prune under the same dead-pid/age
+        # rule as ours (a dead old-script waiter must not hold its queue
+        # place forever); a live legacy ticket is left strictly alone.
+        _gate_queue_prune "$legacy_qdir" 45
+        # Legacy (pre-move) holders occupy the same cap.
+        _legacy_held="$(_gate_legacy_held "$base" "$slots")"
         # Rank = how many live tickets sit ahead of ours (oldest first); depth =
         # total waiting. Only the oldest `slots` waiters enter the mkdir race,
-        # so a freed slot goes to the longest-queued job. If our own ticket is
+        # so a freed slot goes to the longest-queued job. Rank spans BOTH
+        # queue dirs — same <epoch>-<pid>-<host> name shape — so a legacy
+        # waiter keeps its place ahead of us. If our own ticket is
         # missing (pruned underneath us), fall back to always-eligible rather
         # than starve ourselves — registration failure itself already refused
         # above, so a missing ticket here is not an access problem.
@@ -341,22 +401,51 @@ gate_slot_acquire() {
                 continue
             fi
             [[ "$seen_self" == 0 ]] && my_rank=$((my_rank + 1))
-        done < <(find "$qdir" -mindepth 1 -maxdepth 1 -exec basename {} \; 2>/dev/null | sort)
+        done < <({ find "$legacy_qdir" -mindepth 1 -maxdepth 1 -exec basename {} \; 2>/dev/null
+            find "$qdir" -mindepth 1 -maxdepth 1 -exec basename {} \; 2>/dev/null; } | sort)
         [[ "$seen_self" == 0 ]] && my_rank=0
-        if ((my_rank < slots)); then
+        if ((my_rank < slots - _legacy_held)); then
+            # gr742453 rollout: with legacy holders about, count the LIVE
+            # new-rack slot dirs over ALL indices up front — a dir that exists
+            # and is not reclaimable (the test _gate_legacy_held uses). A free
+            # low index must not be taken while higher ones are live (legacy +
+            # new would pass the cap), and a stale dir is no load, so it is not
+            # counted and is stolen below. With no legacy held the count stays
+            # 0 and the scan behaves exactly as before.
+            _new_held=0
+            if ((_legacy_held > 0)); then
+                for ((i = 0; i < slots; i++)); do
+                    d="${GATE_SLOT_COMMON}/precis-gate-slot-${i}.lock.d"
+                    [[ -d "$d" ]] || continue
+                    [[ -z "$(lock_holder_reclaim_reason "$d" 45)" ]] \
+                        && _new_held=$((_new_held + 1))
+                done
+            fi
             for ((i = 0; i < slots; i++)); do
-                d="${common}/precis-gate-slot-${i}.lock.d"
+                d="${GATE_SLOT_COMMON}/precis-gate-slot-${i}.lock.d"
                 if mkdir "$d" 2>/dev/null; then
-                    GATE_SLOT_DIR="$d"
-                    lock_holder_write "$d"
-                    rm -f "$GATE_SLOT_TICKET" 2>/dev/null || true
-                    GATE_SLOT_TICKET=""
-                    return 0
+                    # A free new dir is taken only while legacy + every live
+                    # new dir (counted above; this one was free, so it is not
+                    # in the count) stay under the cap; otherwise put it back
+                    # and stop scanning (the rest are live, or stale and
+                    # reclaimable only by a waiter the cap lets in).
+                    if ((_new_held + _legacy_held < slots)); then
+                        GATE_SLOT_DIR="$d"
+                        lock_holder_write "$d"
+                        rm -f "$GATE_SLOT_TICKET" 2>/dev/null || true
+                        GATE_SLOT_TICKET=""
+                        return 0
+                    fi
+                    rmdir "$d" 2>/dev/null || true
+                    break
                 fi
                 holder="$(cat "$d/holder" 2>/dev/null || true)"
                 # lock_steal re-judges the exact dir it removes, so a slot
                 # re-acquired between our read and the steal is never rm'd
-                # on stale information.
+                # on stale information. Removing a dead holder's dir is always
+                # fine (it was no load, so it is not in the count above); the
+                # claim below is what can grow the total, so it is held to the
+                # same cap check as a fresh mkdir.
                 if reason="$(lock_holder_reclaim_reason "$d" 45)" \
                     && lock_steal "$d" 45; then
                     echo "stole gate slot ${i} — ${reason}: ${holder:-<no holder file>}" >&2
@@ -366,21 +455,26 @@ gate_slot_acquire() {
                 # Stolen: try to claim it right away (a sibling may win the
                 # mkdir race — that's fine, keep scanning).
                 if mkdir "$d" 2>/dev/null; then
-                    GATE_SLOT_DIR="$d"
-                    lock_holder_write "$d"
-                    rm -f "$GATE_SLOT_TICKET" 2>/dev/null || true
-                    GATE_SLOT_TICKET=""
-                    return 0
+                    if ((_new_held + _legacy_held < slots)); then
+                        GATE_SLOT_DIR="$d"
+                        lock_holder_write "$d"
+                        rm -f "$GATE_SLOT_TICKET" 2>/dev/null || true
+                        GATE_SLOT_TICKET=""
+                        return 0
+                    fi
+                    rmdir "$d" 2>/dev/null || true
+                    break
                 fi
             done
             # gr567623: we were eligible and EVERY slot mkdir failed while no
             # slot dir exists — the fs is refusing creation (sandbox or
             # permissions), not contention; waiting cannot succeed. Two
             # consecutive all-clear scans rule out a slot released between our
-            # mkdir and this check.
+            # mkdir and this check. (Scans the new rack only: that is where we
+            # mkdir.)
             _slot_present=0
             for ((i = 0; i < slots; i++)); do
-                if [[ -d "${common}/precis-gate-slot-${i}.lock.d" ]]; then
+                if [[ -d "${GATE_SLOT_COMMON}/precis-gate-slot-${i}.lock.d" ]]; then
                     _slot_present=1
                     break
                 fi
@@ -392,7 +486,7 @@ gate_slot_acquire() {
             fi
             if ((_access_misses >= 2)); then
                 _gate_access_fail "create a gate-slot lock" \
-                    "${common}/precis-gate-slot-*.lock.d" \
+                    "${GATE_SLOT_COMMON}/precis-gate-slot-*.lock.d" \
                     "every mkdir failed while all ${slots} slots showed free"
                 rm -f "$GATE_SLOT_TICKET" 2>/dev/null || true
                 GATE_SLOT_TICKET=""
@@ -411,20 +505,20 @@ gate_slot_acquire() {
         # the status stream buries the first "waiting" reason.
         if ((my_rank != last_rank || SECONDS - last_announce >= 60)); then
             local _eta=""
-            _eta="$(_gate_eta_hint "$common" "$slots")"
+            _eta="$(_gate_eta_hint "$base" "$slots")"
             [[ -n "$_eta" ]] && _eta=" (${_eta})"
-            if ((my_rank < slots)); then
+            if ((my_rank < slots - _legacy_held)); then
                 echo "gate slot: next up (position $((my_rank + 1)) of ${depth} waiting, ${slots} slots)${_eta} — trying each freed slot" >&2
             else
                 echo "gate slot: waiting at position $((my_rank + 1)) of ${depth} (${slots} slots ahead are busy${_eta})" >&2
             fi
-            _gate_slot_holders "$common" "$slots"
+            _gate_slot_holders "$base" "$slots"
             last_rank="$my_rank"
             last_announce=$SECONDS
         fi
         if ((wait_cap > 0 && SECONDS - wait_start >= wait_cap)); then
             echo "gate slot: gave up after ${wait_cap}s at position $((my_rank + 1)) of ${depth} — the queue is draining but too slowly for this wait" >&2
-            _gate_slot_holders "$common" "$slots"
+            _gate_slot_holders "$base" "$slots"
             echo "gate slot: PRECIS_GATE_WAIT_MAX_S=<s> raises the bound (0 = unbounded); the run re-queues at the back on retry" >&2
             rm -f "$GATE_SLOT_TICKET" 2>/dev/null || true
             GATE_SLOT_TICKET=""

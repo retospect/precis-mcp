@@ -123,6 +123,7 @@ _SCRUB_PREFIXES = (
     "PRECIS_TEST_",
     "PRECIS_COMPOSE",
     "PRECIS_STRICT_LOCK_CHECK",
+    "PRECIS_GATE_",
     "UV_WITH",
     "FAKE_",
 )
@@ -642,8 +643,8 @@ def test_sigterm_in_gate_queue_reports_interrupted(tmp_path: Path) -> None:
     tree, env, _ = _setup(tmp_path, {"PRECIS_GATE_SLOTS": "1"})
     holder = subprocess.Popen(["sleep", "60"])
     try:
-        slot = tree / ".git" / "precis-gate-slot-0.lock.d"
-        slot.mkdir()
+        slot = tree / ".git" / "precis-gate" / "precis-gate-slot-0.lock.d"
+        slot.mkdir(parents=True)
         (slot / "holder").write_text(
             f"{tree} pid={holder.pid} host=localhost\n", encoding="utf-8"
         )

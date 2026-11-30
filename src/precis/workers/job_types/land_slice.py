@@ -1661,7 +1661,7 @@ def nothing_new(log_text: str) -> bool:
 #: starts).
 _GATE_SLOT_CHATTER_RE = re.compile(
     r"^(?:waiting for a gate slot|gate slot: (?:next up|waiting at position)"
-    r"|\s+gate slot \d+:|\(steals a slot immediately)"
+    r"|\s+gate slot \d+(?: \(legacy\))?:|\(steals a slot immediately)"
 )
 #: Slot chatter that ends the wait — a steal means a slot was won, a
 #: give-up or an access refusal means ship exits next.

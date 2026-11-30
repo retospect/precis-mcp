@@ -6,9 +6,11 @@ gr574082) when ``PRECIS_SLICE_READ_MCP`` arms it, and otherwise use
 their host account login and return their handoff through output; the worker
 checks every vendor's branch against the lane's deny paths before land.
 Codex's ``workspace-write`` sandbox needs ``--add-dir`` for anything the
-session must write outside its tree — ``run_slice`` passes the host
-checkout's git common dir (the gate queue + slot locks) and the Docker
-socket's parent so a slice can run ``scripts/test`` (gr570533). Its own
+session must write outside its tree — ``run_slice`` passes the gate-state
+subdirectory (``precis-gate/``) of the host checkout's git common dir (the
+gate queue + slot locks; gr742453 narrows the grant to that subdirectory
+because the common dir also holds precis-hub.git and the host's refs) and
+the Docker socket's parent so a slice can run ``scripts/test`` (gr570533). Its own
 clone's ``.git`` stays read-only and it has no network (gr741695): it
 leaves its edits (and ``scratch/commit-msg.txt``) and the worker commits
 and pushes after it exits (:attr:`Adapter.pushes` is ``False``).

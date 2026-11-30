@@ -3,8 +3,9 @@
 
 gr515328: the wait banner showed a queue position but nothing to plan
 against. ``gate_slot_release`` now appends each hold's seconds to
-``<git-common>/precis-gate-stats`` (kept to the freshest 50) and the
-banner prints the recent median plus the implied free-slot interval.
+``<git-common>/precis-gate/precis-gate-stats`` (kept to the freshest 50)
+and the banner prints the recent median plus the implied free-slot
+interval.
 
 gr515704: the queue is fair but was unbounded — a ``--bg --selected``
 builder sat 40+ min at position 1 of 5 behind three sibling gates.
@@ -56,8 +57,8 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _hold_slot(repo: Path, index: int, pid: int) -> Path:
-    d = repo / ".git" / f"precis-gate-slot-{index}.lock.d"
-    d.mkdir()
+    d = repo / ".git" / "precis-gate" / f"precis-gate-slot-{index}.lock.d"
+    d.mkdir(parents=True)
     (d / "holder").write_text(
         f"{repo} pid={pid} host={_this_host()}\n", encoding="utf-8"
     )
@@ -140,7 +141,7 @@ def test_unbounded_wait_still_waits(repo: Path, tmp_path: Path) -> None:
 def test_release_records_hold_seconds(repo: Path, tmp_path: Path) -> None:
     """Each release appends one integer hold line to precis-gate-stats —
     the ETA's only data source."""
-    stats = repo / ".git" / "precis-gate-stats"
+    stats = repo / ".git" / "precis-gate" / "precis-gate-stats"
     script = (
         f'cd "{repo}"; source "{_LIB}"; gate_slot_acquire; sleep 1; gate_slot_release'
     )
@@ -162,7 +163,8 @@ def test_release_records_hold_seconds(repo: Path, tmp_path: Path) -> None:
 def test_wait_banner_prints_rough_eta(repo: Path, tmp_path: Path) -> None:
     """With >=3 recorded holds the wait banner carries the median-based
     rough ETA next to the queue position."""
-    stats = repo / ".git" / "precis-gate-stats"
+    stats = repo / ".git" / "precis-gate" / "precis-gate-stats"
+    stats.parent.mkdir(parents=True, exist_ok=True)
     stats.write_text("600\n700\n800\n", encoding="utf-8")
     holder = subprocess.Popen(["sleep", "60"])
     try:
@@ -187,7 +189,8 @@ def test_wait_banner_prints_rough_eta(repo: Path, tmp_path: Path) -> None:
 def test_no_eta_without_history(repo: Path, tmp_path: Path) -> None:
     """Under 3 recorded holds no ETA line prints — a median of 1-2 points
     would be noise, not a hint."""
-    stats = repo / ".git" / "precis-gate-stats"
+    stats = repo / ".git" / "precis-gate" / "precis-gate-stats"
+    stats.parent.mkdir(parents=True, exist_ok=True)
     stats.write_text("600\n", encoding="utf-8")
     holder = subprocess.Popen(["sleep", "60"])
     try:
@@ -243,8 +246,8 @@ def test_unwritable_common_dir_refuses_at_registration(
 def test_unwritable_queue_dir_refuses_at_ticket(repo: Path, tmp_path: Path) -> None:
     """Queue dir exists but refuses the ticket write — same refusal, at
     the registration step."""
-    qdir = repo / ".git" / "precis-gate-queue.d"
-    qdir.mkdir()
+    qdir = repo / ".git" / "precis-gate" / "precis-gate-queue.d"
+    qdir.mkdir(parents=True)
     qdir.chmod(0o555)
     try:
         done = tmp_path / "done"
@@ -264,7 +267,8 @@ def test_uncreatable_slot_lock_refuses(repo: Path, tmp_path: Path) -> None:
     """Every slot mkdir fails while no slot dir exists — the fs is
     refusing creation, not contention. Two all-free scans then refuse
     rc 2 instead of spinning 'all slots free'."""
-    blocker = repo / ".git" / "precis-gate-slot-0.lock.d"
+    blocker = repo / ".git" / "precis-gate" / "precis-gate-slot-0.lock.d"
+    blocker.parent.mkdir(parents=True, exist_ok=True)
     blocker.write_text("not a lock dir\n", encoding="utf-8")
     done = tmp_path / "done"
     err = tmp_path / "acquire.err"
@@ -312,11 +316,24 @@ def test_slot_root_override_holds_slot_and_stats_outside_the_clone(
         timeout=20,
         check=True,
     )
-    assert out.read_text(encoding="utf-8") == f"{root}/precis-gate-slot-0.lock.d"
-    assert (root / "precis-gate-queue.d").is_dir()
-    assert not list((root / "precis-gate-queue.d").iterdir()), "ticket left behind"
-    assert not (root / "precis-gate-slot-0.lock.d").exists(), "slot not released"
-    assert int((root / "precis-gate-stats").read_text(encoding="utf-8").split()[0]) >= 1
+    assert out.read_text(encoding="utf-8") == (
+        f"{root}/precis-gate/precis-gate-slot-0.lock.d"
+    )
+    assert (root / "precis-gate" / "precis-gate-queue.d").is_dir()
+    assert not list((root / "precis-gate" / "precis-gate-queue.d").iterdir()), (
+        "ticket left behind"
+    )
+    assert not (root / "precis-gate" / "precis-gate-slot-0.lock.d").exists(), (
+        "slot not released"
+    )
+    assert (
+        int(
+            (root / "precis-gate" / "precis-gate-stats")
+            .read_text(encoding="utf-8")
+            .split()[0]
+        )
+        >= 1
+    )
     leftovers = [p.name for p in (repo / ".git").iterdir() if "precis-gate" in p.name]
     assert not leftovers, f"the clone's own git dir was used: {leftovers}"
 
@@ -330,8 +347,8 @@ def test_slot_root_is_one_semaphore_across_separate_repositories(
     root = _slot_root(tmp_path)
     holder = subprocess.Popen(["sleep", "60"])
     try:
-        d = root / "precis-gate-slot-0.lock.d"
-        d.mkdir()
+        d = root / "precis-gate" / "precis-gate-slot-0.lock.d"
+        d.mkdir(parents=True)
         (d / "holder").write_text(
             f"/elsewhere/other-tree pid={holder.pid} host={_this_host()}\n",
             encoding="utf-8",
@@ -349,7 +366,9 @@ def test_slot_root_is_one_semaphore_across_separate_repositories(
             assert not _wait_for(done, timeout=5), "took a slot held in the root"
             text = err.read_text(encoding="utf-8")
             assert "other-tree" in text, text  # the holder dump reads the root
-            assert any((root / "precis-gate-queue.d").iterdir()), "ticket not in root"
+            assert any((root / "precis-gate" / "precis-gate-queue.d").iterdir()), (
+                "ticket not in root"
+            )
             holder.terminate()
             holder.wait(timeout=10)
             assert _wait_for(done, timeout=20), "did not take the freed slot"
@@ -393,7 +412,9 @@ def test_empty_slot_root_is_unset(repo: Path, tmp_path: Path) -> None:
         repo, done, err, slots=1, extra_env='export PRECIS_GATE_SLOT_ROOT=""; '
     )
     assert proc.wait(timeout=30) == 0, err.read_text(encoding="utf-8")
-    assert done.read_text(encoding="utf-8") == ".git/precis-gate-slot-0.lock.d"
+    assert (
+        done.read_text(encoding="utf-8") == ".git/precis-gate/precis-gate-slot-0.lock.d"
+    )
 
 
 # --- attempt clones without the override fail closed ------------------------
@@ -472,8 +493,8 @@ def test_attempt_clone_without_override_uses_the_hosts_git_dir(
         check=True,
     )
     slot = Path(seen.read_text(encoding="utf-8"))
-    assert slot.parent.resolve() == (host / ".git").resolve()
-    assert (host / ".git" / "precis-gate-queue.d").is_dir()
+    assert slot.parent.resolve() == (host / ".git" / "precis-gate").resolve()
+    assert (host / ".git" / "precis-gate" / "precis-gate-queue.d").is_dir()
     leftovers = [p.name for p in (clone / ".git").iterdir() if "precis-gate" in p.name]
     assert not leftovers, f"the clone's own git dir was used: {leftovers}"
 
@@ -516,3 +537,352 @@ def test_attempt_clone_with_underivable_host_refuses(tmp_path: Path) -> None:
     assert proc.wait(timeout=30) == 2
     assert "PRECIS_GATE_SLOT_ROOT" in err.read_text(encoding="utf-8")
     assert not list((clone / ".git").glob("precis-gate-*"))
+
+
+# --- gr742453: every entry lives in <base>/precis-gate; old entries count ---
+
+
+def test_acquire_writes_only_inside_the_gate_subdir(repo: Path, tmp_path: Path) -> None:
+    """gr742453: nothing lands loose in the git common dir. The Codex
+    sandbox grant is the precis-gate subdirectory, so it must cover every
+    entry the acquire creates — the common dir also holds precis-hub.git
+    and the host's own refs, which stay unreachable."""
+    done = tmp_path / "done"
+    script = (
+        f'cd "{repo}"; source "{_LIB}"; gate_slot_acquire; rc=$?; '
+        f'printf "%s" "$GATE_SLOT_DIR" > "{done}"; gate_slot_release; exit "$rc"'
+    )
+    subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "PRECIS_GATE_SLOTS": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+        check=True,
+    )
+    loose = sorted(p.name for p in (repo / ".git").iterdir() if "precis-gate" in p.name)
+    assert loose == ["precis-gate"], f"loose entries in the common dir: {loose}"
+    state = repo / ".git" / "precis-gate"
+    assert (state / "precis-gate-queue.d").is_dir()
+    assert not list((state / "precis-gate-queue.d").iterdir()), "ticket left behind"
+    assert not list(state.glob("precis-gate-slot-*.lock.d")), "slot not released"
+
+
+def test_legacy_held_slot_counts_against_the_cap(repo: Path, tmp_path: Path) -> None:
+    """Rollout: a pre-move slot dir loose in the common dir (an old-script
+    holder still running) occupies the SAME cap — with slots=2, one legacy
+    slot plus one new slot saturate it, and a second acquirer must wait out
+    its bound, not take a third concurrent gate."""
+    holder = subprocess.Popen(["sleep", "60"])
+    proc_a = proc_b = None
+    try:
+        legacy = repo / ".git" / "precis-gate-slot-0.lock.d"
+        legacy.mkdir()
+        (legacy / "holder").write_text(
+            f"{repo} pid={holder.pid} host={_this_host()}\n", encoding="utf-8"
+        )
+        done_a = tmp_path / "done-a"
+        err_a = tmp_path / "acquire-a.err"
+        proc_a = _start_acquire(repo, done_a, err_a, slots=2)
+        assert _wait_for(done_a, timeout=10), (
+            f"first acquirer never took the free new slot: "
+            f"{err_a.read_text(encoding='utf-8', errors='replace')}"
+        )
+        assert (
+            done_a.read_text(encoding="utf-8")
+            == ".git/precis-gate/precis-gate-slot-0.lock.d"
+        )
+        done_b = tmp_path / "done-b"
+        err_b = tmp_path / "acquire-b.err"
+        proc_b = _start_acquire(
+            repo, done_b, err_b, slots=2, extra_env="PRECIS_GATE_WAIT_MAX_S=2; "
+        )
+        rc = proc_b.wait(timeout=30)
+        text = err_b.read_text(encoding="utf-8")
+        assert rc == 4, f"expected the bounded refusal, got rc={rc}: {text}"
+        assert "gate slot 0 (legacy): held" in text, text
+        assert not done_b.exists() or not done_b.read_text(encoding="utf-8"), (
+            "a second acquirer took a slot past the cap"
+        )
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)
+        for proc in (proc_a, proc_b):
+            if proc is not None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+
+def _hold_legacy_slot(repo: Path, index: int, pid: int) -> Path:
+    d = repo / ".git" / f"precis-gate-slot-{index}.lock.d"
+    d.mkdir()
+    (d / "holder").write_text(
+        f"{repo} pid={pid} host={_this_host()}\n", encoding="utf-8"
+    )
+    return d
+
+
+def test_free_low_new_slot_not_taken_past_the_cap_with_a_legacy_holder(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Cap 3: legacy slot 0 plus new slots 1 and 2 are all held, new slot 0
+    is free. Taking it would run a fourth gate, so the acquire waits out its
+    bound (rc 4) and leaves no new slot 0 dir behind. The held-new count
+    must cover EVERY index, not only those below the free one."""
+    holders = [subprocess.Popen(["sleep", "60"]) for _ in range(3)]
+    try:
+        _hold_legacy_slot(repo, 0, holders[0].pid)
+        _hold_slot(repo, 1, holders[1].pid)
+        _hold_slot(repo, 2, holders[2].pid)
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(
+            repo, done, err, slots=3, extra_env="PRECIS_GATE_WAIT_MAX_S=2; "
+        )
+        rc = proc.wait(timeout=30)
+        text = err.read_text(encoding="utf-8")
+        assert rc == 4, f"expected the bounded refusal, got rc={rc}: {text}"
+        assert not done.exists() or not done.read_text(encoding="utf-8"), (
+            "a fourth gate took the free low slot past the cap"
+        )
+        assert not (
+            repo / ".git" / "precis-gate" / "precis-gate-slot-0.lock.d"
+        ).exists(), "the free new slot 0 was left behind as a directory"
+    finally:
+        for holder in holders:
+            holder.terminate()
+            holder.wait(timeout=10)
+
+
+def test_free_low_new_slot_taken_under_the_cap_with_a_legacy_holder(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Mirror: cap 3, legacy slot 0 and new slot 1 held (2 of 3) — the free
+    new slot 0 is taken."""
+    holders = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    try:
+        _hold_legacy_slot(repo, 0, holders[0].pid)
+        _hold_slot(repo, 1, holders[1].pid)
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(repo, done, err, slots=3)
+        try:
+            assert _wait_for(done, timeout=10), (
+                f"acquire under the cap did not take the free slot: "
+                f"{err.read_text(encoding='utf-8', errors='replace')}"
+            )
+            assert (
+                done.read_text(encoding="utf-8")
+                == ".git/precis-gate/precis-gate-slot-0.lock.d"
+            )
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+    finally:
+        for holder in holders:
+            holder.terminate()
+            holder.wait(timeout=10)
+
+
+def _dead_pid() -> int:
+    reaped = subprocess.Popen(["true"])
+    reaped.wait()  # reaped, so kill -0 finds no process
+    return reaped.pid
+
+
+def test_stale_high_new_slot_is_stolen_and_free_low_slot_taken_beside_a_legacy_holder(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Cap 3: legacy slot 0 live, new slot 1 live, new slot 2 stale (dead
+    holder), new slot 0 free. Real load is 2 of 3, so the acquire succeeds —
+    a stale dir is no load and must not be counted as held (that put the
+    free slot back and starved the waiter forever)."""
+    holders = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    try:
+        _hold_legacy_slot(repo, 0, holders[0].pid)
+        _hold_slot(repo, 1, holders[1].pid)
+        _hold_slot(repo, 2, _dead_pid())
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(repo, done, err, slots=3)
+        try:
+            assert _wait_for(done, timeout=10), (
+                f"a stale high slot starved the acquire: "
+                f"{err.read_text(encoding='utf-8', errors='replace')}"
+            )
+            assert (
+                done.read_text(encoding="utf-8")
+                == ".git/precis-gate/precis-gate-slot-0.lock.d"
+            )
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+    finally:
+        for holder in holders:
+            holder.terminate()
+            holder.wait(timeout=10)
+
+
+def test_stealing_a_stale_slot_does_not_claim_past_the_cap_with_a_legacy_holder(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Cap 3: legacy slot 0 live, new slot 0 stale, new slots 1 and 2 live.
+    A dead holder was no load, but claiming its slot would make 4 live gates:
+    the stale dir may be removed, the claim is refused (rc 4) and no new
+    slot 0 dir is left behind."""
+    holders = [subprocess.Popen(["sleep", "60"]) for _ in range(3)]
+    try:
+        _hold_legacy_slot(repo, 0, holders[0].pid)
+        _hold_slot(repo, 0, _dead_pid())
+        _hold_slot(repo, 1, holders[1].pid)
+        _hold_slot(repo, 2, holders[2].pid)
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(
+            repo, done, err, slots=3, extra_env="PRECIS_GATE_WAIT_MAX_S=2; "
+        )
+        rc = proc.wait(timeout=30)
+        text = err.read_text(encoding="utf-8")
+        assert rc == 4, f"expected the bounded refusal, got rc={rc}: {text}"
+        assert not done.exists() or not done.read_text(encoding="utf-8"), (
+            "a fourth live gate claimed the stolen slot past the cap"
+        )
+        gate = repo / ".git" / "precis-gate"
+        assert sorted(p.name for p in gate.glob("precis-gate-slot-*.lock.d")) == [
+            "precis-gate-slot-1.lock.d",
+            "precis-gate-slot-2.lock.d",
+        ], "only the two live new dirs may remain"
+    finally:
+        for holder in holders:
+            holder.terminate()
+            holder.wait(timeout=10)
+
+
+def test_stale_slot_is_stolen_and_taken_with_no_legacy_holder(
+    repo: Path, tmp_path: Path
+) -> None:
+    """No-legacy guard: cap 2, new slot 0 stale, new slot 1 live — the acquire
+    steals slot 0 and takes it, exactly as before the rollout checks."""
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        _hold_slot(repo, 0, _dead_pid())
+        _hold_slot(repo, 1, holder.pid)
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(repo, done, err, slots=2)
+        try:
+            assert _wait_for(done, timeout=10), (
+                f"a stale slot was not stolen: "
+                f"{err.read_text(encoding='utf-8', errors='replace')}"
+            )
+            assert (
+                done.read_text(encoding="utf-8")
+                == ".git/precis-gate/precis-gate-slot-0.lock.d"
+            )
+            assert "stole gate slot 0" in err.read_text(encoding="utf-8")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)
+
+
+def test_legacy_queue_ticket_ranks_ahead(repo: Path, tmp_path: Path) -> None:
+    """Rollout: a live ticket in the OLD queue dir keeps its place — the
+    new acquirer ranks behind it, never enters the mkdir race, and does
+    not prune it."""
+    legacy_q = repo / ".git" / "precis-gate-queue.d"
+    legacy_q.mkdir()
+    older = subprocess.Popen(["sleep", "60"])
+    try:
+        # 1_000_000_000 predates any real waiter, so this ticket sorts first.
+        ticket = legacy_q / f"1000000000-{older.pid}-{_this_host()}"
+        ticket.touch()
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(
+            repo, done, err, slots=1, extra_env="PRECIS_GATE_WAIT_MAX_S=2; "
+        )
+        rc = proc.wait(timeout=30)
+        text = err.read_text(encoding="utf-8")
+        assert rc == 4, f"expected the bounded refusal, got rc={rc}: {text}"
+        assert "position 2 of 2" in text, text
+        assert ticket.exists(), "a live legacy ticket must not be pruned"
+    finally:
+        older.terminate()
+        older.wait(timeout=10)
+
+
+def test_dead_legacy_ticket_is_pruned_not_blocking(repo: Path, tmp_path: Path) -> None:
+    """A dead pid on a legacy ticket is pruned under the same rule as our
+    own queue — it must not hold its place forever."""
+    legacy_q = repo / ".git" / "precis-gate-queue.d"
+    legacy_q.mkdir()
+    reaped = subprocess.Popen(["true"])
+    reaped.wait()  # reaped, so kill -0 cannot even see a zombie
+    (legacy_q / f"1000000000-{reaped.pid}-{_this_host()}").touch()
+
+    done = tmp_path / "done"
+    err = tmp_path / "acquire.err"
+    proc = _start_acquire(repo, done, err, slots=1)
+    try:
+        assert _wait_for(done, timeout=10), (
+            "a dead legacy ticket blocked acquisition — the prune did not reap it"
+        )
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def test_reclaimable_legacy_slot_does_not_shrink_the_cap(
+    repo: Path, tmp_path: Path
+) -> None:
+    """A stale legacy dir (holder pid long dead) does not count against
+    the cap — and is left untouched: the old script's reaper owns it."""
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    legacy = repo / ".git" / "precis-gate-slot-0.lock.d"
+    legacy.mkdir()
+    (legacy / "holder").write_text(
+        f"{repo} pid={dead.pid} host={_this_host()}\n", encoding="utf-8"
+    )
+    done = tmp_path / "done"
+    err = tmp_path / "acquire.err"
+    proc = _start_acquire(repo, done, err, slots=1)
+    try:
+        assert _wait_for(done, timeout=10), (
+            "a stale legacy dir blocked acquisition — it must not shrink the cap"
+        )
+        assert (
+            done.read_text(encoding="utf-8")
+            == ".git/precis-gate/precis-gate-slot-0.lock.d"
+        )
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+    assert legacy.is_dir(), "legacy state must be read-only for the new script"
+
+
+def test_legacy_stats_feed_the_eta(repo: Path, tmp_path: Path) -> None:
+    """Rollout: the pre-move stats file feeds the banner's median until
+    the new file accumulates history."""
+    stats = repo / ".git" / "precis-gate-stats"
+    stats.write_text("600\n700\n800\n", encoding="utf-8")
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        _hold_slot(repo, 0, holder.pid)
+        done = tmp_path / "done"
+        err = tmp_path / "acquire.err"
+        proc = _start_acquire(repo, done, err, slots=1)
+        try:
+            # First announce fires on the first poll cycle; give it two.
+            time.sleep(5)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+        assert "median recent hold ~11m" in err.read_text(encoding="utf-8")
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)

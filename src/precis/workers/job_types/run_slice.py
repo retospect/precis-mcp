@@ -105,10 +105,12 @@ that holds the lane's credentials with ``params.target_node``):
   host alert. Neither the retry ladder nor the free-run cap is charged;
   healthy hosts keep the lane available (gr807900).
   A ``codex_exec`` launch grants its sandbox writable
-  roots beyond the tree (:func:`_codex_writable_roots`): the host
-  checkout's git common dir — the gate queue and slot locks the
-  session's ``scripts/test`` writes — plus the Docker socket's parent
-  (gr570533). The env is
+  roots beyond the tree (:func:`_codex_writable_roots`): the gate-state
+  subdirectory (``precis-gate/``) of the host checkout's git common
+  dir — the gate queue and slot locks the session's ``scripts/test``
+  writes (gr742453 narrows the grant to that one directory: the common
+  dir itself holds ``precis-hub.git`` and the host's refs) — plus the
+  Docker socket's parent (gr570533). The env is
   an allowlist (:func:`slice_env`): no DB DSN, no vault variables reach
   the session; ``PRECIS_SLICE_JOB`` names the attempt ref the hub's hook
   lets it push and ``PRECIS_GATE_SLOT_ROOT`` the host's gate (the common
@@ -1238,13 +1240,30 @@ def job_repo(job: Mapping[str, Any]) -> str:
 
 def gate_slot_root(root: Path) -> Path | None:
     """``PRECIS_GATE_SLOT_ROOT`` for a session built from the checkout at
-    ``root``: that checkout's git common dir, absolute (gr741695). The
+    ``root``: that checkout's git common dir, absolute (gr741695) — the
+    BASE directory; ``scripts/lib/gate-slot.sh`` keeps every semaphore
+    entry inside its ``precis-gate/`` subdirectory (gr742453). The
     session's folder is a clone with a ``.git`` of its own, so the gate
     queue and slot locks ``scripts/test`` keeps must be named from here;
     ``None`` when git cannot say (the clone's own dir then stands in)."""
     proc = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)
     out = proc.stdout.strip() if proc.returncode == 0 else ""
     return Path(out) if out else None
+
+
+GATE_SLOT_STATE_DIR = "precis-gate"
+"""gr742453: the ONE subdirectory of the git common dir that holds every
+gate-slot entry (queue, slot locks, stats — ``scripts/lib/gate-slot.sh``).
+Sandbox grants (a Codex review lane's ``--add-dir``) name this directory,
+never the common dir itself: since gr741695 the common dir also holds
+``precis-hub.git`` (attempt refs, the pre-receive hook) and the host
+checkout's own refs, which a session must not write."""
+
+
+def gate_slot_state_dir(root: Path | None) -> Path | None:
+    """The writable gate-state directory for a common dir (gr742453):
+    ``<common>/precis-gate``. ``None`` when the common dir is unknown."""
+    return root / GATE_SLOT_STATE_DIR if root is not None else None
 
 
 def slice_name(todo_id: int) -> str:
@@ -1397,8 +1416,9 @@ def slice_env(
     ``PRECIS_GATE_SLOT_ROOT``, the host checkout's git common dir
     (absolute): the session's folder is a clone with a ``.git`` of its
     own, so ``scripts/test`` finds the host's gate queue and slot locks
-    there, not through the clone, and every build on the host still
-    queues in one place.
+    there — under its ``precis-gate/`` subdirectory (gr742453) — not
+    through the clone, and every build on the host still queues in one
+    place.
 
     ``mcp_token`` is the per-slice bearer :func:`_mint_slice_token`
     minted (gr543694); given, it replaces the shared token outright so
@@ -7297,25 +7317,22 @@ def _devin_mcp_config(tree: Path, url: str, token: str) -> Path:
 
 def _codex_writable_roots(gate_root: Path | None) -> tuple[Path, ...]:
     """Extra ``--add-dir`` writable roots for the codex sandbox
-    (gr570533): the host checkout's git common dir (``gate_root``,
-    ``PRECIS_GATE_SLOT_ROOT``) — the gate queue + slot locks + hold stats
-    ``scripts/test`` writes there — plus the Docker socket's parent dir so
-    ``docker`` inside the gate connects. Without them ``scripts/test``
-    dies on the sandbox. gr741695: the grant is not narrowed to fixed gate
-    paths because there are none: ``scripts/lib/gate-slot.sh`` takes a slot
-    by ``mkdir`` of ``precis-gate-slot-<i>.lock.d`` (the slot count is
-    ``PRECIS_GATE_SLOTS`` or a host-sized default) and the queue is
-    ``precis-gate-queue.d``, all created and removed directly inside the
-    named directory, so only a grant of that directory lets ``mkdir`` work;
-    a sub-directory would split the host's one semaphore from the lander's
-    and ship's. The hub lives in the same directory: the hook guards
-    against mistakes, not a session that writes the hub's files. The
-    session's own clone is its tree and
-    needs no grant; its ``.git`` stays read-only to codex — the worker
-    commits and pushes after it exits."""
+    (gr570533): the gate-state subdirectory of the host checkout's git
+    common dir — ``<common>/precis-gate`` (gr742453), the gate queue +
+    slot locks + hold stats ``scripts/test`` writes — plus the Docker
+    socket's parent dir so ``docker`` inside the gate connects. Without
+    them ``scripts/test`` dies on the sandbox. The grant is the
+    subdirectory, NOT the common dir: since gr741695 the common dir also
+    holds ``precis-hub.git`` (attempt refs, the pre-receive hook) and the
+    host checkout's own refs, and a review session must not write either
+    — gate-slot.sh keeps every semaphore entry under the one directory.
+    The session's own clone is its tree and needs no grant; its ``.git``
+    stays read-only to codex — the worker commits and pushes after it
+    exits."""
     roots: list[Path] = []
-    if gate_root is not None:
-        roots.append(gate_root)
+    state_dir = gate_slot_state_dir(gate_root)
+    if state_dir is not None:
+        roots.append(state_dir)
     docker = os.environ.get("DOCKER_HOST", "")
     sock_dir: Path | None
     if docker.startswith("unix://"):
@@ -8963,13 +8980,22 @@ def submit(ctx: Any, spec: Any) -> Any:
             # A retry must not read the previous run's export.
             atif_path = scratch / "devin.atif.json"
             atif_path.unlink(missing_ok=True)
+        gate_root = gate_slot_root(repo_root or slice_root())
+        if adapter.name == "codex_exec":
+            # gr742453: the --add-dir root must exist at launch, and the
+            # sandboxed session may only write INSIDE the gate dir — it
+            # cannot create the dir itself. gate-slot.sh mkdir -p's the
+            # rest on first acquire.
+            state_dir = gate_slot_state_dir(gate_root)
+            if state_dir is not None:
+                state_dir.mkdir(parents=True, exist_ok=True)
         env = slice_env(
             todo_id,
             effort,
             mcp_token=grant["token"] if grant else None,
             mcp=adapter.mcp,
             job_id=getattr(ctx, "ref_id", None),
-            gate_slot_root=gate_slot_root(repo_root or slice_root()),
+            gate_slot_root=gate_root,
             worktrees_root=worktrees_dir(repo_root or slice_root()),
         )
         if profile is not None:
@@ -9023,9 +9049,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             max_turns=_max_turns(),
             models=lane.models,
             writable_roots=(
-                _codex_writable_roots(gate_slot_root(repo_root or slice_root()))
-                if adapter.name == "codex_exec"
-                else ()
+                _codex_writable_roots(gate_root) if adapter.name == "codex_exec" else ()
             ),
             read_mcp_url=read_url if grant else None,
             export_path=atif_path,

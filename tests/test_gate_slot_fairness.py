@@ -63,13 +63,13 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _queue_dir(repo: Path) -> Path:
-    q = repo / ".git" / "precis-gate-queue.d"
+    q = repo / ".git" / "precis-gate" / "precis-gate-queue.d"
     q.mkdir(parents=True, exist_ok=True)
     return q
 
 
 def _slot_dirs(repo: Path) -> list[Path]:
-    return sorted((repo / ".git").glob("precis-gate-slot-*.lock.d"))
+    return sorted((repo / ".git" / "precis-gate").glob("precis-gate-slot-*.lock.d"))
 
 
 def _start_acquire(
@@ -115,8 +115,8 @@ def _default_slots(stubs: str) -> int:
 
 def _hold_slot(repo: Path, index: int, pid: int) -> Path:
     """Occupy slot ``index`` as a live same-host holder would."""
-    d = repo / ".git" / f"precis-gate-slot-{index}.lock.d"
-    d.mkdir()
+    d = repo / ".git" / "precis-gate" / f"precis-gate-slot-{index}.lock.d"
+    d.mkdir(parents=True)
     (d / "holder").write_text(
         f"{repo} pid={pid} host={_this_host()}\n", encoding="utf-8"
     )
@@ -284,8 +284,8 @@ def test_dead_holder_from_a_removed_tree_is_stolen(repo: Path, tmp_path: Path) -
     reaped = subprocess.Popen(["true"])
     reaped.wait()
     gone_tree = tmp_path / "reaped-worktree"  # never created on purpose
-    slot = repo / ".git" / "precis-gate-slot-0.lock.d"
-    slot.mkdir()
+    slot = repo / ".git" / "precis-gate" / "precis-gate-slot-0.lock.d"
+    slot.mkdir(parents=True)
     (slot / "holder").write_text(
         f"{gone_tree} pid={reaped.pid} host={_this_host()}\n", encoding="utf-8"
     )
