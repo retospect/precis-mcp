@@ -2895,7 +2895,10 @@ tree (skip it for a genuinely new direction). Re-proposing the same spec \
 reuses the candidate and logs a `duplicate proposal` note. With dispatch \
 enabled it attempts relax and, for reaction quests, barrier dispatch again. \
 Dispatch may reuse existing work or queue a job. Check the candidate jobs \
-and recent log before re-proposing. \
+and recent log before re-proposing. If a stale or failed duplicate blocks a \
+corrected proposal, set `fresh_attempt` on that proposal to a short string \
+identifying the retry, such as `"gase-corrected-input"`. This creates a separate \
+candidate even for the same geometry. The same spec and key reuse that attempt. \
 Propose nothing if the next step is analysis, not a new material."""
 
 

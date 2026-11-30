@@ -148,6 +148,10 @@ Invariants (details in each module):
 - **Proposal lineage is advisory.** Log skipped links by candidate. Ticks
   show job status, including pre-aggregate barrier seeds. Resubmission can
   repair lineage and queue compute. Parent results trigger neither.
+- **Explicit fresh attempts.** A proposal's ``fresh_attempt`` key gives a
+  corrected spec its own candidate and dispatch identity when dedup would
+  reuse stale work. Slug lookup keeps replays of the same spec and key
+  idempotent. Geometry hashes still record equivalence for the frontier.
 - **Engine deploys re-score.** The autocatpath content key folds an
   engine-version token, so new results never dedupe onto stale jobs;
   ``compute.redispatch_candidates``/``reset_compute`` are the CLIs.

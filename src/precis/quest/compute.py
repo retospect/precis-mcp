@@ -243,10 +243,16 @@ def _canonical_spec(spec: dict[str, Any]) -> str:
     return json.dumps(spec, sort_keys=True, separators=(",", ":"))
 
 
-def _candidate_slug(quest_id: int, spec: dict[str, Any]) -> str:
-    """Content-addressed slug: the same material spec → the same structure."""
+def _candidate_slug(
+    quest_id: int, spec: dict[str, Any], *, fresh_attempt: str | None = None
+) -> str:
+    """Content-addressed slug for the spec and its optional attempt key."""
     digest = hashlib.sha256(_canonical_spec(spec).encode()).hexdigest()[:10]
-    return f"q{quest_id}cand-{digest}"
+    slug = f"q{quest_id}cand-{digest}"
+    if fresh_attempt is not None:
+        attempt_digest = hashlib.sha256(fresh_attempt.encode()).hexdigest()[:10]
+        slug = f"{slug}-{attempt_digest}"
+    return slug
 
 
 def _hub_for(store: Store) -> Any:
@@ -942,53 +948,71 @@ def _ensure_candidate_detail(
                 "or `derive_from` a candidate to clone",
             ),
         )
-    slug = _candidate_slug(quest_id, spec)
+    fresh_attempt = proposal.get("fresh_attempt")
+    if fresh_attempt is not None:
+        if not isinstance(fresh_attempt, str) or not fresh_attempt.strip():
+            return (
+                None,
+                False,
+                _note_rejected_proposal(
+                    store, quest_id, name, "`fresh_attempt` must be a non-empty string"
+                ),
+            )
+        fresh_attempt = fresh_attempt.strip()
+    slug = _candidate_slug(quest_id, spec, fresh_attempt=fresh_attempt)
     existing = store.get_ref(kind="structure", id=slug)
-    if existing is not None:
+    # A fresh attempt's stamp commits with its quest link. If the structure
+    # survived an interrupted mint before that transaction, finish wiring it.
+    if existing is not None and (
+        fresh_attempt is None
+        or (existing.meta or {}).get("fresh_attempt") == fresh_attempt
+    ):
         _note_duplicate_proposal(store, quest_id, proposal, slug, existing)
         note = _link_parent_if_present(store, quest_id, proposal, int(existing.id))
         return int(existing.id), True, note
 
-    hub = hub or _hub_for(store)
-    from precis.handlers.structure import StructureHandler
+    ref = existing
+    if ref is None:
+        hub = hub or _hub_for(store)
+        from precis.handlers.structure import StructureHandler
 
-    if not proposal.get("name"):
-        name = slug
-    try:
-        if derive_from:
-            # Clone the named structure (slug or st<N> handle) and apply the
-            # ops on top — StructureHandler.derive keeps the parent's atom
-            # labels and records the derived-from link itself, so a dopant
-            # series never re-enumerates the baseline's atoms (gr552641). No
-            # normalize= is needed: the parent is already canonical and
-            # set_element doesn't move atoms.
-            StructureHandler(hub=hub).put(
-                id=slug,
-                title=name,
-                args={"derive_from": derive_from, "ops": ops},
+        if not proposal.get("name"):
+            name = slug
+        try:
+            if derive_from:
+                # Clone the named structure (slug or st<N> handle) and apply the
+                # ops on top — StructureHandler.derive keeps the parent's atom
+                # labels and records the derived-from link itself, so a dopant
+                # series never re-enumerates the baseline's atoms (gr552641). No
+                # normalize= is needed: the parent is already canonical and
+                # set_element doesn't move atoms.
+                StructureHandler(hub=hub).put(
+                    id=slug,
+                    title=name,
+                    args={"derive_from": derive_from, "ops": ops},
+                )
+            else:
+                # normalize=True: quest candidates all live in one canonical
+                # periodic-symmetry frame (precis.structure.canonical.normalize_scene)
+                # so a translation/rotation/mirror twin of an already-stored candidate
+                # hashes identically below instead of minting a phantom sim.
+                StructureHandler(hub=hub).put(
+                    id=slug, text=json.dumps(spec), title=name, normalize=True
+                )
+        except Exception as exc:
+            log.warning(
+                "ensure_candidate: StructureHandler.put raised for quest %s slug %s "
+                "— candidate not created",
+                quest_id,
+                slug,
+                exc_info=True,
             )
-        else:
-            # normalize=True: quest candidates all live in one canonical
-            # periodic-symmetry frame (precis.structure.canonical.normalize_scene)
-            # so a translation/rotation/mirror twin of an already-stored candidate
-            # hashes identically below instead of minting a phantom sim.
-            StructureHandler(hub=hub).put(
-                id=slug, text=json.dumps(spec), title=name, normalize=True
+            return (
+                None,
+                False,
+                _note_rejected_proposal(store, quest_id, name, _reject_reason(exc)),
             )
-    except Exception as exc:
-        log.warning(
-            "ensure_candidate: StructureHandler.put raised for quest %s slug %s "
-            "— candidate not created",
-            quest_id,
-            slug,
-            exc_info=True,
-        )
-        return (
-            None,
-            False,
-            _note_rejected_proposal(store, quest_id, name, _reject_reason(exc)),
-        )
-    ref = store.get_ref(kind="structure", id=slug)
+        ref = store.get_ref(kind="structure", id=slug)
     if ref is None:  # pragma: no cover - insert_ref cite_key reclaim prevents this
         # put reported success but the slug still won't resolve to a live ref.
         # The cite_key reclaim in insert_ref (gr201814) closes the known path
@@ -1031,7 +1055,7 @@ def _ensure_candidate_detail(
             "ensure_candidate: geom_hash stamp failed for %s", slug, exc_info=True
         )
 
-    if geom_hash_canonical is not None:
+    if geom_hash_canonical is not None and fresh_attempt is None:
         try:
             twin = _symmetry_duplicate_candidate(store, quest_id, geom_hash_canonical)
         except Exception:
@@ -1066,6 +1090,8 @@ def _ensure_candidate_detail(
             src_ref_id=ref.id, dst_ref_id=quest_id, relation="serves", conn=conn
         )
         store.add_tag(ref.id, Tag.open(_CANDIDATE_TAG), set_by="system", conn=conn)
+        if fresh_attempt is not None:
+            store.stamp_ref_meta(ref.id, {"fresh_attempt": fresh_attempt}, conn=conn)
     # ``meta.params`` — the candidate's point in the named param space,
     # derived from the ops (:func:`params_from_spec`) and overridden by
     # anything the proposer stamped itself. Written at creation time so the
@@ -1153,8 +1179,11 @@ def ensure_candidate(
     Returns the structure ref id, or ``None`` when the proposal carries no
     usable structure spec (nothing to simulate). Content-addressed: a repeat
     proposal of the same material returns the existing structure (and logs a
-    `duplicate proposal` observation — :func:`_note_duplicate_proposal`). An
-    optional ``proposal['parent']`` (the slug/handle of a candidate this one
+    `duplicate proposal` observation — :func:`_note_duplicate_proposal`).
+    A non-empty ``proposal['fresh_attempt']`` key bypasses geometry dedup
+    and gives this spec a separate candidate identity. Replaying the same
+    spec and key reuses that candidate. An optional ``proposal['parent']``
+    (the slug/handle of a candidate this one
     varies) is wired as a ``derived-from`` lineage link
     (:func:`_link_parent_if_present`). See :func:`_ensure_candidate_detail`
     for the dup-count / lineage-note detail this wrapper discards.
@@ -2204,7 +2233,13 @@ def dispatch_autocatpath(
             search = dict(run_config.get("search") or {})
             search.setdefault("neb_pool_size", _GB10_MACE_NEB_POOL_SIZE)
             run_config = {**run_config, "search": search}
-    key = _autocatpath_content_key(run_config, slab_extxyz, rerun_nonce=rerun_nonce)
+    # Seed job keys are global, even though pathways are scoped to a
+    # candidate. Salt both keys for a fresh attempt, including later
+    # redispatches. Explicit measurement reruns already have their own salt.
+    content_nonce = rerun_nonce
+    if content_nonce is None and (ref.meta or {}).get("fresh_attempt"):
+        content_nonce = f"fresh-attempt:{structure_ref_id}"
+    key = _autocatpath_content_key(run_config, slab_extxyz, rerun_nonce=content_nonce)
     reaction_key = _autocatpath_reaction_key(run_config)
     pslug = f"{ref.slug}-rx-{key[:10]}"
 
@@ -2384,7 +2419,7 @@ def dispatch_autocatpath(
                     slab_extxyz,
                     seed,
                     model_index,
-                    rerun_nonce=rerun_nonce,
+                    rerun_nonce=content_nonce,
                 )
                 seed_todo_id = _find_child_todo_by_content_key(store, agg_todo_id, skey)
                 if seed_todo_id is not None and _seed_todo_handled(store, seed_todo_id):

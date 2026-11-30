@@ -1003,6 +1003,33 @@ class TestEnsureCandidate:
         s2 = compute_mod.ensure_candidate(store, qid, {"name": "x", "structure": _SPEC})
         assert s1 == s2  # same spec → same structure, a cache hit
 
+    def test_interrupted_fresh_attempt_finishes_wiring(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        qid = _mk_quest(store, "A striving")
+        proposal = {"structure": _SPEC, "fresh_attempt": "corrected-input"}
+        slug = compute_mod._candidate_slug(qid, _SPEC, fresh_attempt="corrected-input")
+
+        def fail_stamp(*_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("interrupted candidate wiring")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "stamp_ref_meta", fail_stamp)
+            with pytest.raises(RuntimeError, match="interrupted candidate wiring"):
+                compute_mod.ensure_candidate(store, qid, proposal)
+
+        saved = store.get_ref(kind="structure", id=slug)
+        assert saved is not None
+        fresh, duplicate, _ = compute_mod._ensure_candidate_detail(store, qid, proposal)
+        assert fresh == saved.id and duplicate is False
+        assert fresh in {
+            link.src_ref_id
+            for link in store.links_for(qid, direction="in", relation="serves")
+        }
+        assert store.get_ref(kind="structure", id=slug).meta["fresh_attempt"] == (
+            "corrected-input"
+        )
+
     def test_no_structure_spec_returns_none(self, store: Any) -> None:
         qid = _mk_quest(store, "A striving")
         assert compute_mod.ensure_candidate(store, qid, {"name": "vague idea"}) is None
@@ -11067,6 +11094,23 @@ class TestDispatchAutocatpath:
         assert len(self._seed_jobs(store, sid)) == 3
         assert len(self._agg_todo_ids(store, sid)) == 1  # one tree, not two
 
+    def test_fresh_attempt_has_its_own_seed_jobs(self, store: Any) -> None:
+        qid = _mk_quest(store, "A striving")
+        original = self._candidate(store, qid)
+        compute_mod.dispatch_autocatpath(store, original, self._RX)
+        fresh = compute_mod.ensure_candidate(
+            store, qid, {"structure": _SPEC, "fresh_attempt": "corrected-input"}
+        )
+        assert fresh is not None and fresh != original
+        compute_mod.dispatch_autocatpath(store, fresh, self._RX)
+        compute_mod.dispatch_autocatpath(store, fresh, self._RX)
+
+        original_jobs = {job_id for job_id, _ in self._seed_jobs(store, original)}
+        fresh_jobs = {job_id for job_id, _ in self._seed_jobs(store, fresh)}
+        assert len(original_jobs) == len(fresh_jobs) == 3
+        assert original_jobs.isdisjoint(fresh_jobs)
+        assert len(self._agg_todo_ids(store, fresh)) == 1
+
     # ── status-aware seed skip: the automatic repair path (qu164903) ───
 
     def test_failed_seed_reminted_under_the_same_todo(self, store: Any) -> None:
@@ -13964,6 +14008,29 @@ _TWIN_B = {
 
 
 class TestGeomHash:
+    @pytest.mark.parametrize(
+        "spec", [_TWIN_A, _TWIN_B], ids=["same-spec", "symmetry-twin"]
+    )
+    def test_fresh_attempt_bypasses_candidate_dedup(
+        self, store: Any, spec: dict[str, Any]
+    ) -> None:
+        qid = _mk_quest(store, "A striving")
+        original = compute_mod.ensure_candidate(store, qid, {"structure": _TWIN_A})
+        assert original is not None
+        proposal = {"name": "corrected input", "structure": spec}
+        assert compute_mod.ensure_candidate(store, qid, proposal) == original
+
+        attempt = {**proposal, "fresh_attempt": "corrected-input"}
+        fresh, duplicate, _ = compute_mod._ensure_candidate_detail(store, qid, attempt)
+        assert fresh is not None and fresh != original
+        assert duplicate is False
+        assert compute_mod.ensure_candidate(store, qid, attempt) == fresh
+        next_attempt = compute_mod.ensure_candidate(
+            store, qid, {**attempt, "fresh_attempt": "second-correction"}
+        )
+        assert next_attempt is not None and next_attempt not in (original, fresh)
+        assert compute_mod.ensure_candidate(store, qid, proposal) == original
+
     def test_geom_hash_stamped_at_creation(self, store: Any) -> None:
         qid = _mk_quest(store, "A striving")
         sid = compute_mod.ensure_candidate(
