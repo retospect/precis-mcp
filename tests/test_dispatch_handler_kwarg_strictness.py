@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import pytest
+
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.runtime import PrecisRuntime
@@ -243,6 +245,120 @@ def test_link_reason_hint_suppressed_where_reason_never_applies(
         out = runtime_with_store.dispatch("link", {**base, **extra})
         assert "does not accept ['reason']" in out
         assert "kinds accepting reason=" not in out
+
+
+def test_link_note_refusal_on_memory_points_to_reason(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """callerr:d1aeb3626a6e68cf: memory links spell the edge's why reason=."""
+    out = runtime_with_store.dispatch(
+        "link",
+        {
+            "kind": "memory",
+            "id": 1,
+            "target": "memory:2",
+            "mode": "add",
+            "rel": "related-to",
+            "note": "why",
+        },
+    )
+    assert "does not accept ['note']" in out
+    assert "on memory the edge's why is reason=" in out
+
+
+def test_link_note_refusal_on_considered_names_required_fields(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    out = runtime_with_store.dispatch(
+        "link",
+        {
+            "kind": "memory",
+            "id": 1,
+            "target": "memory:2",
+            "rel": "considered",
+            "note": "why",
+        },
+    )
+    assert "does not accept ['note']" in out
+    assert "meta.verdict, meta.depth and meta.reason" in out
+    assert "requires a substantive reason=" not in out
+    assert "the edge's why is reason=" not in out
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"mode": "remove"}, {"id": [1, 3]}],
+    ids=["removal", "id-list"],
+)
+def test_link_note_refusal_on_memory_omits_reason_hint_when_unusable(
+    runtime_with_store: PrecisRuntime, extra: dict[str, object]
+) -> None:
+    call: dict[str, object] = {
+        "kind": "memory",
+        "id": 1,
+        "target": "memory:2",
+        "mode": "add",
+        "rel": "related-to",
+        "note": "why",
+    }
+    call.update(extra)
+    out = runtime_with_store.dispatch("link", call)
+    assert "does not accept ['note']" in out
+    assert "is reason=" not in out
+
+
+@pytest.mark.parametrize("kind", ["gripe", "todo", "paper", "checklist"])
+def test_link_note_refusal_on_reason_kind_points_to_reason(
+    runtime_with_store: PrecisRuntime, kind: str
+) -> None:
+    """The hint follows the kinds whose link applies ``reason=`` —
+    ``link_meta`` kinds via the shared base link (gripe, quest) and
+    overrides that merge it themselves (todo, paper, taxon, checklist,
+    memory)."""
+    out = runtime_with_store.dispatch(
+        "link",
+        {"kind": kind, "id": 1, "target": "me1", "note": "why"},
+    )
+    assert "does not accept ['note']" in out
+    assert f"on {kind} the edge's why is reason=" in out
+
+
+@pytest.mark.parametrize("kind", ["citation", "alert", "folder"])
+def test_link_note_refusal_on_reason_optout_kind_omits_reason_hint(
+    runtime_with_store: PrecisRuntime, kind: str
+) -> None:
+    """td753606 review: the base ``NumericRefHandler.link`` declares
+    ``reason`` on every numeric-ref kind's signature but applies it only
+    on ``link_meta`` kinds — citation/alert inherit it outright and
+    folder forwards ``**_kw`` to it, so on those kinds a ``reason=``
+    retry is refused again. The hint must follow the behavioural check,
+    not the signature."""
+    out = runtime_with_store.dispatch(
+        "link",
+        {"kind": kind, "id": 1, "target": "me1", "note": "why"},
+    )
+    assert "does not accept ['note']" in out
+    assert "is reason=" not in out
+
+
+def test_link_note_refusal_on_todo_parent_edge_omits_reason_hint(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """td753606 review: ``rel='parent'`` is todo's reserved virtual move
+    — no ``links`` row exists to hold meta, so a single-id add still
+    refuses ``reason=`` and the hint must not name it."""
+    out = runtime_with_store.dispatch(
+        "link",
+        {
+            "kind": "todo",
+            "id": 1,
+            "target": "td2",
+            "rel": "parent",
+            "note": "why",
+        },
+    )
+    assert "does not accept ['note']" in out
+    assert "is reason=" not in out
 
 
 def test_tolerant_handler_ignores_unrecognized_extras(

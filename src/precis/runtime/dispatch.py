@@ -5223,6 +5223,19 @@ class DispatchMixin(RuntimeShape):
                     )
                     if note_takers:
                         hint = " — kinds accepting note=: " + ", ".join(note_takers)
+                        from precis.store._consideration_ops import CONSIDER_RELATION
+
+                        if _link_applies_reason(type(handler), clean):
+                            # callerr:d1aeb3626a6e68cf: agents spell the
+                            # edge's why note= on memory links; the
+                            # helper gates on the kind and call shape.
+                            if clean.get("rel") == CONSIDER_RELATION:
+                                hint += (
+                                    "; rel='considered' takes its why inside "
+                                    "meta=: meta.verdict, meta.depth and meta.reason"
+                                )
+                            else:
+                                hint += f"; on {kind} the edge's why is reason="
                 if not hint and verb == "link" and "reason" in unknown_top:
                     # gr753970: reason= rides link's meta= door; name the
                     # kinds whose link really takes it for this call shape

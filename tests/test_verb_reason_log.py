@@ -116,7 +116,12 @@ def test_tag_reason_lands_and_shows_in_view_log(
     mid = _put_memory(runtime_with_store, "tag me")
     out = runtime_with_store.dispatch(
         "tag",
-        {"kind": "memory", "id": mid, "add": ["stale"], "reason": "annual sweep"},
+        {
+            "kind": "memory",
+            "id": mid,
+            "add": ["AUDIT:stale"],
+            "reason": "annual sweep",
+        },
     )
     assert "[error" not in out, out
     assert _reason_events(store, mid, "retagged") == ["annual sweep"]

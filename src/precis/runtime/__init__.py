@@ -19,6 +19,8 @@ attribution is persisted even for handlers that accept opaque text.
 Link refusals suggest kinds for ``reason=`` only when their handlers can
 store edge metadata for the requested operation. Forwarded signatures
 alone cannot establish that capability.
+Refusals for ``note=`` use the same check to suggest ``reason=``. Considered
+edges require verdict, depth and reason together in ``meta=``.
 
 A queried verbatim skill read uses find-in-ref so it searches the served
 body even when the default read shows a section index. Fisheye queries

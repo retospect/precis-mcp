@@ -210,7 +210,7 @@ def _dist_source_root() -> Path | None:
     try:
         distribution = importlib.metadata.distribution("precis-mcp")
         raw = distribution.read_text("direct_url.json")
-    except Exception:
+    except (importlib.metadata.PackageNotFoundError, OSError, UnicodeError):
         log.debug(
             "skill_audit: precis-mcp distribution metadata unreadable", exc_info=True
         )
