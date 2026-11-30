@@ -199,10 +199,11 @@ already `STATUS:done` ("Close a review" below). Unsettled yields `ask-user:<the 
 question>` on the todo — a mid-task block on a reply is an ask, not a
 queue park ([[precis-user-queue-help]]). An open review todo suppresses repeat
 asks on the same memory. A done review suppresses a repeat for the
-same memory, detector and content SHA. A ruling comment that opens with
-`leave <it> untouched` (optional `ruling:` prefix, ended by `.`, `,`, `!`, `;`
-or line end), as the todo's last human comment, suppresses every detector
-at that SHA; other phrasings or lead-ins do not. For a complaint, any review todo linked to both the memory and
+same memory, detector and content SHA. On a done review todo pinned to that
+SHA, a ruling comment that opens with `leave <it> untouched` (optional
+`ruling:` prefix, ended by `.`, `,`, `!`, `;` or line end), as the todo's last
+human comment, suppresses every detector at that SHA; other phrasings,
+lead-ins or worker comments do not. For a complaint, any review todo linked to both the memory and
 the complaint already answers the ask.
 
 ## Close a review
