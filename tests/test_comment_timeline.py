@@ -295,6 +295,80 @@ def test_todo_comment_range_on_commentless_todo_gives_the_card(
     assert str(exc.value.next) == f"get(kind='todo', id={rid})"
 
 
+# ── gr819216: gapped comment numbers ────────────────────────────────
+
+
+def test_valid_numbers_note() -> None:
+    from precis.handlers._comment_timeline import valid_numbers_note
+
+    assert valid_numbers_note([]) == " (0 comments)"
+    assert valid_numbers_note([1, 2, 3]) == " — it has 3 comments, valid: 1..3"
+    assert valid_numbers_note([1, 2, 4, 5]) == (
+        " — it has 4 comments, valid numbers: 1, 2, 4, 5"
+    )
+    gapped_long = list(range(1, 4)) + list(range(5, 20))  # 18 numbers, hole at 4
+    note = valid_numbers_note(gapped_long)
+    assert "valid numbers:" in note and "… (+6 more)" in note
+    assert "1, 2, 3, 5" in note
+
+
+def _delete_comment_chunk(handler: TodoHandler, rid: int, ord_: int) -> None:
+    """Hard-delete one comment chunk — what a replaced comment (the
+    factory's re-brief, todo_chain.post_brief) leaves behind."""
+    with handler.store.tx() as conn:
+        conn.execute("DELETE FROM chunks WHERE ref_id = %s AND ord = %s", (rid, ord_))
+
+
+def test_todo_comment_selector_gapped_numbers_list_what_exists(
+    todo: TodoHandler,
+) -> None:
+    """gr819216: a replaced comment leaves a hole in the numbering. The
+    refusal must not claim a contiguous valid range — two sessions
+    re-issued in-range numbers 89 times, getting out only by dropping
+    the selector. Gapped ords list the actual numbers and the next is
+    the whole-timeline read."""
+    rid = _todo_with_notes(todo)  # notes 1..5
+    _delete_comment_chunk(todo, rid, 3)
+    with pytest.raises(BadInput, match="no comment 3") as exc:
+        todo.get(id=rid, view="comments", comment=3)
+    assert "4 comments" in str(exc.value)
+    assert "valid numbers: 1, 2, 4, 5" in str(exc.value)
+    assert "valid: 1..5" not in str(exc.value)
+    assert str(exc.value.next) == f"get(kind='todo', id={rid}, view='comments')"
+    out = todo.get(id=rid, view="comments").body
+    assert "## comment 4" in out and "note-4" in out
+
+
+def test_todo_comment_range_gapped_numbers_list_what_exists(
+    todo: TodoHandler,
+) -> None:
+    """The range refusal carries the same lying span — gapped ords list
+    the actual numbers; the window next still renders what exists."""
+    rid = _todo_with_notes(todo)  # notes 1..5
+    _delete_comment_chunk(todo, rid, 2)
+    with pytest.raises(BadInput, match="no comments in range") as exc:
+        todo.get(id=rid, view="comments", comments="2-2")
+    assert "valid numbers: 1, 3, 4, 5" in str(exc.value)
+    assert str(exc.value.next) == (
+        f"get(kind='todo', id={rid}, view='comments', args={{'comments': '1-5'}})"
+    )
+
+
+def test_todo_comment_selector_contiguous_keeps_span_and_newest_next(
+    todo: TodoHandler,
+) -> None:
+    """Contiguous numbering keeps the compact span and the newest-comment
+    next (gr547802's pin) — only a real hole changes the message."""
+    rid = _todo_with_notes(todo)  # notes 1..5
+    with pytest.raises(BadInput, match="no comment 99") as exc:
+        todo.get(id=rid, view="comments", comment=99)
+    assert "5 comments" in str(exc.value)
+    assert "valid: 1..5" in str(exc.value)
+    assert str(exc.value.next) == (
+        f"get(kind='todo', id={rid}, view='comments', args={{'comment': 5}})"
+    )
+
+
 def test_todo_get_args_last_flows_through_dispatch(
     runtime_with_store: Any,
 ) -> None:

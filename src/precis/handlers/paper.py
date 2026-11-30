@@ -6720,12 +6720,7 @@ class PaperHandler(Handler):
             if number not in numbers:
                 raise BadInput(
                     f"{kind} {_pa(ref)} has no comment {number}"
-                    + (
-                        f" — it has {len(numbers)} comments, "
-                        f"valid: {numbers[0]}..{numbers[-1]}"
-                        if numbers
-                        else " (0 comments)"
-                    ),
+                    + tl.valid_numbers_note(numbers),
                     next=span_next,
                 )
             return _NoteWindow(only=number)
@@ -6746,12 +6741,7 @@ class PaperHandler(Handler):
                 ):
                     raise BadInput(
                         f"{kind} {_pa(ref)} has no comments in range {text!r}"
-                        + (
-                            f" — it has {len(numbers)} comments, "
-                            f"valid: {numbers[0]}..{numbers[-1]}"
-                            if numbers
-                            else " (0 comments)"
-                        ),
+                        + tl.valid_numbers_note(numbers),
                         next=span_next,
                     )
                 return _NoteWindow(lo=lo, hi=hi)

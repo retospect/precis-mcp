@@ -252,6 +252,37 @@ def render_comments(
     return "\n\n".join(parts)
 
 
+#: How many comment numbers a gapped refusal lists before folding to
+#: "+N more": the listing is the correction, but a long timeline as one
+#: line is its own wall of text.
+_VALID_LIST_CAP = 12
+
+
+def valid_numbers_note(ords: list[int]) -> str:
+    """The "what exists" trailer for a comment-number refusal.
+
+    Contiguous numbers keep the compact ``valid: A..B`` span. Gapped
+    numbers — a replaced comment leaves a hole (the factory's re-brief
+    deletes the stale chunk and re-appends at max+1, so build nodes
+    accumulate gaps) — must not print as a span: ``valid: 1..6`` claims
+    comment 5 exists when it no longer does, and gr819216's sessions
+    re-issued in-range numbers 89 times, getting out only by dropping
+    the selector. The gapped form lists the actual numbers, capped at
+    :data:`_VALID_LIST_CAP`.
+    """
+    if not ords:
+        return " (0 comments)"
+    if ords[-1] - ords[0] + 1 == len(ords):
+        return f" — it has {len(ords)} comments, valid: {ords[0]}..{ords[-1]}"
+    shown = ords[:_VALID_LIST_CAP]
+    tail = f" … (+{len(ords) - len(shown)} more)" if len(ords) > len(shown) else ""
+    return (
+        f" — it has {len(ords)} comments, valid numbers: "
+        + ", ".join(str(o) for o in shown)
+        + tail
+    )
+
+
 def _selector_footer(ref: Ref, kind: str, note: str) -> str:
     """The ``view='comments'`` trailer: window note + selector spellings."""
     get = f"get(kind={kind!r}, id={ref.id}"
@@ -399,9 +430,15 @@ def parse_comment_selectors(
                     next=f"get(kind={kind!r}, id={ref_id}, view='full')",
                 )
             raise BadInput(
-                f"{kind} {ref_id} has no comment {number}"
-                f" — it has {len(ords)} comments, valid: {ords[0]}..{ords[-1]}",
-                next=f"{view_call}, args={{'comment': {ords[-1]}}})",
+                f"{kind} {ref_id} has no comment {number}" + valid_numbers_note(ords),
+                next=(
+                    # gr819216: the number fell in a hole a replaced
+                    # comment left — the working read is the whole
+                    # timeline, which shows the real numbering.
+                    f"{view_call})"
+                    if ords[-1] - ords[0] + 1 != len(ords)
+                    else f"{view_call}, args={{'comment': {ords[-1]}}})"
+                ),
             )
         return number, None, None, None
     if comments is not None:
@@ -418,11 +455,7 @@ def parse_comment_selectors(
             if not any(o >= lo and (hi is None or o <= hi) for o in ords):
                 raise BadInput(
                     f"{kind} {ref_id} has no comments in range {text!r}"
-                    + (
-                        f" — it has {len(ords)} comments, valid: {ords[0]}..{ords[-1]}"
-                        if ords
-                        else " (0 comments)"
-                    ),
+                    + valid_numbers_note(ords),
                     next=span_next,
                 )
             return None, None, lo, hi

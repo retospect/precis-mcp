@@ -303,3 +303,19 @@ def test_comment_range_on_a_commentless_gripe_gives_the_full_read(hub: Hub) -> N
     nxt = str(exc.value.next)
     assert nxt == f"get(kind='gripe', id={rid}, view='full')"
     assert "view='comments'" not in nxt
+
+
+def test_comment_selector_gapped_numbers_list_what_exists(hub: Hub) -> None:
+    """gr819216 twin: a replaced comment leaves a hole; the refusal
+    lists the actual numbers and its next= is the whole-timeline read,
+    not a number inside the hole."""
+    handler = GripeHandler(hub=hub)
+    rid = _gripe(handler)  # comments 1..3
+    with handler.store.tx() as conn:
+        conn.execute("DELETE FROM chunks WHERE ref_id = %s AND ord = %s", (rid, 2))
+    with pytest.raises(BadInput, match="no comment 2") as exc:
+        handler.get(id=rid, view="comments", comment=2)
+    assert "2 comments" in str(exc.value)
+    assert "valid numbers: 1, 3" in str(exc.value)
+    assert "valid: 1..3" not in str(exc.value)
+    assert str(exc.value.next) == f"get(kind='gripe', id={rid}, view='comments')"

@@ -4124,8 +4124,8 @@ class GripeHandler(NumericRefHandler):
                     next=span_next,
                 ) from None
             if number not in ords:
-                # Counts let loops stop; the next call drops the invalid
-                # selector (empty) or reads the highest valid ordinal.
+                # With no comments, the full read gives callers a way
+                # to recover without selecting a comment.
                 if not ords:
                     raise BadInput(
                         f"{self._sense()} {ref.id} has no comments (0 comments); "
@@ -4134,10 +4134,17 @@ class GripeHandler(NumericRefHandler):
                     )
                 raise BadInput(
                     f"{self._sense()} {ref.id} has no comment {number}"
-                    f" — it has {len(ords)} comments, valid: {ords[0]}..{ords[-1]}",
+                    + tl.valid_numbers_note(ords),
                     next=(
-                        f"get(kind={self.kind!r}, id={ref.id}, view='comments', "
-                        f"args={{'comment': {ords[-1]}}})"
+                        # gr819216: for gaps, list existing numbers and
+                        # open the paged timeline. For contiguous numbers,
+                        # open the highest numbered comment.
+                        f"get(kind={self.kind!r}, id={ref.id}, view='comments')"
+                        if ords[-1] - ords[0] + 1 != len(ords)
+                        else (
+                            f"get(kind={self.kind!r}, id={ref.id}, view='comments', "
+                            f"args={{'comment': {ords[-1]}}})"
+                        )
                     ),
                 )
             return _Window(only=number)
@@ -4159,13 +4166,7 @@ class GripeHandler(NumericRefHandler):
                 ):
                     raise BadInput(
                         f"{self._sense()} {ref.id} has no comments in range "
-                        f"{text!r}"
-                        + (
-                            f" — it has {len(ords)} comments, "
-                            f"valid: {ords[0]}..{ords[-1]}"
-                            if ords
-                            else " (0 comments)"
-                        ),
+                        f"{text!r}" + tl.valid_numbers_note(ords),
                         next=span_next,
                     )
                 return _Window(lo=lo, hi=hi)

@@ -410,10 +410,12 @@ get(kind="gripe", id=42, view="comments")  # every comment, oldest first,
 get(kind="gripe", id=42, view="full")  # summary + body + comments on one page
 ```
 
-An invalid comment number refuses with the count and a working read.
-With zero comments, stop selecting comment numbers and use the full read.
-Otherwise the error names the highest valid comment; do not increment
-past it or repeat the missing number.
+A missing comment number reports the count and supplies a working
+`next=` call. With zero comments, it opens the full read. With contiguous
+numbers, it reports the valid span and opens the highest numbered comment.
+With gaps, it lists existing numbers up to the display limit and opens
+the paged `view='comments'` without a selector. Follow `next=` to read
+the available comments.
 
 A bare `get` shows the body (clipped at ~1500 chars when long) plus a
 one-line gist of the newest comment; the full

@@ -129,6 +129,26 @@ def test_note_range_out_of_bounds_gives_a_call(
     assert "note-1" in out.body
 
 
+def test_note_selector_gapped_numbers_list_what_exists(
+    handler: PaperHandler, store: Store
+) -> None:
+    """gr819216 twin on notes: a deleted note leaves a hole; the refusal
+    lists the actual note numbers instead of claiming a contiguous span."""
+    rid = _seed(store)
+    for i in range(1, 4):
+        handler.put(id="wang2020state", text=f"note-{i}")
+    ords = _note_ords(store, rid)
+    with store.tx() as conn:
+        conn.execute(
+            "DELETE FROM chunks WHERE ref_id = %s AND ord = %s", (rid, ords[1])
+        )
+    with pytest.raises(BadInput, match="no comment 2") as exc:
+        handler.get(id="wang2020state", view="comments", args={"comment": 2})
+    assert "2 comments" in str(exc.value)
+    assert "valid numbers: 1, 3" in str(exc.value)
+    assert "valid: 1..3" not in str(exc.value)
+
+
 def test_hide_and_restore_note(handler: PaperHandler, store: Store) -> None:
     rid = _seed(store)
     for i in range(1, 3):

@@ -110,11 +110,13 @@ work orders stay whole. `get(kind='todo', id=122, view='comments')` shows
 all, oldest first, paged whole — and selects: `args={'comments': 5}` the
 newest 5, `args={'comments': '3-7'}` a comment-number window,
 `args={'comment': 4}` one comment uncapped; on a bare get a selector reads
-as `view='comments'`. Ask for a window only from numbers a response
-already named — an elided span, or the count line a comments view ends
-with (`comments: all N`, `comments: A-B of N`). A guessed range refuses
-(gr688479) with the count, the valid span and the working call as
-`next=` — issue the `next=`, never re-issue the failing range.
+as `view='comments'`. Use numbered comment headings to choose a window.
+A missing number or a range with no comments reports the count and a
+valid span when numbering is contiguous, or lists existing numbers up
+to the display limit when there are gaps. Follow the working `next=`
+call. For a missing number with gaps, it opens the paged
+`view='comments'` without a selector. For a rejected range on a nonempty
+timeline, it reads the window from the first to the last existing number.
 
 The details body
 reads alone via `view='body'` (title + untruncated `todo_body` — the call a
