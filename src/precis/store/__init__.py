@@ -134,9 +134,9 @@ existing LCSC part ref without minting one and list its decisions, selects
 before rejects; superseded records stay reachable through the new record's
 links but leave this current-selection view.
 
-Generated baselines provision every extension prerequisite and load the full
-seed vocabulary with a transaction-local public search path, so sealed seed
-triggers resolve their helpers without changing function bodies or permissions.
+Baseline generation rejects extra server roles for reproducible ACLs.
+Loading provisions extension prerequisites and uses a transaction-local
+public search path to resolve sealed seed triggers' helpers.
 
 Lexical counts and chunk retrieval optionally report the executed OR
 fallback through call-local metadata, preserving integer count returns —

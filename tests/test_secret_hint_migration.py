@@ -158,14 +158,15 @@ def test_current_baseline_final_saved_hint_behavior(
         # The complete canonical artifact must bootstrap without externally
         # installed extensions or omitting seed tables with active triggers.
         baseline = scratch / "regenerated-schema.sql"
-        baseline.write_text(
-            schema_dump.generate_baseline_sql(
+        try:
+            baseline_sql = schema_dump.generate_baseline_sql(
                 admin_dsn,
                 MIGRATIONS,
                 scratch_db="precis_counts_dump_" + uuid.uuid4().hex,
-            ),
-            encoding="utf-8",
-        )
+            )
+        except schema_dump.UnsupportedDumpRolesError as exc:
+            pytest.skip(str(exc))
+        baseline.write_text(baseline_sql, encoding="utf-8")
     baked = TAIL in dict(
         schema_dump.parse_baseline_ledger(baseline.read_text(encoding="utf-8"))
     )

@@ -23,6 +23,7 @@ import subprocess
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import patch
 
 import psycopg
 import pytest
@@ -35,11 +36,13 @@ from precis.store.migrate import (
 )
 from precis.store.schema_dump import (
     SEED_TABLES,
+    UnsupportedDumpRolesError,
     _render_ledger_copy,
     baseline_at_head_errors,
     baseline_integrity_errors,
     baseline_lag,
     baseline_path,
+    generate_baseline_sql,
     parse_baseline_ledger,
     write_baseline,
 )
@@ -68,6 +71,24 @@ ALLOWED_PREFIX_COLLISIONS: tuple[frozenset[str], ...] = (
 # ---------------------------------------------------------------------------
 # Text tier — no DB needed
 # ---------------------------------------------------------------------------
+
+
+def test_generate_baseline_rejects_unexpected_server_roles() -> None:
+    """A dirty cluster is rejected before the scratch database is touched."""
+    with patch("precis.store.schema_dump.psycopg.connect") as connect:
+        conn = connect.return_value.__enter__.return_value
+        cursor = conn.execute.return_value
+        cursor.fetchone.return_value = (True,)
+        cursor.fetchall.return_value = [("precis_ingress",), ("precis_system",)]
+
+        with pytest.raises(
+            UnsupportedDumpRolesError,
+            match=r"'precis_ingress', 'precis_system'.*--database-url.*clean",
+        ):
+            generate_baseline_sql("dbname=postgres", MIGRATIONS_DIR)
+
+        assert conn.execute.call_count == 2  # role lock and role inventory
+        assert conn.execute.call_args.args[1] == (["agent_rw", "agent_ro"],)
 
 
 def test_ledger_synth_parse_roundtrip() -> None:
@@ -311,13 +332,16 @@ def test_schema_convergence(
         scratch = (
             MIGRATIONS_DIR.parents[2] / ".scratch" / ("baseline_" + uuid.uuid4().hex)
         )
-        baseline = write_baseline(
-            dsn,
-            MIGRATIONS_DIR,
-            output=scratch / "schema.sql",
-            scratch_db="precis_baseline_dump_" + uuid.uuid4().hex,
-            pg_dump_bin=pg_dump_bin,
-        )
+        try:
+            baseline = write_baseline(
+                dsn,
+                MIGRATIONS_DIR,
+                output=scratch / "schema.sql",
+                scratch_db="precis_baseline_dump_" + uuid.uuid4().hex,
+                pg_dump_bin=pg_dump_bin,
+            )
+        except UnsupportedDumpRolesError as exc:
+            pytest.skip(str(exc))
         assert dict(
             parse_baseline_ledger(baseline.read_text(encoding="utf-8"))
         ) == dict(parse_baseline_ledger(_render_ledger_copy(MIGRATIONS_DIR)))

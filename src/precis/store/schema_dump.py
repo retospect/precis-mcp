@@ -178,6 +178,10 @@ _APP_ROLE_ACL_RE = re.compile(
 )
 
 
+class UnsupportedDumpRolesError(RuntimeError):
+    """The maintenance server has roles that can change migration replay."""
+
+
 def baseline_path(migrations_dir: Path) -> Path:
     """Return the baseline snapshot path for a given migrations dir."""
     return migrations_dir / BASELINE_SUBDIR / BASELINE_FILENAME
@@ -294,6 +298,25 @@ def _ensure_app_roles(conn: psycopg.Connection) -> list[str]:
             )
             made.append(role)
     return made
+
+
+def _require_dump_roles(conn: psycopg.Connection) -> None:
+    """Reject extra user-defined roles before replay can observe them."""
+    # The initdb superuser has a fixed OID and can have any name.
+    # PostgreSQL reserves the pg_ prefix for its predefined roles.
+    rows = conn.execute(
+        "SELECT rolname FROM pg_roles "
+        "WHERE oid <> 10 AND NOT starts_with(rolname, 'pg_') "
+        "AND rolname <> ALL(%s) ORDER BY rolname",
+        (list(APP_ROLES),),
+    ).fetchall()
+    if rows:
+        roles = ", ".join(repr(role) for (role,) in rows)
+        raise UnsupportedDumpRolesError(
+            f"unexpected roles on the dump-schema server: {roles}. "
+            "Point --database-url at a clean PostgreSQL server initialized for "
+            "baseline generation and retry."
+        )
 
 
 def _drop_app_roles(conn: psycopg.Connection, made: list[str]) -> None:
@@ -451,7 +474,9 @@ def generate_baseline_sql(
     ``CREATEDB`` — and ``CREATEROLE`` when the cluster lacks the
     :data:`APP_ROLES` stand-ins (created NOLOGIN for the replay so the
     migration chain's ``pg_roles``-guarded GRANTs fire and are dumped;
-    pre-existing roles are adopted and never dropped).
+    pre-existing app roles are adopted and never dropped). Use a server
+    with no other user-defined roles so optional migration guards cannot
+    change the resulting snapshot.
     """
     from precis.store.migrate import Migrator
 
@@ -460,11 +485,12 @@ def generate_baseline_sql(
     db_ident = _sql.Identifier(scratch_db)
 
     with psycopg.connect(with_tcp_keepalive(admin_dsn), autocommit=True) as conn:
-        conn.execute(_sql.SQL("DROP DATABASE IF EXISTS {}").format(db_ident))
-        conn.execute(_sql.SQL("CREATE DATABASE {}").format(db_ident))
         # Session-scoped: this connection must stay open until the roles
         # are dropped, or the lock releases with the disconnect.
         _acquire_role_lock(conn)
+        _require_dump_roles(conn)
+        conn.execute(_sql.SQL("DROP DATABASE IF EXISTS {}").format(db_ident))
+        conn.execute(_sql.SQL("CREATE DATABASE {}").format(db_ident))
         made_roles = _ensure_app_roles(conn)
         try:
             # Full from-scratch replay — no baseline. This is the canonical

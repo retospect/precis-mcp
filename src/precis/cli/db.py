@@ -36,7 +36,8 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
         help=(
             "Maintenance DSN whose server hosts the scratch DB "
             "(override PRECIS_DATABASE_URL). The connecting role needs "
-            "CREATEDB — and CREATEROLE when the cluster lacks the app roles."
+            "CREATEDB — and CREATEROLE when the cluster lacks the app roles. "
+            "Use a clean PostgreSQL server with no additional user-defined roles."
         ),
     )
     dump.add_argument(
@@ -69,6 +70,7 @@ def run(args: argparse.Namespace) -> None:
 def _run_dump_schema(args: argparse.Namespace) -> None:
     from precis.store.schema_dump import (
         DEFAULT_SCRATCH_DB,
+        UnsupportedDumpRolesError,
         baseline_path,
         builtin_migrations_dir,
         write_baseline,
@@ -88,13 +90,16 @@ def _run_dump_schema(args: argparse.Namespace) -> None:
     migrations_dir = builtin_migrations_dir()
     out = args.output or baseline_path(migrations_dir)
 
-    written = write_baseline(
-        dsn,
-        migrations_dir,
-        output=out,
-        scratch_db=args.scratch_db or DEFAULT_SCRATCH_DB,
-        pg_dump_bin=pg_dump_bin,
-    )
+    try:
+        written = write_baseline(
+            dsn,
+            migrations_dir,
+            output=out,
+            scratch_db=args.scratch_db or DEFAULT_SCRATCH_DB,
+            pg_dump_bin=pg_dump_bin,
+        )
+    except UnsupportedDumpRolesError as exc:
+        raise SystemExit(f"dump-schema: {exc}") from None
     print(f"dump-schema: wrote baseline snapshot to {written}")
 
 
