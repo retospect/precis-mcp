@@ -6295,7 +6295,15 @@ def _route_signals(
     withdrawn exactly as before, its last-attempt records and simple
     partial copper kept for the report. Only the ``t=1`` board —
     real-rule, legalised — is returned: intermediate emissions feed
-    zone freezing, never the caller."""
+    zone freezing, never the caller.
+
+    A net the post-ladder rounds still fail with a stranded pin gets
+    the failure-driven rip-up (td699513): the kept nets whose copper
+    walls one of its pins (:func:`_ripup_partners`) are ripped, the net
+    is routed alone and frozen, the ripped nets are re-routed against
+    it — at most :data:`_LADDER_T1_ROUNDS` partner sets per board, and a
+    swap stands only when every net lands and the merged copper fails
+    no guard it passed before."""
     from precis.pcb.currents import require_net_currents
     from precis.pcb.realize import RealizeResult
     from precis.pcb.topoplace import legalise_route as _tplegalise
@@ -6624,9 +6632,12 @@ def _route_signals(
     # solo attempt would land, so the residue gets the old rounds until
     # one lands nothing, each against the latest committed copper.
     def _t1_attempt(
-        nets: set[int],
+        nets: set[int], frozen: Any = None
     ) -> tuple[set[int], RoutePlan, Any] | None:
-        zones = _copper_zones(acc_rres, d, ir, pose_a) if acc_rres is not None else []
+        # ``frozen`` — the copper to route against; the committed board
+        # by default, a rip-up's stripped board otherwise
+        frozen = acc_rres if frozen is None else frozen
+        zones = _copper_zones(frozen, d, ir, pose_a) if frozen is not None else []
         d_s = dataclasses.replace(
             d, net_pins=_only(nets), zones=tuple(d.zones) + tuple(zones)
         )
@@ -6692,12 +6703,104 @@ def _route_signals(
             records[k] = (ps, rs, 1.0)
     # last resort: each residue net alone — a co-batch failure says
     # nothing about the net by itself
+    solo_fail: dict[int, RoutePlan] = {}
     for k in sorted(pending):
         out = _t1_attempt({k})
         if out is not None and out[0]:
             _t1_commit(out[0], out[1], out[2])
         else:
             records.setdefault(k, live_rec.get(k, (plan, rres, 0.0)))
+            if out is not None:
+                solo_fail[k] = out[1]
+    real_rules, _rcur = _via_choice_rules(
+        ir, net_rules or {}, min_via_dia, min_via_drill, min_via_ring
+    )
+    # Failure-driven rip-up (me701982, me563640): a net still failing
+    # with a stranded pin may be walled by kept copper — another net's
+    # via on its only escape site. Rip the kept nets whose copper walls
+    # that pin's flood region (:func:`_ripup_partners`), land the failed
+    # net alone and freeze it, then re-route the ripped nets; the swap
+    # stands only when every one of them lands and the merged copper
+    # fails no guard it passed before. The rounds are capped board-wide
+    # (:data:`_LADDER_T1_ROUNDS` partner sets in all), not per net: a
+    # board with dozens of stranded nets must not pay dozens of re-routes.
+    if acc_plan is not None and acc_rres is not None and pending:
+        bad_before: set[int] | None = None
+        tries = _LADDER_T1_ROUNDS
+        for k in sorted(pending):
+            if tries <= 0:
+                break
+            fail_plan = solo_fail.get(k, records[k][0] if k in records else None)
+            # the stranded row names the component cut off from the
+            # net's main one — either side of the wall; the pocket may
+            # hold any of the net's pins, so every pin is flooded
+            if fail_plan is None or not any(u.net == k for u in fail_plan.stranded):
+                continue
+            pins = [int(p) for p in d.net_pins[k]]
+            sets = _ripup_partners(
+                d, ir, pose_a, acc_rres, real_rules, k, pins, live - {k}
+            )
+            for partners in sets[:tries]:
+                tries -= 1
+                if event is not None:
+                    event(
+                        f"route: rip-up — {d.net_name[k]} against "
+                        + ", ".join(str(d.net_name[j]) for j in sorted(partners))
+                    )
+                base_plan, base_rres = _strip_failed(
+                    acc_plan, acc_rres, set(partners), d, ir
+                )
+                first = _t1_attempt({k}, base_rres)
+                if first is None or k not in first[0]:
+                    continue
+                m_plan, m_rres = _merge_pass(
+                    base_plan, base_rres, first[1], first[2], {k}, d, ir
+                )
+                rec_of = {k: (first[1], first[2], 1.0)}
+                left = set(partners)
+                second = _t1_attempt(left, m_rres)
+                if second is not None and second[0]:
+                    m_plan, m_rres = _merge_pass(
+                        m_plan, m_rres, second[1], second[2], second[0], d, ir
+                    )
+                    rec_of.update({j: (second[1], second[2], 1.0) for j in second[0]})
+                    left -= second[0]
+                for j in sorted(left):
+                    # a co-batch failure says nothing about the net alone
+                    third = _t1_attempt({j}, m_rres)
+                    if third is None or j not in third[0]:
+                        break
+                    m_plan, m_rres = _merge_pass(
+                        m_plan, m_rres, third[1], third[2], {j}, d, ir
+                    )
+                    rec_of[j] = (third[1], third[2], 1.0)
+                    left.discard(j)
+                if left:
+                    continue
+                if bad_before is None:
+                    bad_before = _guarded_nets(
+                        _copper_emit(acc_rres, ir, name_to_k),
+                        d,
+                        ir,
+                        n_layers,
+                        pose_a,
+                        real_rules,
+                    )
+                bad_after = _guarded_nets(
+                    _copper_emit(m_rres, ir, name_to_k),
+                    d,
+                    ir,
+                    n_layers,
+                    pose_a,
+                    real_rules,
+                )
+                if not bad_after <= bad_before:
+                    continue
+                acc_plan, acc_rres = m_plan, m_rres
+                live.add(k)
+                pending.discard(k)
+                live_rec.update(rec_of)
+                break
     still = set(pending)
     if acc_plan is None:
         acc_plan = RoutePlan(pieces=(), vias=(), layers=())
@@ -6707,46 +6810,7 @@ def _route_signals(
         # copper against frozen zones priced one step narrower — the
         # merged emit, judged as one set at real rules, catches what a
         # stale zone could not.
-        real_rules, _rcur = _via_choice_rules(
-            ir, net_rules or {}, min_via_dia, min_via_drill, min_via_ring
-        )
-        emit_all = RoutePlan(
-            pieces=tuple(
-                RoutePiece(
-                    net=name_to_k[str(ir.net_name[t.net_id])],
-                    branch=i,
-                    layer=int(t.layer),
-                    points=tuple(
-                        (float(s[0]), float(s[1]))
-                        for seg in t.segments
-                        for s in (seg["start"],)
-                    )
-                    + (
-                        (
-                            float(t.segments[-1]["end"][0]),
-                            float(t.segments[-1]["end"][1]),
-                        ),
-                    ),
-                )
-                for i, t in enumerate(acc_rres.tracks)
-                if t.segments and str(ir.net_name[t.net_id]) in name_to_k
-            ),
-            vias=tuple(
-                ViaSite(
-                    net=name_to_k[str(ir.net_name[v.net_id])],
-                    branch=i,
-                    edge=-1,
-                    t=0.0,
-                    x=float(v.x),
-                    y=float(v.y),
-                    dia_mm=float(v.dia_mm),
-                    drill_mm=float(v.drill_mm),
-                )
-                for i, v in enumerate(acc_rres.vias)
-                if str(ir.net_name[v.net_id]) in name_to_k
-            ),
-            layers=(),
-        )
+        emit_all = _copper_emit(acc_rres, ir, name_to_k)
         bad = _guarded_nets(emit_all, d, ir, n_layers, pose_a, real_rules)
         if bad:
             for k in bad & live:
@@ -6838,8 +6902,215 @@ def _route_signals(
     return dataclasses.replace(acc_plan, withdrawn=tuple(sorted(still))), acc_rres
 
 
+def _copper_emit(rres: Any, ir: Any, name_to_k: Mapping[str, int]) -> RoutePlan:
+    """``rres``'s committed copper as an emit-shaped :class:`RoutePlan`
+    — one piece per track, one site per via, design net indices — the
+    set :func:`_guarded_nets` judges as one board at real rules (the
+    cross-work sweep, the rip-up's no-new-guard test)."""
+    return RoutePlan(
+        pieces=tuple(
+            RoutePiece(
+                net=name_to_k[str(ir.net_name[t.net_id])],
+                branch=i,
+                layer=int(t.layer),
+                points=tuple(
+                    (float(s[0]), float(s[1]))
+                    for seg in t.segments
+                    for s in (seg["start"],)
+                )
+                + (
+                    (
+                        float(t.segments[-1]["end"][0]),
+                        float(t.segments[-1]["end"][1]),
+                    ),
+                ),
+            )
+            for i, t in enumerate(rres.tracks)
+            if t.segments and str(ir.net_name[t.net_id]) in name_to_k
+        ),
+        vias=tuple(
+            ViaSite(
+                net=name_to_k[str(ir.net_name[v.net_id])],
+                branch=i,
+                edge=-1,
+                t=0.0,
+                x=float(v.x),
+                y=float(v.y),
+                dia_mm=float(v.dia_mm),
+                drill_mm=float(v.drill_mm),
+            )
+            for i, v in enumerate(rres.vias)
+            if str(ir.net_name[v.net_id]) in name_to_k
+        ),
+        layers=(),
+    )
+
+
+def _ripup_partners(
+    d: TopoDesign,
+    ir: Any,
+    pose: np.ndarray,
+    rres: Any,
+    rules: Mapping[str, NetRules],
+    k: int,
+    pins: Sequence[int],
+    kept: Container[int],
+) -> list[frozenset[int]]:
+    """The kept-net sets whose copper walls net ``k``'s stranded
+    ``pins`` — :func:`_route_signals`' rip-up partners, best first.
+
+    Each SMD pin is flooded on its own layer over a grid one half
+    clearance fine, out to :data:`_RIPUP_REACH_PITCHES` via pitches: a
+    cell is open when ``k``'s track fits there (half its width plus its
+    clearance off every foreign pad, zone, board edge and committed
+    track or via). A flood that reaches the reach edge has a local
+    escape and names nobody. A closed one is a pocket, and the kept
+    copper in it is what strands the pin: each pocket cell where ``k``'s
+    via does not fit, and each wall cell just outside it, names the set
+    of kept nets blocking it — a cell a pad, zone or board edge also
+    blocks is no rip-up's to free. The sets that free a via site rank
+    first, then the sets that only widen the pocket; smaller sets
+    before larger, more cells before fewer, at most
+    :data:`~precis.pcb.topoplace.wires._SHOVE_PARTNERS` nets each. Not
+    plain distance: a near net whose copper walls nothing is no
+    partner, however close."""
+    from scipy import ndimage
+
+    from precis.pcb.topoplace.mesh import world_pads
+
+    name = str(d.net_name[k]) if k < len(d.net_name) else ""
+    nr = rules.get(name, _DEFAULT)
+    clr = float(nr.clearance_mm)
+    track_m = float(nr.track_width_mm) / 2.0 + clr
+    via_m = float(nr.via_dia_mm or _VIA_DIA_MM) / 2.0 + clr
+    step = max(clr, float(nr.track_width_mm)) / 2.0
+    reach = _RIPUP_REACH_PITCHES * (2.0 * via_m - clr)
+    n_layers = int(ir.n_layers)
+    own_ir = {int(d.pin_net[p]) for p in pins}
+    name_to_k = {str(n): j for j, n in enumerate(d.net_name)}
+    pads = world_pads(d, pose)
+    own_pad = {pad.pin: pad for pad in pads if pad.pin in set(pins)}
+    # obstacle rows: (owner, layer — None for every layer, geometry,
+    # copper half-width); owner -1 is fixed (pad, zone), else a kept net
+    rows: list[tuple[int, int | None, Any, float]] = []
+    for pad in pads:
+        if pad.pin >= 0 and int(d.pin_net[pad.pin]) in own_ir:
+            continue
+        lay = None if pad.side == 2 else (n_layers - 1 if pad.side == 1 else 0)
+        rows.append((-1, lay, pad.poly, 0.0))
+    for z in d.zones:
+        if z.kind == "label_keepout" or (z.kind == "fixed_copper" and z.net == name):
+            continue
+        ring = topo_proxy.zone_world_ring(d, z, pose)
+        if len(ring) < 3:
+            continue
+        geom = Polygon(ring)
+        if z.layers:
+            rows.extend((-1, int(lay), geom, 0.0) for lay in z.layers)
+        else:
+            rows.append((-1, None, geom, 0.0))
+    for t in rres.tracks:
+        j = name_to_k.get(str(ir.net_name[t.net_id]), -1)
+        if j == k or not t.segments:
+            continue
+        pts = [tuple(seg["start"]) for seg in t.segments] + [
+            tuple(t.segments[-1]["end"])
+        ]
+        geom = LineString(pts) if len(pts) > 1 else Point(pts[0])
+        rows.append((j if j in kept else -1, int(t.layer), geom, t.width_mm / 2.0))
+    for v in rres.vias:
+        j = name_to_k.get(str(ir.net_name[v.net_id]), -1)
+        if j == k:
+            continue
+        rows.append((j if j in kept else -1, None, Point(v.x, v.y), v.dia_mm / 2.0))
+    board = Polygon(np.asarray(d.outline, dtype=np.float64))
+
+    via_hits: Counter[frozenset[int]] = Counter()
+    wall_hits: Counter[frozenset[int]] = Counter()
+    n = math.ceil(reach / step)
+    axis = np.arange(-n, n + 1, dtype=np.float64) * step
+    for p in pins:
+        land = own_pad.get(int(p))
+        if land is None or land.side == 2:
+            continue
+        layer = n_layers - 1 if land.side == 1 else 0
+        c = land.poly.centroid
+        gx, gy = np.meshgrid(c.x + axis, c.y + axis, indexing="ij")
+        xs, ys = gx.ravel(), gy.ravel()
+        box = shapely.box(
+            c.x - reach - via_m,
+            c.y - reach - via_m,
+            c.x + reach + via_m,
+            c.y + reach + via_m,
+        )
+        fixed_t = ~shapely.contains_xy(board, xs, ys) | shapely.dwithin(
+            board.exterior, shapely.points(xs, ys), track_m
+        )
+        fixed_v = fixed_t | shapely.dwithin(
+            board.exterior, shapely.points(xs, ys), via_m
+        )
+        net_t: dict[int, np.ndarray] = {}
+        net_v: dict[int, np.ndarray] = {}
+        pts = shapely.points(xs, ys)
+        for owner, lay, geom, half in rows:
+            if not geom.intersects(box):
+                continue
+            hit_v = shapely.dwithin(geom, pts, half + via_m)
+            if not hit_v.any():
+                continue
+            hit_t = (
+                shapely.dwithin(geom, pts, half + track_m)
+                if lay is None or lay == layer
+                else np.zeros_like(hit_v)
+            )
+            if owner < 0:
+                fixed_t |= hit_t
+                fixed_v |= hit_v
+            else:
+                net_t[owner] = net_t.get(owner, np.zeros_like(hit_v)) | hit_t
+                net_v[owner] = net_v.get(owner, np.zeros_like(hit_v)) | hit_v
+        seed = shapely.contains_xy(land.poly, xs, ys)
+        if not seed.any():
+            continue
+        blocked_t = fixed_t.copy()
+        for m in net_t.values():
+            blocked_t |= m
+        open_t = (~blocked_t | seed).reshape(gx.shape)
+        lab, _n = ndimage.label(open_t)
+        ids = set(np.unique(lab.ravel()[seed])) - {0}
+        region = np.isin(lab, list(ids))
+        if (
+            region[0, :].any()
+            or region[-1, :].any()
+            or region[:, 0].any()
+            or region[:, -1].any()
+        ):
+            continue  # a local escape: nothing here walls the pin
+        wall = ndimage.binary_dilation(region) & ~region
+        owners = sorted(set(net_t) | set(net_v))
+
+        for cells, fixed, masks, into in (
+            (region, fixed_v, net_v, via_hits),
+            (wall, fixed_t, net_t, wall_hits),
+        ):
+            for i in np.flatnonzero(cells.ravel() & ~fixed):
+                who = frozenset(j for j in owners if j in masks and masks[j][i])
+                if who and len(who) <= _wires._SHOVE_PARTNERS:
+                    into[who] += 1
+    ranked = sorted(via_hits, key=lambda s: (len(s), -via_hits[s], sorted(s)))
+    ranked += sorted(
+        (s for s in wall_hits if s not in via_hits),
+        key=lambda s: (len(s), -wall_hits[s], sorted(s)),
+    )
+    return ranked
+
+
 #: The most legs a still-failed net's partial track may keep (route_design).
 _PARTIAL_MAX_SEGMENTS = 6
+
+#: How far, in via pitches (barrel plus clearance), :func:`_ripup_partners`
+#: floods a stranded pin's own layer before it calls the pin's region open.
+_RIPUP_REACH_PITCHES = 4
 
 #: Near-zero track width and via dia the ladder's step-0 route runs at —
 #: the invariant test's ``ZV`` (1 µm); the via drill floors at half of it.

@@ -23,14 +23,25 @@ crossings.resolve_crossings at 2.8% (1262): the td678692 hang stack in
 resolve_crossings was a snapshot, not the cost; the cost is the wire
 growth's clearance queries.
 
+Every board re-measured 2026-11-29 on td699513 (the failure-driven
+rip-up) against main 1f756175bc, on one host, nano and nano_usb_pd in
+same-load pairs (load ~7-14). The rip-up changes no row: main had
+drifted to the rows below (nano 61/64 DRC 87 to 58/64 DRC 68, esp32c3
+DRC 3 to 0). On nano it names EN15, then BOOT15, then both as the
+nets walling VBUS's U_B15.VIN pocket and tries each, but every
+post-ladder real-rule re-route there raises MeshConflictError first
+(two frozen tracks stacked on In1/In2 cross U_HS2's courtyard edge
+1e-9 mm apart, at about (61.18, 46.07)). That also fails D13, GATE4
+and RST.
+
 board           routable  routed  failed  drc_errors  seconds  cause
-sanity                20      20       0           0   12.200  complete
-blinky_led             1       1       0           0    0.600  complete; 1 dangling
-usbc_attiny            8       6       2          14   29.500  3V3/GND legalise spacing; no walled-off pins
-esp32c3               11       9       2           3  102.100  GND/VCC3V3 legalise spacing (no shove withdrawal)
-nano                  64      61       3          87 1495.000  GND legalise+via; V5 withdrawn by shove (crossing; blocked by GND); VBUS withdrawn by shove (no-via-site)
-nano_usb_pd           64      61       3          87 1487.000  GND legalise+via; V5 withdrawn by shove (crossing; blocked by GND); VBUS withdrawn by shove (no-via-site)
-nano_usb_pd_r2        72      41      31          60  >3500.0  signal + power nets (pre-fix 44/72, DRC 64); unfinished at 3500 s
+sanity                20      20       0           0    9.600  complete
+blinky_led             1       1       0           0    0.200  complete; 1 dangling
+usbc_attiny            8       6       2          14   21.300  3V3/GND legalise spacing; no walled-off pins
+esp32c3               11       9       2           0   50.400  GND/VCC3V3 legalise spacing (no shove withdrawal)
+nano                  64      58       6          68 1185.600  GND; V5; VBUS no-via-site (U_B15.VIN pocket); D13/GATE4/RST: post-ladder re-routes raise MeshConflictError
+nano_usb_pd           64      58       6          68 1167.000  as nano
+nano_usb_pd_r2        72      41      31          60 2853.100  signal + power nets (pre-fix 44/72, DRC 64)
 
 For usbc_attiny, routable counts authored nets with at least two pins.
 Through main 99de0fedb its placement overflowed the GND corridor and the
@@ -109,7 +120,7 @@ BOARD_MARKS = {
             strict=True,
             raises=AssertionError,
             reason=(
-                "9/11 routed, 2 failed, DRC 3: GND walled pins, VCC3V3 legalise "
+                "9/11 routed, 2 failed, DRC 0: GND walled pins, VCC3V3 legalise "
                 "spacing inside the move caps"
             ),
         ),
@@ -123,8 +134,8 @@ BOARD_MARKS = {
             strict=True,
             raises=AssertionError,
             reason=(
-                "61/64 routed, 3 failed (GND/V5/VBUS), DRC 87 since td637902 "
-                "read pad sides off the routed pose"
+                "58/64 routed, 6 failed (D13/GATE4/GND/RST/V5/VBUS), DRC 68: "
+                "post-ladder re-routes raise MeshConflictError (U_HS2 courtyard)"
             ),
         ),
     ],
@@ -137,8 +148,8 @@ BOARD_MARKS = {
             strict=True,
             raises=AssertionError,
             reason=(
-                "61/64 routed, 3 failed (GND/V5/VBUS), DRC 87 since td637902 "
-                "read pad sides off the routed pose"
+                "58/64 routed, 6 failed (D13/GATE4/GND/RST/V5/VBUS), DRC 68: "
+                "post-ladder re-routes raise MeshConflictError (U_HS2 courtyard)"
             ),
         ),
     ],
