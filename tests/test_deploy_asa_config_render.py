@@ -46,12 +46,30 @@ def _includes(play: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
     ]
 
 
+def _render_includes(play: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
+    """The role includes that actually run main.yml — the plist-drift probes
+    (``tasks_from: plist_probe``) are a separate surface."""
+    return [
+        (i, t)
+        for i, t in _includes(play)
+        if "tasks_from" not in t["ansible.builtin.include_role"]
+    ]
+
+
+def _probe_includes(play: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
+    return [
+        (i, t)
+        for i, t in _includes(play)
+        if t["ansible.builtin.include_role"].get("tasks_from") == "plist_probe"
+    ]
+
+
 def test_asa_roles_render_from_the_refresh_play() -> None:
     """Both roles render through include_role, bot before slack (48's own
     header names the 31-first prerequisite), each pinned to _asa_ref and
     gated on the shared venv existing plus its render-scope word."""
     play = _gateway_play()
-    includes = _includes(play)
+    includes = _render_includes(play)
     names = [t["ansible.builtin.include_role"]["name"] for _, t in includes]
     assert names == ["asa_bot", "asa_slack"], names
     for _, t in includes:
@@ -59,6 +77,65 @@ def test_asa_roles_render_from_the_refresh_play() -> None:
         when = t["when"]
         assert any("asa_venv.stat.exists" in w for w in when), t["name"]
         assert any("asa_render" in w for w in when), t["name"]
+
+
+def test_installed_plist_drift_widens_the_render_scope() -> None:
+    """gr605687: the sha classifier diffs role-dir contents, so a vars-only
+    move (precis_db_own_cutover_done flipping the env DSN's user, a vault
+    rotation) or an on-host edit leaves the installed plist stale under
+    asa_render=none. Each role's plist_probe include check-renders its plist
+    and any drift folds the role back into asa_render."""
+    play = _gateway_play()
+    tasks = play["tasks"]
+    probes = _probe_includes(play)
+    names = [t["ansible.builtin.include_role"]["name"] for _, t in probes]
+    assert names == ["asa_bot", "asa_slack"], names
+    scope_word = {"asa_bot": "bot", "asa_slack": "slack"}
+    for i, t in probes:
+        when = t["when"]
+        assert any("asa_venv.stat.exists" in w for w in when), t["name"]
+        assert any('os_family == "darwin"' in w for w in when), t["name"]
+        # Skip the probe when the classifier already renders this role.
+        assert any(
+            scope_word[t["ansible.builtin.include_role"]["name"]] in w for w in when
+        ), t["name"]
+    probe_at = [i for i, _ in probes]
+    assert max(probe_at) < min(i for i, _ in _render_includes(play))
+    fold = next(
+        t
+        for t in tasks
+        if "asa_render" in yaml.safe_dump(t.get("ansible.builtin.set_fact", {}))
+        and "probe" in yaml.safe_dump(t)
+    )
+    assert tasks.index(fold) > max(probe_at)
+    assert tasks.index(fold) < min(i for i, _ in _render_includes(play))
+    merged = fold["ansible.builtin.set_fact"]["asa_render"]
+    for word in ("'both'", "'bot'", "'slack'", "'none'"):
+        assert word in merged
+    fold_vars = yaml.safe_dump(fold["vars"])
+    assert "asa_bot_plist_probe.changed" in fold_vars
+    assert "asa_slack_plist_probe.changed" in fold_vars
+
+
+def test_plist_probe_tasks_check_render_without_writing() -> None:
+    """Each probe renders its role's plist in check mode — drift reporting
+    that never writes the file or notifies a daemon restart."""
+    for role, unit in (("asa_bot", "com.asa.bot"), ("asa_slack", "com.asa.slack")):
+        probe_file = _DEPLOY / "roles" / role / "tasks" / "plist_probe.yml"
+        tasks = yaml.safe_load(probe_file.read_text(encoding="utf-8"))
+        stat, task = tasks
+        path = f"/Library/LaunchDaemons/{unit}.plist"
+        assert stat["ansible.builtin.stat"]["path"] == path
+        assert stat["register"] == f"{role}_plist"
+        assert stat["when"] == 'os_family == "darwin"'
+        assert task["check_mode"] is True
+        assert task["diff"] is False
+        assert "notify" not in task
+        assert task["when"] == ['os_family == "darwin"', f"{role}_plist.stat.exists"]
+        template = task["ansible.builtin.template"]
+        assert template["src"] == f"{unit}.plist.j2"
+        assert template["dest"] == path
+        assert task["register"].endswith("_plist_probe")
 
 
 def test_includes_run_after_the_wheel_install() -> None:
@@ -101,6 +178,11 @@ def test_catch_up_uses_the_gateway_checkpoint_even_at_the_fleet_target() -> None
     assert 'git diff --no-renames --name-only "$base" "$target"' in body
     for role in ("asa_bot", "asa_common", "asa_slack"):
         assert f"deploy/roles/{role}" in body
+    probe_only = (
+        "deploy/roles/asa_bot/tasks/plist_probe.yml"
+        "|deploy/roles/asa_slack/tasks/plist_probe.yml) ;;"
+    )
+    assert body.index(probe_only) < body.index("deploy/roles/asa_common/*)")
 
 
 def test_missing_checkpoint_renders_both_even_with_target_wheel() -> None:
@@ -166,6 +248,7 @@ def test_render_scope_fails_safe_to_rendering_both_roles() -> None:
         t
         for t in play["tasks"]
         if "asa_render" in yaml.safe_dump(t.get("ansible.builtin.set_fact", {}))
+        and "_asa_scope" in t.get("vars", {})
     ]
     assert len(facts) == 1
     assert "else 'both'" in facts[0]["ansible.builtin.set_fact"]["asa_render"]

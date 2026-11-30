@@ -1,0 +1,31 @@
+---
+# Render probe for 32-asa-code-refresh.yml's drift check (gr605687). That
+# play's sha classifier diffs role-dir CONTENTS between the gateway's
+# verified checkpoint and the deploy target, which cannot see a vars-only
+# move — precis_db_own_cutover_done flips the env DSN's user, a vault
+# rotation changes a rendered secret — or an on-host edit: the gateway kept
+# a stale PRECIS_DATABASE_URL in the installed plist exactly that way. A
+# check-mode render reports whether the installed plist differs from the
+# current template output WITHOUT writing it or bouncing the daemon; a
+# "changed" result folds this role back into the render scope.
+- name: Check whether com.asa.bot.plist is installed
+  when: os_family == "darwin"
+  ansible.builtin.stat:
+    path: /Library/LaunchDaemons/com.asa.bot.plist
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  register: asa_bot_plist
+
+- name: Probe installed com.asa.bot.plist against the current render
+  when:
+    - os_family == "darwin"
+    - asa_bot_plist.stat.exists
+  ansible.builtin.template:
+    src: com.asa.bot.plist.j2
+    dest: /Library/LaunchDaemons/com.asa.bot.plist
+  check_mode: true
+  diff: false
+  become: true
+  register: asa_bot_plist_probe

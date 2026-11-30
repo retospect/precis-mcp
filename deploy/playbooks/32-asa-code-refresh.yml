@@ -206,6 +206,8 @@
            paths=$(git diff --no-renames --name-only "$base" "$target" -- "${role_dirs[@]}" 2>/dev/null); then
           while IFS= read -r p; do
             case "$p" in
+              # Probe-only changes have no effect on the installed config.
+              deploy/roles/asa_bot/tasks/plist_probe.yml|deploy/roles/asa_slack/tasks/plist_probe.yml) ;;
               deploy/roles/asa_common/*) bot=1; slack=1 ;;
               deploy/roles/asa_bot/*)    bot=1 ;;
               deploy/roles/asa_slack/*)  slack=1 ;;
@@ -238,6 +240,50 @@
              and _asa_scope in ['none', 'bot', 'slack', 'both'] else 'both' }}
       vars:
         _asa_scope: "{{ asa_render_scope.stdout_lines | default([]) | first | default('both') }}"
+
+    # gr605687: the classifier above diffs role-dir CONTENTS between the
+    # gateway's checkpoint sha and the target — it cannot see a vars-only
+    # move (precis_db_own_cutover_done flips the env DSN's user, a vault
+    # rotation changes a rendered secret) or an on-host edit, so the
+    # installed plist's EnvironmentVariables could go stale under
+    # asa_render=none (the gateway's stale PRECIS_DATABASE_URL). Probe each
+    # installed plist against the current render — check mode, so nothing is
+    # written and no daemon bounces — and fold any drift into the scope.
+    - name: Probe installed com.asa.bot.plist for drift the sha diff misses
+      when:
+        - asa_venv.stat.exists
+        - os_family == "darwin"
+        - asa_render | default('none') not in ["bot", "both"]
+      ansible.builtin.include_role:
+        name: asa_bot
+        tasks_from: plist_probe
+
+    - name: Probe installed com.asa.slack.plist for drift the sha diff misses
+      when:
+        - asa_venv.stat.exists
+        - os_family == "darwin"
+        - asa_render | default('none') not in ["slack", "both"]
+      ansible.builtin.include_role:
+        name: asa_slack
+        tasks_from: plist_probe
+
+    - name: Fold installed-plist drift into the render scope
+      when:
+        - asa_venv.stat.exists
+        - os_family == "darwin"
+      vars:
+        _asa_bot_needed: >-
+          {{ asa_render in ["bot", "both"]
+             or (asa_bot_plist_probe.changed | default(false)) }}
+        _asa_slack_needed: >-
+          {{ asa_render in ["slack", "both"]
+             or (asa_slack_plist_probe.changed | default(false)) }}
+      ansible.builtin.set_fact:
+        asa_render: >-
+          {{ 'both' if (_asa_bot_needed | bool) and (_asa_slack_needed | bool)
+             else 'bot' if (_asa_bot_needed | bool)
+             else 'slack' if (_asa_slack_needed | bool)
+             else 'none' }}
 
     - name: Report the asa config-render decision
       when: asa_venv.stat.exists

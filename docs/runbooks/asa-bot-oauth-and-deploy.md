@@ -60,6 +60,11 @@ target differs from the gateway's verified config checkpoint in the role
 inputs. A gateway without a checkpoint renders both roles when the ASA play
 runs. The play records the checkpoint after the selected roles reload and
 verify their daemons. A manual role run invalidates the checkpoint.
+Because the classifier diffs role files, a vars-only move (the
+`precis_db_own_cutover_done` flip, a vault rotation) or an on-host edit
+leaves it nothing to see — so the play also check-renders each installed
+`com.asa.*` plist (`tasks/plist_probe.yml`, no write, no bounce) and folds
+any drift back into the render scope (gr605687).
 The role refreshes `SOUL.md` from the controller file at
 `asa_bot_soul_source`. When that file is unavailable, the role reports
 that it is keeping the gateway's installed `SOUL.md`. A gateway without

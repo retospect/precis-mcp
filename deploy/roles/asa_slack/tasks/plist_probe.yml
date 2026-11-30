@@ -1,0 +1,29 @@
+---
+# Render probe for 32-asa-code-refresh.yml's drift check (gr605687) — same
+# gap as asa_bot's: the sha classifier diffs role-dir contents and misses
+# vars-only moves (precis_db_own_cutover_done flips the shared env DSN's
+# user; a vault rotation changes a rendered secret) and on-host edits. A
+# check-mode render reports whether the installed plist differs from the
+# current template output WITHOUT writing it or bouncing the daemon; a
+# "changed" result folds this role back into the render scope.
+- name: Check whether com.asa.slack.plist is installed
+  when: os_family == "darwin"
+  ansible.builtin.stat:
+    path: /Library/LaunchDaemons/com.asa.slack.plist
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  register: asa_slack_plist
+
+- name: Probe installed com.asa.slack.plist against the current render
+  when:
+    - os_family == "darwin"
+    - asa_slack_plist.stat.exists
+  ansible.builtin.template:
+    src: com.asa.slack.plist.j2
+    dest: /Library/LaunchDaemons/com.asa.slack.plist
+  check_mode: true
+  diff: false
+  become: true
+  register: asa_slack_plist_probe
