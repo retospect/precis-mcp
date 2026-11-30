@@ -61,6 +61,7 @@ ever helps the middle case; it never unblocks a blocked or errored call.
 | Debug a ref's hidden state | `get(kind='todo', id=122, view='raw')` (dumps `meta`; oversized values elide) | `precis-todo-help` |
 | Inspect a ref's link graph | `get(kind='todo', id=122, view='links')` | `precis-relations` |
 | Read a ref's event trail | `get(kind='todo', id=122, view='log')` | — |
+| Check the inbox / read one message | `get(kind='email')` → `get(kind='email', id='INBOX/<uid>')` | `precis-email-help` |
 
 Which kinds accept `view='raw'`/`'links'`/`'log'`, and which expose
 their own view set instead, is in `precis-overview`.

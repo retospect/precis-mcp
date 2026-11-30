@@ -2022,7 +2022,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         enable_env="PRECIS_MAIL_POLL_ENABLED",
         uses_external=("imap",),
         one_line="Poll email accounts for new mail; inline depth-0 injection scan.",
-        doc_skill="precis-overview",
+        doc_skill="precis-email-help",
     ),
     ServiceSpec(
         # email slice 4: the deep rung of the injection cascade. Leases depth-0
@@ -2042,7 +2042,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         uses_external=("imap",),
         cost_sources=("inject_scan",),
         one_line="Model-score flagged email for prompt injection; quarantine on high.",
-        doc_skill="precis-overview",
+        doc_skill="precis-email-help",
     ),
     ServiceSpec(
         name="briefing",
