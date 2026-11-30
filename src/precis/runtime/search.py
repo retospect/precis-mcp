@@ -1948,6 +1948,26 @@ class SearchMixin(RuntimeShape):
             include_ref_ids=include_ref_ids,
             exclude_ref_ids=exclude_ref_ids,
         )
+        created_by_ref: dict[int, str] = {}
+        if handle_hit is not None and (since is not None or until is not None):
+            # The identity lookup bypasses the store's date filter. Apply
+            # the same window before the pin can consume a pagination slot.
+            ref_id = handle_hit.ref_id
+            pin_ref = (
+                store.fetch_refs_by_ids([ref_id]).get(ref_id)
+                if ref_id is not None
+                else None
+            )
+            if (
+                pin_ref is None
+                or (since is not None and pin_ref.created_at < since)
+                or (until is not None and pin_ref.created_at >= until)
+            ):
+                handle_hit = None
+            else:
+                created_by_ref[pin_ref.id] = (
+                    pin_ref.created_at.astimezone(UTC).date().isoformat()
+                )
         pin_rows = 1 if handle_hit is not None else 0
         fetch_exclude_ref_ids = exclude_ref_ids
         if handle_hit is not None and handle_hit.ref_id is not None:
@@ -2027,6 +2047,18 @@ class SearchMixin(RuntimeShape):
             )
         else:
             empty_body = f"no matches across {', '.join(kinds)} for {q!r}{date_suffix}"
+        # gr592952: date each row so callers can verify the window.
+        if since is not None or until is not None:
+            for _b, r, _s in results:
+                rid = getattr(r, "id", None)
+                cat = getattr(r, "created_at", None)
+                if rid is not None and cat is not None:
+                    created_by_ref[int(rid)] = cat.astimezone(UTC).date().isoformat()
+
+        def _row_suffix(hit: Any) -> str:
+            d = created_by_ref.get(hit.ref_id) if hit.ref_id is not None else None
+            return f" · created {d}" if d else ""
+
         response = merge_and_render(
             [hits],
             # The pinned card is a page row, not an extra — it fills
@@ -2037,6 +2069,7 @@ class SearchMixin(RuntimeShape):
             header_noun="match",
             mode="rrf",
             empty_body=empty_body,
+            row_suffix_for=_row_suffix if created_by_ref else None,
         )
         # gr503440: the date-ordered render had no "N of K" cue — the
         # store over-fetches a relevance-qualified pool past top_k and
@@ -2219,6 +2252,22 @@ class SearchMixin(RuntimeShape):
         for ref in refs[:top_k]:
             hits.extend(ref_hits_to_search_hits([(ref, 1.0)], kind=ref.kind))
         date_suffix = " in the given date window" if (since or until) else ""
+        # gr592952: a windowed listing dates its rows like the ranked
+        # path — the queryless ``serves=`` cohort read is how "what
+        # arrived this week" gets verified per row (td702287 review:
+        # this path used to be the one undated windowed search).
+        created_by_ref: dict[int, str] = {}
+        if since is not None or until is not None:
+            for r in refs:
+                rid = getattr(r, "id", None)
+                cat = getattr(r, "created_at", None)
+                if rid is not None and cat is not None:
+                    created_by_ref[int(rid)] = cat.astimezone(UTC).date().isoformat()
+
+        def _row_suffix(hit: Any) -> str:
+            d = created_by_ref.get(hit.ref_id) if hit.ref_id is not None else None
+            return f" · created {d}" if d else ""
+
         response = merge_and_render(
             [hits],
             page_size=top_k,
@@ -2233,6 +2282,7 @@ class SearchMixin(RuntimeShape):
                 f"no matches across {', '.join(kinds)} for the filtered "
                 f"cohort{date_suffix}"
             ),
+            row_suffix_for=_row_suffix if created_by_ref else None,
         )
         # The "N of K" line is exact here — ``count_refs`` shares every
         # filter, not the ranked path's lexical-lower-bound estimate.
