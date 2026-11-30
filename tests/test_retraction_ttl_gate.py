@@ -168,17 +168,17 @@ def test_doi_signal_valid_when_check_doi_resolves(monkeypatch):
     assert out.doi_signal == "valid"
 
 
-def test_doi_signal_not_found_on_a_definitive_crossref_404(monkeypatch):
-    """``check_doi`` reports ``status='unknown'`` precisely when Crossref
-    definitively 404'd and the RW cache had nothing either — the one case
-    safe to stamp ``not_found`` without another round-trip."""
+def test_doi_signal_unknown_when_handle_lookup_is_inconclusive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(P, "check_doi", lambda *a, **kw: _result(status="unknown"))
+    monkeypatch.setattr(P, "_fetch_doi_handle_validity", lambda *a, **kw: None)
     store: Any = FakeStore(FakeRef(checked_at=None), doi="10.1/x")
 
     out = P.check_ref_retraction(store, 1)
 
     assert out.outcome == "unchecked"
-    assert out.doi_signal == "not_found"
+    assert out.doi_signal is None
 
 
 def test_doi_signal_none_on_transport_failure(monkeypatch):

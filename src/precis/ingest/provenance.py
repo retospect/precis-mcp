@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import quote
 
 from precis.errors import Upstream
 from precis.ingest._text_norm import best_jaccard, surname_matches
@@ -1176,8 +1177,8 @@ def check_doi(
         cache_rows = _lookup_rw_cache(store, canonical)
 
     # Failure path 1: both Crossref and RW empty. Surface the right
-    # ``status`` so the caller can distinguish "DOI doesn't exist" from
-    # "we couldn't tell". Candidate hints still apply on 404.
+    # ``status`` so the caller can distinguish a registry miss from
+    # a transport failure. Candidate hints still apply on 404.
     if msg is None and not cache_rows:
         if crossref_error is not None:
             return ProvenanceResult(
@@ -1458,17 +1459,8 @@ class RetractionCheck:
     status: RetractionStatus | None = None
     checked_at: datetime | None = None
     error: str | None = None
-    #: DOI-validity signal riding this SAME Crossref round-trip, for free —
-    #: ``'valid'`` when :func:`check_doi` got an answer (Crossref message
-    #: or the RW cache), ``'not_found'`` when Crossref definitively 404'd
-    #: with nothing in the RW cache either, ``None`` when this check made
-    #: no network call at all (``fresh`` / ``no_doi`` / ``missing``) or
-    #: got an inconclusive one (malformed DOI, transport failure — a 429/
-    #: 5xx/timeout is not evidence the DOI is bad). A caller that also
-    #: needs DOI validity (``draft_retraction_report``) stamps this
-    #: instead of spending a second per-ref GET on
-    #: ``api.crossref.org/works/{doi}`` for the same DOI (docs/backlog/
-    #: draft-doi-completeness-check.md, pre-ship-review fix).
+    #: DOI validity inferred from the retraction sources or confirmed by
+    #: the handle API after a Crossref miss. Inconclusive checks yield None.
     doi_signal: DoiStatus | None = None
 
     @property
@@ -1533,22 +1525,11 @@ def check_ref_retraction(
         )
 
     result = check_doi(doi, store=store, mailto=mailto)
-    # DOI-validity signal off this SAME call — see RetractionCheck.doi_signal.
-    # 'ok' means check_doi got an answer (a Crossref message, or an RW-cache
-    # fallback for a DOI that's real enough to carry retraction notices)
-    # either way the DOI resolves. 'unknown' is check_doi's status precisely
-    # when Crossref came back with a definitive 404 and the RW cache had
-    # nothing either — the one case we can call 'not_found' without another
-    # round-trip. 'malformed' (no network reached at all) and 'check_failed'
-    # (transport error — not evidence the DOI is bad) stay None: an
-    # inconclusive attempt is not a signal to stamp.
-    doi_signal: DoiStatus | None = (
-        "valid"
-        if result.status == "ok"
-        else "not_found"
-        if result.status == "unknown"
-        else None
-    )
+    doi_signal: DoiStatus | None = None
+    if result.status == "ok":
+        doi_signal = "valid"
+    elif result.status == "unknown":
+        doi_signal = _fetch_doi_handle_validity(result.doi, mailto=mailto)
     if result.status != "ok":
         return RetractionCheck(
             ref_id=ref_id,
@@ -1650,43 +1631,63 @@ class DoiValidationCheck:
         return self.validated_at is None
 
 
-# Crossref's REST API, not doi.org — matches the host ``bib_parse.py``
-# already fetches via ``safe_get`` (gr-established idiom), and a 404 there
-# means "Crossref has never heard of this DOI" without following a
-# publisher-controlled redirect chain to classify.
 _CROSSREF_WORKS_BASE = "https://api.crossref.org/works"
+_DOI_HANDLES_BASE = "https://doi.org/api/handles"
 _DOI_VALIDATE_TIMEOUT_S = 15.0
 
 
 def _fetch_doi_validity(doi: str, *, mailto: str | None) -> DoiStatus | None:
-    """Ask Crossref whether ``doi`` resolves, via ``safe_get`` — never raw
-    httpx/habanero (SSRF guard, see ``utils/safe_fetch.py``).
+    """Check Crossref first and consult the DOI handle API on a registry miss.
 
-    Returns ``'valid'`` (200), ``'not_found'`` (404), or ``None`` for any
-    other outcome (network error, rate limit, 5xx, unparseable). The
-    caller must not stamp a ``None`` — that would poison the TTL on an
-    answer we never actually got.
+    Only a confirmed handle miss yields ``'not_found'``. Inconclusive
+    outcomes return ``None`` so the caller leaves the TTL stamp untouched.
     """
     from precis.utils.http import http_client, polite_user_agent, with_backoff
     from precis.utils.safe_fetch import safe_get
 
-    url = f"{_CROSSREF_WORKS_BASE}/{doi}"
+    doi_path = quote(doi)
+    url = f"{_CROSSREF_WORKS_BASE}/{doi_path}"
     params = {"mailto": mailto} if mailto else None
     try:
         with http_client(
             timeout=_DOI_VALIDATE_TIMEOUT_S, user_agent=polite_user_agent(mailto)
         ) as client:
-            # A 404 is returned (the DOI is unknown); a 429 that outlasts the
-            # retries raises VendorUnavailable -> None, never "not_found".
             resp = with_backoff(
                 lambda: safe_get(client, url, params=params), service="crossref"
             )
     except Exception:
         return None
-    if resp.status_code == 404:
-        return "not_found"
     if resp.status_code == 200:
         return "valid"
+    if resp.status_code == 404:
+        return _fetch_doi_handle_validity(doi, mailto=mailto)
+    return None
+
+
+def _fetch_doi_handle_validity(doi: str, *, mailto: str | None) -> DoiStatus | None:
+    """Confirm DOI existence independently of the registration agency."""
+    from httpx import HTTPError
+
+    from precis.utils.http import http_client, polite_user_agent
+    from precis.utils.safe_fetch import SsrfBlocked, safe_get
+
+    try:
+        with http_client(
+            timeout=_DOI_VALIDATE_TIMEOUT_S, user_agent=polite_user_agent(mailto)
+        ) as client:
+            handle = safe_get(client, f"{_DOI_HANDLES_BASE}/{quote(doi)}")
+            if handle.status_code not in (200, 404):
+                return None
+            payload = handle.json()
+    except (HTTPError, OSError, SsrfBlocked, ValueError):
+        return None
+    code = payload.get("responseCode") if isinstance(payload, dict) else None
+    if type(code) is not int:
+        return None
+    if handle.status_code == 200 and code == 1:
+        return "valid"
+    if handle.status_code == 404 and code == 100:
+        return "not_found"
     return None
 
 
@@ -1698,13 +1699,11 @@ def check_ref_doi_validity(
     ttl_days: int = DOI_VALIDATION_TTL_DAYS,
     mailto: str | None = None,
 ) -> DoiValidationCheck:
-    """Validate one ref's DOI against Crossref, TTL-gated exactly like
+    """Validate one ref's DOI, TTL-gated exactly like
     :func:`check_ref_retraction`: inside TTL and not ``force`` →
     ``fresh``, no network; upstream answered → ``checked``, stamped via
     :meth:`Store.set_doi_validation` either way (``'valid'``/
-    ``'not_found'`` — unlike retraction there's no second source a clean
-    read could clobber, so both outcomes write); a ref with no DOI, or
-    one Crossref couldn't be asked about, reports honestly
+    ``'not_found'``); a ref with no DOI or an inconclusive check reports
     (``no_doi``/``unchecked``) and is **not** stamped — that would
     poison the TTL on an answer we never got.
     """
@@ -1737,7 +1736,7 @@ def check_ref_doi_validity(
             outcome="unchecked",
             status=current,
             validated_at=validated_at,
-            error="doi validity check failed (crossref unreachable or non-200/404)",
+            error="doi validity check inconclusive (Crossref or DOI handle API)",
         )
 
     store.set_doi_validation(ref_id, status=result)

@@ -5,7 +5,7 @@ the DOI-completeness check's validity twin of ``check_ref_retraction``
 
 Unlike retraction, there is no second source (no Retraction-Watch
 equivalent) whose knowledge a clean read could clobber — a resolves/
-doesn't-resolve answer from Crossref is the whole picture — so a checked
+doesn't-resolve answer is the whole picture — so a checked
 outcome always stamps both ``doi_status`` and ``doi_validated_at``
 together (see ``Store.set_doi_validation``).
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 
 from precis.ingest import provenance as P
@@ -36,6 +37,54 @@ class FakeRef:
         self.kind = "paper"
         self.doi_status = doi_status
         self.doi_validated_at = doi_validated_at
+
+
+@pytest.mark.parametrize(
+    ("doi", "crossref_status", "handle_response", "expected"),
+    [
+        ("10.1021/acs.jcim.1c00446", 200, None, "valid"),
+        ("10.48550/arxiv.2510.25380", 404, (200, b'{"responseCode":1}'), "valid"),
+        ("10.48550/arxiv.9999.99999", 404, (404, b'{"responseCode":100}'), "not_found"),
+        ("10.48550/arxiv.2510.25380", 404, (404, b"Not Found"), None),
+        ("10.48550/arxiv.2510.25380", 404, (200, b'{"responseCode":2}'), None),
+        ("10.48550/arxiv.2510.25380", 404, (503, b'{"responseCode":100}'), None),
+    ],
+)
+def test_doi_validity_registry_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    doi: str,
+    crossref_status: int,
+    handle_response: tuple[int, bytes] | None,
+    expected: P.DoiStatus | None,
+) -> None:
+    calls: list[str] = []
+    crossref_url = f"https://api.crossref.org/works/{doi}"
+    handle_url = f"https://doi.org/api/handles/{doi}"
+
+    def get(_client: httpx.Client, url: str, **_kwargs: Any) -> httpx.Response:
+        calls.append(url)
+        if url == crossref_url:
+            return httpx.Response(crossref_status)
+        assert url == handle_url
+        assert handle_response is not None
+        status, content = handle_response
+        return httpx.Response(status, content=content)
+
+    monkeypatch.setattr("precis.utils.safe_fetch.safe_get", get)
+    monkeypatch.setattr("precis.utils.http.with_backoff", lambda send, **_: send())
+    store: Any = FakeStore(FakeRef(), doi=doi)
+
+    result = P.check_ref_doi_validity(store, 1)
+
+    assert calls == ([crossref_url, handle_url] if handle_response else [crossref_url])
+    assert result.status == expected
+    if expected is None:
+        assert result.outcome == "unchecked"
+        assert result.never_validated
+        assert store.validations == []
+    else:
+        assert result.outcome == "checked"
+        assert store.validations == [{"ref_id": 1, "status": expected}]
 
 
 def test_inside_ttl_short_circuits_without_touching_the_network(monkeypatch):

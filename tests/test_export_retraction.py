@@ -11,6 +11,7 @@ duck-typed attributes would have happily accepted the wrong one.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -525,23 +526,34 @@ def test_watch_button_one_crossref_fetch_per_cold_resolving_cite(
     assert report.blocks_export is False
 
 
-def test_watch_button_stamps_not_found_from_a_definitive_404(patched_walk, monkeypatch):
-    """A Crossref 404 with nothing in the RW cache is ``check_doi``'s
-    ``status='unknown'`` — the one case safe to stamp ``not_found`` off
-    the retraction fetch alone."""
+@pytest.mark.parametrize("handle_status", ["valid", "not_found", None])
+def test_watch_button_checks_handle_after_crossref_404(
+    patched_walk: Callable[[list[Ref]], None],
+    monkeypatch: pytest.MonkeyPatch,
+    handle_status: P.DoiStatus | None,
+) -> None:
+    doi = "10.48550/arxiv.2510.25380"
+    handle_calls: list[str] = []
+
+    def check_handle(doi: str, *, mailto: str | None) -> P.DoiStatus | None:
+        handle_calls.append(doi)
+        return handle_status
+
     monkeypatch.setattr(
         P, "check_doi", lambda doi, **kw: P.ProvenanceResult(doi=doi, status="unknown")
     )
+    monkeypatch.setattr(P, "_fetch_doi_handle_validity", check_handle)
     monkeypatch.setattr(P, "_fetch_doi_validity", _boom_fetch_doi_validity)
 
-    ref = _ref(1, "dead-doi")
+    ref = _ref(1, "non-crossref-doi")
     patched_walk([ref])
-    store = _ButtonStore({1: ref}, {1: "10.1/dead"})
+    store = _ButtonStore({1: ref}, {1: doi})
 
     report = R.draft_retraction_report(store, object(), check=True)
 
-    assert store.doi_writes == [(1, "not_found")]
-    assert report.papers[0].doi_invalid is True
+    assert handle_calls == [doi]
+    assert store.doi_writes == ([(1, handle_status)] if handle_status else [])
+    assert report.papers[0].doi_invalid is (handle_status == "not_found")
     assert report.blocks_export is False
 
 

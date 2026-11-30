@@ -51,8 +51,10 @@ Only fuzzy PDF verification loads the optional RapidFuzz dependency.
 
 Verified Wiley eLocator DOIs bypass noisy issue results.
 
+DOI validity uses the agency-neutral handle API on Crossref 404.
+
 DOI writes strip citation punctuation. The audit routes punctuation-equivalent
-papers to explicit ``merge_into`` after identity review.
+papers to ``merge_into`` after identity review.
 
 Acquire matches the identifier resolver's title to held papers and checks
 incoming and stored bylines for first-author conflicts before folding stubs.

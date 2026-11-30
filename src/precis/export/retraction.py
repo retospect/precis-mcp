@@ -14,13 +14,11 @@ resolve upstream? — is a network check that mirrors the retraction split
 exactly, down to its own ``doi_validated_at`` stamp
 (``ingest/provenance.check_ref_doi_validity``), riding the *same*
 ``select_for_check``-picked subset in one press of the watch button so a
-user gets both signals refreshed for the price of one wait. It does **not**
-spend a second Crossref round-trip to get there: wherever the retraction
-check above already hit the network for a cite, its answer also tells us
-whether the DOI resolves (``RetractionCheck.doi_signal``), and
-:func:`draft_retraction_report` stamps that directly; ``check_refs_doi_validity``
-only runs for cites the retraction check itself skipped this press (its own
-TTL still fresh), so the two checks never both fetch the same DOI. Both DOI
+user gets both signals refreshed together. It reuses the retraction check's
+Crossref result (``RetractionCheck.doi_signal``) and confirms registry misses
+through the DOI handle API. :func:`draft_retraction_report` stamps that signal
+directly. ``check_refs_doi_validity`` supplies the independent check for
+citations skipped by the retraction TTL. Both DOI
 signals are advisory only — see :attr:`CitedPaper.doi_fetchable` /
 :attr:`DraftRetractionReport.missing_doi` — never an export block.
 
@@ -490,18 +488,8 @@ def draft_retraction_report(
         )
         results = {c.ref_id: c for c in retraction_checks}
 
-        # DOI validity rides the SAME Crossref round-trip as the retraction
-        # check above wherever that check actually reached the network
-        # (``RetractionCheck.doi_signal`` — outcome in {"checked",
-        # "unchecked"}). Pre-ship-review fix: this used to call
-        # check_refs_doi_validity over the whole ``to_check`` set
-        # unconditionally, GETting api.crossref.org/works/{doi} a second
-        # time for every cite the line above had just resolved — doubling
-        # the button's 40-cap/90s budget for no new information. Only cites
-        # the retraction check skipped this press (outcome == "fresh", its
-        # own TTL not yet due) still get a dedicated validity fetch below —
-        # for those, retraction spent no round-trip, so one here doesn't
-        # double anything.
+        # Reuse the validity signal from the retraction pass. A dedicated
+        # validity check would repeat Crossref requests for these cites.
         network_attempted = {
             c.ref_id for c in retraction_checks if c.outcome in ("checked", "unchecked")
         }
