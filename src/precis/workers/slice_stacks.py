@@ -11,8 +11,15 @@ exhaustion, with no operator to sweep. This module is the lander-side
 reaper: :func:`land_slice` downs its own stack at cleanup and calls
 :func:`sweep` before every ship launch.
 
-Stdlib only; every docker call goes through the one seam :func:`_docker`
-(bounded, ``text=True``, never raises) so tests run with no daemon.
+For gr815491, :func:`remove_foreign_entries` runs Docker as container root
+to remove foreign-owned entries from a dropped clone after host deletion
+hits a permission error. Rootless Docker maps container root to the builder
+account and can access the subordinate UIDs that wrote the test outputs.
+The fallback requires the local ``precis-dev`` image and never pulls it.
+
+The Python module uses only the standard library. Every Docker call goes
+through :func:`_docker` (bounded, ``text=True``, never raises) so tests run
+without a daemon.
 
 Safe by construction — the same idle judgment ``scripts/reap-test-dbs``'
 idle-stack pass uses, restricted to ``precis-test-slice-`` projects only:
@@ -49,13 +56,17 @@ from __future__ import annotations
 
 import calendar
 import json
+import logging
 import os
 import re
+import stat
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 #: The compose project prefix every per-worktree dev stack gets
 #: (``compose_project_for`` in scripts/lib/compose-project.sh).
@@ -127,6 +138,42 @@ def project_for_tree(tree: Path) -> str:
         r"[^a-zA-Z0-9_-]", "-", os.path.basename(os.path.realpath(tree))
     ).lower()
     return PROJECT_PREFIX + base if base else ""
+
+
+def remove_foreign_entries(folder: Path) -> bool:
+    """Remove topmost foreign-owned entries in an already dropped clone.
+
+    Container root on a rootless daemon maps to the builder account, with
+    access to the subordinate IDs that wrote the test outputs (gr815491).
+    Compare to the mount root's UID as seen inside the container.
+    """
+    if not stat.S_ISDIR(folder.lstat().st_mode):
+        return False
+    # Docker parses --mount as CSV. These characters are absent from the
+    # builder paths and would require escaping in the source field.
+    source = str(folder.absolute())
+    if any(char in source for char in (",", '"', "\n", "\r")):
+        return False
+    proc = _docker(
+        [
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--user=0:0",
+            "--mount",
+            f"type=bind,source={source},target=/w,bind-nonrecursive",
+            "--entrypoint",
+            "/bin/sh",
+            "precis-dev",
+            "-c",
+            "owner=$(stat -c %u /w) || exit; "
+            'find /w -mindepth 1 ! -uid "$owner" -prune -exec rm -rf -- {} +',
+        ]
+    )
+    if proc.returncode != 0:
+        log.warning("container cleanup of %s failed: %s", folder, proc.stderr[:200])
+    return proc.returncode == 0
 
 
 def _docker(args: list[str]) -> subprocess.CompletedProcess[str]:

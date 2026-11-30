@@ -227,7 +227,6 @@ def test_hint_empty_helper_counts(vault_store: Store) -> None:
 def test_saved_hint_html_is_write_only(
     vault_store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import json
     from pathlib import Path
 
     from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
@@ -240,11 +239,6 @@ def test_saved_hint_html_is_write_only(
     inventory = [r for r in vault.list_secrets(store=vault_store) if r["name"] == name]
     monkeypatch.setattr(route.secret_status, "KNOWN_SECRETS", ())
     rows, _ = route._build_rows(inventory, route.secret_status.StatusSnapshot(None, {}))
-    scratch = Path(__file__).parents[1] / ".scratch"
-    scratch.mkdir(exist_ok=True)
-    (scratch / "browser-saved-inventory.json").write_text(
-        json.dumps(inventory, default=str), encoding="utf-8"
-    )
     rows = [r for r in rows if r["name"] == name]
     env = Environment(
         loader=ChoiceLoader(

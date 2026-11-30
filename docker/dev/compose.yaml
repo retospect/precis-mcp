@@ -129,6 +129,9 @@ services:
       # same scheme precis-gate already uses below.
       MYPY_CACHE_DIR: /home/precis/.cache/mypy
       RUFF_CACHE_DIR: /home/precis/.cache/ruff
+      # Keep pytest's cache off /app. Rootless Docker maps the test user to
+      # a subordinate host UID, which can prevent slice cleanup (gr815491).
+      PYTEST_ADDOPTS: "-o cache_dir=/tmp/precis-pytest-cache"
     volumes:
       # Share the warm gate's persistent cache: bind-fallback gate runs and
       # scripts/test then resolve the uv env — including the project's

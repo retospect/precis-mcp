@@ -309,7 +309,10 @@ def _assert_seed_copy_roundtrip(dsn: str, baseline: Path) -> None:
 @pytest.mark.db
 @pytest.mark.parametrize("snapshot", ["current", "regenerated"])
 def test_schema_convergence(
-    fresh_db: str, drop_public_objects: Callable[[str], None], snapshot: str
+    fresh_db: str,
+    drop_public_objects: Callable[[str], None],
+    snapshot: str,
+    tmp_path: Path,
 ) -> None:
     """load-baseline + tail == full from-scratch replay (schema + ledger).
 
@@ -329,14 +332,11 @@ def test_schema_convergence(
     dsn = fresh_db  # schema already stripped; teardown re-applies
     baseline = BASELINE
     if snapshot == "regenerated":
-        scratch = (
-            MIGRATIONS_DIR.parents[2] / ".scratch" / ("baseline_" + uuid.uuid4().hex)
-        )
         try:
             baseline = write_baseline(
                 dsn,
                 MIGRATIONS_DIR,
-                output=scratch / "schema.sql",
+                output=tmp_path / "schema.sql",
                 scratch_db="precis_baseline_dump_" + uuid.uuid4().hex,
                 pg_dump_bin=pg_dump_bin,
             )

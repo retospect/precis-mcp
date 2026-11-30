@@ -1067,11 +1067,10 @@ def drop(tree: Path, *, notes: list[str] | None = None) -> bool:
     left under that name.
 
     The folder is renamed to ``<name>.drop-<unique>`` first and deleted
-    under that name. From the rename on it is no attempt folder: a delete
-    that stops half-way (a file another account owns, a crash) leaves
-    something no sweep takes for an attempt, so it can never be saved again
-    as a snapshot in which the deleted files count as removed by the
-    builder. The sweep removes what is left.
+    under that name. The rename keeps a partial deletion out of attempt
+    snapshots. On a permission error, Docker runs as container root to
+    remove foreign-owned entries before the host retries deletion. If
+    deletion still fails or is interrupted, the sweep retries it later.
 
     Callers pass only a folder whose :class:`Pushed` was
     :attr:`~Pushed.safe`. A folder has one writer at a time: the
@@ -1107,7 +1106,7 @@ def drop(tree: Path, *, notes: list[str] | None = None) -> bool:
         )
     if doomed is not None:
         try:
-            shutil.rmtree(doomed, onexc=_make_writable_and_retry)
+            _remove_dropped_folder(doomed)
         except OSError as exc:
             notes.append(f"{doomed.name} is left for the sweep: {exc}")
     return True
@@ -2184,6 +2183,16 @@ def _make_writable_and_retry(
     func(path)
 
 
+def _remove_dropped_folder(path: Path) -> None:
+    """Retry a drop when rootless Docker left entries the host cannot chmod."""
+    try:
+        shutil.rmtree(path, onexc=_make_writable_and_retry)
+    except PermissionError:
+        if not slice_stacks.remove_foreign_entries(path):
+            raise
+        shutil.rmtree(path, onexc=_make_writable_and_retry)
+
+
 def _sweep_index_lock(entry: Path) -> list[str]:
     """The stale ``index.lock`` reap note for one folder, when land_slice's
     keep-on-doubt judge called it dead — a 0-byte lock older than an hour
@@ -2205,7 +2214,11 @@ def _sweep_one(
     settle: Callable[[Path, int, int, str], Pushed | None],
     keep: Path | None,
 ) -> list[str]:
-    """One folder of :func:`sweep`: its notes; never raises."""
+    """Return the sweep notes for one folder, without raising.
+
+    Dropped folders use the container-root fallback on permission errors.
+    Failed cuts use host-side deletion only.
+    """
     try:
         if keep is not None and entry.resolve() == keep.resolve():
             return []
@@ -2217,7 +2230,10 @@ def _sweep_one(
                 return []
             what = "a failed cut" if cut_tmp else "a dropped folder"
             try:
-                shutil.rmtree(entry, onexc=_make_writable_and_retry)
+                if cut_tmp:
+                    shutil.rmtree(entry, onexc=_make_writable_and_retry)
+                else:
+                    _remove_dropped_folder(entry)
             except OSError:
                 log.warning("sweep: could not remove %s", entry, exc_info=True)
             if os.path.lexists(entry):

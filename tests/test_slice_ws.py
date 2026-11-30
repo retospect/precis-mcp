@@ -1568,6 +1568,49 @@ def test_drop_reports_a_folder_it_could_not_take_away(
     assert tree.is_dir() and any("busy" in n for n in notes)
 
 
+@pytest.mark.parametrize("recover_on_sweep", [False, True])
+def test_drop_recovers_from_container_owned_entries(
+    rig: _Rig,
+    evicted: list[tuple[str, bool]],
+    monkeypatch: pytest.MonkeyPatch,
+    recover_on_sweep: bool,
+) -> None:
+    tree = rig.cut()
+    (tree / ".pytest_cache").mkdir()
+    real_rmtree = shutil.rmtree
+    attempts: list[Path] = []
+    available = not recover_on_sweep
+
+    def rmtree(path: Path, **kwargs: Any) -> None:
+        if (path / ".pytest_cache").is_dir():
+            raise PermissionError("container-owned cache")
+        real_rmtree(path, **kwargs)
+
+    def remove_foreign(folder: Path) -> bool:
+        assert not tree.exists() and folder.parent == tree.parent
+        assert folder.name.startswith(f"{tree.name}.drop-")
+        attempts.append(folder)
+        if available:
+            (folder / ".pytest_cache").rmdir()
+        return available
+
+    monkeypatch.setattr(ws.shutil, "rmtree", rmtree)
+    monkeypatch.setattr(slice_stacks, "remove_foreign_entries", remove_foreign)
+    monkeypatch.setattr(ws, "maintain_hub", lambda hub: None)
+
+    assert ws.drop(tree)
+    [leftover] = attempts
+    if recover_on_sweep:
+        assert leftover.is_dir()
+        available = True
+        _age(leftover, 2 * ws.CUT_TMP_MAX_AGE_S)
+        assert ws.sweep(
+            rig.root, lambda *args: pytest.fail("settled dropped folder")
+        ) == [f"removed the leftover of a dropped folder: {leftover.name}"]
+        assert attempts == [leftover, leftover]
+    assert not leftover.exists()
+
+
 def _delete_half_then_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make ``shutil.rmtree`` remove one tracked file and then fail, as it does
     on a file another account owns."""
