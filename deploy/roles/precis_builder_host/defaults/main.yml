@@ -172,6 +172,19 @@ precis_builder_slice_nproc: "{{ 2048 if (os_family == 'darwin' and (precis_build
 #   precis_builder_slice_repos:
 #     <repo>: /Users/coder/<repo>
 
+# Load-spike capture (gr634242). Both units are off by default: installing
+# one is a host step, turned on in that host's inventory. The two flags are
+# independent. precis_builder_spike_capture gates the builder account's
+# script copy and the `builder-load-spike` unit;
+# precis_builder_spike_capture_deploy gates the deploy account's copy and the
+# `builder-load-spike-deploy` unit. A flag left false removes its unit and
+# script copy. The units render on darwin only; the account and its home are
+# composed like precis_builder_home — this role never names a fixed home.
+precis_builder_spike_capture: false
+precis_builder_spike_capture_deploy: false
+precis_builder_spike_capture_deploy_user: deploy
+precis_builder_spike_capture_deploy_home: "{{ ('/Users/' if os_family == 'darwin' else '/home/') ~ precis_builder_spike_capture_deploy_user }}"
+
 # macOS: the builder user's colima VM size, passed to `colima start` by the
 # builder-colima unit. Empty (the default) passes no flag, so the VM takes
 # colima's own defaults, or the size of an existing profile: the same as deploy's

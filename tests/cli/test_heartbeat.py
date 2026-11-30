@@ -17,6 +17,7 @@ from typing import Any, cast
 
 import pytest
 
+from precis.store import Store
 from precis.workers import heartbeat
 from tests._timing import budget
 
@@ -552,6 +553,7 @@ def test_report_resource_slots_retracts_dropped_soft_gauge(monkeypatch) -> None:
     assert sorted(store.deleted) == [
         ("maple", "anki_sync"),
         ("maple", "container_agent"),
+        ("maple", "gate_image_lock"),
         ("maple", "upload_staging"),
     ]
     # mem was synced, not deleted.
@@ -573,6 +575,7 @@ def test_report_resource_slots_no_retract_when_gauge_present(monkeypatch) -> Non
             "container_agent": 1,
             "upload_staging": 1,
             "anki_sync": 1,
+            "gate_image_lock": 1,
         },
     )
     store = _RecordingStore()
@@ -598,3 +601,164 @@ def test_report_resource_slots_none_when_nothing_present(monkeypatch) -> None:
     monkeypatch.setattr(capability_probe, "probe_soft_signals", lambda: {"mem": None})
     store = _RecordingStore()
     assert heartbeat._report_resource_slots(store, "spruce") == "none"
+
+
+# ── gr634242: slices_running + compressor_mb correlation fields ──────
+
+
+def test_collect_slices_running_counts_running_slices_on_host(store: Store) -> None:
+    """STATUS:running ``run_slice`` rows leased to this host OR a
+    ``<host>-<user>`` builder identity on it (gr695674) count — the
+    split-identity case the bare host's series was blind to. Queued
+    rows, ``land_slice`` (serialised ship gate, not build concurrency),
+    other job types, retired rows and other hosts don't."""
+    from precis.store.types import Tag
+
+    def mk(
+        *,
+        job_type: str = "run_slice",
+        host: str = "maple",
+        status: str = "running",
+        retired: bool = False,
+    ) -> int:
+        ref = store.insert_ref(
+            kind="job",
+            slug=None,
+            title="slice job",
+            meta={"job_type": job_type, "lease_host": host, "params": {}},
+        )
+        store.add_tag(ref.id, Tag.parse_strict(f"STATUS:{status}"), set_by="agent")
+        if retired:
+            with store.pool.connection() as conn:
+                conn.execute(
+                    "UPDATE refs SET retired_at = now() WHERE ref_id = %s",
+                    (int(ref.id),),
+                )
+                conn.commit()
+        return int(ref.id)
+
+    mk()  # maple — counts
+    mk(host="maple-coder")  # a dedicated builder identity on maple — counts
+    mk(host="maple-deploy")  # a second builder identity — counts
+    mk(job_type="land_slice")  # land_slice is not build concurrency
+    mk(job_type="land_slice", host="maple-coder")
+    mk(host="birch")  # leased elsewhere
+    mk(host="birch-coder")  # birch's builder, not maple's
+    mk(status="queued")  # not running
+    mk(job_type="embed_batch")  # not a slice build
+    mk(retired=True)  # retired
+
+    # The bare host's row is the whole-physical-host series.
+    assert heartbeat.collect_slices_running(store, "maple") == 3
+    # A builder identity's own beat covers its own leases only (and any
+    # deeper-suffixed identity, though none exists in practice).
+    assert heartbeat.collect_slices_running(store, "maple-coder") == 1
+    assert heartbeat.collect_slices_running(store, "birch") == 2
+    assert heartbeat.collect_slices_running(store, "oak") == 0
+
+
+def test_collect_slices_running_none_without_pool() -> None:
+    assert heartbeat.collect_slices_running(object(), "maple") is None
+
+
+def test_collect_slices_running_none_on_failure(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _BoomPool:
+        def connection(self) -> Any:
+            raise RuntimeError("pool down")
+
+        def close(self) -> None:  # the store fixture's teardown calls it
+            pass
+
+    monkeypatch.setattr(store, "pool", _BoomPool())
+    assert heartbeat.collect_slices_running(store, "maple") is None
+
+
+_VM_STAT_OUT = """\
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               111381.
+Pages active:                            2198385.
+Pages inactive:                          1998000.
+Pages occupied by compressor:            3145728.
+"""
+
+
+def test_collect_compressor_mb_parses_vm_stat(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 3145728 pages * 16384 B = 48 GiB = 49152 MiB.
+    monkeypatch.setattr(heartbeat.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(heartbeat.subprocess, "run", _fake_ps(_VM_STAT_OUT))
+    assert heartbeat.collect_compressor_mb() == 49152
+
+
+def test_collect_compressor_mb_none_off_darwin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(heartbeat.platform, "system", lambda: "Linux")
+    assert heartbeat.collect_compressor_mb() is None
+
+
+def test_collect_compressor_mb_none_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(heartbeat.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(heartbeat.subprocess, "run", _fake_ps("", returncode=1))
+    assert heartbeat.collect_compressor_mb() is None
+
+
+class _HistoryRecordingStore(_EphemeralRecordingStore):
+    """Also captures the ``record_heartbeat_history`` kwargs — the
+    per-beat columns gr634242's correlation fields must land on (the
+    meta snapshot UPSERT overwrites; only the log row keeps a series)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.history_kwargs: dict | None = None
+
+    def record_heartbeat_history(self, host: str, **kwargs: object) -> None:
+        self.history_kwargs = dict(kwargs)
+
+
+def test_collect_and_report_stamps_spike_correlation_meta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The beat's meta carries slices_running + compressor_mb when their
+    probes answer, and omits them when they don't (None)."""
+    monkeypatch.delenv("PRECIS_HOST_NAME", raising=False)
+    monkeypatch.setattr(socket, "gethostname", lambda: "maple", raising=False)
+    monkeypatch.setattr(heartbeat, "collect_slices_running", lambda store, host: 3)
+    monkeypatch.setattr(heartbeat, "collect_compressor_mb", lambda: 49152)
+    store = _HistoryRecordingStore()
+    heartbeat.collect_and_report(cast("Any", store))
+    assert store.meta is not None
+    assert store.meta["slices_running"] == 3
+    assert store.meta["compressor_mb"] == 49152
+
+    monkeypatch.setattr(heartbeat, "collect_slices_running", lambda store, host: None)
+    monkeypatch.setattr(heartbeat, "collect_compressor_mb", lambda: None)
+    store = _HistoryRecordingStore()
+    heartbeat.collect_and_report(cast("Any", store))
+    assert store.meta is not None
+    assert "slices_running" not in store.meta
+    assert "compressor_mb" not in store.meta
+
+
+def test_collect_and_report_stamps_spike_correlation_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same two fields ride the ``host_heartbeat_log`` row (migration
+    0377_host_heartbeat_log_slice_corr) — measured or not, since the history call carries them as
+    explicit kwargs so an unmeasured beat writes NULL."""
+    monkeypatch.delenv("PRECIS_HOST_NAME", raising=False)
+    monkeypatch.setattr(socket, "gethostname", lambda: "maple", raising=False)
+    monkeypatch.setattr(heartbeat, "collect_slices_running", lambda store, host: 6)
+    monkeypatch.setattr(heartbeat, "collect_compressor_mb", lambda: 49152)
+    store = _HistoryRecordingStore()
+    heartbeat.collect_and_report(cast("Any", store))
+    assert store.history_kwargs is not None
+    assert store.history_kwargs["slices_running"] == 6
+    assert store.history_kwargs["compressor_mb"] == 49152
+
+    monkeypatch.setattr(heartbeat, "collect_slices_running", lambda store, host: None)
+    monkeypatch.setattr(heartbeat, "collect_compressor_mb", lambda: None)
+    store = _HistoryRecordingStore()
+    heartbeat.collect_and_report(cast("Any", store))
+    assert store.history_kwargs is not None
+    assert store.history_kwargs["slices_running"] is None
+    assert store.history_kwargs["compressor_mb"] is None

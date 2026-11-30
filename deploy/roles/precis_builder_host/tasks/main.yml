@@ -387,6 +387,283 @@
              if (precis_builder_manage_user | bool) else {}
            ) }}
 
+# ── load-spike capture (gr634242) ──────────────────────────────────
+# Builder bursts push slice hosts into load1 18-50 while the CPU idles —
+# the cause is undiagnosed (kernel_task?). files/precis-load-spike is a
+# one-shot probe: below the threshold it reads loadavg and exits; above
+# it writes one root-free bundle (top, vm_stat deltas, memory_pressure,
+# iostat, pmset therm, thread states, docker stats, the container VM's
+# /proc/pressure/* and the live run_slice job ids) under
+# ~/.cache/precis-load-spike, at most one per 10 min, kept 7 days. The
+# unit fires it every 10 s. launchd-only: service_unit renders periodic
+# schedules on darwin alone — a Linux builder runs the same script from
+# any scheduler.
+#
+# Both units are OFF by default: installing one is a host step. A host
+# turns one on in its inventory — precis_builder_spike_capture for the
+# builder account's unit, precis_builder_spike_capture_deploy for the
+# deploy account's unit; the two flags are independent. A flag set to
+# false removes its unit (darwin: boot it out, delete the plist) and
+# deletes that account's script copy.
+
+- name: Ensure the builder user's .local/bin
+  when: precis_builder_spike_capture | bool
+  ansible.builtin.file:
+    path: "{{ precis_builder_home }}/.local/bin"
+    state: directory
+    owner: "{{ precis_builder_user }}"
+    group: "{{ precis_builder_user }}"
+    mode: "0755"
+  become: true
+
+- name: Install the load-spike capture script
+  when: precis_builder_spike_capture | bool
+  ansible.builtin.copy:
+    src: precis-load-spike
+    dest: "{{ precis_builder_home }}/.local/bin/precis-load-spike"
+    owner: "{{ precis_builder_user }}"
+    group: "{{ precis_builder_user }}"
+    mode: "0755"
+  become: true
+
+- name: render + load the load-spike capture unit (macOS)
+  when:
+    - os_family == "darwin"
+    - precis_builder_spike_capture | bool
+  ansible.builtin.import_role:
+    name: service_unit
+  vars:
+    service_unit_name: builder-load-spike
+    service_unit_run_as: "{{ precis_builder_user }}"
+    service_unit_working_dir: /tmp
+    service_unit_exec: "{{ precis_builder_home }}/.local/bin/precis-load-spike"
+    service_unit_schedule:
+      mode: interval
+      seconds: 10
+    # No PRECIS_SLICE_OPS_DIR: the script scans this unit's TMPDIR plus
+    # the other per-user/per-service temp roots a slice-launching worker
+    # daemon's ops dir can live under.
+    service_unit_env:
+      HOME: "{{ precis_builder_home }}"
+      PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      DOCKER_HOST: "unix://{{ precis_builder_home }}/.colima/docker.sock"
+
+- name: Boot out the load-spike capture unit (macOS, flag off)
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture | bool)
+  ansible.builtin.command: launchctl bootout system/com.precis.builder-load-spike
+  become: true
+  register: _builder_spike_bootout
+  changed_when: _builder_spike_bootout.rc == 0
+  failed_when: false
+
+- name: Verify the load-spike capture label is gone (macOS, flag off)
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture | bool)
+  # bootout is ASYNC (gr176223): poll until the label deregisters before
+  # removing the files. A label still registered after the window means
+  # teardown failed — fail the play rather than report green over a
+  # capture unit that keeps firing from a deleted plist.
+  ansible.builtin.shell:
+    cmd: |
+      i=0
+      while launchctl print system/com.precis.builder-load-spike >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -ge 60 ] && exit 1
+        sleep 0.5
+      done
+  become: true
+  changed_when: false
+
+# Read the installed home before discarding the plist. Inventory can
+# change the account or home in the same run that disables capture.
+- name: Check for the installed load-spike capture plist
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture | bool)
+  ansible.builtin.stat:
+    path: /Library/LaunchDaemons/com.precis.builder-load-spike.plist
+  become: true
+  register: _builder_spike_previous_home_plist
+
+- name: Read the previous capture home
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture | bool)
+    - _builder_spike_previous_home_plist.stat.exists
+  ansible.builtin.command:
+    argv:
+      - /usr/libexec/PlistBuddy
+      - "-c"
+      - "Print :EnvironmentVariables:HOME"
+      - /Library/LaunchDaemons/com.precis.builder-load-spike.plist
+  become: true
+  register: _builder_spike_previous_home
+  changed_when: false
+  failed_when: >-
+    _builder_spike_previous_home.rc != 0 or
+    not (_builder_spike_previous_home.stdout is match('^/[^\r\n]+$'))
+
+- name: Delete the previous capture executable
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture | bool)
+    - _builder_spike_previous_home_plist.stat.exists
+    - _builder_spike_previous_home.stdout != precis_builder_home
+  ansible.builtin.file:
+    path: "{{ _builder_spike_previous_home.stdout }}/.local/bin/precis-load-spike"
+    state: absent
+  become: true
+
+- name: Delete the load-spike capture plist (macOS, flag off)
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture | bool)
+  ansible.builtin.file:
+    path: /Library/LaunchDaemons/com.precis.builder-load-spike.plist
+    state: absent
+  become: true
+
+- name: Delete the load-spike capture script (flag off)
+  when: not (precis_builder_spike_capture | bool)
+  ansible.builtin.file:
+    path: "{{ precis_builder_home }}/.local/bin/precis-load-spike"
+    state: absent
+  become: true
+
+# ── the deploy account's capture (its own flag) ────────────────────
+# The gateway's 20g deploy-account worker can claim run_slice on a host
+# too; its colima VM, docker socket and private temp dirs are readable by
+# deploy alone. A host that wants those sampled turns this unit on —
+# same probe, run as deploy with deploy's colima socket. Darwin-only unit
+# like the builder's; deploy's home is composed like precis_builder_home.
+# Use a distinct executable so either flag can clean up its own copy
+# when both units use the same account.
+
+- name: Ensure deploy's .local/bin for the deploy capture
+  when: precis_builder_spike_capture_deploy | bool
+  ansible.builtin.file:
+    path: "{{ precis_builder_spike_capture_deploy_home }}/.local/bin"
+    state: directory
+    owner: "{{ precis_builder_spike_capture_deploy_user }}"
+    group: "{{ precis_builder_spike_capture_deploy_user }}"
+    mode: "0755"
+  become: true
+
+- name: Install the deploy load-spike capture script
+  when: precis_builder_spike_capture_deploy | bool
+  ansible.builtin.copy:
+    src: precis-load-spike
+    dest: "{{ precis_builder_spike_capture_deploy_home }}/.local/bin/precis-load-spike-deploy"
+    owner: "{{ precis_builder_spike_capture_deploy_user }}"
+    group: "{{ precis_builder_spike_capture_deploy_user }}"
+    mode: "0755"
+  become: true
+
+- name: render + load the deploy load-spike capture unit (macOS)
+  when:
+    - os_family == "darwin"
+    - precis_builder_spike_capture_deploy | bool
+  ansible.builtin.import_role:
+    name: service_unit
+  vars:
+    service_unit_name: builder-load-spike-deploy
+    service_unit_run_as: "{{ precis_builder_spike_capture_deploy_user }}"
+    service_unit_working_dir: /tmp
+    service_unit_exec: "{{ precis_builder_spike_capture_deploy_home }}/.local/bin/precis-load-spike-deploy"
+    service_unit_schedule:
+      mode: interval
+      seconds: 10
+    service_unit_env:
+      HOME: "{{ precis_builder_spike_capture_deploy_home }}"
+      PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      DOCKER_HOST: "unix://{{ precis_builder_spike_capture_deploy_home }}/.colima/docker.sock"
+
+- name: Boot out the deploy load-spike capture unit (macOS, flag off)
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture_deploy | bool)
+  ansible.builtin.command: launchctl bootout system/com.precis.builder-load-spike-deploy
+  become: true
+  register: _builder_spike_deploy_bootout
+  changed_when: _builder_spike_deploy_bootout.rc == 0
+  failed_when: false
+
+- name: Verify the deploy load-spike capture label is gone (macOS, flag off)
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture_deploy | bool)
+  # Same async-bootout proof as the builder unit above: a label that
+  # survives the poll fails the play before any file is removed.
+  ansible.builtin.shell:
+    cmd: |
+      i=0
+      while launchctl print system/com.precis.builder-load-spike-deploy >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -ge 60 ] && exit 1
+        sleep 0.5
+      done
+  become: true
+  changed_when: false
+
+# Read the installed home before discarding the plist. Inventory can
+# change the account or home in the same run that disables capture.
+- name: Check for the installed deploy load-spike capture plist
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture_deploy | bool)
+  ansible.builtin.stat:
+    path: /Library/LaunchDaemons/com.precis.builder-load-spike-deploy.plist
+  become: true
+  register: _deploy_spike_previous_home_plist
+
+- name: Read the previous deploy capture home
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture_deploy | bool)
+    - _deploy_spike_previous_home_plist.stat.exists
+  ansible.builtin.command:
+    argv:
+      - /usr/libexec/PlistBuddy
+      - "-c"
+      - "Print :EnvironmentVariables:HOME"
+      - /Library/LaunchDaemons/com.precis.builder-load-spike-deploy.plist
+  become: true
+  register: _deploy_spike_previous_home
+  changed_when: false
+  failed_when: >-
+    _deploy_spike_previous_home.rc != 0 or
+    not (_deploy_spike_previous_home.stdout is match('^/[^\r\n]+$'))
+
+- name: Delete the previous deploy capture executable
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture_deploy | bool)
+    - _deploy_spike_previous_home_plist.stat.exists
+    - _deploy_spike_previous_home.stdout != precis_builder_spike_capture_deploy_home
+  ansible.builtin.file:
+    path: "{{ _deploy_spike_previous_home.stdout }}/.local/bin/precis-load-spike-deploy"
+    state: absent
+  become: true
+
+- name: Delete the deploy load-spike capture plist (macOS, flag off)
+  when:
+    - os_family == "darwin"
+    - not (precis_builder_spike_capture_deploy | bool)
+  ansible.builtin.file:
+    path: /Library/LaunchDaemons/com.precis.builder-load-spike-deploy.plist
+    state: absent
+  become: true
+
+- name: Delete the deploy load-spike capture script (flag off)
+  when: not (precis_builder_spike_capture_deploy | bool)
+  ansible.builtin.file:
+    path: "{{ precis_builder_spike_capture_deploy_home }}/.local/bin/precis-load-spike-deploy"
+    state: absent
+  become: true
+
 # Code-refresh bounce (mirrors 43). `precis_deploy_changed` is set only
 # on the hosts redeploy's pre-flight targets, never on builder_hosts, so
 # this fires on every redeploy (20i is imported there) as well as on the

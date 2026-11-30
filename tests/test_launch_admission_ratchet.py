@@ -84,6 +84,7 @@ PROBES: dict[str, str] = {
     "kill": "signal delivery",
     "sysctl": "kernel parameter read",
     "memory_pressure": "macOS memory-pressure read",
+    "vm_stat": "macOS virtual-memory statistics read",
     "nvidia-smi": "GPU state query or reset",
     "systemctl": "unit state query/restart/stop; the unit is a declared daemon "
     "or a run_slice slice scope (`--user stop --no-block`, returns at once)",

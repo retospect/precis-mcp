@@ -196,6 +196,8 @@ class HeartbeatMixin:
         serving_retractions_total: float | None = None,
         swap_in_pages_total: float | None = None,
         mem_used_pct: float | None = None,
+        slices_running: float | None = None,
+        compressor_mb: float | None = None,
         retention_days: float = 14.0,
     ) -> None:
         """Append one beat to ``host_heartbeat_log`` and prune the window.
@@ -211,7 +213,12 @@ class HeartbeatMixin:
         no serving endpoint answering or isn't on Linux — a host that never
         serves writes them absent every beat. ``mem_used_pct`` (gr592932,
         migration 0295) is the host memory-utilisation sample: NULL on a
-        platform the probe can't read.
+        platform the probe can't read. ``slices_running`` and
+        ``compressor_mb`` (gr634242, migration 0377_host_heartbeat_log_slice_corr) are the
+        spike-correlation samples — ``run_slice`` concurrency across the
+        host and its ``<host>-<user>`` builder identities, and the macOS
+        compressor's MiB — the load1 series gets plotted against; NULL
+        when their probes couldn't measure.
         """
         if retention_days <= 0:
             return
@@ -222,8 +229,9 @@ class HeartbeatMixin:
                     "(host, ts, temp_c, load1, load5, load15, "
                     "serving_running, serving_queued, serving_kv_usage, "
                     "serving_retractions_total, swap_in_pages_total, "
-                    "mem_used_pct) "
-                    "VALUES (%s, now(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "mem_used_pct, slices_running, compressor_mb) "
+                    "VALUES (%s, now(), %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                    "%s, %s, %s)",
                     (
                         host,
                         temp_c,
@@ -236,6 +244,8 @@ class HeartbeatMixin:
                         serving_retractions_total,
                         swap_in_pages_total,
                         mem_used_pct,
+                        slices_running,
+                        compressor_mb,
                     ),
                 )
                 conn.execute(
@@ -304,9 +314,23 @@ class HeartbeatMixin:
 
         One dict per (hour, host) in the trailing ``hours`` window:
         ``{"hr", "host", "beats", "load1_avg", "load1_max", "temp_max",
-        "mem_avg", "mem_max"}``, ordered by hour then host — the CPU and
-        memory halves of ``precis stats --utilization``. ``mem_*`` are
-        NULL until migration 0295's column has been populated by a beat.
+        "mem_avg", "mem_max", "slices_avg", "slices_max",
+        "compressor_avg", "compressor_max", "slices_at_peak",
+        "compressor_at_peak"}``, ordered by hour then
+        host — the CPU and memory halves of ``precis stats
+        --utilization``. ``mem_*`` are NULL until migration 0295's
+        column has been populated by a beat; ``slices_*`` /
+        ``compressor_*`` (gr634242, migration 0377_host_heartbeat_log_slice_corr) are the documented
+        read path for correlating the load1 series with slice-build
+        concurrency and the macOS compressor — NULL until a beat on the
+        new columns lands (always NULL off Darwin for ``compressor_*``).
+        ``slices_at_peak`` / ``compressor_at_peak`` are the readings on
+        the very beat that set ``load1_max`` — the timestamp-aligned
+        read; the independent ``*_max`` columns may come from different
+        beats and must not be paired with ``load1_max``. The peak
+        aggregates skip beats with no measured ``load1`` (``FILTER``):
+        with every ``load1`` in the hour NULL there is no peak beat, so
+        both columns are NULL rather than the latest beat's values.
         """
         sql = (
             "SELECT date_trunc('hour', ts) AS hr, host, "
@@ -315,7 +339,19 @@ class HeartbeatMixin:
             "       max(load1) AS load1_max, "
             "       max(temp_c) AS temp_max, "
             "       avg(mem_used_pct) AS mem_avg, "
-            "       max(mem_used_pct) AS mem_max "
+            "       max(mem_used_pct) AS mem_max, "
+            "       avg(slices_running) AS slices_avg, "
+            "       max(slices_running) AS slices_max, "
+            "       avg(compressor_mb) AS compressor_avg, "
+            "       max(compressor_mb) AS compressor_max, "
+            "       (array_agg(slices_running "
+            "          ORDER BY load1 DESC NULLS LAST, ts DESC) "
+            "          FILTER (WHERE load1 IS NOT NULL))[1] "
+            "         AS slices_at_peak, "
+            "       (array_agg(compressor_mb "
+            "          ORDER BY load1 DESC NULLS LAST, ts DESC) "
+            "          FILTER (WHERE load1 IS NOT NULL))[1] "
+            "         AS compressor_at_peak "
             "FROM host_heartbeat_log "
             "WHERE ts > now() - (%s || ' hours')::interval "
             "GROUP BY 1, 2 ORDER BY 1, 2"
@@ -332,6 +368,12 @@ class HeartbeatMixin:
                 "temp_max": float(r[5]) if r[5] is not None else None,
                 "mem_avg": float(r[6]) if r[6] is not None else None,
                 "mem_max": float(r[7]) if r[7] is not None else None,
+                "slices_avg": float(r[8]) if r[8] is not None else None,
+                "slices_max": float(r[9]) if r[9] is not None else None,
+                "compressor_avg": float(r[10]) if r[10] is not None else None,
+                "compressor_max": float(r[11]) if r[11] is not None else None,
+                "slices_at_peak": float(r[12]) if r[12] is not None else None,
+                "compressor_at_peak": float(r[13]) if r[13] is not None else None,
             }
             for r in rows
         ]

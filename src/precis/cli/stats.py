@@ -22,7 +22,15 @@ Summaries, picked via flags:
   ``--hours`` window (default 24): per-host hourly CPU load/temp from
   ``host_heartbeat_log`` (migration 0113), per-hour LLM duty cycle from
   ``llm_call_log`` (busy % of wall-clock; >100 means concurrent
-  calls), and any LLM silence longer than five minutes.
+  calls), and any LLM silence longer than five minutes. The CPU rollup
+  also carries the gr634242 correlation columns (migration 0377_host_heartbeat_log_slice_corr) —
+  ``slices_avg``/``slices_max`` (``run_slice`` concurrency across the
+  host and its ``<host>-<user>`` builder identities) and
+  ``compressor_avg``/``compressor_max`` (macOS compressor MiB) — the
+  documented read path for plotting a load1 spike against build count
+  and compression pressure; NULL until a beat on the new columns lands.
+  ``slices_at_peak``/``compressor_at_peak`` are the readings on the very
+  beat that set ``load1_max`` — pair those, not the independent maxima.
 * ``--job-footprints`` — the per-(``job_type``, ``meta.size``) p50/p95
   rollup of measured ``meta.footprint`` values over ``--days``
   (default 30; 0 = all history): the derived table footprint admission
@@ -73,6 +81,12 @@ _CPU_UTILIZATION_SCHEMA: list[str] = [
     "temp_max",
     "mem_avg",
     "mem_max",
+    "slices_avg",
+    "slices_max",
+    "compressor_avg",
+    "compressor_max",
+    "slices_at_peak",
+    "compressor_at_peak",
 ]
 _LLM_UTILIZATION_SCHEMA: list[str] = ["hr", "calls", "busy_pct", "cost_usd", "errors"]
 _LLM_GAPS_SCHEMA: list[str] = ["gap_ended_at", "gap_minutes"]
@@ -136,7 +150,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--utilization",
         action="store_true",
-        help="Show hourly CPU (host_heartbeat_log) + LLM (llm_call_log) "
+        help="Show hourly CPU (host_heartbeat_log, incl. the "
+        "slices/compressor correlation columns) + LLM (llm_call_log) "
         "utilization and LLM idle gaps.",
     )
     p.add_argument(
@@ -458,6 +473,13 @@ def _query_cpu_utilization(store: Store, hours: float) -> list[dict[str, Any]]:
 
     Empty until the fleet's heartbeat pass has run with migration 0113
     applied — the table fills at one row per host per minute from then on.
+    The ``slices_*``/``compressor_*`` fields (gr634242, migration 0377_host_heartbeat_log_slice_corr)
+    stay NULL until a beat on those columns lands — read
+    ``slices_at_peak`` / ``compressor_at_peak`` (the values on the same
+    beat as ``load1_max``) to see a spike's shape; ``slices_max`` and
+    ``compressor_max`` are independent maxima and may come from other beats.
+    The ``*_at_peak`` pair is NULL for an hour with no measured ``load1``
+    — there is no peak beat to align to.
     """
     rows = store.heartbeat_history(hours=hours)
     return [
@@ -474,6 +496,22 @@ def _query_cpu_utilization(store: Store, hours: float) -> list[dict[str, Any]]:
             "temp_max": round(r["temp_max"], 1) if r["temp_max"] is not None else None,
             "mem_avg": round(r["mem_avg"], 1) if r["mem_avg"] is not None else None,
             "mem_max": round(r["mem_max"], 1) if r["mem_max"] is not None else None,
+            "slices_avg": round(r["slices_avg"], 1)
+            if r["slices_avg"] is not None
+            else None,
+            "slices_max": int(r["slices_max"]) if r["slices_max"] is not None else None,
+            "compressor_avg": round(r["compressor_avg"])
+            if r["compressor_avg"] is not None
+            else None,
+            "compressor_max": int(r["compressor_max"])
+            if r["compressor_max"] is not None
+            else None,
+            "slices_at_peak": int(r["slices_at_peak"])
+            if r["slices_at_peak"] is not None
+            else None,
+            "compressor_at_peak": int(r["compressor_at_peak"])
+            if r["compressor_at_peak"] is not None
+            else None,
         }
         for r in rows
     ]

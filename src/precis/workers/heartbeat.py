@@ -19,6 +19,17 @@ machines are alive and is any hot" source. ``host`` is
 ``PRECIS_HOST_NAME`` or ``socket.gethostname()``, matching the DB log
 handler's identity so heartbeat and ``worker_logs`` rows agree.
 
+Two gr634242 correlation fields ride the beat's ``meta`` and the
+``host_heartbeat_log`` row (:meth:`Store.record_heartbeat_history`,
+migration 0377_host_heartbeat_log_slice_corr): ``slices_running`` (the scheduler's count of
+``run_slice`` jobs running on this host and its ``<host>-<user>``
+builder identities — :func:`collect_slices_running`) and
+``compressor_mb`` (macOS memory-compressor size —
+:func:`collect_compressor_mb`), so the load1 series can be plotted
+against build concurrency and memory compression without a capture.
+The meta snapshot shows the latest beat; only the log row keeps the
+series.
+
 Temperature is best-effort, priority order:
 
 1. ``PRECIS_TEMP_CMD`` — shell command, first float in stdout parsed as
@@ -2156,6 +2167,114 @@ def _report_resource_slots(store: object, host: str) -> str:
     return ",".join(f"{r}={c}" for r, c in sorted(present.items())) or "none"
 
 
+#: Job type counted by :func:`collect_slices_running` — the slice-build
+#: workload a builder host's load tracks (gr634242). ``land_slice``
+#: stays out: lands are serialised by construction (one squash-merge at
+#: a time), so its count would carry the ship gate, not build
+#: concurrency. This is the one definition of "a running build": a
+#: ``run_slice`` lease here, or a slice worktree with no ``-land-`` part
+#: in ``precis-load-spike``.
+_SLICE_JOB_TYPE = "run_slice"
+
+
+def collect_slices_running(store: object, host: str) -> int | None:
+    """Best-effort count of ``run_slice`` jobs running on this host,
+    else ``None``.
+
+    The correlation half of gr634242: the load1 series becomes readable
+    against "how many slice builds was this host running" when every
+    beat stamps the count beside it — no bundle needed to see "load 30
+    with 2 slices". Counts ``kind='job'`` ``run_slice`` refs carrying a
+    ``STATUS:running`` tag whose ``meta.lease_host`` is *host* OR a
+    ``<host>-<user>`` builder identity on the same machine
+    (gr695674's ``precis_builder_slots_host``: a dedicated builder
+    account heartbeats and claims under its own name, so its leases sit
+    under e.g. ``maple-coder`` and would be invisible to the bare
+    ``maple`` series the host's load is read from). The match is a name
+    prefix — a hypothetical second physical host named ``maple-wood``
+    would also fall under ``maple``'s read; fleet hostnames are single
+    tokens, so in practice every ``<host>-<user>`` key is a builder
+    identity on this machine. A builder identity's OWN beat still
+    counts only its own leases — ``maple-coder`` cannot derive the bare
+    host name back from its own — so the bare host row is the
+    whole-physical-host series. A store without a pool (tests' fakes)
+    or any failure degrades to ``None`` — the meta key stays absent,
+    same contract as the other probes; it never fails the report.
+    """
+    pool = getattr(store, "pool", None)
+    if pool is None:
+        return None
+    try:
+        with pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT count(*) FROM refs r
+                 WHERE r.kind = 'job' AND r.retired_at IS NULL
+                   AND r.meta->>'job_type' = %s
+                   AND (r.meta->>'lease_host' = %s
+                        OR starts_with(r.meta->>'lease_host', %s))
+                   AND EXISTS (
+                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                          WHERE rt.ref_id = r.ref_id
+                            AND t.namespace = 'STATUS'
+                            AND t.value = 'running'
+                       )
+                """,
+                (_SLICE_JOB_TYPE, host, f"{host}-"),
+            ).fetchone()
+    except Exception:
+        log.warning("heartbeat: slice-count probe failed", exc_info=True)
+        return None
+    return int(row[0]) if row else 0
+
+
+def collect_compressor_mb() -> int | None:
+    """macOS memory-compressor footprint in MiB, else ``None``.
+
+    The memory arm of gr634242's differential: "load 18+ at 89% idle with
+    kernel_task burning CPU while the compressor holds ~48 GB" is the
+    compression-thrash signature — stamping the compressor's size on every
+    beat lets the load1 series be read against it without waiting for a
+    capture. ``vm_stat`` reports ``Pages occupied by compressor``; the
+    header names the page size (4 KB x86, 16 KB Apple Silicon). Non-Darwin
+    hosts (no userland compressor metric; PSI already covers Linux's
+    stall signal) and any probe failure return ``None`` — the meta key
+    stays absent, same degrade contract as the temp probe.
+    """
+    if platform.system() != "Darwin":
+        return None
+    try:
+        res = subprocess.run(
+            ["vm_stat"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        log.warning("heartbeat: vm_stat probe failed to run", exc_info=True)
+        return None
+    if res.returncode != 0:
+        return None
+    page_size: int | None = None
+    compressor_pages: int | None = None
+    for line in res.stdout.splitlines():
+        if page_size is None:
+            m = re.search(r"page size of (\d+) bytes", line)
+            if m:
+                page_size = int(m.group(1))
+                continue
+        if line.startswith("Pages occupied by compressor:"):
+            m = re.search(r"(\d+)", line)
+            if m:
+                compressor_pages = int(m.group(1))
+    if page_size is None or compressor_pages is None:
+        return None
+    return compressor_pages * page_size // (1024 * 1024)
+
+
 def _collect_and_upsert(
     store: Store, host: str, *, ephemeral: bool = False
 ) -> tuple[float | None, float | None, str]:
@@ -2255,6 +2374,20 @@ def _collect_and_upsert(
     if container_mem:
         meta["container_mem"] = container_mem
 
+    # gr634242 correlation fields: the run_slice count the scheduler
+    # holds running on this host and its <host>-<user> builder
+    # identities, and (macOS) the compressor's size — the two
+    # series STEWARD's load1 watch gets plotted against without a capture.
+    # meta carries the latest snapshot; the history append below keeps the
+    # same two on host_heartbeat_log (the meta UPSERT overwrites each beat,
+    # so only the log row preserves the series).
+    slices_running = collect_slices_running(store, host)
+    if slices_running is not None:
+        meta["slices_running"] = slices_running
+    compressor_mb = collect_compressor_mb()
+    if compressor_mb is not None:
+        meta["compressor_mb"] = compressor_mb
+
     # Footprint admission's live headroom (td655172): the measured
     # admittable free numbers the claim cross-checks footprint
     # reservations against — available minus the host's reserve, the same
@@ -2334,6 +2467,8 @@ def _collect_and_upsert(
             load5=load5,
             load15=load15,
             mem_used_pct=mem_used_pct,
+            slices_running=slices_running,
+            compressor_mb=compressor_mb,
             retention_days=_history_retention_days(),
             **serving,
         )

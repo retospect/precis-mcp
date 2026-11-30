@@ -15,7 +15,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -995,3 +1000,779 @@ def test_gate_image_defaults_lock_check_precis_dev_only() -> None:
 def test_node_exporter_colima_metric_probes_deploys_vm() -> None:
     ne = _yaml(_ROLE.parent / "node_exporter" / "defaults" / "main.yml")
     assert ne["node_exporter_colima_user"] == "deploy"
+
+
+# ── load-spike capture (gr634242) ─────────────────────────────────────
+
+
+def test_load_spike_script_is_installed_for_the_builder_user() -> None:
+    task = _task(_tasks(), "Install the load-spike capture script")
+    copy = task["ansible.builtin.copy"]
+    assert copy["src"] == "precis-load-spike"
+    assert copy["dest"] == "{{ precis_builder_home }}/.local/bin/precis-load-spike"
+    assert copy["owner"] == "{{ precis_builder_user }}"
+    assert copy["mode"] == "0755"
+    # .local/bin is created first — copy does not make parent dirs.
+    names = [str(t.get("name", "")) for t in _tasks()]
+    assert names.index("Ensure the builder user's .local/bin") < names.index(
+        "Install the load-spike capture script"
+    )
+    assert (_ROLE / "files" / "precis-load-spike").is_file()
+
+
+def test_load_spike_unit_is_a_darwin_ten_second_interval() -> None:
+    task = _task(_tasks(), "render + load the load-spike capture unit")
+    assert "darwin" in str(task["when"]), (
+        "service_unit renders periodic schedules on darwin only"
+    )
+    unit = task["vars"]
+    assert unit["service_unit_name"] == "builder-load-spike"
+    assert unit["service_unit_run_as"] == "{{ precis_builder_user }}"
+    # service_unit asserts exec present — a periodic unit without it
+    # fails the deploy before the plist renders.
+    assert (
+        unit["service_unit_exec"]
+        == "{{ precis_builder_home }}/.local/bin/precis-load-spike"
+    )
+    assert unit["service_unit_schedule"] == {"mode": "interval", "seconds": 10}
+    env = unit["service_unit_env"]
+    assert env["HOME"] == "{{ precis_builder_home }}"
+    # docker stats reads the builder user's colima VM socket.
+    assert ".colima/docker.sock" in env["DOCKER_HOST"]
+    assert "PRECIS_LOAD_SPIKE_PEER_CAPTURE_USERS" not in env
+
+
+def test_load_spike_deploy_unit_is_its_own_flag() -> None:
+    """The deploy account's unit and script copy sit behind their own
+    flag, off by default and independent of the builder's."""
+    d = _defaults()
+    assert d["precis_builder_spike_capture"] is False
+    assert d["precis_builder_spike_capture_deploy"] is False
+    assert (
+        _eval(
+            d["precis_builder_spike_capture_deploy_home"],
+            os_family="darwin",
+            precis_builder_spike_capture_deploy_user="deploy",
+        )
+        == "/Users/deploy"
+    )
+    assert (
+        _eval(
+            d["precis_builder_spike_capture_deploy_home"],
+            os_family="linux",
+            precis_builder_spike_capture_deploy_user="deploy",
+        )
+        == "/home/deploy"
+    )
+
+    tasks = _tasks()
+    ensure = _task(tasks, "Ensure deploy's .local/bin for the deploy capture")
+    assert ensure["when"] == "precis_builder_spike_capture_deploy | bool"
+    f = ensure["ansible.builtin.file"]
+    assert f["path"] == "{{ precis_builder_spike_capture_deploy_home }}/.local/bin"
+    assert f["owner"] == "{{ precis_builder_spike_capture_deploy_user }}"
+
+    install = _task(tasks, "Install the deploy load-spike capture script")
+    assert install["when"] == "precis_builder_spike_capture_deploy | bool"
+    copy = install["ansible.builtin.copy"]
+    assert copy["src"] == "precis-load-spike"
+    assert (
+        copy["dest"]
+        == "{{ precis_builder_spike_capture_deploy_home }}/.local/bin/precis-load-spike-deploy"
+    )
+    assert copy["owner"] == "{{ precis_builder_spike_capture_deploy_user }}"
+    names = [str(t.get("name", "")) for t in tasks]
+    assert names.index("Ensure deploy's .local/bin for the deploy capture") < (
+        names.index("Install the deploy load-spike capture script")
+    )
+
+    unit = _task(tasks, "render + load the deploy load-spike capture unit")
+    when = unit["when"]
+    assert 'os_family == "darwin"' in when
+    assert "precis_builder_spike_capture_deploy | bool" in when
+    v = unit["vars"]
+    assert v["service_unit_name"] == "builder-load-spike-deploy"
+    assert v["service_unit_run_as"] == "{{ precis_builder_spike_capture_deploy_user }}"
+    assert (
+        v["service_unit_exec"]
+        == "{{ precis_builder_spike_capture_deploy_home }}/.local/bin/precis-load-spike-deploy"
+    )
+    assert v["service_unit_schedule"] == {"mode": "interval", "seconds": 10}
+    env = v["service_unit_env"]
+    assert env["HOME"] == "{{ precis_builder_spike_capture_deploy_home }}"
+    assert env["DOCKER_HOST"] == (
+        "unix://{{ precis_builder_spike_capture_deploy_home }}/.colima/docker.sock"
+    )
+    assert "PRECIS_LOAD_SPIKE_PEER_CAPTURE_USERS" not in env
+
+
+def test_load_spike_install_is_gated_by_the_builder_flag() -> None:
+    tasks = _tasks()
+    for name in (
+        "Ensure the builder user's .local/bin",
+        "Install the load-spike capture script",
+    ):
+        assert _task(tasks, name)["when"] == "precis_builder_spike_capture | bool"
+    unit = _task(tasks, "render + load the load-spike capture unit")
+    assert "precis_builder_spike_capture | bool" in unit["when"]
+
+
+def _remove_tasks(unit: str, flag: str, home: str, executable: str) -> None:
+    tasks = _tasks()
+    off = f"not ({flag} | bool)"
+    plist = f"/Library/LaunchDaemons/com.precis.{unit}.plist"
+    script = f"{home}/.local/bin/{executable}"
+
+    bootout = next(
+        t
+        for t in tasks
+        if "ansible.builtin.command" in t
+        and t["ansible.builtin.command"]
+        == f"launchctl bootout system/com.precis.{unit}"
+    )
+    assert off in bootout["when"] and 'os_family == "darwin"' in bootout["when"]
+    assert bootout["failed_when"] is False, "not loaded must not fail the play"
+
+    gone = [
+        t
+        for t in tasks
+        if t.get("ansible.builtin.file", {}).get("state") == "absent"
+        and t["ansible.builtin.file"]["path"] in (plist, script)
+    ]
+    by_path = {t["ansible.builtin.file"]["path"]: t for t in gone}
+    assert set(by_path) == {plist, script}
+    assert off in by_path[plist]["when"]
+    assert 'os_family == "darwin"' in by_path[plist]["when"]
+    # the script copy goes on every OS
+    assert by_path[script]["when"] == off
+
+    # bootout is async: a verify must prove the label deregistered —
+    # after the tolerated bootout, before the file deletes — or a green
+    # play leaves a capture unit registered on a deleted plist.
+    verify = next(
+        t
+        for t in tasks
+        if isinstance(t.get("ansible.builtin.shell"), dict)
+        and f"launchctl print system/com.precis.{unit}"
+        in t["ansible.builtin.shell"]["cmd"]
+        and "exit 1" in t["ansible.builtin.shell"]["cmd"]
+    )
+    assert off in verify["when"] and 'os_family == "darwin"' in verify["when"]
+    assert verify.get("failed_when") is not False, (
+        "a label that survives bootout must fail the play"
+    )
+    inspect = next(
+        t for t in tasks if t.get("ansible.builtin.stat", {}).get("path") == plist
+    )
+    read_home = next(
+        t
+        for t in tasks
+        if isinstance(t.get("ansible.builtin.command"), dict)
+        and t["ansible.builtin.command"].get("argv", [])[-2:]
+        == ["Print :EnvironmentVariables:HOME", plist]
+    )
+    previous_home = read_home["register"]
+    previous_delete = next(
+        t
+        for t in tasks
+        if t.get("ansible.builtin.file", {}).get("path")
+        == f"{{{{ {previous_home}.stdout }}}}/.local/bin/{executable}"
+    )
+    assert previous_delete["ansible.builtin.file"]["state"] == "absent"
+    for task in (inspect, read_home, previous_delete):
+        assert off in task["when"] and 'os_family == "darwin"' in task["when"]
+    plist_exists = f"{inspect['register']}.stat.exists"
+    assert plist_exists in read_home["when"]
+    assert plist_exists in previous_delete["when"]
+    env = _env()
+    ctx = {previous_home: {"stdout": "/Users/previous"}, home[3:-3]: "/Users/current"}
+    assert all(
+        env.compile_expression(condition)(**ctx)
+        for condition in previous_delete["when"]
+        if condition.startswith(previous_home)
+    )
+    assert (
+        env.from_string(previous_delete["ansible.builtin.file"]["path"]).render(**ctx)
+        == f"/Users/previous/.local/bin/{executable}"
+    )
+    assert (
+        tasks.index(bootout)
+        < tasks.index(verify)
+        < tasks.index(inspect)
+        < tasks.index(read_home)
+        < tasks.index(previous_delete)
+        < tasks.index(by_path[plist])
+        < tasks.index(by_path[script])
+    )
+
+
+def test_load_spike_builder_flag_off_removes_unit_and_script() -> None:
+    _remove_tasks(
+        "builder-load-spike",
+        "precis_builder_spike_capture",
+        "{{ precis_builder_home }}",
+        "precis-load-spike",
+    )
+
+
+def test_load_spike_deploy_flag_off_removes_unit_and_script() -> None:
+    _remove_tasks(
+        "builder-load-spike-deploy",
+        "precis_builder_spike_capture_deploy",
+        "{{ precis_builder_spike_capture_deploy_home }}",
+        "precis-load-spike-deploy",
+    )
+
+
+@pytest.mark.parametrize("builder_enabled", [False, True])
+@pytest.mark.parametrize("deploy_enabled", [False, True])
+def test_load_spike_flags_manage_independent_executables(
+    builder_enabled: bool, deploy_enabled: bool
+) -> None:
+    env = _env()
+    ctx = {
+        **_defaults(),
+        "os_family": "darwin",
+        "precis_builder_spike_capture": builder_enabled,
+        "precis_builder_spike_capture_deploy": deploy_enabled,
+    }
+    for key in ("precis_builder_home", "precis_builder_spike_capture_deploy_home"):
+        ctx[key] = env.from_string(ctx[key]).render(**ctx)
+    assert ctx["precis_builder_home"] == ctx["precis_builder_spike_capture_deploy_home"]
+
+    tasks = _tasks()
+    installs = [
+        _task(tasks, "Install the load-spike capture script"),
+        _task(tasks, "Install the deploy load-spike capture script"),
+    ]
+    paths = [
+        env.from_string(task["ansible.builtin.copy"]["dest"]).render(**ctx)
+        for task in installs
+    ]
+    assert len(set(paths)) == 2
+    # Start with both copies present to exercise cleanup as well as enablement.
+    present = set(paths)
+    launched = set()
+    for task in tasks:
+        name = task["name"]
+        if "load-spike capture" not in name:
+            continue
+        conditions = task["when"]
+        if isinstance(conditions, str):
+            conditions = [conditions]
+        if not all(
+            env.compile_expression(condition)(**ctx) for condition in conditions
+        ):
+            continue
+        if task in installs:
+            present.add(paths[installs.index(task)])
+        elif name.startswith("Delete") and "script" in name:
+            path = task["ansible.builtin.file"]["path"]
+            present.discard(env.from_string(path).render(**ctx))
+        elif name.startswith("render + load"):
+            path = env.from_string(task["vars"]["service_unit_exec"]).render(**ctx)
+            assert path in present
+            launched.add(path)
+    expected = {
+        path
+        for path, enabled in zip(paths, (builder_enabled, deploy_enabled), strict=True)
+        if enabled
+    }
+    assert launched == present == expected
+
+
+def test_service_unit_reload_allows_a_clean_short_exit() -> None:
+    """service_unit's darwin reload can't demand a held pid from a
+    periodic unit — interval/calendar one-shots exit between ticks, so
+    the settle check must accept a clean short run (a still-running
+    tick, or `last exit code = 0`) instead of failing the deploy."""
+    tasks = _yaml(_DEPLOY / "roles" / "service_unit" / "tasks" / "main.yml")
+    reload = _task(tasks, "service_unit[{{ service_unit_name }}]: reload on change")
+    cmd = reload["ansible.builtin.shell"]["cmd"]
+    assert "service_unit_schedule.mode" in cmd, (
+        "the settle check must branch on the schedule mode"
+    )
+    assert "last exit code" in cmd, (
+        "a one-shot that already exited cleanly is the healthy periodic state"
+    )
+    assert "pid = [0-9]+" in cmd, "a tick in flight stays a pass"
+
+
+def test_load_spike_script_names_no_host_and_covers_the_differential() -> None:
+    """The gripe's bar — no hostnames/addresses in script or bundles — and
+    the four-cause differential (io wait, compressor, thermal,
+    oversubscription) drives the probe list."""
+    script = (_ROLE / "files" / "precis-load-spike").read_text(encoding="utf-8")
+    # No hostname-gathering commands anywhere in the bundle capture.
+    for cmd in ("hostname ", "hostname\n", "uname -n", "scutil --get"):
+        assert cmd not in script, cmd
+    for needle in (
+        "vm_stat",
+        "memory_pressure",
+        "pmset -g therm",
+        "iostat",
+        "/proc/pressure",
+        "colima ssh",
+        "docker stats",
+        "precis-slice-ops",
+        "ps -axM",
+        # the bundle states what its own run observed
+        "probes.txt",
+        "capture_user",
+        "pressure_stall",
+    ):
+        assert needle in script, needle
+    for gone in ("coverage:", "PEER_CAPTURE", "slice_accounts_not_covered"):
+        assert gone not in script, gone
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+def test_load_spike_bundle_fields_cannot_leak_endpoints_or_args(
+    tmp_path: Path,
+) -> None:
+    script = _ROLE / "files" / "precis-load-spike"
+    text = script.read_text(encoding="utf-8")
+    for leak in ("ps aux", "ps -ef", "-o args", "-o command", " -o cmd"):
+        assert leak not in text, leak
+
+    home = tmp_path / "home"
+    socket_path = home / ".colima" / "docker.sock"
+    socket_path.parent.mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    bundle_root = tmp_path / "bundles"
+    ops = tmp_path / "ops"
+    sample = "abcdef012345 2.5% 42MiB / 1GiB 3kB / 0B 0B / 0B 2"
+    probes = {
+        "uname": "echo Darwin",
+        "sysctl": "echo '{ 25.00 10.00 5.00 }'",
+        "colima": (
+            '[ "$*" = "ssh -- /bin/sh -s" ] || exit 1; '
+            'payload=$(cat); echo "$payload" | grep -q /proc/pressure/memory || exit 1; '
+            'echo "$DOCKER_HOST"; echo "$DOCKER_HOST" >&2; '
+            "echo 'sampled_at:2026-11-24T00:00:00Z'; "
+            "echo '== /proc/loadavg'; "
+            "echo '10.38 13.81 12.80 2/1234 5678'; "
+            "echo '== /proc/pressure/cpu'; "
+            "echo 'some avg10=1.00 avg60=2.00 avg300=3.00 total=4'; "
+            "echo 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0'; "
+            "echo '== /proc/pressure/io'; "
+            "echo 'some avg10=5.00 avg60=6.00 avg300=7.00 total=8'; "
+            "echo '== /proc/pressure/memory'; "
+            "echo 'some avg10=9.00 avg60=0.00 avg300=0.00 total=9'"
+        ),
+        "docker": (
+            'echo "$DOCKER_HOST"; echo "$DOCKER_HOST" >&2; '
+            'case "$DOCKER_HOST" in unix://*) ;; *) exit 1 ;; esac; '
+            f"echo '{sample}'"
+        ),
+        "ps": (
+            'case "$*" in '
+            # run_slice.py mints ps_identity under LC_ALL=C — the probe
+            # must re-read ps under the same locale, not the ambient
+            # C.UTF-8 this run exports (review td764933).
+            '*lstart*) [ "$LC_ALL" = C ] || exit 1; '
+            'echo "Mon Nov 23 12:00:00 2026 builder S";; '
+            "esac"
+        ),
+        "sleep": "exit 0",
+        "top": "exit 0",
+        "vm_stat": "exit 0",
+        "memory_pressure": "exit 0",
+        "iostat": "exit 0",
+        "pmset": "exit 0",
+    }
+    for name, command in probes.items():
+        probe = bin_dir / name
+        probe.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
+        probe.chmod(0o755)
+
+    for todo, identity, stem in (
+        (123, "Mon Nov 23 12:00:00 2026 builder", "j789"),
+        (456, "Mon Nov 23 11:00:00 2026 builder", "j789"),
+        (789, "Mon Nov 23 12:00:00 2026 builder", "land-j790"),  # land: not a build
+    ):
+        attempt = ops / f"td{todo}" / "attempt"
+        attempt.mkdir(parents=True)
+        (attempt / "pid").write_text("321\n", encoding="utf-8")
+        (attempt / "handle").write_text(
+            json.dumps(
+                {
+                    "pid": 321,
+                    "ps_identity": identity,
+                    "worktree": str(home / f"slice-td{todo}-{stem}"),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    # Stand in for the socket check without opening a listener in the sandbox.
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text(
+        "function [ {\n"
+        '  if [[ $1 == -S && $2 == "$HOME/.colima/docker.sock" ]]; then return 0; fi\n'
+        '  builtin [ "$@"\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["bash", str(script)],
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(home),
+            "BASH_ENV": str(bash_env),
+            "DOCKER_HOST": "tcp://docker.invalid:1234",
+            "LC_ALL": "C.UTF-8",
+            "PRECIS_LOAD_SPIKE_DIR": str(bundle_root),
+            "PRECIS_SLICE_OPS_DIR": str(ops),
+            "PRECIS_LOAD_SPIKE_THRESHOLD": "15",
+            "PRECIS_LOAD_SPIKE_COOLDOWN_S": "600",
+        },
+        check=True,
+        timeout=10,
+    )
+
+    # run_slice.py::ops_root falls back to precis-slice-ops-<uid> when
+    # workers share a temp dir; with no override the probe must find it.
+    tmpdir = tmp_path / "tmp"
+    fallback = tmpdir / "precis-slice-ops-501" / "td555" / "attempt"
+    fallback.mkdir(parents=True)
+    (fallback / "pid").write_text("321\n", encoding="utf-8")
+    (fallback / "handle").write_text(
+        json.dumps(
+            {
+                "pid": 321,
+                "ps_identity": "Mon Nov 23 12:00:00 2026 builder",
+                "worktree": str(home / "slice-td555-j791"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    fallback_root = tmp_path / "fallback-bundles"
+    env_fallback = {
+        k: v
+        for k, v in {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(home),
+            "BASH_ENV": str(bash_env),
+            "TMPDIR": str(tmpdir),
+            "LC_ALL": "C.UTF-8",
+            "PRECIS_LOAD_SPIKE_DIR": str(fallback_root),
+        }.items()
+        if k != "PRECIS_SLICE_OPS_DIR"
+    }
+    subprocess.run(["bash", str(script)], env=env_fallback, check=True, timeout=10)
+    (fb_bundle,) = fallback_root.glob("bundle-*")
+    assert "td555 jo791 pid=321" in (fb_bundle / "slices.txt").read_text(
+        encoding="utf-8"
+    )
+
+    (bundle,) = bundle_root.glob("bundle-*")
+    assert (bundle / "docker_stats.txt").read_text(encoding="utf-8") == f"{sample}\n"
+    assert (bundle / "slices.txt").read_text(
+        encoding="utf-8"
+    ) == "td123 jo789 pid=321\n"
+    pressure = (bundle / "vm_pressure.txt").read_text(encoding="utf-8")
+    assert pressure == (
+        "sampled_at:2026-11-24T00:00:00Z\n"
+        "== /proc/loadavg\n"
+        "10.38 13.81 12.80 2/1234 5678\n"
+        "== /proc/pressure/cpu\n"
+        "some avg10=1.00 avg60=2.00 avg300=3.00 total=4\n"
+        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+        "== /proc/pressure/io\n"
+        "some avg10=5.00 avg60=6.00 avg300=7.00 total=8\n"
+        "== /proc/pressure/memory\n"
+        "some avg10=9.00 avg60=0.00 avg300=0.00 total=9\n"
+    )
+    for name in ("vm_pressure", "docker_stats", "slices"):
+        timing = (bundle / f"{name}.txt.timing").read_text(encoding="utf-8")
+        assert "exit_status: 0" in timing
+        assert "started_at:" in timing and "finished_at:" in timing
+    # The preset tcp:// endpoint failed, the colima socket answered — the
+    # sidecar records the CLASS only, and probes.txt names it without
+    # the withheld address.
+    assert (bundle / "docker_stats.txt.endpoint").read_text(
+        encoding="utf-8"
+    ) == "colima\n"
+    probes_txt = (bundle / "probes.txt").read_text(encoding="utf-8")
+    assert "docker.invalid" not in probes_txt
+    assert "docker_endpoint: colima" in probes_txt
+    assert "capture_user:" in probes_txt
+    assert "probe vm_pressure: exit 0" in probes_txt
+    assert "probe docker_stats: exit 0" in probes_txt
+    assert "pressure_stall: read" in probes_txt
+    assert not (bundle / "coverage.txt").exists()
+
+
+def _spike_run(
+    tmp_path: Path,
+    colima: str,
+    docker: str,
+    extra_env: dict[str, str] | None = None,
+    *,
+    extra_probes: dict[str, str] | None = None,
+) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    probes = {
+        "uname": "echo Darwin",
+        "sysctl": "echo '{ 25.00 10.00 5.00 }'",
+        "colima": colima,
+        "docker": docker,
+        "ps": 'case "$*" in *lstart*) echo "Mon Nov 23 12:00:00 2026 builder S";; esac',
+        "sleep": "exit 0",
+        "top": "exit 0",
+        "vm_stat": "exit 0",
+        "memory_pressure": "exit 0",
+        "iostat": "exit 0",
+        "pmset": "exit 0",
+    }
+    probes.update(extra_probes or {})
+    for name, command in probes.items():
+        probe = bin_dir / name
+        probe.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
+        probe.chmod(0o755)
+    ops = tmp_path / "ops"
+    ops.mkdir()
+    bundle_root = tmp_path / "bundles"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path / "tmp"),
+        # Pin the preset endpoint so an ambient unix:// DOCKER_HOST
+        # cannot make the preset attempt answer.
+        "DOCKER_HOST": "tcp://preset.invalid:2375",
+        "PRECIS_SLICE_OPS_DIR": str(ops),
+        "PRECIS_LOAD_SPIKE_DIR": str(bundle_root),
+        "PRECIS_LOAD_SPIKE_THRESHOLD": "15",
+    }
+    if extra_env:
+        env.update(extra_env)
+    subprocess.run(
+        ["bash", str(_ROLE / "files" / "precis-load-spike")],
+        env=env,
+        check=True,
+        timeout=10,
+    )
+    (bundle,) = bundle_root.glob("bundle-*")
+    return bundle
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+@pytest.mark.parametrize("exit_status", [0, 7])
+def test_load_spike_linux_iostat_omits_hostname(
+    tmp_path: Path, exit_status: int
+) -> None:
+    bundle = _spike_run(
+        tmp_path,
+        colima="exit 1",
+        docker="exit 1",
+        extra_probes={
+            "uname": "echo Linux",
+            "cut": "echo 25.00",
+            "vmstat": "exit 0",
+            "iostat": (
+                "printf '%s\n' 'Linux 6.1 (builder.example.invalid) 11/30/26 _aarch64_ (8 CPU)'"
+                " '' 'Device r/s w/s' 'vda 3.00 4.00'\n"
+                f"exit {exit_status}"
+            ),
+        },
+    )
+    assert (bundle / "iostat.txt").read_text(encoding="utf-8").split() == [
+        "Device",
+        "r/s",
+        "w/s",
+        "vda",
+        "3.00",
+        "4.00",
+    ]
+    assert f"probe iostat: exit {exit_status}\n" in (bundle / "probes.txt").read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+def test_load_spike_probes_txt_records_a_failed_probe(tmp_path: Path) -> None:
+    """A probe that fails shows its non-zero exit in probes.txt; the
+    others stay at 0. No verdict line is written."""
+    bundle = _spike_run(tmp_path, colima="exit 1", docker="exit 1")
+    probes_txt = (bundle / "probes.txt").read_text(encoding="utf-8")
+    assert "probe vm_pressure: exit 1" in probes_txt
+    assert "probe docker_stats: exit 1" in probes_txt
+    assert "probe slices: exit 0" in probes_txt
+    assert "docker_endpoint: none" in probes_txt
+    assert "pressure_stall: not readable" in probes_txt
+    assert "coverage" not in probes_txt
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+def test_load_spike_probes_txt_reports_unreadable_pressure_file(
+    tmp_path: Path,
+) -> None:
+    """The in-VM read exits 0 but every /proc/pressure file is absent:
+    probes.txt says the pressure-stall read was not readable."""
+    colima = (
+        "echo 'sampled_at:2026-11-24T00:00:00Z'; "
+        "echo '== /proc/loadavg'; "
+        "echo '10.38 13.81 12.80 2/1234 5678'; "
+        "echo '== /proc/pressure/cpu'; echo '(absent)'; "
+        "echo '== /proc/pressure/io'; echo '(absent)'; "
+        "echo '== /proc/pressure/memory'; echo '(absent)'"
+    )
+    bundle = _spike_run(tmp_path, colima=colima, docker="exit 1")
+    probes_txt = (bundle / "probes.txt").read_text(encoding="utf-8")
+    assert "probe vm_pressure: exit 0" in probes_txt
+    assert "pressure_stall: not readable" in probes_txt
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+def test_load_spike_docker_rows_stay_with_their_endpoint(tmp_path: Path) -> None:
+    """A preset endpoint that emits a valid row and then exits non-zero
+    must not have that row attributed to the fallback: each attempt is
+    buffered and only the answering endpoint's rows are published with
+    its label (review td764933)."""
+    home = tmp_path / "home"
+    (home / ".colima").mkdir(parents=True)
+    # A real socket for the `-S` check; bound at a short path and linked
+    # in because pytest tmp dirs can exceed the AF_UNIX limit.
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(tmp_path / "d.sock"))
+    (home / ".colima" / "docker.sock").symlink_to(tmp_path / "d.sock")
+    preset_row = "aaaaaa000001 9.9% 10MiB / 1GiB 0B / 0B 0B / 0B 3"
+    colima_row = "bbbbbb000002 1.0% 20MiB / 1GiB 0B / 0B 0B / 0B 4"
+    docker = (
+        'case "$DOCKER_HOST" in '
+        f'unix://*) echo "{colima_row}";; '
+        f'*) echo "{preset_row}"; exit 1;; '
+        "esac"
+    )
+    try:
+        bundle = _spike_run(tmp_path, colima="exit 1", docker=docker)
+    finally:
+        listener.close()
+    # The preset attempt's row survives no misattribution to colima.
+    assert (bundle / "docker_stats.txt").read_text(
+        encoding="utf-8"
+    ) == f"{colima_row}\n"
+    assert (bundle / "docker_stats.txt.endpoint").read_text(
+        encoding="utf-8"
+    ) == "colima\n"
+    probes_txt = (bundle / "probes.txt").read_text(encoding="utf-8")
+    assert "docker_endpoint: colima" in probes_txt
+    assert "probe docker_stats: exit 0" in probes_txt
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+def test_load_spike_socket_probe_clears_an_inherited_docker_context(
+    tmp_path: Path,
+) -> None:
+    """DOCKER_CONTEXT outranks DOCKER_HOST in the docker CLI, so an
+    inherited context would send the explicit socket probe back to the
+    configured endpoint while the sidecar credited the socket. Socket
+    attempts clear the context (review td764933)."""
+    home = tmp_path / "home"
+    (home / ".colima").mkdir(parents=True)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(tmp_path / "d.sock"))
+    (home / ".colima" / "docker.sock").symlink_to(tmp_path / "d.sock")
+    count_file = tmp_path / "docker-calls"
+    context_row = "cccccc000003 5.0% 30MiB / 1GiB 0B / 0B 0B / 0B 5"
+    colima_row = "bbbbbb000002 1.0% 20MiB / 1GiB 0B / 0B 0B / 0B 4"
+    # Emulate the CLI's precedence: a non-empty DOCKER_CONTEXT queries the
+    # configured endpoint (down on the preset attempt, answering on the
+    # retry), never the DOCKER_HOST socket the sidecar would credit.
+    docker = (
+        f'n=$(cat "{count_file}" 2>/dev/null || echo 0); '
+        f'echo $((n + 1)) > "{count_file}"; '
+        'if [ -n "$DOCKER_CONTEXT" ]; then '
+        f'  [ "$n" -ge 1 ] && echo "{context_row}" && exit 0; '
+        "  exit 1; "
+        "fi; "
+        'case "$DOCKER_HOST" in '
+        f'unix://*) echo "{colima_row}";; '
+        "*) exit 1;; "
+        "esac"
+    )
+    try:
+        bundle = _spike_run(
+            tmp_path,
+            colima="exit 1",
+            docker=docker,
+            extra_env={"DOCKER_CONTEXT": "some-context"},
+        )
+    finally:
+        listener.close()
+    # With the context cleared the socket probe answers the colima row;
+    # a probe that re-queried the context would attribute its row to
+    # colima instead.
+    assert (bundle / "docker_stats.txt").read_text(
+        encoding="utf-8"
+    ) == f"{colima_row}\n"
+    assert (bundle / "docker_stats.txt.endpoint").read_text(
+        encoding="utf-8"
+    ) == "colima\n"
+    probes_txt = (bundle / "probes.txt").read_text(encoding="utf-8")
+    assert "docker_endpoint: colima" in probes_txt
+    assert "probe docker_stats: exit 0" in probes_txt
+
+
+def test_load_spike_prunes_even_without_new_spikes() -> None:
+    """Retention runs on the below-threshold polls too — a host that
+    spikes once and stays quiet would otherwise keep its bundles past
+    KEEP_DAYS forever. The throttled quiet-prune must sit BEFORE the
+    threshold early-exit."""
+    script = (_ROLE / "files" / "precis-load-spike").read_text(encoding="utf-8")
+    assert "last-prune" in script, "the hourly prune marker throttles it"
+    quiet_prune = script.index("last-prune")
+    threshold_exit = script.index('awk -v l="$load_now"')
+    assert quiet_prune < threshold_exit, (
+        "the prune must run before the load1 threshold early-exit"
+    )
+    # And the capture path keeps its own unthrottled prune (a full dir
+    # never blocks a capture).
+    capture_prune = script.index("-mtime", threshold_exit)
+    assert capture_prune > threshold_exit
+
+
+def test_load_spike_retention_drops_a_bundle_at_keep_days() -> None:
+    """find -mtime +N matches ages of N+1 whole days and up, so both
+    prune passes must use +$((KEEP_DAYS - 1)) — at +KEEP_DAYS a bundle
+    lived KEEP_DAYS+1 days (review td764933)."""
+    script = (_ROLE / "files" / "precis-load-spike").read_text(encoding="utf-8")
+    assert "prune_age=$(( KEEP_DAYS - 1 ))" in script
+    assert script.count('-mtime "+$prune_age"') == 2, (
+        "the quiet prune and the post-capture prune both use prune_age"
+    )
+    assert '-mtime "+$KEEP_DAYS"' not in script
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only bash probe script")
+def test_load_spike_retention_keeps_seven_days_not_eight(tmp_path: Path) -> None:
+    """Behavioural: with KEEP_DAYS=7 an 8-day-old bundle is pruned and a
+    6-day-old one kept, even on a below-threshold poll."""
+    bundle_root = tmp_path / "bundles"
+    old = bundle_root / "bundle-20251120T000000Z"
+    new = bundle_root / "bundle-20251124T000000Z"
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    now = time.time()
+    os.utime(old, (now - 8 * 86400, now - 8 * 86400))
+    os.utime(new, (now - 6 * 86400, now - 6 * 86400))
+    subprocess.run(
+        ["bash", str(_ROLE / "files" / "precis-load-spike")],
+        env={
+            **os.environ,
+            "PRECIS_LOAD_SPIKE_DIR": str(bundle_root),
+            # Never capture: retention must run on the quiet poll alone.
+            "PRECIS_LOAD_SPIKE_THRESHOLD": "999999",
+        },
+        check=True,
+        timeout=10,
+    )
+    assert not old.exists(), "an 8-day-old bundle is past KEEP_DAYS=7"
+    assert new.exists(), "a 6-day-old bundle is still inside KEEP_DAYS=7"
+    assert (bundle_root / "last-prune").exists()

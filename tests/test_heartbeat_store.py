@@ -272,6 +272,113 @@ def test_heartbeat_history_mem_column_and_rollup(store: Store) -> None:
     assert rows[0]["mem_max"] == 80.0
 
 
+def test_heartbeat_history_spike_correlation_columns(store: Store) -> None:
+    """gr634242/migration 0377_host_heartbeat_log_slice_corr: the per-beat slice-concurrency and
+    compressor samples land verbatim (unmeasured beats stay NULL) —
+    the series STEWARD's load1 watch is plotted against."""
+    store.record_heartbeat_history(
+        "oak-spike", load1=18.5, slices_running=6, compressor_mb=49152
+    )
+    store.record_heartbeat_history("oak-quiet", load1=0.5)
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT slices_running, compressor_mb FROM host_heartbeat_log "
+            "WHERE host = 'oak-spike'"
+        ).fetchone()
+        quiet = conn.execute(
+            "SELECT slices_running, compressor_mb FROM host_heartbeat_log "
+            "WHERE host = 'oak-quiet'"
+        ).fetchone()
+    assert row == (6.0, 49152.0)
+    assert quiet == (None, None)
+
+
+def test_heartbeat_history_exposes_spike_correlation_rollup(
+    store: Store,
+) -> None:
+    """The documented read path for the correlation columns: the hourly
+    rollup carries slices_*/compressor_* alongside load1_*, so an
+    operator can read a load spike against build concurrency and the
+    compressor without raw SQL."""
+    store.record_heartbeat_history(
+        "oak-roll", load1=18.5, slices_running=6, compressor_mb=49152
+    )
+    store.record_heartbeat_history(
+        "oak-roll", load1=7.5, slices_running=2, compressor_mb=16384
+    )
+    rows = _history_for(store, "oak-roll")
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["load1_avg"] == 13.0
+    assert r["load1_max"] == 18.5
+    assert r["slices_avg"] == 4.0
+    assert r["slices_max"] == 6.0
+    assert r["compressor_avg"] == 32768.0
+    assert r["compressor_max"] == 49152.0
+
+    store.record_heartbeat_history("oak-noslice", load1=0.5)
+    (quiet,) = _history_for(store, "oak-noslice")
+    for key in ("slices_avg", "slices_max", "compressor_avg", "compressor_max"):
+        assert quiet[key] is None
+
+
+def test_heartbeat_history_peak_columns_are_beat_aligned(store: Store) -> None:
+    """The *_max columns are independent maxima and can come from different
+    beats; ``*_at_peak`` is read off the beat that set ``load1_max``."""
+    store.record_heartbeat_history(
+        "oak-align", load1=18.5, slices_running=2, compressor_mb=1000
+    )
+    store.record_heartbeat_history(
+        "oak-align", load1=7.5, slices_running=6, compressor_mb=9000
+    )
+    (r,) = _history_for(store, "oak-align")
+    assert r["load1_max"] == 18.5
+    assert r["slices_max"] == 6.0 and r["compressor_max"] == 9000.0
+    assert r["slices_at_peak"] == 2.0
+    assert r["compressor_at_peak"] == 1000.0
+
+
+def test_heartbeat_history_peak_ignores_beats_without_measured_load(
+    store: Store,
+) -> None:
+    """Review td764933: a beat with NULL load1 is not a peak candidate —
+    the ``*_at_peak`` read must skip it even when its correlation
+    samples are the hour's largest."""
+    store.record_heartbeat_history(
+        "oak-mixed", load1=None, slices_running=9, compressor_mb=9000
+    )
+    store.record_heartbeat_history(
+        "oak-mixed", load1=5.0, slices_running=2, compressor_mb=2000
+    )
+    (r,) = _history_for(store, "oak-mixed")
+    assert r["load1_max"] == 5.0
+    # The independent maxima still read every beat...
+    assert r["slices_max"] == 9.0 and r["compressor_max"] == 9000.0
+    # ...but the peak-aligned pair comes from the measured-load beat.
+    assert r["slices_at_peak"] == 2.0
+    assert r["compressor_at_peak"] == 2000.0
+
+
+def test_heartbeat_history_peak_null_when_no_beat_measured_load(
+    store: Store,
+) -> None:
+    """Review td764933: with every load1 in the hour NULL there is no
+    peak beat, so ``*_at_peak`` must be NULL — not the latest beat's
+    correlation values posing as a peak sample."""
+    store.record_heartbeat_history(
+        "oak-noload", load1=None, slices_running=4, compressor_mb=1000
+    )
+    store.record_heartbeat_history(
+        "oak-noload", load1=None, slices_running=7, compressor_mb=2000
+    )
+    (r,) = _history_for(store, "oak-noload")
+    assert r["beats"] == 2
+    assert r["load1_max"] is None
+    assert r["slices_max"] == 7.0 and r["compressor_max"] == 2000.0
+    assert r["slices_at_peak"] is None
+    assert r["compressor_at_peak"] is None
+
+
 def test_set_host_retired_stamps_and_clears(store: Store) -> None:
     """The marker that takes a decommissioned host off nursery's host-dark
     detector. An ISO timestamp, not `true`: "when was this retired" is the

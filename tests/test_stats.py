@@ -323,13 +323,24 @@ def _seed_llm_call(store, *, minutes_ago: float, duration_ms: int = 60000) -> No
 
 class TestQueryUtilization:
     def test_cpu_rollup_reads_heartbeat_history(self, store) -> None:
-        store.record_heartbeat_history("util-host", temp_c=55.0, load1=2.0)
+        store.record_heartbeat_history(
+            "util-host",
+            temp_c=55.0,
+            load1=2.0,
+            slices_running=3,
+            compressor_mb=49152,
+        )
         rows = _query_cpu_utilization(store, 24.0)
         mine = [r for r in rows if r["host"] == "util-host"]
         assert len(mine) == 1
         assert mine[0]["beats"] == 1
         assert mine[0]["load1_avg"] == 2.0
         assert mine[0]["temp_max"] == 55.0
+        # gr634242: the correlation columns ride the same row.
+        assert mine[0]["slices_max"] == 3
+        assert mine[0]["compressor_max"] == 49152
+        assert mine[0]["slices_at_peak"] == 3
+        assert mine[0]["compressor_at_peak"] == 49152
 
     def test_llm_hourly_duty_cycle(self, store) -> None:
         # Two 60s calls in the current hour → busy_pct sums both.

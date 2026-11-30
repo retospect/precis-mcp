@@ -1,0 +1,379 @@
+#!/usr/bin/env bash
+# precis-load-spike — spike-triggered load capture (gr634242).
+#
+# One-shot probe the host's job scheduler fires every ~10 s
+# (roles/precis_builder_host renders the launchd interval unit). When
+# load1 crosses THRESHOLD and the cooldown has passed, write ONE bundle
+# of root-free diagnostics under STATE_DIR, prune bundles that reach
+# KEEP_DAYS of age, and exit. Below the threshold the whole run is a
+# loadavg read and an early exit — the 10 s cadence is the poll, not the
+# load. Retention runs on the quiet polls too (a host can stay under the
+# threshold for days), throttled to hourly so the cadence stays cheap.
+#
+# The bundle separates gr634242's four candidate causes:
+#   (a) disk / shared-folder I/O wait from concurrent builds in the
+#       container VM   -> iostat throughput + in-VM io PSI
+#   (b) memory-compressor thrash (kernel_task CPU, compressor ~48 GB)
+#                        -> vm_stat deltas + memory_pressure
+#   (c) thermal throttling                          -> pmset speed limit
+#   (d) plain oversubscription (many runnable threads)-> ps -axM states
+# plus the correlation half: the run_slice job ids live on the host, and
+# the container VM's /proc/loadavg + /proc/pressure/* (pressure-stall
+# numbers say directly whether tasks wait on io, memory or cpu).
+#
+# A bundle states only what its own run observed: probes.txt names the
+# capturing account, the docker endpoint class, each probe's exit status
+# and whether the container VM's pressure-stall read came back.
+#
+# Probes are root-free. Optional privileged sampling is an operator step.
+# Keep diagnostics restricted to metrics and job identifiers. Drop probe
+# stderr, which can name endpoints, local paths, or command arguments.
+#
+# Env knobs (all optional):
+#   PRECIS_LOAD_SPIKE_DIR        bundle root (default ~/.cache/precis-load-spike)
+#   PRECIS_LOAD_SPIKE_THRESHOLD  load1 that triggers a capture (default 15)
+#   PRECIS_LOAD_SPIKE_COOLDOWN_S min seconds between bundles (default 600)
+#   PRECIS_LOAD_SPIKE_KEEP_DAYS  bundle retention (default 7)
+#   PRECIS_SLICE_OPS_DIR         run_slice ops root override (same meaning
+#                                as in run_slice.py; default scans
+#                                $TMPDIR + /tmp + per-user/per-service
+#                                /var/folders temp dirs, all suffixed
+#                                /precis-slice-ops, plus the per-uid
+#                                /precis-slice-ops-<uid> fallback)
+
+set -u
+umask 077
+
+os=$(uname -s)
+STATE_DIR=${PRECIS_LOAD_SPIKE_DIR:-${HOME:+$HOME/.cache/precis-load-spike}}
+STATE_DIR=${STATE_DIR:-${TMPDIR:-/tmp}/precis-load-spike}
+THRESHOLD=${PRECIS_LOAD_SPIKE_THRESHOLD:-15}
+COOLDOWN=${PRECIS_LOAD_SPIKE_COOLDOWN_S:-600}
+KEEP_DAYS=${PRECIS_LOAD_SPIKE_KEEP_DAYS:-7}
+MARKER="$STATE_DIR/last-capture"
+PRUNE_MARKER="$STATE_DIR/last-prune"
+case $THRESHOLD in ''|*[!0-9.]*) THRESHOLD=15 ;; esac
+case $COOLDOWN in ''|*[!0-9]*) COOLDOWN=600 ;; esac
+case $KEEP_DAYS in ''|*[!0-9]*) KEEP_DAYS=7 ;; esac
+# find -mtime +N matches ages of N+1 whole days and up, so pruning at
+# +KEEP_DAYS would hold a bundle KEEP_DAYS+1 days; +$((KEEP_DAYS - 1))
+# drops it once it reaches KEEP_DAYS days.
+prune_age=$(( KEEP_DAYS - 1 ))
+[ "$prune_age" -ge 0 ] || prune_age=0
+
+# The account the capture runs as (reported in probes.txt).
+capture_user=$(id -un 2>/dev/null || echo unknown)
+
+load1() {
+    if [ "$os" = "Darwin" ]; then
+        # "{ 10.38 13.81 12.80 }" -> first field
+        sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}'
+    else
+        cut -d' ' -f1 /proc/loadavg 2>/dev/null
+    fi
+}
+
+# Seconds since $1's mtime; prints a huge number when absent.
+file_age_s() {
+    local m
+    m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null)
+    case $m in
+        ''|*[!0-9]*) echo 999999999 ;;
+        *) echo $(( $(date +%s) - m )) ;;
+    esac
+}
+
+# Each probe owns a process group (as in the Colima metrics exporter).
+# On timeout kill the group, including Docker/SSH descendants, then reap
+# the leader. The separate timing file also covers empty or failed probes.
+_capture_probe() {
+    local secs=$1 out=$2 rc
+    shift 2
+    date -u '+started_at: %Y-%m-%dT%H:%M:%SZ' >"$out.timing"
+    perl -e '
+        my $seconds = shift;
+        my $pid = fork;
+        exit 125 unless defined $pid;
+        if ($pid == 0) {
+            setpgrp(0, 0) or exit 125;
+            exec @ARGV;
+            exit 127;
+        }
+        my $timed_out;
+        $SIG{ALRM} = sub {
+            $timed_out = 1;
+            kill "KILL", -$pid or kill "KILL", $pid;
+        };
+        alarm $seconds;
+        1 while waitpid($pid, 0) == -1 && $!{EINTR};
+        my $status = $?;
+        alarm 0;
+        exit 124 if $timed_out;
+        exit(128 + ($status & 127)) if $status & 127;
+        exit($status >> 8);
+    ' "$secs" "$@" >"$out" 2>/dev/null
+    rc=$?
+    printf 'exit_status: %s\n' "$rc" >>"$out.timing"
+    date -u '+finished_at: %Y-%m-%dT%H:%M:%SZ' >>"$out.timing"
+}
+
+# Retention runs on every poll — expired bundles must age out even while
+# the host sits under the threshold for days (the capture path below
+# would otherwise never run). Hourly-throttled so the 10 s cadence stays
+# a loadavg read plus, at most once an hour, one find on a small dir.
+if [ -d "$STATE_DIR" ] && [ "$(file_age_s "$PRUNE_MARKER")" -gt 3600 ]; then
+    find "$STATE_DIR" -mindepth 1 -maxdepth 1 -type d -name 'bundle-*' \
+        -mtime "+$prune_age" -exec rm -rf {} + 2>/dev/null
+    touch "$PRUNE_MARKER" 2>/dev/null
+fi
+
+load_now=$(load1)
+[ -n "$load_now" ] || exit 0
+awk -v l="$load_now" -v t="$THRESHOLD" 'BEGIN {exit !(l+0 >= t+0)}' || exit 0
+
+mkdir -p "$STATE_DIR" || exit 0
+if [ "$(file_age_s "$MARKER")" -lt "$COOLDOWN" ]; then
+    exit 0
+fi
+
+# One capture at a time: a wedged probe must not pile up copies under a
+# 10 s scheduler. mkdir is the portable atomic lock; a lock older than
+# 15 min is a killed capture's leftover — steal it rather than let one
+# wedged run mute the watcher forever.
+if ! mkdir "$STATE_DIR/.lock" 2>/dev/null; then
+    lm=$(stat -c %Y "$STATE_DIR/.lock" 2>/dev/null \
+        || stat -f %m "$STATE_DIR/.lock" 2>/dev/null)
+    case $lm in ''|*[!0-9]*) lm=0 ;; esac
+    if [ "$lm" -gt 0 ] && [ $(( $(date +%s) - lm )) -gt 900 ]; then
+        rmdir "$STATE_DIR/.lock" 2>/dev/null
+        mkdir "$STATE_DIR/.lock" 2>/dev/null || exit 0
+    else
+        exit 0
+    fi
+fi
+trap 'rmdir "$STATE_DIR/.lock" 2>/dev/null' EXIT
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+bundle="$STATE_DIR/bundle-$stamp"
+mkdir -p "$bundle" || exit 0
+touch "$MARKER"
+
+# The same payload runs in Colima on Darwin and locally on Linux.
+pressure_sample='
+    date -u +sampled_at:%Y-%m-%dT%H:%M:%SZ
+    for f in /proc/loadavg /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory "$@"; do
+        echo "== $f"
+        cat "$f" 2>/dev/null || echo "(absent)"
+    done
+'
+
+# Start the VM sample first. The other probes run alongside it so a slow
+# daemon, slice scan or second vm_stat cannot age the initial samples.
+if [ "$os" = "Darwin" ]; then
+    _capture_probe 25 "$bundle/vm_pressure.txt" /bin/bash -o pipefail -c \
+        'printf "%s\n" "$1" | colima ssh -- /bin/sh -s | awk "$2"' pressure "$pressure_sample" '
+            /^sampled_at:[0-9TZ:-]+$/ ||
+            /^== \/proc\/(loadavg|pressure\/(cpu|io|memory))$/ ||
+            /^[0-9.]+ [0-9.]+ [0-9.]+ [0-9]+\/[0-9]+ [0-9]+$/ ||
+            /^(some|full) avg10=[0-9.]+ avg60=[0-9.]+ avg300=[0-9.]+ total=[0-9]+$/ ||
+            /^\(absent\)$/ {print}
+        ' &
+    _capture_probe 25 "$bundle/top.txt" top -l 2 -o cpu -n 25 \
+        -stats pid,command,cpu,state,threads,csw,pageins &
+    _capture_probe 10 "$bundle/vm_stat.1.txt" vm_stat &
+    ( sleep 5; _capture_probe 10 "$bundle/vm_stat.2.txt" vm_stat ) &
+    _capture_probe 10 "$bundle/memory_pressure.txt" memory_pressure &
+    _capture_probe 15 "$bundle/iostat.txt" iostat -d -c 3 &
+    _capture_probe 10 "$bundle/pmset_therm.txt" pmset -g therm &
+    _capture_probe 15 "$bundle/thread_states.txt" /bin/bash -o pipefail -c \
+        'ps -axM -o pid= -o stat= | tee "$1" | awk "{print \$NF}" | sort | uniq -c' \
+        threads "$bundle/ps_threads.txt" &
+else
+    _capture_probe 10 "$bundle/vm_pressure.txt" /bin/sh -c \
+        "$pressure_sample" pressure /proc/vmstat &
+    _capture_probe 15 "$bundle/ps_top.txt" \
+        ps -eo pid,ppid,comm,state,pcpu,nlwp --sort=-pcpu &
+    _capture_probe 15 "$bundle/thread_states.txt" /bin/bash -o pipefail -c \
+        'ps -eLo pid=,stat= | tee "$1" | awk "{print \$NF}" | sort | uniq -c' \
+        threads "$bundle/ps_threads.txt" &
+    _capture_probe 15 "$bundle/vmstat.txt" vmstat 1 3 &
+    if command -v iostat >/dev/null 2>&1; then
+        # The sysstat banner includes the host's nodename.
+        _capture_probe 15 "$bundle/iostat.txt" /bin/bash -o pipefail -c \
+            'LC_ALL=C iostat -dx 1 3 | awk "\$1 != \"Linux\""' &
+    fi
+fi
+
+# Try the configured Docker endpoint and then local sockets. Only emit
+# container IDs and resource usage, with no endpoint or container name.
+# The CLASS of the endpoint that answered goes to a sidecar file so
+# probes.txt can say whose VM was sampled — a preset tcp:// DOCKER_HOST
+# value must never reach the bundle, so only the class is recorded.
+_capture_probe 20 "$bundle/docker_stats.txt" /bin/bash -o pipefail -c '
+    out=$2
+    docker_stats() {
+        local entry label sock format rows
+        format="{{.ID}} {{.CPUPerc}} {{.MemUsage}} {{.NetIO}} {{.BlockIO}} {{.PIDs}}"
+        # Buffer each attempt: an endpoint can emit valid rows and still
+        # exit non-zero — streaming them would attribute those rows to
+        # whichever fallback answers (review td764933).
+        if rows=$(docker stats --no-stream --format "$format"); then
+            [ -z "$rows" ] || printf "%s\n" "$rows"
+            echo preset >"$out.endpoint"
+            return 0
+        fi
+        for entry in "colima:$HOME/.colima/docker.sock" \
+                     "rootless:${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" \
+                     "system:/var/run/docker.sock"; do
+            label=${entry%%:*}
+            sock=${entry#*:}
+            [ -S "$sock" ] || continue
+            # DOCKER_CONTEXT outranks DOCKER_HOST in the docker CLI, so an
+            # inherited context must be cleared or the probe queries the
+            # configured endpoint while the sidecar credits this socket
+            # (review td764933).
+            if rows=$(DOCKER_CONTEXT= DOCKER_HOST="unix://$sock" \
+                docker stats --no-stream --format "$format"); then
+                [ -z "$rows" ] || printf "%s\n" "$rows"
+                echo "$label" >"$out.endpoint"
+                return 0
+            fi
+        done
+        echo none >"$out.endpoint"
+        return 1
+    }
+    docker_stats | awk "$1"
+' docker-stats '
+    NF == 12 && $1 ~ /^[0-9a-f]+$/ && $2 ~ /^[0-9.]+%$/ &&
+    $4 == "/" && $7 == "/" && $10 == "/" && $12 ~ /^[0-9]+$/ {
+        unit = "^[0-9.]+[kKMGTPE]?i?B$"
+        if ($3 ~ unit && $5 ~ unit && $6 ~ unit && $8 ~ unit && $9 ~ unit && $11 ~ unit) print
+    }
+' "$bundle/docker_stats.txt" &
+
+# Match run_slice.py's persisted handle identity. A PID alone (including
+# a baseline with no identity yet) is insufficient to attribute the load.
+# A running build is a slice worktree with no -land- part (land jobs are
+# excluded, as in workers/heartbeat.py::collect_slices_running).
+# Emit identifiers only. Never copy handle content or ops/worktree paths.
+if [ -n "${PRECIS_SLICE_OPS_DIR:-}" ]; then
+    handles=("$PRECIS_SLICE_OPS_DIR"/td[0-9]*/*/handle)
+else
+    handles=(
+        "${TMPDIR:-/tmp}"/precis-slice-ops*/td[0-9]*/*/handle
+        /tmp/precis-slice-ops*/td[0-9]*/*/handle
+        /var/folders/*/*/T/precis-slice-ops*/td[0-9]*/*/handle
+        /var/folders/*/*/T/*/precis-slice-ops*/td[0-9]*/*/handle
+    )
+fi
+_capture_probe 15 "$bundle/slices.txt" perl -MJSON::PP -e '
+    my $os = shift;
+    # run_slice.py mints ps_identity under LC_ALL=C and the lstart text
+    # is locale-shaped — the re-read must use the same locale or a
+    # non-C ambient locale makes live slices compare unequal and drop
+    # out of slices.txt (review td764933).
+    local $ENV{LC_ALL} = "C";
+    sub read_file {
+        open my $file, "<", $_[0] or return;
+        local $/;
+        return <$file>;
+    }
+    my $boot = $os eq "Darwin" ? "" : read_file("/proc/sys/kernel/random/boot_id");
+    chomp $boot if defined $boot;
+    my (%seen, %reported);
+    for my $handle (@ARGV) {
+        next if $seen{$handle}++;
+        my ($attempt, $todo) = $handle =~ m{^(.*/(td[0-9]+)/[^/]+)/handle$};
+        next unless defined $attempt && !-e "$attempt/exit";
+        my $record = eval { decode_json(read_file($handle) // "") };
+        next unless ref($record) eq "HASH";
+        my $pid = $record->{pid} // "";
+        next unless $pid =~ /\A[0-9]+\z/ && $pid > 1;
+        my $pid_file = read_file("$attempt/pid");
+        next if defined $pid_file && $pid_file !~ /\A$pid\s*\z/;
+        if ($os eq "Darwin") {
+            open my $ps, "-|", "ps", "-o", "lstart=,user=,stat=", "-p", $pid or next;
+            my @fields = split " ", (<$ps> // "");
+            close $ps or next;
+            my $state = pop @fields // "";
+            next if !$state || $state =~ /^Z/;
+            next unless join(" ", @fields) eq ($record->{ps_identity} // "");
+        } else {
+            next unless defined $boot && $boot eq ($record->{boot_id} // "");
+            my $stat = read_file("/proc/$pid/stat") // "";
+            $stat =~ s/^.*\) //s or next;
+            my @fields = split " ", $stat;
+            next if ($fields[0] // "Z") eq "Z";
+            next unless defined $fields[19] && $fields[19] eq ($record->{start_time} // "");
+        }
+        next if -e "$attempt/exit";
+        my ($job) = ($record->{worktree} // "") =~ m{(?:^|/)slice-$todo-j([0-9]+)$};
+        next unless defined $job && !$reported{"$todo/$job/$pid"}++;
+        print "$todo jo$job pid=$pid\n";
+    }
+' "$os" "${handles[@]}" &
+
+{
+    echo "# precis-load-spike bundle $stamp (gr634242)"
+    echo "trigger_load1: $load_now  threshold: $THRESHOLD"
+    echo "platform: $(uname -srm 2>/dev/null)"
+    echo "capture_user: $capture_user"
+} >"$bundle/meta.txt"
+
+wait
+
+# probes.txt: only what this run observed — the capturing account, the
+# docker endpoint class that answered, each probe's exit status, and
+# whether the container VM's pressure-stall read came back.
+docker_endpoint=$(cat "$bundle/docker_stats.txt.endpoint" 2>/dev/null || echo missing)
+
+# `read` requires a readable sample file, a successful parse AND
+# validated samples from all four files. A pipe to tr would mask awk's
+# "can't open file" exit and report the empty result as a pass.
+psi_missing="unreadable"
+if [ -r "$bundle/vm_pressure.txt" ] && missing=$(
+    awk '
+        /^== / { sec = $2; next }
+        sec == "/proc/loadavg" &&
+            $0 ~ /^[0-9.]+ [0-9.]+ [0-9.]+ [0-9]+\/[0-9]+ [0-9]+$/ {
+                got[sec] = 1
+            }
+        (sec == "/proc/pressure/cpu" || sec == "/proc/pressure/io" ||
+            sec == "/proc/pressure/memory") && $0 ~ /avg10=/ {
+                got[sec] = 1
+            }
+        END {
+            req[1] = "/proc/loadavg"; req[2] = "/proc/pressure/cpu"
+            req[3] = "/proc/pressure/io"; req[4] = "/proc/pressure/memory"
+            for (i = 1; i <= 4; i++)
+                if (!got[req[i]]) print req[i]
+        }
+    ' "$bundle/vm_pressure.txt" 2>/dev/null
+); then
+    psi_missing=$(printf '%s\n' "$missing" | tr '\n' ' ')
+fi
+if [ -z "${psi_missing% }" ]; then
+    pressure_read=read
+else
+    pressure_read="not readable (${psi_missing% })"
+fi
+
+{
+    echo "capture_user: $capture_user"
+    echo "docker_endpoint: $docker_endpoint"
+    for timing in "$bundle"/*.txt.timing; do
+        [ -e "$timing" ] || continue
+        name=${timing##*/}
+        name=${name%.txt.timing}
+        rc=$(awk -F': ' '/^exit_status: /{print $2; exit}' "$timing" 2>/dev/null)
+        echo "probe $name: exit ${rc:-unknown}"
+    done
+    echo "pressure_stall: $pressure_read"
+} >"$bundle/probes.txt"
+
+# Retention again after capture so pruning never delays a spike sample.
+find "$STATE_DIR" -mindepth 1 -maxdepth 1 -type d -name 'bundle-*' \
+    -mtime "+$prune_age" -exec rm -rf {} + 2>/dev/null
+
+echo "precis-load-spike: load1 $load_now >= $THRESHOLD -> $bundle"
+exit 0

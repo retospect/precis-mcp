@@ -135,6 +135,7 @@
         sleep 1
         launchctl kickstart "system/${unit}" 2>/dev/null || true
         sleep 1
+      {% if service_unit_schedule.mode == 'keepalive' %}
         if launchctl print "system/${unit}" 2>/dev/null | grep -qE 'pid = [0-9]+'; then
           # settle re-assert: confirm it's STILL up after a window, catching a
           # residual late teardown before we call the reload a success (gr176223).
@@ -144,6 +145,19 @@
             exit 0
           fi
         fi
+      {% else %}
+        # interval/calendar one-shots exit between ticks — "up" is never a
+        # held pid. Healthy = registered, and its kickstart run either
+        # still in flight (pid =) or already finished cleanly
+        # (last exit code = 0 — a missing/wedged exec surfaces as a
+        # non-zero code or a never-ran job, both retried then failed).
+        sleep 8
+        if launchctl print "system/${unit}" 2>/dev/null \
+            | grep -qE 'pid = [0-9]+|last exit code = 0( |$)'; then
+          echo "${unit}: registered, clean periodic run (attempt ${attempt})"
+          exit 0
+        fi
+      {% endif %}
         echo "${unit}: not running after attempt ${attempt}, retrying" >&2
         sleep 2
       done
