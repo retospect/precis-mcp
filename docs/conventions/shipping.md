@@ -419,6 +419,16 @@ the next release.
 
 ## /qland — pytest-ungated burst-land (the default lane)
 
+Before a factory `--quick` ship, `land_slice` runs `scripts/test` on
+added, modified or renamed `tests/**/test_*.py` files after integrating
+the launch tip. This also applies after a checked gate falls back to
+`--quick`. The lander reruns failed IDs on the launch tip and reports
+pre-existing failures in the `lander:` comment. New failures, a run that
+cannot start, or a run exceeding `QUICK_TEST_TIMEOUT_S` (15 minutes)
+fail the land and return the build to its builder (gr817941). A run the
+host cannot admit or start (capacity) defers the land attempt-free —
+the branch is never charged for the host's capacity.
+
 `--quick`: ruff + secret scan + the fast DB-free guards (skill vocabulary,
 render, type-ignore ratchet, next-literal ratchet, ruff scripts-excludes sync,
 scripts-use-uv shebangs) + mypy on the changed `src/`/`tests/` python

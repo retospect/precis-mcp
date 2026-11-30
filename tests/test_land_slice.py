@@ -284,6 +284,22 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
     monkeypatch.setattr(run_slice, "changed_paths", fake_changed_paths)
     monkeypatch.setattr(land_slice, "spot_selection", lambda tree: calls["spot"])
+    # gr817941: the quick land's test step runs ``scripts/test``; no test
+    # reaches a container. ``test_runs`` records (cwd, targets) for the
+    # branch run and the launch-tip rerun; ``test_result`` answers the
+    # first, ``tip_result`` the second.
+    calls["test_runs"] = []
+    calls["test_result"] = ("pass", [], "")
+    calls["tip_result"] = ("pass", [], "")
+
+    def fake_scripts_test(
+        ctx: _Ctx, tree: Path, targets: list[str], timeout_s: float
+    ) -> tuple[str, list[str], str]:
+        calls["test_runs"].append((tree, list(targets)))
+        key = "test_result" if len(calls["test_runs"]) == 1 else "tip_result"
+        return calls[key]
+
+    monkeypatch.setattr(land_slice, "_run_scripts_test", fake_scripts_test)
     monkeypatch.setattr(land_slice, "_launch", fake_launch)
     monkeypatch.setattr(land_slice, "_process_alive", lambda pid: calls["alive"])
     monkeypatch.setattr(
@@ -4958,12 +4974,15 @@ def test_poll_full_selector_refusal_relaunches_quick(
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     # A --quick default land never runs the selector: only a checked run
     # (params.checked, e.g. a PR land) can take the FULL refusal.
+    _stand_tests(seams, "tests/test_a.py")
     ctx = _Ctx(store, {**_params(seams), "checked": True})
     handle = land_slice.submit(ctx, None)
+    assert seams["test_runs"] == []
     _finish(handle, 1, FULL_REFUSAL_LOG)
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is False
     assert pctx.status is None and pctx.failure is None
+    assert seams["test_runs"] == [(seams["tree"], ["tests/test_a.py"])]
     [(first, _kw1), (second, _kw2)] = seams["launch"]
     assert first[1] == "--checked"
     assert second[1] == "--quick" and second[2] == SUBJECT
@@ -10526,3 +10545,260 @@ def test_submit_refuses_a_land_tree_that_cannot_import_the_gate_extras(
         "Provision the pinned build-ref host" in msg for msg in store.comments(42)
     )
     assert seams["launch"] == []
+
+
+# -- gr817941: the quick land runs the test files the diff changes ------------
+
+
+def _stand_tests(seams: dict[str, Any], *names: str) -> None:
+    """Stand ``names`` in the land's clone (the step skips a path that is
+    gone) and name them in the diff."""
+    tree = seams["tree"]
+    for name in names:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("", encoding="utf-8")
+    seams["changed_paths"] = ["src/precis/x.py", *names]
+
+
+def test_quick_land_red_test_file_stops_before_ship(seams: dict[str, Any]) -> None:
+    store = _Store()
+    store.add_todo(42)
+    _stand_tests(seams, "tests/test_a.py")
+    seams["test_result"] = ("red", ["tests/test_a.py::test_x"], "")
+    seams["tip_result"] = ("pass", [], "")
+    ctx, handle = _submit(store, seams)
+    assert handle is None
+    assert ctx.failure is not None and "tests/test_a.py::test_x" in ctx.failure
+    assert seams["launch"] == []
+    assert any("tests/test_a.py::test_x" in c for c in store.comments(42))
+    assert seams["test_runs"][0][1] == ["tests/test_a.py"]
+    assert seams["test_runs"][1][1] == ["tests/test_a.py::test_x"]
+
+
+def test_quick_land_green_test_file_reaches_ship(seams: dict[str, Any]) -> None:
+    store = _Store()
+    store.add_todo(42)
+    _stand_tests(seams, "tests/test_a.py")
+    ctx, handle = _submit(store, seams)
+    assert ctx.failure is None, ctx.failure
+    assert handle is not None
+    assert len(seams["test_runs"]) == 1
+    assert len(seams["launch"]) == 1
+
+
+def test_quick_land_without_test_file_runs_nothing(seams: dict[str, Any]) -> None:
+    store = _Store()
+    store.add_todo(42)
+    ctx, handle = _submit(store, seams)
+    assert ctx.failure is None and handle is not None
+    assert seams["test_runs"] == []
+
+
+def test_quick_land_id_red_on_launch_tip_is_named_not_charged(
+    seams: dict[str, Any],
+) -> None:
+    store = _Store()
+    store.add_todo(42)
+    _stand_tests(seams, "tests/test_a.py")
+    seams["test_result"] = ("red", ["tests/test_a.py::test_x"], "")
+    seams["tip_result"] = ("red", ["tests/test_a.py::test_x"], "")
+    ctx, handle = _submit(store, seams)
+    assert ctx.failure is None, ctx.failure
+    assert handle is not None
+    assert any(
+        "tests/test_a.py::test_x" in c and "red on" in c for c in store.comments(42)
+    )
+
+
+def test_quick_land_skips_deleted_and_helper_files(seams: dict[str, Any]) -> None:
+    store = _Store()
+    store.add_todo(42)
+    _stand_tests(seams, "tests/test_a.py", "tests/conftest.py", "tests/helpers.py")
+    seams["changed_paths"].append("tests/test_gone.py")  # deleted: no file
+    ctx, handle = _submit(store, seams)
+    assert ctx.failure is None and handle is not None
+    assert seams["test_runs"] == [(seams["tree"], ["tests/test_a.py"])]
+
+
+@pytest.mark.parametrize("status", ["timeout", "error"])
+def test_quick_land_unfinished_test_run_fails_the_land(
+    seams: dict[str, Any], status: str
+) -> None:
+    store = _Store()
+    store.add_todo(42)
+    _stand_tests(seams, "tests/test_a.py")
+    seams["test_result"] = (status, [], "boom")
+    ctx, handle = _submit(store, seams)
+    assert handle is None
+    assert ctx.failure is not None and "test step" in ctx.failure
+    assert seams["launch"] == []
+
+
+def test_checked_land_runs_the_test_step_zero_times(seams: dict[str, Any]) -> None:
+    store = _Store()
+    store.add_todo(42)
+    _stand_tests(seams, "tests/test_a.py", "src/precis/runtime/dispatch.py")
+    seams["test_result"] = ("red", ["tests/test_a.py::test_x"], "")
+    ctx, handle = _submit(store, seams)
+    assert ctx.failure is None, ctx.failure
+    assert handle is not None
+    [(argv, _kw)] = seams["launch"]
+    assert "--checked" in argv
+    assert seams["test_runs"] == []
+
+
+def test_quick_land_capacity_refusal_defers_attempt_free(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review td818312: a host that cannot fit the test run's footprint
+    defers the land attempt-free (``red_class = "admission"``) — a
+    capacity refusal never sends a clean branch for rebuild
+    (td702053)."""
+
+    def refuse(ctx: _Ctx, tree: Path, targets: list[str], timeout_s: float) -> Any:
+        raise run_slice.admission.Refused("host cannot fit the test footprint")
+
+    monkeypatch.setattr(land_slice, "_run_scripts_test", refuse)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    _stand_tests(seams, "tests/test_a.py")
+    ctx, handle = _submit(store, seams)
+    assert handle is None and ctx.status == "failed"
+    assert seams["launch"] == []
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert ctx.meta_set["red_class"] == "admission"
+    assert "deferred" in (ctx.failure or "")
+
+
+def test_quick_land_test_start_failure_defers_attempt_free(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review td818312: an ``OSError`` starting ``scripts/test``
+    (fork/exec) is the host's, not the branch's — attempt-free like the
+    admission refusal, never a "fix the branch" handoff."""
+
+    def boom(ctx: _Ctx, tree: Path, targets: list[str], timeout_s: float) -> Any:
+        raise OSError("cannot fork")
+
+    monkeypatch.setattr(land_slice, "_run_scripts_test", boom)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    _stand_tests(seams, "tests/test_a.py")
+    ctx, handle = _submit(store, seams)
+    assert handle is None and ctx.status == "failed"
+    assert seams["launch"] == []
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert ctx.meta_set["red_class"] == "admission"
+    assert "deferred" in (ctx.failure or "")
+
+
+def test_quick_land_tip_rerun_refusal_defers_attempt_free(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capacity refusal on the launch-tip rerun defers attempt-free
+    too — whichever run the host refused, the branch is never charged
+    for the host's capacity (review td818312)."""
+    runs: list[list[str]] = []
+
+    def fake(ctx: _Ctx, tree: Path, targets: list[str], timeout_s: float) -> Any:
+        runs.append(list(targets))
+        if len(runs) == 1:
+            return ("red", ["tests/test_a.py::test_x"], "")
+        raise run_slice.admission.Refused("host cannot fit the rerun footprint")
+
+    monkeypatch.setattr(land_slice, "_run_scripts_test", fake)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    _stand_tests(seams, "tests/test_a.py")
+    ctx, handle = _submit(store, seams)
+    assert handle is None and ctx.status == "failed"
+    assert seams["launch"] == []
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert ctx.meta_set["red_class"] == "admission"
+    assert runs == [["tests/test_a.py"], ["tests/test_a.py::test_x"]]
+
+
+def _fake_test_launch(monkeypatch: pytest.MonkeyPatch, proc: Any) -> dict[str, Any]:
+    """Stand ``admission.hold`` and ``subprocess.Popen`` for a direct
+    :func:`land_slice._run_scripts_test` call; returns the recorded
+    Popen kwargs."""
+    seen: dict[str, Any] = {}
+
+    @contextmanager
+    def fake_hold(*_a: Any, **_kw: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(land_slice.admission, "hold", fake_hold)
+
+    def fake_popen(argv: list[str], **kw: Any) -> Any:
+        seen["argv"] = argv
+        seen.update(kw)
+        return proc
+
+    monkeypatch.setattr(land_slice.subprocess, "Popen", fake_popen)
+    return seen
+
+
+class _PassProc:
+    returncode = 0
+    pid = 4242
+
+    def __enter__(self) -> _PassProc:
+        return self
+
+    def __exit__(self, *_a: Any) -> None:
+        return None
+
+    def communicate(self, timeout: float | None = None) -> tuple[str, None]:
+        return "", None
+
+
+def test_run_scripts_test_env_is_the_verify_probes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Review td818312: the test step's env is the verify probe's —
+    ``PRECIS_GATE_SLOTS`` bounds the run's share of the host's gate
+    semaphore (td599058), ``UV_PYTHON`` pins the interpreter line, and
+    no credential name rides along (gr659929)."""
+    seen = _fake_test_launch(monkeypatch, _PassProc())
+    ctx = _Ctx(_Store(), {"todo_id": 42})
+    result = land_slice._run_scripts_test(ctx, tmp_path, ["tests/test_a.py"], 5)
+    assert result == ("pass", [], "")
+    assert seen["argv"][0].endswith("scripts/test")
+    assert seen["argv"][1:] == ["-rfE", "tests/test_a.py"]
+    env = seen["env"]
+    assert env["PRECIS_GATE_SLOTS"] == land_slice.land_gate_slots()
+    assert env["PRECIS_TEST_NPROC"] == land_slice.test_nproc()
+    assert env["UV_PYTHON"] == land_slice.ship_python()
+    for leaked in ("PRECIS_FACTORY_GIT_TOKEN", "GH_TOKEN", "PRECIS_DATABASE_URL"):
+        assert leaked not in env, leaked
+
+
+def test_run_scripts_test_start_failures_raise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A start failure is never mapped to a charged ``error``: an
+    ``OSError`` from Popen and an admission ``Refused`` both propagate
+    for the caller's attempt-free deferral (review td818312)."""
+
+    def boom(argv: list[str], **kw: Any) -> Any:
+        raise OSError("cannot fork")
+
+    @contextmanager
+    def fake_hold(*_a: Any, **_kw: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(land_slice.admission, "hold", fake_hold)
+    monkeypatch.setattr(land_slice.subprocess, "Popen", boom)
+    ctx = _Ctx(_Store(), {"todo_id": 42})
+    with pytest.raises(OSError):
+        land_slice._run_scripts_test(ctx, tmp_path, ["tests/test_a.py"], 5)
+
+    @contextmanager
+    def refusing_hold(*_a: Any, **_kw: Any) -> Any:
+        raise run_slice.admission.Refused("host full")
+        yield  # pragma: no cover — unreachable; makes this a generator
+
+    monkeypatch.setattr(land_slice.admission, "hold", refusing_hold)
+    with pytest.raises(run_slice.admission.Refused):
+        land_slice._run_scripts_test(ctx, tmp_path, ["tests/test_a.py"], 5)

@@ -351,7 +351,8 @@ touched by the clone cut (gr741695): it keeps its linked worktree of the
 host checkout, the per-gitdir land lock and the worktree cleanup. The subject is the PR
 title made lint-clean (:func:`precis.plans.pr_class.land_subject`) plus
 ``(td<id>)``. Every land ships ``--quick`` (:func:`ship_flag`; Reto
-2026-11-05, gr570221 — lint only; the release gate on ``/go`` runs the
+2026-11-05, gr570221 — lint plus, since gr817941, the test files the
+diff adds or changes; the release gate on ``/go`` runs the
 suite before deploy) unless a checked gate was asked for —
 ``params.checked`` (a pr-intake plan's land node) or an engine-path
 diff (td574937 E1) — AND the selector's answer is a small spot
@@ -364,9 +365,12 @@ r236/r275/r289/r307/r309 release reds). Reto 2026-11-08 (gr599427): lands
 run basic checks only — lint plus a spot check; GitHub CI at the
 release gate runs the suite, so no land runs the wide or the full
 local gate (E1's "an engine land never drops to lint" is superseded —
-the engine review reads the landed diff, not a checked gate). A
-checked land the selector refuses with
-FULL (a migration or harness diff: :data:`FULL_SELECTOR_MARK`) relaunches
+the engine review reads the landed diff, not a checked gate). Amended
+2026-11-30 (gr817941, Reto's S33): the quick lane's basic checks now
+include :func:`quick_test_step` — ``scripts/test`` on the diff's
+added or changed test files before the ship, a red one failing the
+land. A checked land the selector refuses with FULL (a migration or
+harness diff: :data:`FULL_SELECTOR_MARK`) relaunches
 once with :func:`full_fallback_flag` — ``--quick``, the same lane the
 default already uses (me570388) — without consuming an attempt. A
 checked land whose gate was green and whose mirror→origin push then lost
@@ -428,7 +432,7 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from precis.plans import governs as _governs
@@ -525,7 +529,11 @@ def ship_flag(
     Reto 2026-11-08 (gr599427): every factory land — engine diffs
     included — runs basic checks only; GitHub CI at the release gate
     runs the suite and a red release goes through the existing fix
-    loop. E1's "an engine land never drops to lint" is superseded: the
+    loop. Amended 2026-11-30 (gr817941, Reto's S33) in one bounded
+    respect: a ``--quick`` land first runs the test files the diff adds
+    or changes (:func:`quick_test_step`) and a red one fails the land —
+    basic checks now include that pytest run. E1's "an engine land
+    never drops to lint" is superseded: the
     engine review reads the landed diff, not a checked gate — and a
     wide selection was a 1 h wall death, not a safety net (11k ids on
     a stale coverage map, gr561463).
@@ -578,6 +586,10 @@ SPOT_SELECTION_MAX_IDS = 200
 #: --collect-only`` count that bounds it — answers inside this many
 #: seconds or counts as wide: deciding alone must not out-cost the gate.
 SPOT_SELECTION_TIMEOUT_S = 180
+#: Wall time of the quick land's test step (:func:`quick_test_step`): the
+#: run of the test files the diff adds or changes. A run that outlasts it
+#: fails the land with that reason — never a pass (gr817941).
+QUICK_TEST_TIMEOUT_S = 900
 
 
 #: The line ``pytest --collect-only -q`` ends with — ``N/M tests
@@ -678,7 +690,8 @@ FULL_SELECTOR_MARK = "the selector answers FULL"
 
 def full_fallback_flag() -> str | None:
     """The flag a FULL-selector refusal relaunches with: ``--quick`` (lint
-    only; the release gate on ``/go`` runs the full suite before deploy —
+    plus the diff's added or changed test files — :func:`quick_test_step`,
+    gr817941; the release gate on ``/go`` runs the full suite before deploy —
     Reto 2026-11-05, me570388; engine lands included since gr599427 —
     no land relaunches ``--full``) unless ``PRECIS_LAND_FULL_FALLBACK``
     is ``off``, which keeps the refusal a red."""
@@ -3441,6 +3454,273 @@ def _land_tree_lack(ctx: Any, host: str, tree: Path) -> str | None:
     return None
 
 
+def quick_test_files(paths: Iterable[str], tree: Path) -> list[str]:
+    """The test files the diff adds, changes or renames: ``tests/**/test_*.py``
+    that still exist in ``tree`` (a deleted file, a rename's old path and
+    ``conftest.py``/helpers do not count), sorted."""
+    out = []
+    for p in paths:
+        pure = PurePosixPath(p)
+        if (
+            pure.parts[:1] == ("tests",)
+            and pure.suffix == ".py"
+            and pure.name.startswith("test_")
+            and (tree / p).is_file()
+        ):
+            out.append(p)
+    return sorted(set(out))
+
+
+def _run_scripts_test(
+    ctx: Any, tree: Path, targets: list[str], timeout_s: float
+) -> tuple[str, list[str], str]:
+    """``scripts/test <targets>`` in ``tree`` -> ``(status, failed ids,
+    detail)``. ``status`` is ``pass``, ``red`` (failed ids parsed),
+    ``timeout``, ``missing`` (node ids absent from the checkout), or
+    ``error`` (a run that gave no verdict: a collection failure, no
+    container). A run that cannot even start raises instead —
+    :class:`admission.Refused` (the host cannot fit the footprint) or
+    ``OSError`` (fork/exec failed): the host's capacity, never the
+    branch's, so the caller defers the land attempt-free (review
+    td818312; :func:`_launch_verify`'s contract, td702053). The env is
+    the verify probe's: the scrubbed allowlist, the host's gate-slot
+    root for a land clone, ``UV_PYTHON``, and ``PRECIS_GATE_SLOTS`` so
+    the run's share of the host's gate semaphore stays bounded
+    (td599058)."""
+    host = admission.local_host()
+    footprint = _rs._launch_footprint(ctx.store, "land")
+    with (
+        admission.hold(ctx.store, host, footprint, admission.job_holder(ctx.ref_id)),
+        subprocess.Popen(
+            [str(tree / "scripts" / "test"), "-rfE", *targets],
+            cwd=tree,
+            env={
+                **land_env(),
+                # A land clone's gates queue on the host's slots, not
+                # its own (:func:`_launch_verify`'s env).
+                **_host_state_env(tree),
+                "UV_PYTHON": ship_python(),
+                "PRECIS_TEST_NPROC": test_nproc(),
+                "PRECIS_GATE_SLOTS": land_gate_slots(),
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        ) as proc,
+    ):
+        try:
+            stdout, _ = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            # Let scripts/test tear down its compose run. If its cleanup
+            # hangs, kill the process group before releasing admission.
+            proc.terminate()
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            return "timeout", [], f"no result inside {int(timeout_s)} s"
+    if proc.returncode == 0:
+        return "pass", [], ""
+    out = mask_secrets(stdout) or ""
+    if proc.returncode == 4:
+        missing = {
+            line.split(": ", 2)[-1].removeprefix("/app/")
+            for line in _lines(out)
+            if line.startswith(
+                ("ERROR: not found: ", "ERROR: file or directory not found: ")
+            )
+        }
+        absent = [target for target in targets if target in missing]
+        if absent:
+            return "missing", absent, "test ids not found"
+    ids = failed_test_ids(out) if proc.returncode == 1 else []
+    if ids:
+        return "red", ids, ""
+    detail = gate_red_excerpt(out) or out.strip()[-800:] or f"exit {proc.returncode}"
+    return "error", [], detail
+
+
+def _test_on_integrated_tree(
+    ctx: Any, tree: Path, base_ref: str, files: list[str]
+) -> tuple[str, list[str], str]:
+    """Test the merge result under the land lock, preserving the branch for ship."""
+    ancestor = _git(["merge-base", "--is-ancestor", base_ref, "HEAD"], tree).returncode
+    if ancestor == 0:
+        return _run_scripts_test(ctx, tree, files, QUICK_TEST_TIMEOUT_S)
+    if ancestor != 1:
+        return "error", [], f"could not read ancestry for {base_ref}"
+
+    head = _git(["rev-parse", "HEAD"], tree)
+    branch = _git(["symbolic-ref", "-q", "--short", "HEAD"], tree)
+    back = branch.stdout.strip() or head.stdout.strip()
+    if head.returncode != 0 or not back:
+        return "error", [], "could not read the land branch"
+    if _git(["checkout", "-q", "--detach"], tree).returncode != 0:
+        return "error", [], "could not detach the land branch"
+    try:
+        merged = _git([*_SYNC_IDENTITY, "merge", "--no-edit", base_ref], tree)
+        if merged.returncode == 0:
+            result = _run_scripts_test(ctx, tree, files, QUICK_TEST_TIMEOUT_S)
+        else:
+            _git(["merge", "--abort"], tree)
+            detail = mask_secrets(merged.stderr or merged.stdout) or ""
+            result = "error", [], f"could not merge {base_ref}: {detail.strip()[-800:]}"
+    finally:
+        restored = _git(["checkout", "-q", back], tree).returncode == 0
+    return result if restored else ("error", [], "could not restore the land branch")
+
+
+def _red_on_launch_tip(
+    ctx: Any, tree: Path, base_ref: str, ids: list[str]
+) -> tuple[list[str], str]:
+    """Retry at the launch tip, then restore the branch. Pytest stops
+    before running any test if a requested node is absent. Drop only
+    the absent nodes it names and retry within the same time budget."""
+    head = _git(["rev-parse", "HEAD"], tree)
+    branch = _git(["symbolic-ref", "-q", "--short", "HEAD"], tree)
+    if head.returncode != 0:
+        return [], "could not read the land branch"
+    back = branch.stdout.strip() if branch.returncode == 0 else head.stdout.strip()
+    if _git(["checkout", "-q", "--detach", base_ref], tree).returncode != 0:
+        return [], f"could not check out {base_ref}"
+    try:
+        deadline = time.monotonic() + QUICK_TEST_TIMEOUT_S
+        targets = ids
+        red = []
+        detail = ""
+        while targets:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                detail = f"no result inside {QUICK_TEST_TIMEOUT_S} s"
+                break
+            status, again, detail = _run_scripts_test(ctx, tree, targets, remaining)
+            if status == "red":
+                red = [node for node in targets if node in again]
+                break
+            if status != "missing":
+                break
+            targets = [node for node in targets if node not in again]
+            detail = ""
+    finally:
+        restored = _git(["checkout", "-q", back], tree).returncode == 0
+    return (red, detail) if restored else ([], "could not restore the land branch")
+
+
+def quick_test_step(
+    ctx: Any, tree: Path, base_ref: str, todo_id: int, lane: Any
+) -> bool:
+    """The quick land's test step (gr817941, Reto 2026-11-30): run the test
+    files the diff adds or changes through ``scripts/test`` before the
+    ``--quick`` ship. ``True`` — no such file, all green, or every red id
+    also red on the launch tip — lets the land go on; ``False`` — a red
+    id of the build's, a timeout, a run that cannot start — has failed
+    the land (:func:`_fail`; the build goes back to its builder). Ids red
+    on the launch tip too are named in a ``lander:`` comment, not
+    charged. A run the host cannot start is never the branch's:
+    :class:`admission.Refused` propagates to :func:`_launch_ship`'s
+    attempt-free deferral and an ``OSError`` defers here the same way
+    (review td818312). A checked land never gets here."""
+    paths = _rs.changed_paths(tree, base_ref)
+    files = quick_test_files(paths or [], tree)
+    if paths is not None and not files:
+        return True
+    ctx.append_chunk(
+        "job_event", f"land_slice: quick land test step: scripts/test {' '.join(files)}"
+    )
+    on_tip: list[str] = []
+    tip_error = ""
+    try:
+        status, ids, detail = (
+            _test_on_integrated_tree(ctx, tree, base_ref, files)
+            if paths is not None
+            else ("error", [], f"could not read the diff from {base_ref}")
+        )
+        if status == "red":
+            on_tip, tip_error = _red_on_launch_tip(ctx, tree, base_ref, ids)
+    except OSError as exc:
+        # The run never started (fork/exec failed): the host's capacity,
+        # never the branch's — the ship launch's admission.Refused shape
+        # (review td818312), deferred attempt-free under the land lock
+        # with no ship behind the folder.
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"quick land test step deferred: scripts/test did not start ({exc})",
+            handoff=(
+                "land DEFERRED (not red): the worker host could not start "
+                f"the quick land's test run ({exc}). The tick re-mints the "
+                "land attempt-free once capacity frees."
+            ),
+            attempt_free=ADMISSION_RED_CLASS,
+            folder=FOLDER_DROP,
+        )
+        return False
+    if status == "pass":
+        return True
+    if status != "red":
+        why = (
+            f"the test step did not finish: {detail}"
+            if status == "timeout"
+            else f"the test step could not run: {detail}"
+        )
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            why,
+            handoff=(
+                f"land FAILED: {why}. Files: {', '.join(files)}. Nothing merged; "
+                "run them with scripts/test and fix the branch."
+            ),
+            # Pre-launch under this worker's own land lock: no ship is
+            # behind the folder (the hub holds the commit).
+            folder=FOLDER_DROP,
+        )
+        return False
+    mine = [i for i in ids if i not in on_tip]
+    if on_tip:
+        note = (
+            f"{', '.join(on_tip)} are red on {base_ref} too — not this "
+            "branch's; the reds are main's to fix."
+        )
+        ctx.append_chunk("job_event", f"land_slice: {note}")
+        try:
+            _rs._append_comment(
+                ctx.store, todo_id, f"{_rs._LANDER_HANDOFF_PREFIX} {note}"
+            )
+        except Exception:
+            log.warning("land_slice: main-red note on td%d failed", todo_id)
+    if not mine:
+        return True
+    _fail(
+        ctx,
+        todo_id,
+        lane,
+        f"the changed test files are red: {', '.join(mine[:10])}",
+        handoff=(
+            "land FAILED: the test files this branch adds or changes fail "
+            f"under scripts/test: {', '.join(f'`{i}`' for i in mine)}. "
+            + (
+                f"The launch-tip rerun could not finish: {tip_error}. "
+                if tip_error
+                else ""
+            )
+            + "Nothing merged; fix them (or the code they test) and hand off again."
+        ),
+        # Pre-launch under this worker's own land lock: no ship is
+        # behind the folder (the hub holds the commit).
+        folder=FOLDER_DROP,
+    )
+    return False
+
+
 def submit(ctx: Any, spec: Any) -> Any:
     """Detached submit half: cut this land's own clone from the hub at the
     commit to land (:func:`_cut_land_folder`; a PR land keeps its worktree),
@@ -5481,6 +5761,25 @@ def _launch_ship(
                 ship_env["PATH"] = (
                     str(shim) + os.pathsep + (ship_env.get("PATH") or os.defpath)
                 )
+            if flag == "--quick":
+                target = onto or "main"
+                if mirror is not None and mirror_tips is not None:
+                    base = mirror_tips.get(target)
+                    if (
+                        base
+                        and _git(
+                            ["fetch", "--quiet", str(mirror), f"refs/heads/{target}"],
+                            tree,
+                        ).returncode
+                        != 0
+                    ):
+                        raise RuntimeError(f"could not fetch the test base {base}")
+                else:
+                    base = _land_base(tree, onto)
+                if not base:
+                    raise RuntimeError(f"could not read the test base for {target}")
+                if not quick_test_step(ctx, tree, base, todo_id, lane):
+                    return None
             # A parked relaunch (``carry``) has no submit intent: it mints a run
             # dir of its own, so a ship whose handle was never saved can be
             # found by the host sweep like any other launch's.
@@ -7224,8 +7523,8 @@ def poll(ctx: Any, handle: Any) -> bool:
             ctx.append_chunk(
                 "job_event",
                 f"land_slice: {cross} — relaunching scripts/ship "
-                "--quick (lint only; the release gate on /go runs the "
-                "full suite)",
+                "--quick (changed test files and lint; the release gate on /go "
+                "runs the full suite)",
             )
             # Carried onto the fresh handle so the green path's todo
             # comment can say the checked land fell back (td573580).

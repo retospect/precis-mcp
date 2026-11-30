@@ -26,7 +26,7 @@ recipes in [[precis-job-help]].
 Check arming before submitting work or diagnosing a stalled plan:
 
 ```python
-get(kind="job", id="/settings")  # Factory arming: schedules and kill controls
+get(kind="job", id="/settings")
 ```
 
 The `Factory arming` section names `plan_dispatch`, `release_poll`,
@@ -153,9 +153,9 @@ factory's deny rules, or drop the node". The owner's how-to:
   `meta.engine_paths` and rides the review-before-cut gate; it
   ships `--checked` only when the impacted-tests selector's
   answer is a small spot selection (a `SHARED_WRITE_PATHS` diff
-  always; anything else `--quick`, like every land). An agent
-  asked to flip the setting files an `ask-user` todo instead
-  ([[precis-work-help]]).
+  always; anything else `--quick`). Quick lands run the diff's
+  changed test files; red blocks land. An agent asked to flip the
+  setting files an `ask-user` todo instead ([[precis-work-help]]).
 - Re-arm the blocked todo: close the ask `acknowledged`. The
   next tick re-judges the todo's text against the current set
   and dispatches a builder when no named path is still denied;
