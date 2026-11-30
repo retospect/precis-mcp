@@ -16,13 +16,15 @@ Machine structural link proposals pin the cited chunk text for the judge
 and recheck it at apply. The link door serializes submissions by ledger
 key and replaces stale pending reviews so edits can receive fresh review.
 
+Paper merges keep the fuller-bodied ref, its PDF and chunk anchors.
+
 Memory proposals pin supporting refs and edited bodies; unpinned legacy
 proposals close before paid review. Stale evidence closes with retryable rejection,
-allowing fresh review despite unchanged target content. Fresh detector actions
+allowing fresh review. Fresh detector actions
 must match before paid review and apply: supersede cannot degrade to retire.
-Deterministic refusals close the key; unexpected deterministic apply failures
+Deterministic refusals close the key; unexpected apply failures
 hold it, preventing repeated paid review. Operational DB failures hold after five
-recorded attempts. Memory approvals persist separately before apply, survive
+attempts. Memory approvals persist separately before apply, survive
 rollback, and serve bounded later-tick retries with identical evidence checks.
 Failed approval persistence prevents apply; later ticks may pay again, at most
 once per proposal per tick within the shared review limit. Failed hold writes

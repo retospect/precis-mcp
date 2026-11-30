@@ -52,10 +52,14 @@ import argparse
 import os
 import re
 import sys
+from typing import TYPE_CHECKING
 
 from precis.cli._common import bind_process_store, resolve_dsn
 from precis.errors import BadInput, NotFound
 from precis.store import Store
+
+if TYPE_CHECKING:
+    from precis.graph.garden.apply import MergeRecord
 
 
 def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
@@ -228,10 +232,19 @@ def _apply(args: argparse.Namespace, store: Store) -> None:
         )
         sys.exit(2)
     rec = apply_merge(store, loser, winner, actor=_actor(args), review_id=review_id)
+    _print_merge(rec)
+
+
+def _print_merge(rec: MergeRecord) -> None:
+    body = (
+        f"kept body from ref {rec.body_source} ({rec.body_chunks} chunks); "
+        if rec.body_source is not None
+        else ""
+    )
     print(
         f"merged ref {rec.loser} into {rec.winner} "
         f"({rec.merge_id}) — {len(rec.links)} edge(s) replayed; "
-        f"`precis garden undo {rec.merge_id}` reverses"
+        f"{body}`precis garden undo {rec.merge_id}` reverses"
     )
 
 
@@ -358,11 +371,7 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
                 # gate does not re-refuse a pair Reto accepted (gr739890).
                 verdict_extra=extra,
             )
-            print(
-                f"merged ref {merged.loser} into {merged.winner} "
-                f"({merged.merge_id}) — {len(merged.links)} edge(s) replayed; "
-                f"`precis garden undo {merged.merge_id}` reverses"
-            )
+            _print_merge(merged)
             return
         print(
             f"review {review_id} is a {prop.action!r} proposal with no apply "

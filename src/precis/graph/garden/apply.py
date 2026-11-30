@@ -238,6 +238,57 @@ class MergeRecord:
     at: str
     aliases_added: list[str] = field(default_factory=list)
     links: list[dict[str, Any]] = field(default_factory=list)
+    body_source: int | None = None
+    body_chunks: int = 0
+
+
+def _paper_body_counts(conn: Any, loser_id: int, winner_id: int) -> tuple[int, int]:
+    counts: dict[int, int] = dict(
+        conn.execute(
+            "SELECT ref_id, count(*) FROM chunks WHERE ref_id = ANY(%s) "
+            "AND ord >= 0 AND retired_at IS NULL GROUP BY ref_id",
+            ([loser_id, winner_id],),
+        ).fetchall()
+    )
+    return counts.get(loser_id, 0), counts.get(winner_id, 0)
+
+
+def _carry_short_paper_identity(
+    conn: Any, *, loser_id: int, winner_id: int
+) -> list[tuple[str, str]]:
+    """Fill missing paper identity fields, recording identifier transfers for undo."""
+    from precis.ingest.dedup import _MIGRATABLE_ID_KINDS
+
+    # One set per scheme. Keep the fuller copy's own identifiers and
+    # respect explicit clear/drop decisions on it. A legacy DOI spelling
+    # can move only if canonicalizing it will not collide with another claim.
+    moved = conn.execute(
+        "UPDATE ref_identifiers i SET ref_id = w.ref_id FROM refs w "
+        "WHERE i.ref_id = %s AND w.ref_id = %s AND i.id_kind = ANY(%s) "
+        "AND NOT EXISTS (SELECT 1 FROM ref_identifiers h "
+        "WHERE h.ref_id = w.ref_id AND h.id_kind = i.id_kind) "
+        "AND NOT COALESCE((w.meta->'cleared_identifiers') ? i.id_kind, false) "
+        "AND NOT COALESCE((w.meta->'dropped_identifiers') ? i.id_kind, false) "
+        "AND (i.id_kind <> 'doi' OR i.id_value = ref_identifiers_doi_canonical(i.id_value) "
+        "OR NOT EXISTS (SELECT 1 FROM ref_identifiers d "
+        "WHERE d.id_kind = 'doi' AND d.id_value <> i.id_value "
+        "AND ref_identifiers_doi_canonical(d.id_value) = "
+        "ref_identifiers_doi_canonical(i.id_value))) "
+        "RETURNING i.id_kind, i.id_value",
+        (loser_id, winner_id, list(_MIGRATABLE_ID_KINDS)),
+    ).fetchall()
+    # Carry bibliographic metadata while preserving the fuller body's
+    # extraction metadata, publication fields and original artifact.
+    conn.execute(
+        "UPDATE refs w SET year = COALESCE(w.year, l.year), "
+        "meta = COALESCE((SELECT jsonb_object_agg(key, value) "
+        "FROM jsonb_each(l.meta) WHERE key IN "
+        "('journal', 'issn', 'volume', 'issue', 'pages', 'publisher', 'entry_type') "
+        "AND value <> 'null'::jsonb), '{}'::jsonb) || w.meta, "
+        "updated_at = now() FROM refs l WHERE l.ref_id = %s AND w.ref_id = %s",
+        (loser_id, winner_id),
+    )
+    return list(moved)
 
 
 @trust_door("generated")
@@ -275,26 +326,25 @@ def apply_merge(
     (gr548654, dedup's ``_move_body_to_survivor`` → ``move_body``) inside
     the same transaction — a failure rolls the whole merge back. The move
     is named in the review row (``body_moved_from`` / ``body_moved``) and
-    in ``meta.garden_merge.body_moved``; a winner that already has a body
-    keeps it. ``undo_merge`` does not move the body back: the restored
-    loser comes back as a stub and the body stays on the winner.
+    in ``meta.garden_merge.body_moved``. When both papers have bodies, a
+    strictly larger live chunk count can reverse the proposal's direction.
+    The fuller copy keeps its own artifact and inherits missing identifiers,
+    bibliographic metadata and — when it holds none — the short copy's PDF
+    (the same ``_move_body_to_survivor`` pdf carry as the original path).
+    Undo returns transferred identifiers and restores the short copy with
+    its body intact. A body or pdf carried to the winner by either path
+    stays on the winner after undo.
     """
     if loser_id == winner_id:
         raise BadInput("merge needs two distinct refs")
-    if merge_id is None:
-        stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
-        merge_id = f"garden-merge:{loser_id}:{winner_id}:{stamp}"
     with store.tx() as conn:
-        loser = conn.execute(
+        rows = conn.execute(
             "SELECT ref_id, kind, title, meta, retired_at FROM refs "
-            "WHERE ref_id = %s FOR UPDATE",
-            (loser_id,),
-        ).fetchone()
-        winner = conn.execute(
-            "SELECT ref_id, kind, title, meta, retired_at FROM refs "
-            "WHERE ref_id = %s FOR UPDATE",
-            (winner_id,),
-        ).fetchone()
+            "WHERE ref_id = ANY(%s) ORDER BY ref_id FOR UPDATE",
+            ([loser_id, winner_id],),
+        ).fetchall()
+        refs = {row[0]: row for row in rows}
+        loser, winner = refs.get(loser_id), refs.get(winner_id)
         if loser is None:
             raise NotFound(f"loser ref {loser_id} does not exist")
         if winner is None:
@@ -313,6 +363,24 @@ def apply_merge(
                 f"merge needs same-kind refs (loser is {loser_kind}, "
                 f"winner is {winner[1]})"
             )
+        proposed_loser, proposed_winner = loser_id, winner_id
+        body_source: int | None = None
+        body_chunks = 0
+        reversed_for_body = False
+        if loser_kind == "paper":
+            loser_chunks, winner_chunks = _paper_body_counts(conn, loser_id, winner_id)
+            reversed_for_body = 0 < winner_chunks < loser_chunks
+            if reversed_for_body:
+                loser_id, winner_id = winner_id, loser_id
+                loser_title, loser_meta = str(winner[2]), winner[3] or {}
+            if loser_chunks or winner_chunks:
+                body_source = winner_id if winner_chunks else loser_id
+                body_chunks = max(loser_chunks, winner_chunks)
+
+        if merge_id is None:
+            stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+            merge_id = f"garden-merge:{loser_id}:{winner_id}:{stamp}"
+
         if loser_meta.get("superseded_by") is not None:
             raise BadInput(
                 f"ref {loser_id} is already superseded by {loser_meta['superseded_by']}"
@@ -356,27 +424,20 @@ def apply_merge(
                 "ledger onto the canonical refs",
             )
 
-        # Optional proposal-marking: approve the garden row being applied.
-        # The deterministic re-check runs first, in this transaction, so
-        # a verdict written over since-changed state cannot apply. Then
-        # resolve BEFORE the mutation so the ledger sha matches the state
-        # the judge actually reviewed. resolve_proposal echoes the
-        # proposal's key so the read view folds the pair.
+        # Pins and identity evidence describe the pair as proposed.
         if review_id is not None:
-            _check_reviewed_merge(store, conn, review_id, loser_id, winner_id)
+            _check_reviewed_merge(
+                store, conn, review_id, proposed_loser, proposed_winner
+            )
 
         if identity_gate and loser_kind == "paper":
             from precis.graph.garden.paper_gate import paper_identity
 
-            ident = paper_identity(store, loser_id, winner_id, conn=conn)
+            ident = paper_identity(store, proposed_loser, proposed_winner, conn=conn)
             if not ident.passes:
                 raise MergeRefused(str(ident.reason), ident.why, ident.as_meta())
             verdict_extra = {**(verdict_extra or {}), "identity": ident.as_meta()}
 
-        # A body-less / pdf-less winner takes the loser's body and PDF
-        # (gr548654): without it the retire strands the only text on a
-        # tombstone. Decided here so the review row names the move before
-        # it runs; both bodies present is left to the identity gate.
         body_moves: list[str] = []
         if loser_kind == "paper":
             from precis.ingest.dedup import pending_body_move
@@ -390,7 +451,14 @@ def apply_merge(
                     "body_moved_from": loser_id,
                     "body_moved": body_moves,
                 }
+        if body_source is not None:
+            verdict_extra = {
+                **(verdict_extra or {}),
+                "body_kept_from": body_source,
+                "body_chunks": body_chunks,
+            }
 
+        # Resolve after checking the reviewed pair, before mutations change its pins.
         if review_id is not None:
             from precis.graph.garden.proposals import resolve_proposal
 
@@ -420,6 +488,11 @@ def apply_merge(
         # them already on the winner instead of de-grounding them
         # against a chunkless winner. Even when nothing moves, map
         # identical passages so their old chunk handles still resolve.
+        moved_identifiers: list[tuple[str, str]] = []
+        if reversed_for_body:
+            moved_identifiers = _carry_short_paper_identity(
+                conn, loser_id=loser_id, winner_id=winner_id
+            )
         if loser_kind == "paper":
             from precis.ingest.dedup import _move_body_to_survivor
 
@@ -448,6 +521,8 @@ def apply_merge(
             loser=loser_id,
             winner=winner_id,
             at=f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
+            body_source=body_source,
+            body_chunks=body_chunks,
         )
         loser_name = str(loser_meta.get("name") or loser_title)
         if loser_name:
@@ -565,6 +640,11 @@ def apply_merge(
                 "aliases_added": record.aliases_added,
                 "links": record.links,
                 **({"body_moved": body_moves} if body_moves else {}),
+                **(
+                    {"kept_fuller_body": True, "identifiers_moved": moved_identifiers}
+                    if reversed_for_body
+                    else {}
+                ),
             },
         }
         conn.execute(
@@ -860,6 +940,21 @@ def undo_merge(store: Store, merge_id: str) -> dict[str, int]:
             (META_MERGE, loser_id),
         )
         store.restore_ref(loser_id, conn=conn)
+        if rec.get("kept_fuller_body"):
+            conn.execute(
+                "UPDATE ref_identifiers i SET ref_id = %s "
+                "FROM jsonb_array_elements(%s::jsonb) AS moved(pair) "
+                "WHERE i.ref_id = %s AND i.id_kind = pair->>0 AND i.id_value = pair->>1 "
+                "AND NOT EXISTS (SELECT 1 FROM ref_identifiers h "
+                "WHERE h.ref_id = %s AND h.id_kind = i.id_kind "
+                "AND (i.id_kind <> 'doi' OR "
+                "ref_identifiers_doi_canonical(h.id_value) <> i.id_value))",
+                (loser_id, Jsonb(rec["identifiers_moved"]), winner_id, loser_id),
+            )
+            conn.execute(
+                "DELETE FROM chunk_supersede WHERE src_ref_id = %s AND dst_ref_id = %s",
+                (loser_id, winner_id),
+            )
     log.info(
         "garden: undid merge %s (loser %d, winner %d): %d link(s) restored, %d deleted",
         merge_id,

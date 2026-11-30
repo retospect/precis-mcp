@@ -11,14 +11,16 @@ DOI), an arXiv copy against its journal version, and a corrigendum.
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 from typing import Any
 
 import pytest
 
+from precis.cli import garden
 from precis.embedder import MockEmbedder
-from precis.graph.garden.apply import MergeRefused, apply_merge
+from precis.graph.garden.apply import MergeRefused, apply_merge, undo_merge
 from precis.graph.garden.candidates import GardenCandidate
 from precis.graph.garden.consumer import (
     CONSUMER_ACTOR,
@@ -619,6 +621,95 @@ class TestMergeCarriesBody:
         assert _pdf_of(store, w) == "c" * 64
         (row,) = _decisions(store, review_id)
         assert "body_moved_from" not in row
+
+    def test_accept_keeps_the_fuller_body_and_undo_restores_the_short_copy(
+        self, store: Store, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        doi = "10.1234/full-body"
+        short = _paper(
+            store, "short", doi=doi, journal="Journal of Chemistry", body=_words(25)
+        )
+        full = _paper(store, "full", pdf_sha="f" * 64, body=_words(26, 6000))
+        review_id = _proposal(store, short, full)
+        report = consume_proposals(store, review=_Judge("approve"))
+        assert report.held == 1
+
+        garden._accept(
+            argparse.Namespace(review_id=str(review_id), by="reto", why=None), store
+        )
+
+        output = capsys.readouterr().out
+        assert f"merged ref {short} into {full}" in output
+        assert f"kept body from ref {full} (100 chunks)" in output
+        assert not _live(store, short) and _live(store, full)
+        assert _body_ords(store, full) == list(range(100))
+        assert _body_ords(store, short) == list(range(10))
+        assert _pdf_of(store, full) == "f" * 64
+        with store.pool.connection() as conn:
+            assert conn.execute(
+                "SELECT ref_id FROM ref_identifiers WHERE id_kind = 'doi' AND id_value = %s",
+                (doi,),
+            ).fetchone() == (full,)
+            assert conn.execute(
+                "SELECT meta->>'journal' FROM refs WHERE ref_id = %s", (full,)
+            ).fetchone() == ("Journal of Chemistry",)
+        decision = next(
+            row for row in _decisions(store, review_id) if row.get("applied")
+        )
+        assert decision["winner"] == full and decision["loser"] == short
+        assert decision["body_kept_from"] == full and decision["body_chunks"] == 100
+
+        undo_merge(store, decision["applied"])
+
+        assert _live(store, short) and _live(store, full)
+        assert _body_ords(store, short) == list(range(10))
+        assert _body_ords(store, full) == list(range(100))
+        with store.pool.connection() as conn:
+            assert conn.execute(
+                "SELECT ref_id FROM ref_identifiers WHERE id_kind = 'doi' AND id_value = %s",
+                (doi,),
+            ).fetchone() == (short,)
+
+    def test_reversed_merge_carries_the_losers_pdf_to_a_pdf_less_survivor(
+        self, store: Store
+    ) -> None:
+        short = _paper(
+            store,
+            "short",
+            doi="10.1234/pdf-carry",
+            pdf_sha="a" * 64,
+            body=_words(27),
+        )
+        full = _paper(store, "full", body=_words(28, 6000))
+        with store.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO ref_identifiers (id_kind, id_value, ref_id) "
+                "VALUES ('pdf_sha256', %s, %s)",
+                ("a" * 64, short),
+            )
+        review_id = _proposal(store, short, full)
+
+        apply_merge(store, full, short, actor="reto", review_id=review_id)
+
+        assert not _live(store, short) and _live(store, full)
+        assert _body_ords(store, full) == list(range(100))
+        assert _body_ords(store, short) == list(range(10))
+        assert _pdf_of(store, full) == "a" * 64
+        assert _pdf_of(store, short) is None
+        with store.pool.connection() as conn:
+            assert conn.execute(
+                "SELECT ref_id FROM ref_identifiers "
+                "WHERE id_kind = 'pdf_sha256' AND id_value = %s",
+                ("a" * 64,),
+            ).fetchone() == (full,)
+            meta = conn.execute(
+                "SELECT meta FROM refs WHERE ref_id = %s", (short,)
+            ).fetchone()
+        assert meta is not None
+        assert meta[0]["garden_merge"]["body_moved"] == ["pdf"]
+        (decision,) = _decisions(store, review_id)
+        assert decision["body_moved_from"] == short
+        assert decision["body_moved"] == ["pdf"]
 
     def test_both_bodiless_moves_nothing(self, store: Store) -> None:
         w = _paper(store, "w", pdf_sha="e" * 64)
