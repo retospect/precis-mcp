@@ -622,7 +622,11 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "stale-halt:{ref_id}",
         "A legacy or contextless halted todo awaiting review.",
         severity="info",
-        triage="Read the prior tick's halt summary before resuming the todo.",
+        triage=(
+            "Read the prior tick's halt summary before resuming the todo; "
+            "a triage: comment newer than the halt records the review and "
+            "clears the alert."
+        ),
     ),
     # ── other producers ────────────────────────────────────────────────
     AlertRule(

@@ -6,7 +6,7 @@ import pytest
 
 from precis.alerts import list_open_alerts
 from precis.store import Store
-from precis.store.types import Tag
+from precis.store.types import ChunkInsert, Tag
 from precis.workers import nursery
 
 
@@ -21,6 +21,19 @@ def _halt(store: Store, *, tag: str = "halt:agent-declared", days: int = 15) -> 
             (f"{days} days", ref.id, tag),
         )
     return int(ref.id)
+
+
+def _comment(store: Store, ref_id: int, text: str, *, days: int) -> None:
+    store.chunks.insert_chunks(
+        ref_id,
+        [ChunkInsert(ord=0, text=text, meta={"chunk_kind": "todo_comment"})],
+    )
+    with store.tx() as conn:
+        conn.execute(
+            "UPDATE chunks SET created_at = now() - %s::interval "
+            "WHERE ref_id = %s AND chunk_kind = 'todo_comment'",
+            (f"{days} days", ref_id),
+        )
 
 
 def test_legacy_halt_with_completed_job_child_is_visible(store: Store) -> None:
@@ -90,6 +103,31 @@ def test_terminal_halt_needs_missing_context_but_legacy_always_surfaces(
     }
 
 
+def test_reviewed_halt_does_not_alert(store: Store) -> None:
+    todo_id = _halt(store, days=30)
+    _comment(store, todo_id, "triage: keep halted — owned by td813629", days=1)
+
+    assert nursery._detect_stale_halts(store) == []
+
+
+def test_review_predating_the_halt_does_not_clear(store: Store) -> None:
+    todo_id = _halt(store, days=15)
+    _comment(store, todo_id, "triage: earlier review of an earlier halt", days=30)
+
+    assert [finding.ref_id for finding in nursery._detect_stale_halts(store)] == [
+        todo_id
+    ]
+
+
+def test_plain_comment_does_not_clear(store: Store) -> None:
+    todo_id = _halt(store, days=30)
+    _comment(store, todo_id, "note: still thinking about it", days=1)
+
+    assert [finding.ref_id for finding in nursery._detect_stale_halts(store)] == [
+        todo_id
+    ]
+
+
 def test_stale_halt_dedups_and_resolves_when_cleared(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -107,6 +145,25 @@ def test_stale_halt_dedups_and_resolves_when_cleared(
     assert alerts[0]["seen_count"] >= 2
 
     store.remove_tag(todo_id, Tag.open("halt:agent-declared"))
+    result = nursery.run_nursery_pass(store)
+    assert result.ok == 1
+    assert list_open_alerts(store) == []
+
+
+def test_review_comment_resolves_open_alert(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    todo_id = _halt(store)
+    monkeypatch.setattr(
+        nursery, "_DETECTORS", (("stale-halt", nursery._detect_stale_halts),)
+    )
+
+    nursery.run_nursery_pass(store)
+    assert len(list_open_alerts(store)) == 1
+
+    _comment(
+        store, todo_id, "triage: reviewed — kept halted, work owned elsewhere", days=0
+    )
     result = nursery.run_nursery_pass(store)
     assert result.ok == 1
     assert list_open_alerts(store) == []

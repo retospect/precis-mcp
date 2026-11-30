@@ -141,6 +141,8 @@ requires review. Resolving a `breaker:infra-outage` alert releases its
 audited cohort on the next dispatch pass, preserving other holds.
 The nursery's `stale-halt` alert surfaces legacy or contextless terminal
 halts older than 14 days for review; it never retries them automatically.
+A `triage:` comment on the todo, newer than the halt, records the review
+and clears the alert.
 
 ## See what's on my plate
 ## List my todos

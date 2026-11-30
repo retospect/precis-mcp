@@ -12,6 +12,10 @@ Todo-tree detectors (each one SQL query → finding rows):
 * **long waits** — ``waiting-for:*`` held > ``LONG_WAIT_DAYS=7``, except
   the targets in :data:`_LONG_WAIT_EXEMPT_TARGETS` (``waiting-for:reto``,
   the human's own queue — see there for why).
+* **stale halts** — a legacy or contextless ``halt:*`` tag held >
+  ``STALE_HALT_DAYS=14`` on an open leaf: awaiting review, never retried.
+  A ``triage:`` comment newer than the halt records the review and
+  clears the finding (gr775646).
 * **stuck doable** — a dispatch candidate (``dispatch.py::_candidate_parent_ids``'s
   signal: ``meta.executor``/``llm_tier``/``OPEN:executor:*``) with none of
   the doable-exclusion tags
@@ -795,6 +799,11 @@ def _detect_stale_halts(store: Store) -> list[Symptom]:
 
     Completed job children are the history of the halt, not evidence that
     a todo is still decomposed. Only live todo children exclude a leaf.
+
+    The alert asks for a review, so a recorded review clears it: a
+    ``triage:`` comment newer than the todo's newest halt tag ends the
+    finding (gr775646 — reviewed-but-kept halts re-fired every pass,
+    ~940 sightings, drowning the ones still awaiting a reader).
     """
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -826,6 +835,21 @@ def _detect_stale_halts(store: Store) -> list[Symptom]:
                              AND cs.value = ANY(%(terminal)s)
                       )
                )
+               AND NOT EXISTS (
+                   SELECT 1 FROM chunks rev
+                    WHERE rev.ref_id = r.ref_id
+                      AND rev.chunk_kind = 'todo_comment'
+                      AND rev.retired_at IS NULL
+                      AND rev.text LIKE 'triage:%%'
+                      AND rev.created_at > (
+                          SELECT max(ht.created_at)
+                            FROM ref_tags ht
+                            JOIN tags h ON h.tag_id = ht.tag_id
+                           WHERE ht.ref_id = r.ref_id
+                             AND h.namespace = 'OPEN'
+                             AND (h.value = 'halt' OR h.value LIKE 'halt:%%')
+                      )
+               )
                AND NOT """
             + direction_todo_sql("r")
             + """
@@ -846,7 +870,9 @@ def _detect_stale_halts(store: Store) -> list[Symptom]:
             detail=(
                 f"{handle_registry.format_handle('todo', int(row[0]))} halted "
                 f"{_days_since(row[2]):.0f}d since {row[2]:%Y-%m-%d} UTC "
-                f"({row[3]}); review the prior tick before resuming"
+                f"({row[3]}); review the prior tick before resuming — "
+                f"a triage: comment newer than the halt records the review "
+                f"and clears this alert"
             ),
         )
         for row in rows
