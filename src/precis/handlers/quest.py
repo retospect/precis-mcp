@@ -43,6 +43,7 @@ live frontier figures as MCP images.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections import Counter
@@ -114,6 +115,8 @@ from precis.utils.search_header import format_search_headline
 
 if TYPE_CHECKING:
     from precis.quest.frontier import FrontierResult
+
+log = logging.getLogger(__name__)
 
 #: The perpetual lifecycle. A quest is a striving with NO achieved state — it
 #: never completes (``quest-layer`` (git-only)). STATUS is a shared union
@@ -2497,7 +2500,8 @@ class QuestHandler(NumericRefHandler):
 
         try:
             states = dark_switch_states(self.store)
-        except Exception:
+        except Exception:  # noqa: BLE001 — a status line degrades, never 500s the view
+            log.exception("quest status: dark_switch_states failed")
             return "loop: unknown"
         for row in states:
             if row.get("service") == "quest_loop_reconcile":
