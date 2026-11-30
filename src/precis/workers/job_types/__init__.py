@@ -94,18 +94,17 @@ fence with the attempt because governed skills can change during a run.
 The sweep resumes across watch budgets so slow parked locks cannot
 starve later ones.
 
-Each ``run_slice`` and ``land_slice`` job gets a disposable clone from the
-host's bare hub (gr741695, ``_slice_ws``). The hub stores one
-``refs/factory/build/<todo>/<job>`` per attempt. The builder pushes before
-exit or finalization pushes for it, including ``wip:`` snapshots. The
-hub's hook scans every pushed commit because deleted credentials remain
-in history.
-Once the hub holds the head the worker drops the folder; builds, reviews and
-lands resume on ``meta.build_ref.host``, and start-over deletes the task's
-attempts. Clone setup copies the host venv; after checkout and rebase,
-precis builders sync locked paper and web extras for mypy and pytest.
-A legacy park with only a legacy ref or the base keeps its saved head
-(unpublished work); a missing head returns the lease attempt-free.
+``_slice_ws`` gives each ``run_slice`` and ``land_slice`` a disposable hub
+clone (gr741695). The builder or finalizer pushes each attempt, including
+``wip:`` snapshots, to ``refs/factory/build/<todo>/<job>``. The hub scans
+every pushed commit for secrets because deleted credentials remain in
+history. The worker drops saved clones and resumes via
+``meta.build_ref.host``. Start-over deletes attempts. Clone setup copies
+the host venv and syncs locked paper and web extras after rebase.
+A red deselect saves its verdict and IDs on the job before clone cleanup
+and probes fresh outside-diff failures before charging the branch.
+Legacy parks retain unpublished heads. A missing head returns the lease
+attempt-free.
 
 ``_slice_adapters`` owns CLI argv, stdin and output parsing.
 Codex's terminal missing-credentials 401 parks the lane attempt-free —

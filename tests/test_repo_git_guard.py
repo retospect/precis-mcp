@@ -638,7 +638,7 @@ def test_git_rev_parse_head_runs_where_the_checkout_is_real() -> None:
     git cannot see the checkout; on a real checkout it runs and answers a
     full sha."""
     out = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
+        ["git", "-c", f"safe.directory={Path.cwd()}", "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
         encoding="utf-8",

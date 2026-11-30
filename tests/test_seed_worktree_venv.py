@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-from tests._repo_git import needs_repo_git
 from tests._script import load_script
 
 pytestmark = pytest.mark.skipif(
@@ -167,20 +166,17 @@ def test_fleet_wave_wires_the_seed() -> None:
     assert "seed-worktree-venv" in src
 
 
-@needs_repo_git
-def test_main_checkout_resolves_via_git_common_dir() -> None:
-    """In a real worktree, ``_main_checkout`` resolves the shared git dir's
-    parent — the same path scripts/devin-tree computes."""
+def test_main_checkout_resolves_via_git_common_dir(tmp_path: Path) -> None:
+    """A linked worktree resolves to the checkout holding its shared git dir."""
     import subprocess
 
-    out = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
+    host, _ = _clone_of_host(tmp_path)
+    worktree = tmp_path / "linked"
+    subprocess.run(
+        ["git", "-C", str(host), "worktree", "add", "--detach", str(worktree)],
         check=True,
     )
-    assert mod._main_checkout(Path.cwd()) == Path(out.stdout.strip()).parent
+    assert mod._main_checkout(worktree).resolve() == host.resolve()
 
 
 def _clone_of_host(tmp_path: Path) -> tuple[Path, Path]:

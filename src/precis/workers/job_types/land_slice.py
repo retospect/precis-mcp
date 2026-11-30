@@ -278,7 +278,10 @@ Detached submit/poll pair under ``ssh_node``, like ``run_slice``:
   MINUS them (the ``deselect`` phase — ``scripts/test --selected
   --deselect``, engine or not) and ship relaunches ``--quick`` on its
   green — this run's lint already passed — with a ``handoff``-style note
-  on the todo. When the selection IS the suite (FULL) no minus-them gate
+  on the todo. A red deselect reports its own failures and saves its
+  verdict and IDs as a job event before cleanup (gr817271). New
+  outside-diff failures go through standalone and main probes too.
+  When the selection IS the suite (FULL) no minus-them gate
   runs at all (td602151 removed the 3 h full-gate budget: no land runs
   the suite); the ids are recorded as excluded on the todo and ship
   relaunches ``--quick`` on the 1 h wall the same way. An unreadable
@@ -1405,7 +1408,7 @@ def cross_line(log_text: str) -> str | None:
 
 
 _GATE_ERROR_RE = re.compile(
-    r"^(?:\S+\.py:\d+(?::\d+)?: (?:error|[A-Z]{1,4}\d{3,4})\b|FAILED |E {3})"
+    r"^(?:\S+\.py:\d+(?::\d+)?: (?:error|[A-Z]{1,4}\d{3,4})\b|FAILED |ERROR |E {3})"
 )
 #: Ruff's FULL format (the pinned ruff's default): a ``CODE [*] message``
 #: header line, then `` --> path:L:C`` on a following line. Condensed to
@@ -6808,12 +6811,25 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                 else _rs.slice_branch(todo_id)
             )
             branch = str(params.get("branch") or default_branch)
-            ship_log = _rs._read_log(handle)
-            cross = cross_line(ship_log) or CHECKED_RED_MARK
+            result = handle.get("deselect_result") or handle
+            ship_log = _rs._read_log(result)
+            deselect = result is not handle
+            cross = (
+                _deselect_verdict(ship_log, _rs._read_exit(result))
+                if deselect
+                else cross_line(ship_log) or CHECKED_RED_MARK
+            )
+            cross = mask_secrets(cross) or ""
+            errors = (
+                gate_error_lines(_mask_gate_output(ship_log, handle, ids))
+                if deselect
+                else ""
+            )
+            main_note = _main_red_note(handle)
             ctx.append_chunk(
                 "job_summary",
                 f"land_slice td{todo_id}: RED — {cross}\n"
-                f"subject: {handle.get('subject')}\nlog: {handle.get('log')}\n"
+                f"subject: {handle.get('subject')}\nlog: {result.get('log')}\n"
                 f"verify: {', '.join(ids)} outside the diff, green "
                 "standalone (flaky or order-dependent)",
             )
@@ -6826,7 +6842,12 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                     f"land FAILED on {branch}: {cross}. The failing ids "
                     f"({', '.join(ids)}) are outside the diff and passed "
                     "standalone — flaky or order-dependent. Nothing to "
-                    "rebuild; the lander re-lands."
+                    f"rebuild; the lander re-lands.{main_note}"
+                    + (
+                        f"\n\nThe deselect gate's error lines:\n{errors}"
+                        if errors
+                        else ""
+                    )
                 ),
                 attempt_free="flaky outside the diff",
             )
@@ -6842,12 +6863,23 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                 return _defer_admission_refused(ctx, handle, "main probe", exc)
         return _ordinary_ship_red(ctx, handle)
     if phase == "deselect":
-        # The checked selection minus the red-on-main ids (gr598110):
-        # green means the land goes through ``--quick``; the engine
-        # review reads the landed diff, not this gate. Any red or dead
-        # probe is the ordinary red; a launch failure already fell back.
+        handle["main_red_ids"] = ids
         if exit_code != 0:
-            return _ordinary_ship_red(ctx, handle)
+            # Keep this result as the source through any subsequent
+            # standalone/main probes. Persist evidence before cleanup or
+            # another deselect launch can remove the transcript.
+            output = _rs._read_log(v)
+            ctx.append_chunk(
+                "job_event",
+                mask_secrets(
+                    f"land_slice: {_deselect_verdict(output, exit_code)}\n"
+                    f"Failing ids: {', '.join(failed_test_ids(output)) or 'unavailable'}"
+                )
+                or "",
+            )
+            handle["deselect_result"] = handle.pop("verify")
+            handle.pop("verify_done", None)
+            return poll(ctx, handle)
         return _land_without_main_reds(
             ctx,
             handle,
@@ -6874,6 +6906,8 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
         # "red on main too" needs the same evidence: a non-zero probe that
         # never ran the named tests is a probe failure, never a verdict.
         return _ordinary_ship_red(ctx, handle)
+    ids = list(dict.fromkeys([*handle.get("main_red_ids", []), *ids]))
+    handle["main_red_ids"] = ids
     # gr598110 + td599058 + gr599427 + td602151: EVERY checked land whose
     # red is main's too goes through ``--quick``, engine or not
     # (``PRECIS_LAND_FULL_FALLBACK=off`` keeps the red a red for every
@@ -6918,15 +6952,12 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
             job_id=ctx.ref_id,
         )
     except admission.Refused as exc:
-        # The finished main probe's throwaway tree goes on every exit
-        # path (its phase is done; the deselect gate never started) —
-        # then the capacity refusal defers attempt-free.
-        for note in _drop_main_verify(v):
-            ctx.append_chunk("job_event", f"land_slice: {note}")
-        ctx.set_meta(main_probe=None)
         return _defer_admission_refused(ctx, handle, "deselect", exc)
     if verify is None:
         return _ordinary_ship_red(ctx, handle)
+    # The new run owns the deselect log path. Its result is installed
+    # only on failure, so a green run cannot be mistaken for a green ship.
+    handle.pop("deselect_result", None)
     _promote_verify(handle, verify)
     ctx.append_chunk(
         "job_event",
@@ -7011,6 +7042,42 @@ def _repo_handle(ctx: Any, handle: Any) -> bool:
     return _rs.job_repo(meta) != _lanes.DEFAULT_REPO
 
 
+def _main_red_note(handle: dict[str, Any]) -> str:
+    ids = mask_secrets(", ".join(handle.get("main_red_ids", [])))
+    return f"\n\nAlready red on origin/main: {ids}." if ids else ""
+
+
+def _deselect_verdict(output: str, exit_code: int | None) -> str:
+    footer = next(
+        (
+            line
+            for line in reversed(_lines(output))
+            if line.startswith(
+                (
+                    "scripts/test: FAIL",
+                    "scripts/test: INCOMPLETE",
+                    "scripts/test: INTERRUPTED",
+                )
+            )
+        ),
+        f"exit {'unknown' if exit_code is None else exit_code}",
+    )
+    return f"Deselect gate: {footer}"
+
+
+def _mask_gate_output(output: str, handle: dict[str, Any], ids: list[str]) -> str:
+    """Keep attributable summary lines when an excluded test ran anyway."""
+    if set(handle.get("main_red_ids", [])).intersection(failed_test_ids(output)):
+        # An xdist traceback line has no reliable node ID.
+        output = "\n".join(
+            line
+            for line in _lines(output)
+            if (match := _FAILED_ID_RE.match(line))
+            and _summary_id(match.group(1)) in ids
+        )
+    return mask_secrets(output) or ""
+
+
 def poll(ctx: Any, handle: Any) -> bool:
     """Detached poll half: ``False`` while ship runs; then the land record
     and cleanup (green) or the red path."""
@@ -7029,7 +7096,9 @@ def poll(ctx: Any, handle: Any) -> bool:
     # nothing — no commit ahead, no net diff — so no ship ran; the
     # nothing-new record below closes the todo done the same way.
     no_land = bool(handle.get("no_land"))
-    exit_code = 0 if no_land else _rs._read_exit(handle)
+    deselect = handle.get("deselect_result")
+    result = deselect or handle
+    exit_code = 0 if no_land else _rs._read_exit(result)
     if exit_code is None and _process_alive(int(handle.get("pid") or 0)):
         # gr598110 item 4: while ship queues inside gate_slot_acquire the
         # wait is real queueing on the host, not gate time — the wall
@@ -7070,21 +7139,29 @@ def poll(ctx: Any, handle: Any) -> bool:
     lane = params.get("lane")
     tree = Path(str(handle.get("worktree") or params.get("worktree") or ""))
     subject = str(handle.get("subject") or "")
-    log_text = _rs._read_log(handle)
+    log_text = _rs._read_log(result)
     status = ship_status(log_text)
     green = exit_code == 0 and (status is None or status == "shipped")
 
     if not green:
+        all_ids = failed_test_ids(log_text)
+        main_ids = set(handle.get("main_red_ids", []))
+        ids = [ident for ident in all_ids if ident not in main_ids]
         # A host-side line outranks the ✖: when docker itself is broken the ✖
         # that follows blames the branch's lockfile (jo553514).
         cross = (
             host_refusal_line(log_text)
-            or cross_line(log_text)
+            or (None if deselect else cross_line(log_text))
             or (
-                f"scripts/ship exit {'unknown' if exit_code is None else exit_code}"
-                f"{f', SHIP_STATUS {status}' if status else ''}"
+                _deselect_verdict(log_text, exit_code)
+                if deselect
+                else (
+                    f"scripts/ship exit {'unknown' if exit_code is None else exit_code}"
+                    f"{f', SHIP_STATUS {status}' if status else ''}"
+                )
             )
         )
+        cross = mask_secrets(cross) or ""
         reason = f"ship of td{todo_id} red: {cross}"
         handoff = (
             f"land FAILED on {branch}: {cross}. Fix it on the branch, commit, "
@@ -7094,9 +7171,15 @@ def poll(ctx: Any, handle: Any) -> bool:
         # FIRST, then cut — a secret spanning the cut boundary can
         # otherwise leak a fragment. What rides the todo comment and the
         # job summary is already masked.
-        masked_log = mask_secrets(log_text) or ""
+        masked_log = _mask_gate_output(log_text, handle, ids)
         errors = gate_error_lines(masked_log)
-        detail = errors or gate_red_excerpt(masked_log)
+        detail = errors or gate_red_excerpt(
+            masked_log + "\n✖" if deselect and masked_log else masked_log
+        )
+        if main_ids and not ids:
+            handoff = (
+                f"land FAILED on {branch}: {cross if deselect else CHECKED_RED_MARK}."
+            )
         if errors:
             handoff += f"\n\nThe gate's error lines:\n{errors}"
         elif detail:
@@ -7147,10 +7230,9 @@ def poll(ctx: Any, handle: Any) -> bool:
         # does not touch may not be the branch's — verify standalone,
         # then on origin/main, before charging an attempt. Any launch or
         # probe trouble falls through to the ordinary red.
-        ids = failed_test_ids(log_text)
         if (
             handle.get("verify_done") is None
-            and CHECKED_RED_MARK in cross
+            and (deselect or CHECKED_RED_MARK in cross)
             and todo_id > 0
             and ids
             and len(outside_diff_ids(tree, ids)) == len(ids)
@@ -7252,6 +7334,8 @@ def poll(ctx: Any, handle: Any) -> bool:
                 red_class = "gate infrastructure"
             else:
                 red_class = infra_red(log_text, exit_code)
+                if deselect and not ids:
+                    red_class = red_class or "deselect without attributable failures"
             if red_class is not None:
                 # Outside the diff (no attempt), but spent — the tick
                 # goes to the ask rather than re-landing (gr570187).
@@ -7260,7 +7344,8 @@ def poll(ctx: Any, handle: Any) -> bool:
         ctx.append_chunk(
             "job_summary",
             f"land_slice td{todo_id}: RED — {cross}\nsubject: {subject}\nlog: "
-            f"{handle.get('log')}" + (f"\n{detail}" if detail else ""),
+            f"{result.get('log')}{_main_red_note(handle)}"
+            + (f"\n{detail}" if detail else ""),
         )
         tail = masked_log[-_TAIL_CAP:].strip()
         if side is None and red_class is None and is_conflict_refusal(cross):
@@ -7277,7 +7362,7 @@ def poll(ctx: Any, handle: Any) -> bool:
             todo_id,
             lane,
             reason + (f"\n--- log tail ---\n{tail}" if tail else ""),
-            handoff=handoff,
+            handoff=handoff + _main_red_note(handle),
             attempt_free=red_class if side is None else None,
         )
         return True

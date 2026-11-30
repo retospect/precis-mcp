@@ -67,7 +67,13 @@ def _stage_pytest_tree(tmp_path: Path) -> Path:
 
 def _pytest(tree: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    env.pop("PRECIS_TEST_PG_URL", None)
+    # The synthetic project has no database, lockfile or image checker.
+    for name in (
+        "PRECIS_TEST_PG_URL",
+        "PRECIS_TEST_AUTOBRIDGE",
+        "PRECIS_STRICT_LOCK_CHECK",
+    ):
+        env.pop(name, None)
     return subprocess.run(
         [sys.executable, "-m", "pytest", *args],
         cwd=tree,

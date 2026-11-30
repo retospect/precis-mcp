@@ -15,6 +15,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
 
+from precis.runtime import PrecisRuntime
 from precis_web.app import create_app
 from precis_web.config import WebConfig
 
@@ -1023,10 +1024,12 @@ def test_view_notes_empty_points_at_the_board_page(
 
 
 def test_pcb_selection_chat_explicit_apply_and_readonly_history(
-    pcb_client, runtime_with_store, monkeypatch
-):
+    pcb_client: TestClient,
+    runtime_with_store: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
     import json
-    from pathlib import Path
 
     from precis.design import history
     from precis.dispatch import Hub
@@ -1068,6 +1071,7 @@ def test_pcb_selection_chat_explicit_apply_and_readonly_history(
         },
     )
     ref = store.get_ref(kind="pcb", id=slug)
+    assert ref is not None
     store.pcb_move_instance(ref.id, "R1", x=10, y=10, rot=0)
     store.pcb_move_instance(ref.id, "R2", x=20, y=10, rot=0)
     with store.pcb_view_tx() as conn:
@@ -1116,8 +1120,8 @@ def test_pcb_selection_chat_explicit_apply_and_readonly_history(
     turn = design_turn.pending_proposal(store, kind="pcb", slug=slug)
     assert turn is not None
     # Save only fixture browser inputs outside the shipping payload.
-    artifacts = Path(".scratch/selection.local/browser-fixture")
-    artifacts.mkdir(parents=True, exist_ok=True)
+    artifacts = tmp_path / "browser-fixture"
+    artifacts.mkdir()
     (artifacts / "index.html").write_text(proposed.text, encoding="utf-8")
     (artifacts / "board.svg").write_text(svg.text, encoding="utf-8")
     (artifacts / "context.json").write_text(json.dumps(context), encoding="utf-8")

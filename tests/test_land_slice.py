@@ -7733,6 +7733,71 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     assert any("red on origin/main too" in e and "--deselect" in e for e in events)
 
 
+@pytest.mark.parametrize("new_red", ["in diff", "branch", "main"])
+def test_poll_red_deselect_reports_its_own_failures(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, new_red: str
+) -> None:
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
+    new_file = "tests/test_new_failure.py"
+    new_id = f"{new_file}::test_example[Linux - test case]"
+    outside_diff = new_red != "in diff"
+    seams["diff_names"] = "src/precis/x.py\n" if outside_diff else f"{new_file}\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_LOG)
+    ctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(ctx, handle) is False
+    for phase in ("alone", "main"):
+        assert handle["verify"]["phase"] == phase
+        _verify_finish(handle, 1)
+        assert land_slice.poll(ctx, handle) is False
+    assert handle["verify"]["phase"] == "deselect"
+    deselect_log = Path(handle["verify"]["log"])
+    pytest_summary = (
+        "=== short test summary info ===\n"
+        f"FAILED {new_id} - new failure\n"
+        + ("" if outside_diff else f"FAILED {OUTSIDE_ID} - excluded failure\n")
+        + "=== pytest counts ===\n"
+    )
+    footer = "scripts/test: FAIL (rc 1) — 1 failed, 20 passed"
+    _verify_finish(handle, 1, f"{pytest_summary}{footer}\n")
+    if outside_diff:
+        assert land_slice.poll(ctx, handle) is False
+        assert handle["verify"]["phase"] == "alone"
+        assert handle["verify"]["ids"] == [new_id]
+        _verify_finish(handle, 1, pytest_summary)
+        assert land_slice.poll(ctx, handle) is False
+        assert handle["verify"]["phase"] == "main"
+        assert "attempt:1" not in store.tag_strings(42)
+        if new_red == "main":
+            _verify_finish(handle, 1, pytest_summary)
+            assert land_slice.poll(ctx, handle) is False
+            assert handle["verify"]["phase"] == "deselect"
+            assert handle["verify"]["ids"] == [OUTSIDE_ID, new_id]
+            _verify_finish(handle, 0)
+            assert land_slice.poll(ctx, handle) is False
+            assert handle["flag"] == "--quick"
+            assert "attempt:1" not in store.tag_strings(42)
+            return
+        _verify_finish(handle, 0, "=== 1 passed ===")
+    assert land_slice.poll(ctx, handle) is True
+    assert ctx.status == "failed"
+    assert "attempt:1" in store.tag_strings(42)
+    [handoff] = store.comments(42)
+    assert f"FAILED {new_id} - new failure" in handoff
+    assert f"Already red on origin/main: {OUTSIDE_ID}" in handoff
+    assert "assert 1 == 2" not in handoff
+    assert "excluded failure" not in handoff
+    deselect_log.unlink(missing_ok=True)
+    assert any(
+        footer in text and new_id in text
+        for kind, text in ctx.chunks
+        if kind == "job_event"
+    )
+
+
 def test_poll_checked_red_main_red_fallback_off_stays_red(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -7962,7 +8027,9 @@ def test_poll_checked_red_main_red_deselect_note_failure_is_ordinary(
     assert all("--quick" not in call[0] for call in seams["launch"])
     assert "verify" not in handle and handle.get("verify_done") is True
     assert "attempt:1" in store.tag_strings(42)
-    assert all("red on origin/main too" not in n for n in store.comments(42))
+    [handoff] = store.comments(42)
+    assert f"Already red on origin/main: {OUTSIDE_ID}" in handoff
+    assert "Fix it on the branch" not in handoff
 
 
 def test_poll_checked_red_outside_alone_red_main_green_is_ordinary(

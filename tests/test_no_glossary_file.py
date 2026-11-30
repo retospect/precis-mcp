@@ -91,7 +91,15 @@ def _tracked_files() -> list[Path]:
         return files
     try:
         out = subprocess.run(
-            ["git", "-C", str(_REPO_ROOT), "ls-files", "-z"],
+            [
+                "git",
+                "-C",
+                str(_REPO_ROOT),
+                "-c",
+                f"safe.directory={_REPO_ROOT}",
+                "ls-files",
+                "-z",
+            ],
             capture_output=True,
             check=True,
             text=True,

@@ -298,6 +298,8 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
     and is safe. The interleaved run asserts the bug still reproduces —
     if a pytest upgrade makes it pass, the sort contract can go."""
     tests = tmp_path / "tests"
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n", encoding="utf-8")
     pkg = tests / "pkg"
     pkg.mkdir(parents=True)
     (tests / "__init__.py").write_text("", encoding="utf-8")
@@ -313,11 +315,21 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
     (tests / "test_r.py").write_text("def test_r():\n    pass\n", encoding="utf-8")
 
     def run(*args: str) -> subprocess.CompletedProcess[str]:
+        # Keep the synthetic collection independent of the runner's config,
+        # injected options and installed third-party plugins.
+        env = {
+            **os.environ,
+            "PYTEST_ADDOPTS": "",
+            "PYTEST_PLUGINS": "",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        }
         return subprocess.run(
             [
                 sys.executable,
                 "-m",
                 "pytest",
+                "-c",
+                str(config),
                 "-q",
                 "-p",
                 "no:cacheprovider",
@@ -326,6 +338,7 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
                 *args,
             ],
             cwd=tmp_path,
+            env=env,
             capture_output=True,
             encoding="utf-8",
         )
@@ -346,7 +359,7 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
         )
         assert "fixture 'client' not found" in interleaved.stdout + interleaved.stderr
     else:
-        assert interleaved.returncode == 0
+        assert interleaved.returncode == 0, interleaved.stdout + interleaved.stderr
 
 
 def test_verdict_soak_name_and_no_other_soak_job() -> None:

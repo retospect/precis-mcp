@@ -220,14 +220,20 @@ def test_scrub_process_env_removes_connection_and_credential_names() -> None:
     assert environ == {"PATH": "/usr/bin", "HOME": "/h"}
 
 
-def test_runner_entry_script_scrubs_the_environment_and_leaves_the_cwd() -> None:
+def test_runner_entry_script_scrubs_the_environment_and_leaves_the_cwd(
+    tmp_path: Path,
+) -> None:
     """Run the entry script's top level (not its ``main``) in a child process
     that carries a production-shaped environment: by the time it has run, the
     connection names are gone, the working directory is the scratch directory
     and ``precis`` has not been imported."""
+    scripts = tmp_path / "scripts"
+    shutil.copytree(SCRIPTS / "rehearsal", scripts / "rehearsal")
+    entry = scripts / "factory-rehearsal"
+    shutil.copy2(SCRIPTS / entry.name, entry)
     probe = (
         "import os, runpy, sys\n"
-        f"runpy.run_path({str(SCRIPTS / 'factory-rehearsal')!r}, run_name='probe')\n"
+        f"runpy.run_path({str(entry)!r}, run_name='probe')\n"
         "print(os.environ.get('PRECIS_DATABASE_URL'), os.environ.get('PGHOST'), "
         "os.environ.get('GH_TOKEN'), os.environ.get('PATH') is not None)\n"
         "print(os.getcwd())\n"
@@ -246,12 +252,12 @@ def test_runner_entry_script_scrubs_the_environment_and_leaves_the_cwd() -> None
         encoding="utf-8",
         check=False,
         env=env,
-        cwd=str(REPO),
+        cwd=tmp_path,
     )
     assert out.returncode == 0, out.stderr
     lines = out.stdout.strip().splitlines()
     assert lines[0] == "None None None True", lines
-    assert lines[1].endswith("scratch/rehearsal"), lines
+    assert Path(lines[1]).resolve() == tmp_path / "scratch" / "rehearsal", lines
     assert lines[2] == "False", "precis was imported before the scrub"
 
 
