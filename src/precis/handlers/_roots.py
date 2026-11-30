@@ -75,6 +75,30 @@ def parse_alias_roots(raw: str | None, *, env_var: str) -> dict[str, Path]:
     return out
 
 
+def configured_alias_names(raw: str | None) -> set[str]:
+    """The alias names a roots setting carries, without the directory check.
+
+    Same grammar as :func:`parse_alias_roots` minus the on-disk probe, so a
+    configured alias whose checkout is missing still reports here. That
+    difference lets a caller tell "not configured" apart from "configured
+    but unavailable" (gr743290): the first may be a module path, the second
+    is a root whose directory is gone.
+    """
+    if not raw:
+        return set()
+    out: set[str] = set()
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry or ":" not in entry:
+            continue
+        alias, _, path_str = entry.partition(":")
+        alias = alias.strip()
+        if not alias or not path_str.strip():
+            continue
+        out.add(alias)
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class MirrorRoot:
     """One ``PRECIS_ROOTS`` entry: a directory the file kinds mirror.

@@ -33,6 +33,7 @@ from precis.store import Store, Tag
 from precis.store.types import EdgeProposal, Relation, RelationConstraint
 from precis.utils.link_target import (
     LinkTarget,
+    canonical_python_target,
     check_python_alias,
     mint_lazy_link_target,
     parse_link_target,
@@ -655,6 +656,7 @@ def resolve_add_link(
     the lazy anchor (a chunkless ``skill``/``python``/``part`` row or an
     ingested file ref) behind. That row is the target's, not the put's: a
     refused put still writes no ref of its own kind and no edge."""
+    link = canonical_python_target(link, hub=hub)
     mint_lazy_link_target(link, store=store, hub=hub)
     target = parse_link_target(link, store=store)
     guard_add_link(
@@ -805,6 +807,7 @@ def apply_link_ops(
             )
 
     if unlink is not None:
+        unlink = canonical_python_target(unlink, hub=hub, store=store, remove=True)
         check_python_alias(unlink, hub=hub)
         target = parse_link_target(unlink, store=store, include_retired=True)
         # ``rel=`` on unlink is per-relation; absence means "any

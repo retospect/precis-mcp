@@ -248,7 +248,7 @@ from precis.utils.edit_resolve import (
     splice_edit,
 )
 from precis.utils.link_tag_ops import merge_link_reason, validate_relation
-from precis.utils.link_target import parse_link_target
+from precis.utils.link_target import canonical_python_target, parse_link_target
 from precis.utils.match_all import fold_match_all_q
 from precis.utils.memory_fusion import GOTCHAS_TAG, FusionFlags
 from precis.utils.memory_fusion import rerank as rerank_fused
@@ -1004,11 +1004,23 @@ class MemoryHandler(AuditedRetirementHandler):
                 self._coerce_id(i) for i in (id if isinstance(id, list) else [id])
             }
             if target is not None:
-                resolved = parse_link_target(
-                    target, store=self.store, include_retired=mode == "remove"
-                )
-                if resolved.kind == "memory":
-                    ref_ids.add(resolved.ref_id)
+                # Target inspection is optional. The source hints still apply
+                # if the target cannot be resolved after the write.
+                try:
+                    resolved = parse_link_target(
+                        canonical_python_target(
+                            target,
+                            hub=self.hub,
+                            store=self.store,
+                            remove=mode == "remove",
+                        ),
+                        store=self.store,
+                        include_retired=mode == "remove",
+                    )
+                    if resolved.kind == "memory":
+                        ref_ids.add(resolved.ref_id)
+                except Exception:
+                    log.debug("memory link ack target lookup failed", exc_info=True)
             hints = [
                 hint for rid in sorted(ref_ids) for hint in sub_hub_hints(self, rid)
             ]
@@ -1042,11 +1054,25 @@ class MemoryHandler(AuditedRetirementHandler):
             if bare_remove or (flipped or relation) in _ROUTE_RELATIONS:
                 ends = set() if flipped else {self._coerce_id(id)}
                 if flipped or bare_remove:
-                    dst = parse_link_target(
-                        target or "", store=self.store, include_retired=True
-                    )
-                    if dst.kind == self.kind:
+                    # The write already acted on the canonical spelling; a
+                    # target that no longer parses must not skip the source.
+                    try:
+                        dst = parse_link_target(
+                            canonical_python_target(
+                                target or "",
+                                hub=self.hub,
+                                store=self.store,
+                                remove=mode == "remove",
+                            ),
+                            store=self.store,
+                            include_retired=True,
+                        )
+                    except (BadInput, NotFound):
+                        dst = None
+                    if dst is not None and dst.kind == self.kind:
                         ends.add(dst.ref_id)
+                    if not ends:
+                        ends.add(self._coerce_id(id))
                 for ref_id in sorted(ends):
                     self._reaudit_route(ref_id)
         except Exception:
@@ -2605,6 +2631,7 @@ class MemoryHandler(AuditedRetirementHandler):
         title = create_meta.get("title") or _derive_title(body)
         relation = validate_relation(rel)
         if link is not None:
+            link = canonical_python_target(link, hub=self.hub)
             mint_lazy_link_target(link, store=self.store, hub=self.hub)
         target = parse_link_target(link, store=self.store) if link is not None else None
         if target is not None:
@@ -2778,6 +2805,7 @@ class MemoryHandler(AuditedRetirementHandler):
             # The real put mints a lazy target (a skill, python, file or
             # part anchor) before it parses; a dry run never mints, so it
             # takes the anchor the mint would create as the target.
+            link = canonical_python_target(link, hub=self.hub)
             target = pending_lazy_link_target(link, store=self.store, hub=self.hub)
             if target is not None:
                 notes.append(

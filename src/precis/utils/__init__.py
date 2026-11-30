@@ -13,6 +13,15 @@ empty-hop decision: link edges alone cannot establish an empty first hop.
 Mention kinds derive lazily from the handle registry plus codeless caches.
 Lazy discovery avoids cycles when handle-code plugins import mention consumers.
 
+``link_target.canonical_python_target`` gives dotted root aliases precedence
+over module paths, and refuses an alias the roots setting configures whose
+checkout is missing. Python link sources use the same availability check.
+Resolution on booted hubs uses the boot setting even when no roots were
+supplied, and a booted hub with no python handler never accepts a dotted
+alias its boot skipped — a checkout appearing later does not register it.
+Hand-built hubs can consult process configuration and the on-disk probe
+for ambiguous addresses.
+
 **Groups.**
 
 - *Outbound network + LLM seams.* :mod:`~precis.utils.safe_fetch` (SSRF guard —

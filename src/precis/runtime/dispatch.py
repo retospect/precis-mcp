@@ -3116,9 +3116,14 @@ class DispatchMixin(RuntimeShape):
         ref_id = int(resolved.ref_id) if resolved is not None else None
         if ref_id is None:
             try:
-                from precis.utils.link_target import parse_link_target
+                from precis.utils.link_target import (
+                    canonical_python_target,
+                    parse_link_target,
+                )
 
-                ref_id = parse_link_target(raw, store=store).ref_id
+                ref_id = parse_link_target(
+                    canonical_python_target(raw, hub=self.hub), store=store
+                ).ref_id
             except PrecisError:
                 ref_id = None
         if ref_id is None:
@@ -3496,14 +3501,19 @@ class DispatchMixin(RuntimeShape):
         """
         from precis.store._consideration_ops import CONSIDERATION_LEDGER_KINDS
         from precis.utils import handle_registry
-        from precis.utils.link_target import parse_link_target
+        from precis.utils.link_target import (
+            canonical_python_target,
+            parse_link_target,
+        )
 
         token = args.pop("novel_for")
         store = self.store
         if store is None:
             raise Unsupported("novel_for= needs a store-backed deployment")
         try:
-            scope = parse_link_target(str(token), store=store)
+            scope = parse_link_target(
+                canonical_python_target(str(token), hub=self.hub), store=store
+            )
         except PrecisError as exc:
             raise BadInput(
                 f"novel_for={token!r} does not resolve to a live scope ref ({exc})",

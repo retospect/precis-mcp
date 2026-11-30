@@ -290,6 +290,8 @@ a fact reference, a ruling rulings), "spans": [[start,end]…] naming only
 evidence.sentences spans — a span joins at most one child — plus
 optional "links": [{"target": <handle>, "relation": …}] to the subsystem
 refs the claim is about and "qualifies": [<thread handle>…].
+For Python refs, use python:<fully-qualified symbol> so the apply worker
+can resolve the same anchor without the reviewer's checkout.
 evidence.homes names, per span, the nearest other live memory the bounded
 approximate scan found, its similarity and its hub: a hint where that
 claim's subject already lives, to check against the home's excerpt, never

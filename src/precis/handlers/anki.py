@@ -53,14 +53,14 @@ from precis.anki.work_tracking import (
     is_work_item_text,
     is_work_title,
 )
-from precis.errors import BadInput
+from precis.errors import BadInput, NotFound
 from precis.format import render_agent_table
 from precis.handlers._numeric_ref import NumericRefHandler
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Ref, Tag
 from precis.utils import handle_registry
-from precis.utils.link_target import parse_link_target
+from precis.utils.link_target import canonical_python_target, parse_link_target
 
 #: A lone ``---`` line separating the cloze body from an optional Back Extra.
 _EXTRA_SEP_RE = re.compile(r"\n[ \t]*---[ \t]*\n")
@@ -413,14 +413,25 @@ class AnkiHandler(NumericRefHandler):
             _strip_cloze(cloze_text)
         ) or has_work_source_tag(tags or [])
         if link is not None and not is_work_tracking:
-            target = parse_link_target(link, store=self.store)
-            is_work_tracking = target.kind in {"todo", "gripe"}
-            if target.kind == "memory":
-                ref = self.store.get_ref(kind="memory", id=target.ref_id)
-                is_work_tracking = bool(
-                    has_work_source_tag(self.store.tags_for(target.ref_id))
-                    or (ref is not None and is_work_title(ref.title))
+            try:
+                target = parse_link_target(
+                    canonical_python_target(link, hub=self.hub), store=self.store
                 )
+            except (BadInput, NotFound):
+                # The create's own link door re-resolves with its lazy mint
+                # and reports the honest error — the guard only needs the
+                # kind of a target that resolves. Canonicalising first keeps
+                # the 'python:<module>::<member>' spelling working here
+                # (gr743290).
+                target = None
+            if target is not None:
+                is_work_tracking = target.kind in {"todo", "gripe"}
+                if target.kind == "memory":
+                    ref = self.store.get_ref(kind="memory", id=target.ref_id)
+                    is_work_tracking = bool(
+                        has_work_source_tag(self.store.tags_for(target.ref_id))
+                        or (ref is not None and is_work_title(ref.title))
+                    )
         if is_work_tracking:
             raise BadInput(
                 "Anki cards need a durable fact. This card or its source "

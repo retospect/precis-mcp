@@ -23,6 +23,7 @@ from precis.graph.garden.proposals import (
     record_rejection,
 )
 from precis.graph.garden.proposer import Verdict
+from precis.handlers.python import PythonHandler
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
 from tests.test_garden_memory_apply import _body, _links
@@ -217,15 +218,46 @@ def test_single_topic_body_is_not_a_candidate(
 
 
 def test_apply_split_retire_mints_children_and_tombstone(
-    store: Store, embedder: _StubEmbedder
+    store: Store, embedder: _StubEmbedder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hub = _hub(store)
     _topic_vectors(embedder)
     target = _grab_bag(store, hub=hub)
     candidate = _candidate(store, target)
-    review_id = _propose(store, candidate)
+    children = _children(candidate)
+    children[0]["links"] = [{"target": f"me{hub}", "relation": "cites"}]
+    candidate.payload["children"] = children
+    review_id = emit_proposal(
+        store, candidate, rationale="Each child states one claim."
+    )
+    assert review_id is not None
     before = _links(store, target)
 
+    # The apply recheck's restated-claim detector loads service
+    # configuration for its embeddings (main's 7ebe659048); the no-config
+    # rule this test guards is the split-link resolution's own.
+    from precis.config import load_config as real_load_config
+
+    real_split_link_target = doors._split_link_target
+    resolving_link = False
+
+    def guarded_split_link_target(store: Store, raw: Any) -> tuple[int, int | None]:
+        nonlocal resolving_link
+        resolving_link = True
+        try:
+            return real_split_link_target(store, raw)
+        finally:
+            resolving_link = False
+
+    def unexpected_config_load() -> Any:
+        if resolving_link:
+            pytest.fail(
+                "A memory split link should resolve without service configuration"
+            )
+        return real_load_config()
+
+    monkeypatch.setattr(doors, "_split_link_target", guarded_split_link_target)
+    monkeypatch.setattr("precis.config.load_config", unexpected_config_load)
     rec = doors.apply_split(
         store, review_id, actor="garden-consumer", model="fixture-reviewer"
     )
@@ -233,6 +265,9 @@ def test_apply_split_retire_mints_children_and_tombstone(
     assert rec.split_id == f"garden-split:{target}:{review_id}"
     assert rec.parent_fate == "retire"
     assert len(rec.children) == 3
+    assert (rec.children[0]["id"], hub, "cites") in {
+        (link[1], link[3], link[5]) for link in _links(store, rec.children[0]["id"])
+    }
     for child in rec.children:
         ref = store.get_ref(kind="memory", id=child["id"])
         assert ref is not None and ref.retired_at is None
@@ -265,6 +300,71 @@ def test_apply_split_retire_mints_children_and_tombstone(
     # The parent's edges migrated onto the hub through the delete door.
     assert before
     assert all(link[1] != target for link in _links(store, target))
+
+
+def test_apply_split_child_links_to_full_python_symbol(
+    store: Store, embedder: _StubEmbedder
+) -> None:
+    store.upsert_kinds([PythonHandler.spec])
+    intended = store.ensure_python_ref("pkg.runner.target", alias="r", file="runner.py")
+    store.ensure_python_ref("target", alias="r", file="target.py")
+    _topic_vectors(embedder)
+    target = _grab_bag(store, hub=_hub(store))
+    candidate = _candidate(store, target)
+    children = _children(candidate)
+    children[0]["links"] = [
+        {"target": "python:pkg.runner.target", "relation": "derived-from"}
+    ]
+    candidate.payload["children"] = children
+    review_id = emit_proposal(
+        store, candidate, rationale="Each child states one claim."
+    )
+    assert review_id is not None
+
+    rec = doors.apply_split(store, review_id, actor="garden-consumer")
+
+    links = store.links_for(rec.children[0]["id"], direction="out")
+    assert {link.dst_ref_id for link in links if link.relation == "derived-from"} == {
+        target,
+        intended,
+    }
+
+
+def test_apply_split_child_links_dotted_python_alias_to_stored_anchor(
+    store: Store, embedder: _StubEmbedder
+) -> None:
+    # td777008 review: split apply keeps its stored-anchor resolution. A
+    # reviewed proposal naming a dotted root alias resolves by the stored
+    # right-hand qualname — the same resolution the live doors give a
+    # registered alias — so a valid proposal is not refused just because
+    # the reviewer's spelling carries a dotted prefix. The module::member
+    # reinterpretation stays scoped to the live link doors, which have a
+    # booted hub to decide it; the garden worker has none. Only the
+    # right-hand anchor exists in the store.
+    store.upsert_kinds([PythonHandler.spec])
+    intended = store.ensure_python_ref(
+        "pkg.runner.target", alias="root.a", file="pkg/runner.py"
+    )
+    _topic_vectors(embedder)
+    target = _grab_bag(store, hub=_hub(store))
+    candidate = _candidate(store, target)
+    children = _children(candidate)
+    children[0]["links"] = [
+        {"target": "python:root.a::pkg.runner.target", "relation": "derived-from"}
+    ]
+    candidate.payload["children"] = children
+    review_id = emit_proposal(
+        store, candidate, rationale="Each child states one claim."
+    )
+    assert review_id is not None
+
+    rec = doors.apply_split(store, review_id, actor="garden-consumer")
+
+    links = store.links_for(rec.children[0]["id"], direction="out")
+    assert {link.dst_ref_id for link in links if link.relation == "derived-from"} == {
+        target,
+        intended,
+    }
 
 
 def test_undo_split_restores_parent_and_retires_children(

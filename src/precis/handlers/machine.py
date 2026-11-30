@@ -86,7 +86,7 @@ from precis.utils.link_tag_ops import (
     validate_link_mode,
     validate_relation,
 )
-from precis.utils.link_target import parse_link_target
+from precis.utils.link_target import canonical_python_target, parse_link_target
 from precis.utils.slug_ref import resolve_live_slug_ref
 
 #: A host is ``live`` while its heartbeat is this fresh — the same 600 s
@@ -609,7 +609,10 @@ class MachineHandler(Handler):
                     self.store,
                     relation,
                     None,
-                    parse_link_target(link, store=self.store),
+                    parse_link_target(
+                        canonical_python_target(link, hub=self.hub),
+                        store=self.store,
+                    ),
                     src_kind=self.kind,
                 )
         ref, created = self._upsert_one(host_for(str(id)), facts=facts)

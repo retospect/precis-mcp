@@ -377,6 +377,16 @@ rel='derived-from')`) the `python:<alias>::<qualname>` handle a search row
 prints requires a registered static root. Add checks the symbol in that
 root. Unlink checks the alias and can remove an edge after the symbol
 leaves the index. Roots with the same qualname share one stored anchor.
+A `python:<module>::<member>` spelling — `::` joining a dotted module
+path to its member, e.g. `python:precis.reading.asked::queue_asked_term`
+— resolves to the joined qualname `precis.reading.asked.queue_asked_term`
+when that symbol exists, and refuses like an unregistered root when it
+does not — the member alone is never resolved. `link(kind='python',
+id='pkg.mod::member')` takes the same form. Configured root aliases take
+precedence. A missing checkout makes its alias fail on both add and
+remove; a hub booted while the checkout was missing never accepts the
+root later — its registration state is fixed at boot, so re-boot to pick
+the root up.
 Body mentions take the bare `python:<qualname>` form.
 Citing notes show as a `notes citing this symbol` section at
 `extent='fisheye+1hop'` and on a plain symbol get (capped at 8 rows;

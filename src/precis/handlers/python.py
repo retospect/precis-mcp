@@ -3053,9 +3053,9 @@ class PythonHandler(Handler):
     ) -> Response:
         """Link-ops on a python symbol's anchor ref (gr702978).
 
-        ``id`` is a qualname (``pkg.mod.Sym``) or the get-address form
-        ``<alias>::<qualname>``. The anchor ref is find-or-minted —
-        validated against the live index, so an unknown symbol refuses
+        ``id`` is a qualname (``pkg.mod.Sym``), the get-address form
+        ``<alias>::<qualname>``, or ``<module>::<member>``. The anchor ref is
+        find-or-minted — validated against the live index, so an unknown symbol refuses
         before anything writes. The target side is the generic
         ``kind:identifier`` grammar (``apply_link_ops``).
         """
@@ -3065,9 +3065,14 @@ class PythonHandler(Handler):
             require_link_target,
             validate_link_mode,
         )
+        from precis.utils.link_target import (
+            _configured_python_roots,
+            _require_available_python_root,
+        )
 
         target_s = require_link_target(self.spec.kind, target)
         mode = validate_link_mode(mode)
+        hub = getattr(self, "hub", None)
         store = self._store_or_none()
         if store is None:
             raise Unsupported(
@@ -3075,18 +3080,36 @@ class PythonHandler(Handler):
                 next="run on a store-backed hub (the MCP server)",
             )
         qn = str(id).strip()
+        alias = None
         if "::" in qn:
-            qn = qn.split("::", 1)[1].strip()
+            lhs, _, rhs = qn.partition("::")
+            lhs, rhs = lhs.strip(), rhs.strip()
+            if "." in lhs and lhs not in self.roots:
+                _require_available_python_root(
+                    f"python:{qn}", lhs, _configured_python_roots(hub)
+                )
+                # 'module::member' (pytest-style): a dotted left side is a
+                # module path, not a root alias (gr743290); no joined
+                # match refuses rather than anchoring the right side alone.
+                qn = f"{lhs}.{rhs}"
+            else:
+                alias = lhs
+                qn = rhs
         if not qn or "/" in qn or "~" in qn:
             raise BadInput(
-                f"link(kind='python') id must be a qualname ('pkg.mod.Sym') or "
-                f"'<alias>::<qualname>', got {id!r}",
+                f"link(kind='python') id must be a qualname ('pkg.mod.Sym'), "
+                f"'<alias>::<qualname>' or '<module>::<member>', got {id!r}",
                 next="get(kind='python', id='<alias>', view='toc') lists modules",
             )
-        anchor = self.symbol_anchor(qn)
+        anchor = self.symbol_anchor(qn, alias=alias)
         if anchor is None:
+            scope = (
+                f"python root {alias!r}"
+                if alias is not None
+                else "any registered python root"
+            )
             raise NotFound(
-                f"no symbol {qn!r} in any registered python root",
+                f"no symbol {qn!r} in {scope}",
                 next=(
                     "check the qualname: get(kind='python', id='<alias>', "
                     "view='toc'), or search(kind='python', q='<name>')"
@@ -3099,7 +3122,7 @@ class PythonHandler(Handler):
             link=target_s if mode == "add" else None,
             unlink=target_s if mode == "remove" else None,
             rel=rel,
-            hub=getattr(self, "hub", None),
+            hub=hub,
         )
         return Response(
             body=format_link_tag_ack(

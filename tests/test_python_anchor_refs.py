@@ -13,6 +13,7 @@ and end-to-end mention tests use the ``store`` fixture.
 
 from __future__ import annotations
 
+import re
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -519,3 +520,759 @@ class TestLinkVerb:
         assert len(store.links_for(ref.id, direction="out")) == 1
         handler.link(id=source, target=target, mode="remove")
         assert not store.links_for(ref.id, direction="out")
+
+    def test_python_target_module_member_form(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # gr743290: 'python:<module>::<member>' — the pytest-style spelling
+        # a caller writes when '::' joins a dotted module path and its
+        # member, not a root alias and a qualname — mints and resolves the
+        # joined qualname's anchor.
+        from precis.utils.link_target import (
+            canonical_python_target,
+            mint_lazy_link_target,
+            parse_link_target,
+        )
+
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"r": repo})
+        hub.register_handler("python", py)
+        t = canonical_python_target("python:pkg.runner::target", hub=hub)
+        assert t == "python:pkg.runner.target"
+        mint_lazy_link_target(t, store=store, hub=hub)
+        rid = store.python_symbol_ref_id("pkg.runner.target")
+        assert rid is not None
+        assert parse_link_target(t, store=store).ref_id == rid
+
+    def test_registered_dotted_root_wins_over_join(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # A registered dotted alias is a root, never a module path: the
+        # target is left alone, so it acts on the right-hand qualname even
+        # when a joined anchor with that slug exists.
+        from precis.utils.link_target import canonical_python_target
+
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"pkg.runner": repo})
+        hub.register_handler("python", py)
+        t = "python:pkg.runner::pkg.runner.target"
+        assert canonical_python_target(t, hub=hub) == t
+        store.ensure_python_ref("pkg.runner.pkg.runner.target", alias="r", file="x.py")
+        assert canonical_python_target(t, hub=hub, store=store, remove=True) == t
+
+    def test_unregistered_module_member_remove_ignores_rhs_only_anchor(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # Only the right-hand anchor exists: 'pkg.ghost::pkg.runner.target'
+        # must not unlink that symbol through the bare-qualname fallback.
+        from precis.handlers.memory import MemoryHandler
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        mem = MemoryHandler(hub=hub)
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        mem.link(id=note.id, target="python:r::pkg.runner.target", rel="derived-from")
+        with pytest.raises(NotFound, match="no python root"):
+            mem.link(
+                id=note.id,
+                target="python:pkg.ghost::pkg.runner.target",
+                mode="remove",
+            )
+        assert store.links_for(note.id, direction="out")
+
+    def test_python_target_module_member_miss_still_refuses(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # A dotted non-root that dots into no symbol is still the wrong
+        # root it reads as — the same refusal a typo'd alias gets.
+        from precis.utils.link_target import mint_lazy_link_target
+
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"r": repo})
+        hub.register_handler("python", py)
+        with pytest.raises(NotFound, match="no python root"):
+            mint_lazy_link_target("python:pkg.ghost::nope", store=store, hub=hub)
+        assert store.python_symbol_ref_id("pkg.ghost.nope") is None
+
+    def test_memory_link_module_member_roundtrip(
+        self, store: Any, py_kind: None, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The gr743290 call shape end to end — link(kind='memory', id=<note>,
+        # target='python:<module>::<member>') adds the edge under the joined
+        # anchor and removes it under the same spelling (the remove door's
+        # alias check applies the same reinterpretation).
+        from precis.handlers import memory
+
+        targets = []
+        parse = memory.parse_link_target
+
+        def record_target(target: str, **kwargs: Any) -> Any:
+            targets.append(target)
+            return parse(target, **kwargs)
+
+        monkeypatch.setattr(memory, "parse_link_target", record_target)
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        mem = memory.MemoryHandler(hub=hub)
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        mem.link(id=note.id, target="python:pkg.runner::target", rel="derived-from")
+        assert targets == ["python:pkg.runner.target"]
+        rid = store.python_symbol_ref_id("pkg.runner.target")
+        assert rid is not None
+        assert any(
+            l.dst_ref_id == rid for l in store.links_for(note.id, direction="out")
+        )
+        targets.clear()
+        mem.link(id=note.id, target="python:pkg.runner::target", mode="remove")
+        assert targets and all(t == "python:pkg.runner.target" for t in targets)
+        assert not store.links_for(note.id, direction="out")
+
+    def test_module_member_unlink_refuses_non_symbol_join(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # A dotted non-root whose join is neither a live symbol nor an
+        # existing anchor stays refused on remove — the reinterpretation
+        # rescues real qualnames only, not every dotted left side.
+        from precis.handlers.memory import MemoryHandler
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        mem = MemoryHandler(hub=hub)
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        with pytest.raises(NotFound, match="no python root"):
+            mem.link(id=note.id, target="python:pkg.ghost::nope", mode="remove")
+
+    def test_python_link_id_module_member_form(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # The id side of link(kind='python') applies the same
+        # reinterpretation: 'pkg.runner::target' names
+        # 'pkg.runner.target'.
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"r": repo})
+        py._register_with(hub)
+        other = store.insert_ref(kind="todo", slug=None, title="follow up")
+        resp = py.link(id="pkg.runner::target", target=f"td{other.id}")
+        assert "+1 link" in resp.body
+        rid = store.python_symbol_ref_id("pkg.runner.target")
+        assert rid is not None
+        assert any(
+            l.dst_ref_id == other.id for l in store.links_for(rid, direction="out")
+        )
+
+    def test_python_link_id_dotted_ghost_lhs_refuses(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # A dotted non-root left side with no joined symbol must not fall
+        # back to the right side alone.
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"r": repo})
+        py._register_with(hub)
+        other = store.insert_ref(kind="todo", slug=None, title="follow up")
+        with pytest.raises(NotFound):
+            py.link(id="pkg.ghost::pkg.runner.target", target=f"td{other.id}")
+        assert store.python_symbol_ref_id("pkg.runner.target") is None
+
+    def test_memory_put_dry_run_module_member(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        from precis.handlers.memory import MemoryHandler
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        mem = MemoryHandler(hub=hub)
+        resp = mem.put(
+            text="a note on the runner",
+            link="python:pkg.runner::target",
+            rel="derived-from",
+            dry_run=True,
+        )
+        assert "no python ref yet" in resp.body
+
+    def test_python_link_id_checks_only_named_root(
+        self, store: Any, py_kind: None, repo: Path, tmp_path: Path
+    ) -> None:
+        empty_root = tmp_path / "empty"
+        _write(empty_root, "pkg/__init__.py", "")
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"root.a": empty_root, "root_b": repo})
+        py._register_with(hub)
+        other = store.insert_ref(kind="todo", slug=None, title="follow up")
+
+        with pytest.raises(NotFound, match=r"python root 'root\.a'"):
+            py.link(id="root.a::pkg.runner.target", target=f"td{other.id}")
+        assert store.python_symbol_ref_id("pkg.runner.target") is None
+
+        resp = py.link(id="root_b::pkg.runner.target", target=f"td{other.id}")
+        assert "+1 link" in resp.body
+
+    @pytest.mark.parametrize("mode", ["add", "remove"])
+    def test_python_link_id_refuses_missing_boot_checkout(
+        self,
+        store: Any,
+        py_kind: None,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: str,
+    ) -> None:
+        from precis.dispatch import boot
+
+        monkeypatch.delenv("PRECIS_PYTHON_ROOTS", raising=False)
+        missing = repo / "gone"
+        hub = boot(
+            store=store,
+            python_roots=f"r:{repo},pkg.runner:{missing}",
+            boot_writes=False,
+        )
+        py = hub.handlers["python"]
+        assert py.symbol_anchor("pkg.runner.target") is not None
+        other = store.insert_ref(kind="todo", slug=None, title="follow up")
+        joined = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        if mode == "remove":
+            store.add_link(src_ref_id=joined, dst_ref_id=other.id)
+
+        with pytest.raises(NotFound, match="configured but its checkout"):
+            py.link(id="pkg.runner::target", target=f"td{other.id}", mode=mode)
+
+        expected = {other.id} if mode == "remove" else set()
+        assert {
+            edge.dst_ref_id for edge in store.links_for(joined, direction="out")
+        } == (expected)
+
+    def test_todo_link_ack_survives_symbol_disappearing(
+        self, store: Any, py_kind: None, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.handlers.todo import TodoHandler
+        from precis.response import Response
+
+        hub = Hub(store=store)
+        py = PythonHandler(hub=hub, roots={"r": repo})
+        hub.register_handler("python", py)
+        todo = store.insert_ref(kind="todo", slug=None, title="the work item")
+        handler = TodoHandler(hub=hub)
+        link = handler._link
+
+        def missing_symbol(*args: Any, **kwargs: Any) -> None:
+            return None
+
+        def link_then_hide_symbol(**kwargs: Any) -> Response:
+            resp = link(**kwargs)
+            monkeypatch.setattr(py, "symbol_anchor", missing_symbol)
+            return resp
+
+        monkeypatch.setattr(handler, "_link", link_then_hide_symbol)
+        resp = handler.link(id=todo.id, target="python:pkg.runner::target")
+        assert resp.body.startswith("linked"), resp.body
+        rid = store.python_symbol_ref_id("pkg.runner.target")
+        assert rid is not None
+        assert any(
+            l.dst_ref_id == rid for l in store.links_for(todo.id, direction="out")
+        )
+
+    def test_checklist_remove_no_graph_ref_uses_canonical_target(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # td777008 review (gr743290): removing from a checklist that
+        # never minted a graph ref validates the target without
+        # apply_link_ops — the raw 'module::member' spelling failed there
+        # even though the joined anchor exists.
+        from precis.handlers.checklist import ChecklistHandler
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        store.ensure_python_ref("pkg.runner.target", alias="r", file="pkg/runner.py")
+        handler = ChecklistHandler(hub=hub)
+        handler.put(
+            id="cl",
+            items=[
+                {
+                    "name": "item-one",
+                    "severity": "blocking",
+                    "decidability": "judgment",
+                    "prevents": "the thing breaks if this is skipped",
+                }
+            ],
+        )
+        checklist = store.checklist_get("cl")
+        assert checklist is not None
+        assert store.checklist_graph_ref_id(checklist["id"]) is None
+        resp = handler.link(
+            id="cl",
+            target="python:pkg.runner::target",
+            mode="remove",
+            rel="derived-from",
+        )
+        assert "no changes" in resp.body
+
+    def test_canonical_refuses_a_dangling_module_member(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # td777008 review (gr743290): a dotted non-root whose join rescues
+        # nothing must refuse like an unregistered root — returning the
+        # raw 'pkg.ghost::pkg.runner.target' spelling lets the parser drop
+        # the left side and resolve the member alone, a different symbol.
+        from precis.utils.link_target import canonical_python_target
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        with pytest.raises(NotFound, match="no python root"):
+            canonical_python_target(
+                "python:pkg.ghost::pkg.runner.target", hub=hub, store=store
+            )
+        # The same miss still resolves on remove once the joined anchor
+        # is stored (an edge outlives the index entry).
+        store.ensure_python_ref("pkg.ghost.nope", alias="r", file="pkg/nope.py")
+        assert (
+            canonical_python_target(
+                "python:pkg.ghost::nope", hub=hub, store=store, remove=True
+            )
+            == "python:pkg.ghost.nope"
+        )
+        # With no bound handler an unregistered dotted left side still
+        # resolves to the joined stored anchor.
+        bare_hub = Hub(store=store)
+        assert (
+            canonical_python_target("python:pkg.ghost::nope", hub=bare_hub)
+            == "python:pkg.ghost.nope"
+        )
+
+    def test_anki_put_guard_resolves_the_module_member_spelling(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # td777008 review (gr743290): the work-tracking guard on anki
+        # create resolves link= up front — the raw 'module::member'
+        # spelling failed there even though the joined anchor is stored.
+        from precis.handlers.anki import AnkiHandler
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        rid = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        resp = AnkiHandler(hub=hub).put(
+            text="{{c1::queue_asked_term}} enqueues an asked term",
+            link="python:pkg.runner::target",
+            rel="derived-from",
+        )
+        m = re.search(r"id=(\d+)", resp.body)
+        assert m is not None, resp.body
+        card_id = int(m.group(1))
+        assert any(
+            l.dst_ref_id == rid for l in store.links_for(card_id, direction="out")
+        )
+
+
+class TestOneAddressEveryDoor:
+    """gr743290: one ``python:<module>::<member>`` address, every door."""
+
+    ADDRESS = "python:pkg.runner::target"
+
+    def test_list_uses_configured_dotted_alias_without_python_handler(
+        self, store: Any, py_kind: None, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.handlers.memory import MemoryHandler
+
+        monkeypatch.setenv("PRECIS_PYTHON_ROOTS", f"root.a:{repo}")
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="root.a", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        mem = MemoryHandler(hub=Hub(store=store))
+        expected = store.insert_ref(kind="memory", slug=None, title="Alias target")
+        unexpected = store.insert_ref(kind="memory", slug=None, title="Joined target")
+        store.add_link(src_ref_id=expected.id, dst_ref_id=intended)
+        store.add_link(src_ref_id=unexpected.id, dst_ref_id=joined)
+
+        listed = mem._list_by_link(
+            "python:root.a::pkg.runner.target",
+            row_tag_prefixes=None,
+            page_size=10,
+            note="",
+            offset=0,
+            page=1,
+            exclude_tags=None,
+        )
+
+        assert "Alias target" in listed.body
+        assert "Joined target" not in listed.body
+
+    def _memory(self, store: Any, repo: Path) -> tuple[Any, Any, Any]:
+        from precis.handlers.memory import MemoryHandler
+
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        mem = MemoryHandler(hub=hub)
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        return mem, note, hub
+
+    def test_add_remove_and_reads_share_one_symbol(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        mem, note, _hub = self._memory(store, repo)
+        mem.link(id=note.id, target=self.ADDRESS, rel="derived-from")
+        rid = store.python_symbol_ref_id("pkg.runner.target")
+        assert rid is not None
+        assert [l.dst_ref_id for l in store.links_for(note.id, direction="out")] == [
+            rid
+        ]
+        # Dry-run put parses the same spelling and mints nothing new.
+        dry = mem.put(
+            text="x", title="t", link=self.ADDRESS, rel="derived-from", dry_run=True
+        )
+        assert dry.body
+        assert store.python_symbol_ref_id("pkg.runner.target") == rid
+        # List and count reads find the edge by the same address.
+        listed = mem._list_by_link(
+            self.ADDRESS,
+            row_tag_prefixes=None,
+            page_size=10,
+            note="",
+            offset=0,
+            page=1,
+            exclude_tags=None,
+        )
+        assert f"me{note.id}" in listed.body
+        counted = mem.search(link=self.ADDRESS, view="count")
+        assert "1" in counted.body
+        mem.link(id=note.id, target=self.ADDRESS, mode="remove")
+        assert not store.links_for(note.id, direction="out")
+        assert store.python_symbol_ref_id("pkg.runner.target") == rid
+
+    def test_reads_refuse_a_dangling_module_member(
+        self, store: Any, py_kind: None, repo: Path
+    ) -> None:
+        # td777008 review (gr743290): with only the right-hand anchor
+        # stored, 'python:pkg.ghost::pkg.runner.target' must refuse on the
+        # list and count reads too — dropping the left side would report
+        # the edges of a different symbol.
+        mem, _note, _hub = self._memory(store, repo)
+        store.ensure_python_ref("pkg.runner.target", alias="r", file="pkg/runner.py")
+        for read in (
+            lambda: mem._list_by_link(
+                "python:pkg.ghost::pkg.runner.target",
+                row_tag_prefixes=None,
+                page_size=10,
+                note="",
+                offset=0,
+                page=1,
+                exclude_tags=None,
+            ),
+            lambda: mem.search(
+                link="python:pkg.ghost::pkg.runner.target", view="count"
+            ),
+        ):
+            with pytest.raises(NotFound, match="no python root"):
+                read()
+
+    def test_reads_refuse_a_configured_root_with_a_missing_checkout(
+        self,
+        store: Any,
+        py_kind: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # td777008 review (gr743290): PRECIS_PYTHON_ROOTS names root.a but
+        # its checkout is gone, so the parser drops it from the live roots.
+        # The list and count reads must refuse — reading the dotted left
+        # side as a module path would report the joined anchor's edges.
+        from precis.handlers.memory import MemoryHandler
+
+        missing = tmp_path / "gone"
+        monkeypatch.setenv("PRECIS_PYTHON_ROOTS", f"root.a:{missing}")
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        mem = MemoryHandler(hub=Hub(store=store))
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        store.add_link(src_ref_id=note.id, dst_ref_id=intended)
+        store.add_link(src_ref_id=note.id, dst_ref_id=joined)
+
+        for read in (
+            lambda: mem._list_by_link(
+                "python:root.a::pkg.runner.target",
+                row_tag_prefixes=None,
+                page_size=10,
+                note="",
+                offset=0,
+                page=1,
+                exclude_tags=None,
+            ),
+            lambda: mem.search(link="python:root.a::pkg.runner.target", view="count"),
+        ):
+            with pytest.raises(NotFound, match="configured but its checkout"):
+                read()
+        assert {l.dst_ref_id for l in store.links_for(note.id, direction="out")} == {
+            intended,
+            joined,
+        }
+
+    def test_remove_refuses_a_configured_root_with_a_missing_checkout(
+        self,
+        store: Any,
+        py_kind: None,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # td777008 review (gr743290): the same missing checkout with a
+        # python handler bound — the remove door's stored-anchor probe
+        # would pick the joined anchor. Refuse before the join and leave
+        # both edges in place.
+        from precis.handlers.memory import MemoryHandler
+
+        missing = tmp_path / "gone"
+        monkeypatch.setenv("PRECIS_PYTHON_ROOTS", f"root.a:{missing}")
+        hub = Hub(store=store)
+        hub.register_handler("python", PythonHandler(hub=hub, roots={"r": repo}))
+        mem = MemoryHandler(hub=hub)
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        store.add_link(src_ref_id=note.id, dst_ref_id=intended)
+        store.add_link(src_ref_id=note.id, dst_ref_id=joined)
+
+        with pytest.raises(NotFound, match="configured but its checkout"):
+            mem.link(
+                id=note.id,
+                target="python:root.a::pkg.runner.target",
+                mode="remove",
+            )
+        assert {l.dst_ref_id for l in store.links_for(note.id, direction="out")} == {
+            intended,
+            joined,
+        }
+
+    def test_reads_refuse_a_boot_supplied_root_with_a_missing_checkout(
+        self,
+        store: Any,
+        py_kind: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # td777008 review (gr743290): the roots setting arrives as an
+        # explicit boot(python_roots=...) argument — the process env names
+        # nothing — and the dotted alias's checkout is gone, so boot drops
+        # the python handler. The list and count reads must refuse from
+        # the boot setting: re-reading the process config would miss the
+        # alias and report the joined anchor's edges.
+        from precis.dispatch import boot
+
+        monkeypatch.delenv("PRECIS_PYTHON_ROOTS", raising=False)
+        missing = tmp_path / "gone"
+        hub = boot(store=store, python_roots=f"root.a:{missing}", boot_writes=False)
+        assert "python" not in hub.handlers
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        mem = hub.handlers["memory"]
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        store.add_link(src_ref_id=note.id, dst_ref_id=intended)
+        store.add_link(src_ref_id=note.id, dst_ref_id=joined)
+
+        for read in (
+            lambda: mem._list_by_link(
+                "python:root.a::pkg.runner.target",
+                row_tag_prefixes=None,
+                page_size=10,
+                note="",
+                offset=0,
+                page=1,
+                exclude_tags=None,
+            ),
+            lambda: mem.search(link="python:root.a::pkg.runner.target", view="count"),
+        ):
+            with pytest.raises(NotFound, match="not live on this hub"):
+                read()
+        assert {l.dst_ref_id for l in store.links_for(note.id, direction="out")} == {
+            intended,
+            joined,
+        }
+
+    def test_reads_refuse_a_root_checkout_that_appears_after_boot(
+        self,
+        store: Any,
+        py_kind: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # td777008 review (gr743290): the hub booted while root.a's checkout
+        # was missing, so it registered no python root. The checkout
+        # appearing on disk later must not resurrect the alias — the booted
+        # hub's registration state is authoritative, and list/count reads
+        # would otherwise report the right-hand symbol's edges under a root
+        # the hub never had.
+        from precis.dispatch import boot
+
+        monkeypatch.delenv("PRECIS_PYTHON_ROOTS", raising=False)
+        late = tmp_path / "appears_late"
+        hub = boot(store=store, python_roots=f"root.a:{late}", boot_writes=False)
+        assert "python" not in hub.handlers
+        late.mkdir()
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        mem = hub.handlers["memory"]
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        store.add_link(src_ref_id=note.id, dst_ref_id=intended)
+
+        for read in (
+            lambda: mem._list_by_link(
+                "python:root.a::pkg.runner.target",
+                row_tag_prefixes=None,
+                page_size=10,
+                note="",
+                offset=0,
+                page=1,
+                exclude_tags=None,
+            ),
+            lambda: mem.search(link="python:root.a::pkg.runner.target", view="count"),
+        ):
+            with pytest.raises(NotFound, match="not live on this hub"):
+                read()
+        assert {l.dst_ref_id for l in store.links_for(note.id, direction="out")} == {
+            intended
+        }
+
+    def test_remove_refuses_a_boot_supplied_root_with_a_missing_checkout(
+        self,
+        store: Any,
+        py_kind: None,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # td777008 review (gr743290): explicit boot(python_roots=...) with a
+        # valid root and a dotted alias whose checkout is gone — the handler
+        # binds with only the valid root, so the remove door's stored-anchor
+        # probe would pick the joined anchor. Refuse from the boot setting
+        # and leave both edges in place.
+        from precis.dispatch import boot
+
+        monkeypatch.delenv("PRECIS_PYTHON_ROOTS", raising=False)
+        missing = tmp_path / "gone"
+        hub = boot(
+            store=store,
+            python_roots=f"r:{repo},root.a:{missing}",
+            boot_writes=False,
+        )
+        assert set(hub.handlers["python"].roots) == {"r"}
+        mem = hub.handlers["memory"]
+        note = store.insert_ref(kind="memory", slug=None, title="the note")
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        store.add_link(src_ref_id=note.id, dst_ref_id=intended)
+        store.add_link(src_ref_id=note.id, dst_ref_id=joined)
+
+        with pytest.raises(NotFound, match="configured but its checkout"):
+            mem.link(
+                id=note.id,
+                target="python:root.a::pkg.runner.target",
+                mode="remove",
+            )
+        assert {l.dst_ref_id for l in store.links_for(note.id, direction="out")} == {
+            intended,
+            joined,
+        }
+
+    def test_list_uses_a_boot_supplied_dotted_alias(
+        self,
+        store: Any,
+        py_kind: None,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # td777008 review (gr743290): the positive side — an explicit
+        # boot(python_roots=...) carrying a valid dotted alias registers it
+        # without any process env, and a target naming that alias acts on
+        # the right-hand qualname, never the joined anchor.
+        from precis.dispatch import boot
+
+        monkeypatch.delenv("PRECIS_PYTHON_ROOTS", raising=False)
+        hub = boot(store=store, python_roots=f"root.a:{repo}", boot_writes=False)
+        intended = store.ensure_python_ref(
+            "pkg.runner.target", alias="root.a", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        mem = hub.handlers["memory"]
+        expected = store.insert_ref(kind="memory", slug=None, title="Alias target")
+        unexpected = store.insert_ref(kind="memory", slug=None, title="Joined target")
+        store.add_link(src_ref_id=expected.id, dst_ref_id=intended)
+        store.add_link(src_ref_id=unexpected.id, dst_ref_id=joined)
+
+        listed = mem._list_by_link(
+            "python:root.a::pkg.runner.target",
+            row_tag_prefixes=None,
+            page_size=10,
+            note="",
+            offset=0,
+            page=1,
+            exclude_tags=None,
+        )
+
+        assert "Alias target" in listed.body
+        assert "Joined target" not in listed.body
+        counted = mem.search(link="python:root.a::pkg.runner.target", view="count")
+        assert "1" in counted.body
+
+    def test_reads_use_boot_none_over_environment(
+        self,
+        store: Any,
+        py_kind: None,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from precis.dispatch import boot
+
+        monkeypatch.setenv("PRECIS_PYTHON_ROOTS", f"root.a:{repo}")
+        hub = boot(store=store, python_roots=None, boot_writes=False)
+        assert "python" not in hub.handlers
+        right = store.ensure_python_ref(
+            "pkg.runner.target", alias="r", file="pkg/runner.py"
+        )
+        joined = store.ensure_python_ref(
+            "root.a.pkg.runner.target", alias="r", file="root/a/pkg/runner.py"
+        )
+        joined_note = store.insert_ref(kind="memory", slug=None, title="Joined target")
+        store.add_link(src_ref_id=joined_note.id, dst_ref_id=joined)
+        for title in ("First alias target", "Second alias target"):
+            note = store.insert_ref(kind="memory", slug=None, title=title)
+            store.add_link(src_ref_id=note.id, dst_ref_id=right)
+
+        mem = hub.handlers["memory"]
+        target = "python:root.a::pkg.runner.target"
+        listed = mem._list_by_link(
+            target,
+            row_tag_prefixes=None,
+            page_size=10,
+            note="",
+            offset=0,
+            page=1,
+            exclude_tags=None,
+        )
+        assert "Joined target" in listed.body
+        assert "alias target" not in listed.body
+        assert (
+            mem.search(link=target, view="count").body
+            == mem.search(link="python:root.a.pkg.runner.target", view="count").body
+        )

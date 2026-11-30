@@ -230,6 +230,8 @@ def test_link_hint_failure_does_not_refuse_a_committed_link(
 ) -> None:
     store, handler = hub.live_store, MemoryHandler(hub=hub)
     source, target = _note(handler, "Source"), _note(handler, "Target")
+    for i in range(9):
+        _part_of(store, _note(handler, f"Detail {i}"), source)
 
     def boom(*_a: object, **_kw: object) -> None:
         raise RuntimeError("hint resolution failed")
@@ -238,6 +240,7 @@ def test_link_hint_failure_does_not_refuse_a_committed_link(
     out = handler.link(id=source, target=_h(target), rel="part-of").body
 
     assert out.startswith("linked"), out
+    assert f"tag(kind='memory', id='{_h(source)}', add=['section:index'])" in out
     assert store.links_for(source, direction="out", relation="part-of")
 
 

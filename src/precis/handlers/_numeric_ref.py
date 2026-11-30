@@ -122,6 +122,7 @@ from precis.utils.link_tag_ops import (
     validate_relation,
 )
 from precis.utils.link_target import (
+    canonical_python_target,
     check_python_alias,
     mint_lazy_link_target,
     parse_link_target,
@@ -2565,6 +2566,7 @@ class NumericRefHandler(Handler):
         link_ref_id: int | None = None
         link_label = ""
         if link is not None and str(link).strip():
+            link = canonical_python_target(str(link), hub=self.hub)
             target = parse_link_target(str(link), store=self.store)
             link_ref_id = target.ref_id
             link_label = handle_registry.try_format(target.kind, target.ref_id) or str(
@@ -3480,6 +3482,7 @@ class NumericRefHandler(Handler):
         slicing to a page — the same hang class gr311344 fixed for a bare
         ``get()``.
         """
+        link = canonical_python_target(link, hub=self.hub)
         target = parse_link_target(link, store=self.store)
         label = handle_registry.try_format(target.kind, target.ref_id) or link
         page_rows = self.store.linked_refs_page(
@@ -4810,6 +4813,9 @@ class NumericRefHandler(Handler):
             rel_err = exc
         try:
             # Mint a lazy part ref only for an add that will go ahead.
+            target = canonical_python_target(
+                target, hub=self.hub, store=self.store, remove=mode == "remove"
+            )
             if mode == "add" and rel_err is None:
                 mint_lazy_link_target(target, store=self.store, hub=self.hub)
             elif mode == "remove":

@@ -77,7 +77,11 @@ from precis.utils.link_tag_ops import (
     require_link_target,
     validate_link_mode,
 )
-from precis.utils.link_target import parse_link_target
+from precis.utils.link_target import (
+    canonical_python_target,
+    check_python_alias,
+    parse_link_target,
+)
 from precis.utils.match_all import fold_match_all_q
 from precis.utils.notes import (
     NOTE_KINDS,
@@ -213,7 +217,15 @@ class ChecklistHandler(Handler):
                 hub=self.hub,
             )
         else:
+            # No graph ref means apply_link_ops never ran; validate the
+            # target the way its unlink door does so the
+            # ``python:<module>::<member>`` spelling resolves the joined
+            # qualname here too (gr743290).
             validate_relation(rel, store=self.store)
+            target = canonical_python_target(
+                target, hub=self.hub, store=self.store, remove=mode == "remove"
+            )
+            check_python_alias(target, hub=self.hub)
             parse_link_target(target, store=self.store, include_retired=True)
         return Response(
             body=format_link_tag_ack(

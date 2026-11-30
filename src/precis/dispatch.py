@@ -155,13 +155,21 @@ class Hub:
     #: every kind it considered — loaded or skipped. Kinds skipped
     #: because their outer if-guard short-circuits in :func:`boot`
     #: (e.g. file kinds when ``PRECIS_ROOT`` is unset) do not appear.
-    #: :func:`precis.server._build_instructions` reads this to render
-    #: the cold-start ``Kinds unavailable:`` banner line. Schema is
     #: a free-form :class:`precis.kind_gate.Loadability` so handlers
     #: that aren't ``KindSpec``-shaped (plugin entry-points, etc.)
     #: can also surface verdicts without dragging the protocol layer
     #: into ``dispatch``.
     loadabilities: dict[str, Any] = field(default_factory=dict)
+
+    #: Verbatim ``python_roots`` setting the hub was booted with
+    #: (:func:`boot`). The live ``PythonHandler`` drops aliases whose
+    #: checkouts are missing; keeping the raw string lets link-target
+    #: canonicalisation refuse such a configured dotted alias instead
+    #: of re-reading the process config and misreading it as a module
+    #: path (gr743290). A booted hub retains ``None`` when no roots were
+    #: supplied. Hand-built hubs may fall back to the process config.
+    python_roots: str | None = None
+    python_roots_from_boot: bool = False
 
     def __post_init__(self) -> None:
         # Wire the store's back-reference to this hub's hint bus so low-level
@@ -1003,7 +1011,12 @@ def boot(
 
         embedder = MockEmbedder(dim=store.embedding_dim())
 
-    hub = Hub(store=store, embedder=embedder)
+    hub = Hub(
+        store=store,
+        embedder=embedder,
+        python_roots=python_roots,
+        python_roots_from_boot=True,
+    )
 
     # Boot performs a handful of non-idempotent writes below (the
     # kinds-table upsert, the oracle_sync reconcile thread) that exist

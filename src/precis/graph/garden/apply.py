@@ -3792,11 +3792,20 @@ def _split_hub(
 
 
 def _split_link_target(store: Store, raw: Any) -> tuple[int, int | None]:
+    """Resolve a reviewed target against stored refs without minting anchors.
+
+    The ``module::member`` reinterpretation the live link doors run
+    (:func:`canonical_python_target`) stays scoped to them — a booted hub
+    decides it, and the garden worker has none. Split apply keeps the
+    stored-anchor resolution it has always had: a ``python:<alias>::<sym>``
+    target resolves by its stored right-hand qualname, alias or not, so an
+    already-reviewed proposal naming a valid dotted root anchor still
+    applies (td777008 review).
+    """
     from precis.utils.link_target import _parse_link_target
 
-    target = _parse_link_target(
-        f"me{raw}" if isinstance(raw, int) else str(raw), store=store
-    )
+    address = f"me{raw}" if isinstance(raw, int) else str(raw)
+    target = _parse_link_target(address, store=store)
     return int(target.ref_id), target.pos
 
 

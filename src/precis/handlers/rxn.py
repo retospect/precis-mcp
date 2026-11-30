@@ -70,6 +70,7 @@ from precis.utils.link_tag_ops import (
     validate_relation,
 )
 from precis.utils.link_target import (
+    canonical_python_target,
     check_python_alias,
     mint_lazy_link_target,
     parse_link_target,
@@ -1142,6 +1143,9 @@ class RxnHandler(Handler):
         except BadInput as exc:
             rel_err = exc
         try:
+            target = canonical_python_target(
+                target, hub=self.hub, store=self.store, remove=mode == "remove"
+            )
             if mode == "add" and rel_err is None:
                 mint_lazy_link_target(target, store=self.store, hub=self.hub)
             elif mode == "remove":

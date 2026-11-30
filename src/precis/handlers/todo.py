@@ -3660,6 +3660,10 @@ class TodoHandler(NumericRefHandler):
         from precis.utils.link_target import parse_link_target
         from precis.workers.gripe_dispatch import plain_related_todos
 
+        # A Python target cannot need a gripe hint. The live index can
+        # change between the committed write and this acknowledgement.
+        if target.partition(":")[0].strip() == "python":
+            return None
         dst = parse_link_target(target, store=self.store)
         if dst.kind != "gripe":
             return None
@@ -3681,7 +3685,10 @@ class TodoHandler(NumericRefHandler):
     def _reparent(self, *, id: str | int, target: str | None, mode: str) -> Response:
         """Apply a ``rel='parent'`` move/detach with full tree guards."""
         from precis.utils.link_tag_ops import validate_link_mode
-        from precis.utils.link_target import parse_link_target
+        from precis.utils.link_target import (
+            canonical_python_target,
+            parse_link_target,
+        )
 
         validate_link_mode(mode)
         child_id = self._coerce_id(id)
@@ -3695,7 +3702,12 @@ class TodoHandler(NumericRefHandler):
             # must name the *current* parent so a stale "remove parent
             # X" can't silently detach from a different parent Y.
             if target is not None:
-                claimed = parse_link_target(target, store=self.store)
+                claimed = parse_link_target(
+                    canonical_python_target(
+                        target, hub=self.hub, store=self.store, remove=True
+                    ),
+                    store=self.store,
+                )
                 current = self._resolve_live_ref(child_id)
                 if current.parent_id != claimed.ref_id:
                     raise BadInput(
@@ -3715,7 +3727,9 @@ class TodoHandler(NumericRefHandler):
                 f"link(kind={self.kind!r}, id=..., rel='parent') requires target=",
                 next=f"link(kind={self.kind!r}, id={child_id}, target='todo:N', rel='parent')",
             )
-        new_parent = parse_link_target(target, store=self.store)
+        new_parent = parse_link_target(
+            canonical_python_target(target, hub=self.hub), store=self.store
+        )
         new_parent_id = new_parent.ref_id
         # a *folder* target is placement, not tree surgery —
         # legal only for strategic roots (folder = where; the

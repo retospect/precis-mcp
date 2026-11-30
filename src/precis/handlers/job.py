@@ -75,7 +75,7 @@ from precis.utils.link_tag_ops import (
     resolve_add_link,
     validate_relation,
 )
-from precis.utils.link_target import parse_link_target
+from precis.utils.link_target import canonical_python_target, parse_link_target
 from precis.utils.match_all import fold_match_all_q
 from precis.utils.next_block import render_next_section
 from precis.utils.secret_scan import mask_secrets
@@ -7101,7 +7101,10 @@ class JobHandler(NumericRefHandler):
         id_lo, id_hi = _parse_id_range(id_min, id_max, kind=self.kind)
         link_ref_id: int | None = None
         if link is not None and str(link).strip():
-            link_ref_id = parse_link_target(str(link), store=self.store).ref_id
+            link_ref_id = parse_link_target(
+                canonical_python_target(str(link), hub=getattr(self, "hub", None)),
+                store=self.store,
+            ).ref_id
         clauses, params = filtered_ref_clauses(
             kind="job",
             tags=normalized_tags,
@@ -7446,7 +7449,10 @@ class JobHandler(NumericRefHandler):
             ref = self.store.get_ref(kind=str(row[0]), id=ref_id)
             assert ref is not None  # live row just seen
             return ref
-        target = parse_link_target(str(under), store=self.store)
+        target = parse_link_target(
+            canonical_python_target(str(under), hub=getattr(self, "hub", None)),
+            store=self.store,
+        )
         ref = self.store.get_ref(kind=target.kind, id=target.ref_id)
         if ref is None:  # deleted between resolve and fetch
             raise BadInput(
@@ -7706,7 +7712,10 @@ class JobHandler(NumericRefHandler):
             )
         link_ref_id: int | None = None
         if link is not None and str(link).strip():
-            link_ref_id = parse_link_target(str(link), store=self.store).ref_id
+            link_ref_id = parse_link_target(
+                canonical_python_target(str(link), hub=getattr(self, "hub", None)),
+                store=self.store,
+            ).ref_id
         clauses, params = filtered_ref_clauses(
             kind="job",
             tags=normalized_tags,

@@ -245,7 +245,10 @@ def _parse_link_target(
     if kind == "python":
         # Search rows print symbol handles as '<alias>::<qualname>'
         # (gr743222); the anchor ref's slug is the bare qualname, so an
-        # alias-prefixed target resolves by the qualname alone.
+        # alias-prefixed target resolves by the qualname alone. The
+        # 'python:<module>::<member>' spelling (gr743290) is a
+        # :func:`canonical_python_target` concern — doors run it before
+        # this parser, so a ``::`` reaching here is the alias form.
         _, identifier = _split_python_identifier(identifier)
 
     # Resolve the ref. Numeric kinds take int(refs.id); slug kinds
@@ -500,7 +503,11 @@ def mint_lazy_link_target(target: str, *, store: Store, hub: Any = None) -> None
     (gr516697). A ``python:<qualname>`` target likewise mints its lazy
     anchor ref when the live python index resolves the qualname
     (gr702978); the explicit ``python:<alias>::<qualname>`` form a search
-    row prints validates against that named root only. The DB-free index
+    row prints validates against that named root only, and a
+    ``python:<module>::<member>`` target whose dotted left side is no
+    registered root mints the joined ``module.member`` qualname instead
+    (gr743290) — but only once the caller has rewritten the target with
+    :func:`canonical_python_target`; this function does not. The DB-free index
     kinds carry no refs rows at all; an
     ``md:`` target can never resolve, so the door refuses early with the
     linkable sibling named — otherwise :func:`parse_link_target` reports
@@ -693,15 +700,162 @@ def _require_python_root(target: str, alias: str, roots: Collection[str]) -> Non
         )
 
 
+def _require_available_python_root(
+    target: str, alias: str, raw_roots: str | None
+) -> None:
+    """Refuse an alias the roots setting configures whose checkout is gone.
+
+    :func:`precis.handlers._roots.parse_alias_roots` drops a root whose
+    directory is missing, so the live roots alone cannot tell a
+    configured-but-unavailable alias from a module path — and reading it
+    as a module path re-points the address at the joined anchor
+    (gr743290). Runs after the live-root check: a registered alias wins,
+    a configured but unavailable one refuses.
+    """
+    from precis.handlers._roots import configured_alias_names
+
+    if alias in configured_alias_names(raw_roots):
+        raise NotFound(
+            f"link target {target!r}: python root {alias!r} is configured "
+            "but its checkout is unavailable",
+            next=(
+                "the alias names a root whose directory is missing — restore "
+                "the checkout, or fix PRECIS_PYTHON_ROOTS"
+            ),
+        )
+
+
+def _configured_python_roots(hub: Any) -> str | None:
+    """The roots setting the live hub was booted with, else the process config.
+
+    ``boot(python_roots=...)`` may carry a setting the process config does
+    not (an explicit argument rather than ``PRECIS_PYTHON_ROOTS``), and
+    re-reading :func:`precis.config.load_config` there would miss a
+    configured alias whose checkout is gone — the resolver would treat it
+    as a module path and re-point the anchor at the join (gr743290).
+    """
+    if hub is not None:
+        raw = getattr(hub, "python_roots", None)
+        if raw is not None or getattr(hub, "python_roots_from_boot", False):
+            return raw
+    from precis.config import load_config
+
+    return load_config().python_roots
+
+
+def canonical_python_target(
+    target: str,
+    *,
+    hub: Any = None,
+    store: Any = None,
+    remove: bool = False,
+) -> str:
+    """Rewrite a ``python:<module>::<member>`` target to ``python:<module>.<member>``.
+
+    The pytest-style spelling (gr743290) joins a dotted module path to its
+    member with ``::``. A dotted left side is read that way whenever it is
+    no registered root alias: the joined qualname is returned when it is a
+    live symbol in the index — or, with ``remove=True``, an already-stored
+    anchor, so an edge whose symbol left the index can still be unlinked —
+    and refused like any unregistered root when the join rescues nothing.
+    Passing the original spelling to :func:`parse_link_target` would drop
+    the left side and resolve the member alone — a different symbol,
+    silently, and read doors (list/count ``link=`` filters) run no later
+    root check to catch it. The rewritten bare target then flows through
+    mint, alias check and lookup unchanged, so every door acts on the one
+    symbol validated here. Anything else — registered roots, undotted
+    aliases, no ``::`` — passes through for the root checks to accept or
+    refuse.
+
+    A registered alias always wins over the module-path read, including a
+    dotted one (``python:root.a::pkg.mod.fn`` names ``pkg.mod.fn`` under
+    root ``root.a``, never ``root.a.pkg.mod.fn``). An alias the roots
+    setting configures whose checkout is missing refuses instead: the
+    parser drops it from the live roots, and reading it as a module path
+    would silently re-point the address at the joined anchor. Use the
+    bound handler's roots when available and the configured roots for
+    stored-anchor lookups without a handler; "configured" is the setting
+    :func:`precis.dispatch.boot` was given (recorded on the hub), falling
+    back to the process config for hand-built hubs. A booted hub whose
+    boot registered no python handler is authoritative for that state: a
+    configured dotted alias refuses even if its checkout appears on disk
+    later — list/count reads must not resurrect a root the hub never had.
+    Only a hand-built hub (no boot record) keeps the on-disk probe, it
+    being the sole signal of what roots exist.
+    """
+    if not isinstance(target, str):
+        return target
+    kind, sep, rest = target.strip().partition(":")
+    if not sep or kind.strip() != "python":
+        return target
+    body, tilde, suffix = rest.partition("~")
+    alias, identifier = _split_python_identifier(body)
+    if alias is None or "." not in alias or not identifier:
+        return target
+    handler = hub.handler_for("python") if hub is not None else None
+    joined = f"{alias}.{identifier}"
+    if handler is None:
+        raw_roots = _configured_python_roots(hub)
+        if hub is not None and getattr(hub, "python_roots_from_boot", False):
+            # The booted hub is authoritative for its roots: one booted
+            # without a python handler registered none, and a checkout that
+            # appears on disk after boot does not change that. Never
+            # re-probe the filesystem here — otherwise list/count link=
+            # filters would accept the dotted alias and report the
+            # right-hand symbol's edges under a root the hub never had
+            # (td777008 review). A configured alias names a root the hub
+            # never registered; anything else is a module path.
+            from precis.handlers._roots import configured_alias_names
+
+            if alias in configured_alias_names(raw_roots):
+                raise NotFound(
+                    f"link target {target!r}: python root {alias!r} is "
+                    "configured but not live on this hub — the hub booted "
+                    "without registering it",
+                    next=(
+                        "re-boot the hub with the checkout present to "
+                        "register the root; until then this address refuses"
+                    ),
+                )
+            return f"python:{joined}{tilde}{suffix}"
+        from precis.handlers.python import parse_python_roots
+
+        if alias in parse_python_roots(raw_roots):
+            return target
+        _require_available_python_root(target, alias, raw_roots)
+        return f"python:{joined}{tilde}{suffix}"
+    if alias in handler.roots:
+        return target
+    _require_available_python_root(target, alias, _configured_python_roots(hub))
+    found = handler.symbol_anchor(joined) is not None
+    if not found and remove:
+        if store is None:
+            store_probe = getattr(handler, "_store_or_none", None)
+            store = store_probe() if store_probe is not None else None
+        found = (
+            store is not None
+            and store.get_ref(kind="python", id=joined, include_deleted=True)
+            is not None
+        )
+    if found:
+        return f"python:{joined}{tilde}{suffix}"
+    # Not a registered root and the join rescued nothing — refuse the way
+    # the write doors' root check does (gr743290).
+    _require_python_root(target, alias, handler.roots)
+    return target
+
+
 def check_python_alias(target: str, *, hub: Any = None) -> None:
     """Refuse ``python:<alias>::<qualname>`` naming an unregistered root.
 
     The remove-mode twin of the alias check in :func:`mint_lazy_link_target`:
-    ``parse_link_target`` drops the alias (the anchor slug is the bare
-    qualname), so without this a typo'd alias could delete an edge the same
+    unlink skips the mint, so without this check a wrong alias would resolve
+    by the bare qualname (:func:`parse_link_target`) where the same
     target is refused for on add. A symbol that left the index is still
     removable — only the root name is checked. Bare qualnames can remove
-    stored edges even when the python kind is unavailable.
+    stored edges even when the python kind is unavailable. Run
+    :func:`canonical_python_target` first: it resolves the
+    ``module::member`` form before this check sees it.
     """
     if not isinstance(target, str):
         return
@@ -764,6 +918,7 @@ def _kind_is_numeric(kind: str, *, store: Store) -> bool:
 
 __all__ = [
     "LinkTarget",
+    "canonical_python_target",
     "check_python_alias",
     "mint_lazy_link_target",
     "parse_link_target",
