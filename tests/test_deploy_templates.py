@@ -258,7 +258,12 @@ def test_collapsed_worker_chase_env_renders_on_every_darwin_host() -> None:
 
 def _render_sandbox_worker_env() -> dict[str, str]:
     """Render 35-precis-worker-sandbox.yml's ``service_unit_env`` expression
-    — same stub idiom as :func:`_render_collapsed_worker_base_env`."""
+    — same stub idiom as :func:`_render_collapsed_worker_base_env`, plus the
+    play's own ``_sb_*`` derivations (gr764816: the unit env references
+    ``_sb_concurrency``/``_sb_reserve_env``, rendered here from the play's
+    ``vars:`` exactly as tests/test_deploy_memory_budget.py does, with no
+    ``host_memory_plan`` — the play's documented no-plan branch: no reserve
+    env, concurrency 1)."""
     import yaml
     from jinja2.nativetypes import NativeEnvironment
 
@@ -266,11 +271,13 @@ def _render_sandbox_worker_env() -> dict[str, str]:
         _REPO_ROOT / "deploy" / "playbooks" / "35-precis-worker-sandbox.yml"
     ).read_text(encoding="utf-8")
     plays = yaml.safe_load(play_src)
+    play = next(
+        p
+        for p in plays
+        if any("service_unit_env" in t.get("vars", {}) for t in p.get("tasks", []))
+    )
     render_task = next(
-        t
-        for play in plays
-        for t in play.get("tasks", [])
-        if "service_unit_env" in t.get("vars", {})
+        t for t in play.get("tasks", []) if "service_unit_env" in t.get("vars", {})
     )
     expr = render_task["vars"]["service_unit_env"]
 
@@ -280,15 +287,23 @@ def _render_sandbox_worker_env() -> dict[str, str]:
         return {**base, **extra}
 
     env.filters["combine"] = _combine
-    rendered = env.from_string(expr).render(
-        precis_shared_env={},
-        precis_identity_env={},
-        _sb_venv="/opt/precis/venv",
-        _sb_dsn="postgresql://agent_rw@203.0.113.10:6432/precis_prod",
-        inventory_hostname="cedar",
-        groups={"agent_sandbox_hosts": ["cedar"]},
-        nas_root="/mnt/archive/nas0",
-    )
+    ctx: dict[str, object] = {
+        "precis_shared_env": {},
+        "precis_identity_env": {},
+        "_sb_venv": "/opt/precis/venv",
+        "_sb_dsn": "postgresql://agent_rw@203.0.113.10:6432/precis_prod",
+        "inventory_hostname": "cedar",
+        "groups": {"agent_sandbox_hosts": ["cedar"]},
+        "nas_root": "/mnt/archive/nas0",
+    }
+    for name in (
+        "_sb_reserve_mib",
+        "_sb_headroom_mib",
+        "_sb_concurrency",
+        "_sb_reserve_env",
+    ):
+        ctx[name] = env.from_string(play["vars"][name]).render(**ctx)
+    rendered = env.from_string(expr).render(**ctx)
     assert isinstance(rendered, dict), f"service_unit_env rendered to {type(rendered)}"
     return rendered
 
