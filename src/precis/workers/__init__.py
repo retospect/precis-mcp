@@ -85,7 +85,7 @@ Scheduler cadences
 ``transcript_audit`` samples closed factory chains, dark by default;
 :mod:`.transcript_audit`.
 
-``memory_recall`` scores live questions, lists stale targets.
+Recall regression scoring: :mod:`precis.workers.memory_recall`.
 ``skill_audit`` audits docs.
 ``memory_recall_harvest`` queues proposals, default-OFF; :mod:`.memory_recall_harvest`.
 

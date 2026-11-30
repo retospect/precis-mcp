@@ -1934,8 +1934,8 @@ CADENCES: tuple[Cadence, ...] = (
     ),
     # The P4 scorer (workers/memory_recall.py) made durable: score the P4
     # recall question set weekly, record the k=5 score (native/mirror
-    # split) in app_settings, and raise a WARN alert when it drops below
-    # the last recorded run. Host-agnostic, off the exact week like
+    # split) in app_settings, and raise a WARN alert for significant drops.
+    # Host-agnostic, off the exact week like
     # cfp_watch (+17m so their fires don't land together). `eligible`
     # keeps embedder-less hosts from claiming a fire they'd only fail.
     # spends=False: the embedder HTTP call is local, no LLM.

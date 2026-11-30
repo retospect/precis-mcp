@@ -139,9 +139,10 @@ _QUEUE_SEVERITIES: frozenset[str] = frozenset({"warn", "critical"})
 #: Warn-or-higher alert sources still too noisy for the queue
 #: (gr653289 — the exclusion list gets a review after a week; the two
 #: nursery names are info-level today and already excluded by severity,
-#: pinned so a severity bump can't page the owner).
+#: pinned so a severity bump can't page the owner). Memory recall is an
+#: advisory check (gr820846).
 _NOISY_ALERT_SOURCES: frozenset[str] = frozenset(
-    {"nursery:stale-halt", "nursery:long-wait"}
+    {"nursery:stale-halt", "nursery:long-wait", "memory_recall"}
 )
 #: Open gripe tags that put a ``STATUS:needs_spec`` gripe on the queue —
 #: only a ``reto:ask``/``fix:reto`` needs-spec waits on Reto (the rest

@@ -884,8 +884,8 @@ ALERT_RULES: tuple[AlertRule, ...] = (
     AlertRule(
         "memory_recall",
         "recall-dropped",
-        "The weekly P4 memory recall score dropped below the last recorded "
-        "one (total or a native/mirror split), or median index + fisheye "
+        "Weekly P4 memory recall dropped significantly on shared questions "
+        "(total or a native/mirror split), or median index + fisheye "
         "tokens at k=5 rose more than 25%.",
         "warn",
         "scheduler",

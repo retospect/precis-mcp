@@ -754,9 +754,17 @@ def test_queue_includes_reto_gripe_and_warn_alert(
         severity="warn",
     )
 
+    recall, _ = alerts_mod.raise_alert(
+        store,
+        source="memory_recall",
+        fingerprint="recall-dropped",
+        title="Memory recall regression",
+        severity="warn",
+    )
+
     ids = {r.ref_id for r in asks_view.reto_queue(store)}
     assert {asked, warn} <= ids
-    assert ids.isdisjoint({untagged, info, noisy})
+    assert ids.isdisjoint({untagged, info, noisy, recall})
     model = asks_view.asks_model(store)
     assert _row(model, asked).klass == asks_view.DECISION
     assert _row(model, asked).reasons == ("reto:ask",)

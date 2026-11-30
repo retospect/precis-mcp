@@ -3,7 +3,7 @@
 DB-backed: native and mirror-stamped ``SPACE:repo-dev`` memories through
 :class:`precis.handlers.memory.MemoryHandler`, then the pass with injected
 entries + the mock embedder. Scores land in ``app_settings``
-(:data:`LAST_SCORE_KEY`); a drop raises a WARN ``memory_recall`` alert.
+(:data:`LAST_SCORE_KEY`); a significant drop raises a WARN ``memory_recall`` alert.
 """
 
 from __future__ import annotations
@@ -178,7 +178,7 @@ def test_run_records_score_native_and_mirror(
         assert prior[key] == doc[key]
 
 
-def test_score_drop_raises_warn_alert(hub: Hub, store: Store) -> None:
+def test_single_miss_is_recorded_without_alert(hub: Hub, store: Store) -> None:
     native = _put(hub, title="native-node", hook="zebra quorum native")
     mirror = _put(hub, title="mirror-node", hook="xenon lattice mirror", mirror=True)
     entries = _entries(("zebra quorum", native), ("xenon lattice", mirror))
@@ -188,8 +188,7 @@ def test_score_drop_raises_warn_alert(hub: Hub, store: Store) -> None:
 
     r = run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
     assert (r.ok, r.failed) == (1, 1)
-    alerts = _open_alerts(store)
-    assert len(alerts) == 1 and alerts[0][1] == "warn"
+    assert _open_alerts(store) == []
 
     doc = _last(store)
     assert doc["mirror_hits"] == 0 and doc["hits"] == 1
@@ -197,27 +196,64 @@ def test_score_drop_raises_warn_alert(hub: Hub, store: Store) -> None:
     assert doc["history"][-1]["hits"] == 2  # the pre-drop score is kept
 
 
-def test_drop_alert_names_the_regressed_wants(hub: Hub, store: Store) -> None:
-    # The drop line names the questions that flipped hit->miss, not just
-    # the leg totals (gr586858).
-    native = _put(hub, title="native-node", hook="zebra quorum native")
-    mirror = _put(hub, title="mirror-node", hook="xenon lattice mirror", mirror=True)
-    entries = _entries(("zebra quorum", native), ("xenon lattice", mirror))
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
+@pytest.mark.parametrize(
+    ("lost", "gained", "alerted"),
+    [(5, 0, False), (6, 1, False), (7, 0, True)],
+)
+def test_paired_recall_threshold_and_recovery(
+    hub: Hub,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: int,
+    gained: int,
+    alerted: bool,
+) -> None:
+    def measurement(misses: set[int]) -> dict[str, Any]:
+        return {
+            "queries": [
+                {
+                    "want": f"me{i}",
+                    "origin": "mirror" if i == 30 else "native",
+                    "recall_at_k": {"5": i not in misses},
+                }
+                for i in range(31)
+            ],
+            "median_tokens_k5": None,
+            "token_estimator": "chars/4",
+            "stale": [],
+        }
 
-    entries = _miss(entries, native)
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
-    with store.tx() as conn:
-        row = conn.execute(
-            "SELECT title, meta->>'detail' FROM refs "
-            "WHERE alert_source = %s AND fingerprint = 'recall-dropped' "
-            "AND resolved_at IS NULL",
-            (ALERT_SOURCE,),
-        ).fetchone()
-    assert row is not None
-    title, detail = row
-    assert f"me{native}" in title and "shared" in title
-    assert f"me{native}" in detail
+    measured = measurement({30})
+    monkeypatch.setattr(
+        "precis.cli.memory_recall.measure_recall", lambda *a, **k: measured
+    )
+    run_memory_recall_pass(store, entries=[], embedder=hub.embedder)
+
+    misses = set(range(lost))
+    if not gained:
+        misses.add(30)
+    measured = measurement(misses)
+    result = run_memory_recall_pass(store, entries=[], embedder=hub.embedder)
+
+    assert result.ok == 30 - lost + gained
+    alerts = _open_alerts(store)
+    assert bool(alerts) is alerted
+    if alerted:
+        ref_id, severity = alerts[0]
+        assert severity == "warn"
+        with store.tx() as conn:
+            row = conn.execute(
+                "SELECT title, meta->>'detail' FROM refs WHERE ref_id = %s",
+                (ref_id,),
+            ).fetchone()
+        assert row is not None
+        title, detail = row
+        assert "23/31 < 30/31 shared" in title
+        assert "lost: me0, me1, me2, me3, me4, me5, me6" in detail
+
+    measured = measurement({30})
+    run_memory_recall_pass(store, entries=[], embedder=hub.embedder)
+    assert _open_alerts(store) == []
 
 
 def test_set_composition_change_is_not_a_leg_drop(hub: Hub, store: Store) -> None:
@@ -261,39 +297,23 @@ def test_new_question_that_misses_is_not_a_drop(hub: Hub, store: Store) -> None:
     assert _open_alerts(store) == []
 
 
-def test_legacy_prior_without_queries_compares_rates(hub: Hub, store: Store) -> None:
-    # Score docs from before the per-query ``queries`` field was recorded
-    # have no shared-question baseline: compare hit *rate*, so a changed
-    # set size still cannot fake a count drop.
+def test_legacy_prior_without_queries_records_new_baseline(
+    hub: Hub, store: Store
+) -> None:
     native = _put(hub, title="native-node", hook="zebra quorum native")
-    entries = _entries(("zebra quorum", native))
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
+    entries = _miss(_entries(("zebra quorum", native)), native)
+    app_settings.set_setting(
+        store,
+        LAST_SCORE_KEY,
+        json.dumps({"k": 5, "hits": 31, "total": 31}),
+    )
 
-    def _seed_prior(hits: int, total: int) -> None:
-        app_settings.set_setting(
-            store,
-            LAST_SCORE_KEY,
-            json.dumps(
-                {
-                    "computed_at": "2026-11-01T00:00:00+00:00",
-                    "hits": hits,
-                    "total": total,
-                    "native_hits": hits,
-                    "native_total": total,
-                    "mirror_hits": 0,
-                    "mirror_total": 0,
-                }
-            ),
-        )
+    result = run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
 
-    _seed_prior(2, 2)  # same 100% rate at a different set size: no drop
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
+    assert (result.ok, result.failed) == (0, 1)
     assert _open_alerts(store) == []
-
-    entries = _miss(entries, native)
-    _seed_prior(2, 2)  # 0/1 against a queryless 2/2 baseline is a rate drop
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
-    assert len(_open_alerts(store)) == 1
+    assert _last(store)["queries"]
+    assert _last(store)["history"][-1]["hits"] == 31
 
 
 def test_equal_or_higher_score_no_alert(hub: Hub, store: Store) -> None:
@@ -325,29 +345,6 @@ def test_equal_or_higher_score_no_alert(hub: Hub, store: Store) -> None:
     )
     run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
     assert _open_alerts(store) == []
-
-
-def test_recovery_resolves_the_drop_alert(hub: Hub, store: Store) -> None:
-    native = _put(hub, title="native-node", hook="zebra quorum native")
-    mirror = _put(hub, title="mirror-node", hook="xenon lattice mirror", mirror=True)
-    entries = _entries(("zebra quorum", native), ("xenon lattice", mirror))
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
-
-    entries = _miss(entries, mirror)
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
-    assert len(_open_alerts(store)) == 1
-
-    # The question still misses but the last recorded score is the lower one,
-    # so an unchanged run resolves the drop alert (its condition cleared).
-    run_memory_recall_pass(store, entries=entries, embedder=hub.embedder)
-    assert _open_alerts(store) == []
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT count(*) FROM refs WHERE alert_source = %s "
-            "AND resolved_at IS NOT NULL",
-            (ALERT_SOURCE,),
-        ).fetchone()
-    assert row is not None and row[0] == 1
 
 
 @pytest.mark.parametrize(
