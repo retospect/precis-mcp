@@ -432,3 +432,152 @@ def test_ask_tier_for_content_smells(store: Store) -> None:
     assert _ASK_LLM_TIERS["anchor_rot"] == "opus"
     assert _ASK_LLM_TIERS["source_drift"] == "opus"
     assert _ASK_LLM_TIERS["thread_shape"] == "sonnet"
+
+
+def _close_with_comment(
+    store: Store, todo_id: int, text: str, *, principal: str | None = "personal:reto"
+) -> None:
+    """Close a review todo done and append a comment; the default principal
+    is a human token's, ``None`` or ``worker:<source>`` a machine's."""
+    store.add_tag(
+        todo_id, Tag.parse_strict("STATUS:done", kind="todo"), set_by="system"
+    )
+    meta: dict[str, Any] = {"chunk_kind": "todo_comment"}
+    if principal is not None:
+        meta["principal"] = principal
+    store.chunks.insert_chunks(todo_id, [ChunkInsert(ord=5, text=text, meta=meta)])
+
+
+def _ruled_review_todo(
+    store: Store, sha: str | None, *, ask: str = "which title does the body support?"
+) -> int:
+    """Mint a memory-review todo closed done with a human "leave untouched"
+    comment; ``sha=None`` mints the pre-pin body shape. Returns the memory."""
+    rid = _memory(store, f"ship_trap_{sha or 'unpinned'}")
+    candidate = cand.GardenCandidate(
+        detector="title_shape",
+        action=MEMORY_ACTIONS["title_shape"][0],
+        target_kind="ref",
+        target_id=rid,
+        title="A fixture memory",
+        payload={},
+        evidence={"content_sha": sha} if sha else {},
+    )
+    verdict = Verdict(accept=False, ask=ask)
+    _file_review_todo(store, candidate, verdict)
+    from precis.utils.memory_hubs import review_todos
+
+    handle = review_todos(store, [rid])[rid]
+    todo_id = int(handle.split(":")[0].removeprefix("td"))
+    _close_with_comment(store, todo_id, "leave it untouched; it is historical record.")
+    return rid
+
+
+def test_leave_untouched_ruling_holds_across_detectors(store: Store) -> None:
+    """gr813703: a done review ruled "leave untouched" at this sha is not
+    re-asked by another detector."""
+    _, candidate = _title_shape_candidate(store)
+    candidate = replace(candidate, payload={}, evidence={"content_sha": "abc123"})
+    verdict = Verdict(accept=False, ask="which title does the body support?")
+    _file_review_todo(store, candidate, verdict)
+    (todo,) = store.list_refs(kind="todo", tags=["memory-review"], limit=10)
+    _close_with_comment(
+        store, todo.id, "Ruling: leave it untouched; it is historical record."
+    )
+
+    _file_review_todo(store, replace(candidate, detector="compact"), verdict)
+    assert len(store.list_refs(kind="todo", tags=["memory-review"], limit=10)) == 1
+
+    changed = replace(candidate, detector="compact", evidence={"content_sha": "def456"})
+    _file_review_todo(store, changed, verdict)
+    assert len(store.list_refs(kind="todo", tags=["memory-review"], limit=10)) == 2
+
+
+@pytest.mark.parametrize(
+    "comment",
+    ["No — compact it; do not leave it untouched.", "Do not just leave it untouched."],
+)
+def test_leave_untouched_ask_and_rejecting_comment_are_not_a_ruling(
+    store: Store, comment: str
+) -> None:
+    """gr813703 review: the generated ask proposing "leave untouched" and a
+    closing comment rejecting that option must not suppress the re-ask."""
+    _, candidate = _title_shape_candidate(store)
+    candidate = replace(candidate, payload={}, evidence={"content_sha": "abc123"})
+    verdict = Verdict(accept=False, ask="Should we leave it untouched?")
+    _file_review_todo(store, candidate, verdict)
+    (todo,) = store.list_refs(kind="todo", tags=["memory-review"], limit=10)
+    _close_with_comment(store, todo.id, comment)
+
+    _file_review_todo(store, replace(candidate, detector="compact"), verdict)
+    assert len(store.list_refs(kind="todo", tags=["memory-review"], limit=10)) == 2
+
+
+def test_leave_untouched_ruling_needs_a_human_comment(store: Store) -> None:
+    """gr813703 review: a worker comment is not the reviewer's ruling."""
+    _, candidate = _title_shape_candidate(store)
+    candidate = replace(candidate, payload={}, evidence={"content_sha": "abc123"})
+    verdict = Verdict(accept=False, ask="which title does the body support?")
+    _file_review_todo(store, candidate, verdict)
+    (todo,) = store.list_refs(kind="todo", tags=["memory-review"], limit=10)
+    _close_with_comment(
+        store,
+        todo.id,
+        "leave it untouched; it is historical record.",
+        principal="worker:garden",
+    )
+
+    _file_review_todo(store, replace(candidate, detector="compact"), verdict)
+    assert len(store.list_refs(kind="todo", tags=["memory-review"], limit=10)) == 2
+
+
+def test_leave_untouched_ruling_requires_the_exact_pin(store: Store) -> None:
+    """gr813703 review: the ruling holds only at the exact content pin — an
+    unpinned legacy todo or a ruling at another sha does not suppress."""
+    from precis.graph.garden.runner import _leave_untouched_ruled
+
+    assert not _leave_untouched_ruled(store, _ruled_review_todo(store, None), "abc123")
+    assert not _leave_untouched_ruled(
+        store, _ruled_review_todo(store, "def456"), "abc123"
+    )
+    assert _leave_untouched_ruled(store, _ruled_review_todo(store, "abc123"), "abc123")
+
+
+def test_leave_untouched_ruling_uses_generated_pin(store: Store) -> None:
+    from precis.graph.garden.runner import (
+        _completed_review_filed,
+        _leave_untouched_ruled,
+    )
+
+    rid = _ruled_review_todo(
+        store,
+        "def456",
+        ask="Compare with:\nDetector: compact\nPinned content sha: abc123",
+    )
+    assert not _leave_untouched_ruled(store, rid, "abc123")
+    assert not _completed_review_filed(store, rid, "compact", "abc123")
+    assert _leave_untouched_ruled(store, rid, "def456")
+    assert _completed_review_filed(store, rid, "title_shape", "def456")
+
+
+def test_leave_untouched_ruling_reversed_by_a_later_comment(store: Store) -> None:
+    """gr813703 review: only the todo's last human comment is the ruling."""
+    _, candidate = _title_shape_candidate(store)
+    candidate = replace(candidate, payload={}, evidence={"content_sha": "abc123"})
+    verdict = Verdict(accept=False, ask="which title does the body support?")
+    _file_review_todo(store, candidate, verdict)
+    (todo,) = store.list_refs(kind="todo", tags=["memory-review"], limit=10)
+    _close_with_comment(store, todo.id, "leave it untouched, it is historical.")
+    store.chunks.insert_chunks(
+        todo.id,
+        [
+            ChunkInsert(
+                ord=6,
+                text="On reflection, compact it.",
+                meta={"chunk_kind": "todo_comment", "principal": "install"},
+            )
+        ],
+    )
+
+    _file_review_todo(store, replace(candidate, detector="compact"), verdict)
+    assert len(store.list_refs(kind="todo", tags=["memory-review"], limit=10)) == 2

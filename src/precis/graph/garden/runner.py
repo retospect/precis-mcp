@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -118,6 +119,13 @@ def _gripe_review_filed(store: Store, memory_id: int, gripe_id: int) -> bool:
     return row is not None
 
 
+def _generated_review_fields(body: str) -> tuple[str, str]:
+    # The generated detector follows the ask, which may quote pin fields.
+    _, _, fields = body.rpartition("\nDetector: ")
+    detector, _, tail = fields.partition("\n")
+    return detector, tail.partition("\n")[0]
+
+
 def _completed_review_filed(
     store: Store, memory_id: int, detector: str, sha: str
 ) -> bool:
@@ -132,9 +140,59 @@ def _completed_review_filed(
     from precis.utils.memory_hubs import REVIEW_TAG
 
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT 1 FROM links l JOIN refs t ON t.ref_id = l.src_ref_id "
+        rows = conn.execute(
+            "SELECT c.text, t.updated_at >= m.updated_at "
+            "FROM links l JOIN refs t ON t.ref_id = l.src_ref_id "
             "JOIN refs m ON m.ref_id = l.dst_ref_id "
+            "LEFT JOIN chunks c ON c.ref_id = t.ref_id AND c.chunk_kind = %s "
+            "AND c.retired_at IS NULL "
+            "WHERE l.dst_ref_id = %s AND l.relation = 'raises-concern-about' "
+            "AND t.kind = 'todo' AND t.retired_at IS NULL "
+            "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags g "
+            "ON g.tag_id = rt.tag_id WHERE rt.ref_id = t.ref_id "
+            "AND g.namespace = 'OPEN' AND g.value = %s) "
+            "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags g "
+            "ON g.tag_id = rt.tag_id WHERE rt.ref_id = t.ref_id "
+            "AND g.namespace = 'STATUS' AND g.value = 'done')",
+            (TODO_BODY_KIND, memory_id, REVIEW_TAG),
+        ).fetchall()
+    for body, touched_after_memory in rows:
+        if _generated_review_fields(body or "") == (detector, _review_sha_line(sha)):
+            return True
+        if touched_after_memory and "Pinned content sha:" not in (body or ""):
+            return True
+    return False
+
+
+#: A direct imperative or explicitly labeled ruling (gr813703).
+_LEAVE_UNTOUCHED_RE = re.compile(
+    r"^\s*(?:ruling:\s*)?leave(?:[ \t]+[^\s.!?;,:]{1,40}){0,4}"
+    r"[ \t]+untouched\b[ \t]*(?:[.!;,]|$)",
+    re.IGNORECASE,
+)
+
+
+def _leave_untouched_ruled(store: Store, memory_id: int, sha: str) -> bool:
+    """A completed ``memory-review`` todo pinned to this exact content sha
+    carries an affirmative "leave <x> untouched" ruling in a comment from a
+    human principal — the ruling holds for every detector until the content
+    changes (gr813703).
+
+    Only the reviewer's own comment counts: the todo's generated body may
+    itself ask "should we leave it untouched?", and a worker comment is not
+    a ruling. An unpinned todo counts for nothing either — a "leave
+    untouched" answer given about older content says nothing about the
+    content under review now, however recently the todo was touched.
+    """
+    from precis.store.types import TODO_BODY_KIND
+    from precis.utils.memory_hubs import REVIEW_TAG
+
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT t.ref_id, c.chunk_id, c.text, b.text FROM links l "
+            "JOIN refs t ON t.ref_id = l.src_ref_id "
+            "JOIN chunks c ON c.ref_id = t.ref_id "
+            "JOIN chunks b ON b.ref_id = t.ref_id "
             "WHERE l.dst_ref_id = %s AND l.relation = 'raises-concern-about' "
             "AND t.kind = 'todo' AND t.retired_at IS NULL "
             "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags g "
@@ -143,25 +201,34 @@ def _completed_review_filed(
             "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags g "
             "ON g.tag_id = rt.tag_id WHERE rt.ref_id = t.ref_id "
             "AND g.namespace = 'STATUS' AND g.value = 'done') "
-            "AND (EXISTS (SELECT 1 FROM chunks c WHERE c.ref_id = t.ref_id "
-            "AND c.chunk_kind = %s AND strpos(c.text, %s) > 0) "
-            "OR (t.updated_at >= m.updated_at "
-            "AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.ref_id = t.ref_id "
-            "AND c.chunk_kind = %s AND strpos(c.text, 'Pinned content sha:') > 0))) "
-            "LIMIT 1",
-            (
-                memory_id,
-                REVIEW_TAG,
-                TODO_BODY_KIND,
-                f"\n{_review_pin(detector, sha)}\n",
-                TODO_BODY_KIND,
-            ),
-        ).fetchone()
-    return row is not None
+            "AND b.chunk_kind = %s AND b.retired_at IS NULL "
+            "AND c.chunk_kind = 'todo_comment' AND c.retired_at IS NULL "
+            "AND (c.meta->>'principal' = 'install' "
+            "OR starts_with(c.meta->>'principal', 'user:') "
+            "OR starts_with(c.meta->>'principal', 'personal:') "
+            "OR starts_with(c.meta->>'principal', 'oauth:'))",
+            (memory_id, REVIEW_TAG, TODO_BODY_KIND),
+        ).fetchall()
+    # The closing ruling is the todo's last human comment: an earlier
+    # "leave untouched" the reviewer later reversed must not hold.
+    last: dict[int, tuple[int, str | None, str | None]] = {}
+    for ref_id, chunk_id, comment, body in rows:
+        if ref_id not in last or chunk_id > last[ref_id][0]:
+            last[ref_id] = (chunk_id, comment, body)
+    for _, comment, body in last.values():
+        if not comment or not body or not _LEAVE_UNTOUCHED_RE.match(comment):
+            continue
+        if _generated_review_fields(body)[1] == _review_sha_line(sha):
+            return True
+    return False
+
+
+def _review_sha_line(sha: str) -> str:
+    return f"Pinned content sha: {sha}"
 
 
 def _review_pin(detector: str, sha: str) -> str:
-    return f"Detector: {detector}\nPinned content sha: {sha}"
+    return f"Detector: {detector}\n{_review_sha_line(sha)}"
 
 
 #: Bound on the detector-evidence JSON excerpt a review todo's body
@@ -203,9 +270,12 @@ def _review_todo_body(cand: GardenCandidate, verdict: Verdict, sha: str | None) 
 
 def _file_review_todo(store: Store, cand: GardenCandidate, verdict: Verdict) -> None:
     """File the evaluator's ask: one ``memory-review`` todo pointing at
-    the memory, deduped on an already-open review todo or a completed
-    review for this detector and content pin (the key's
-    rejection row stops the re-ask; the todo tracks the human follow-up).
+    the memory, deduped on an already-open review todo, a completed
+    review for this detector and content pin, or a completed review at
+    this content pin whose reviewer ruled "leave untouched" in their own
+    comment — that ruling holds across detectors until the content
+    changes (gr813703). The key's
+    rejection row stops the re-ask; the todo tracks the human follow-up.
     The minted body carries the ask reason, detector, pinned sha and a
     bounded evidence excerpt so the worker does not re-derive the
     question from the bare title (gr732271).
@@ -222,7 +292,10 @@ def _file_review_todo(store: Store, cand: GardenCandidate, verdict: Verdict) -> 
     if (
         isinstance(sha, str)
         and sha
-        and _completed_review_filed(store, cand.target_id, cand.detector, sha)
+        and (
+            _completed_review_filed(store, cand.target_id, cand.detector, sha)
+            or _leave_untouched_ruled(store, cand.target_id, sha)
+        )
     ):
         return
     title = f"review memory me{cand.target_id}: {cand.title}"[:200]

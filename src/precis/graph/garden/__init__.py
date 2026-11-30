@@ -136,7 +136,9 @@ trust acts retain the original model string.
    are held for a human.
    Humans review ``memory-review`` proposals and ``qualify`` verdicts.
    An ``ask`` files a detector-tiered review todo unless a done review
-   matches the memory, detector and content SHA across proposal retries.
+   matches the memory, detector and content SHA, or a done review at
+   that SHA carries an affirmative human "leave untouched" ruling
+   (gr813703).
    A ``griped`` apply or no-change with no remaining sibling fix
    replays the route and hub recall set before closing the gripe
    with ``resolved:`` (gr561873).
