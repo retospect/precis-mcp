@@ -990,6 +990,90 @@ def test_gate_image_probe_retracts_without_images(
     assert cap._probe_gate_image() is None
 
 
+def test_gate_image_probe_retracts_a_stale_lock_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr815620: on a managed host (``PRECIS_SLICE_ROOT`` set) a precis-dev
+    whose baked uv.lock label is behind the deployed checkout's lock
+    retracts ``gate_image`` — the skewed image the conftest refusal makes
+    refuse every build it hosts. An unlabelled image cannot prove currency
+    and counts stale; an unreadable label leaves the row."""
+    import hashlib
+
+    monkeypatch.delenv(cap.GATE_PREFLIGHT_ENV, raising=False)
+    (tmp_path / "uv.lock").write_bytes(b"the deployed lock\n")
+    want = hashlib.sha256(b"the deployed lock\n").hexdigest()
+    monkeypatch.setenv("PRECIS_SLICE_ROOT", str(tmp_path))
+    monkeypatch.setattr(cap, "_image_present", lambda image: True)
+    labels: dict[str, str | None] = {"precis-dev": want}
+    monkeypatch.setattr(cap, "_image_label", lambda image, key: labels.get(image, ""))
+    assert cap._probe_gate_image() == 1
+    labels["precis-dev"] = "0" * 64
+    assert cap._probe_gate_image() == 0
+    labels["precis-dev"] = ""
+    assert cap._probe_gate_image() == 0
+    labels["precis-dev"] = None
+    assert cap._probe_gate_image() is None
+
+
+def test_gate_image_probe_judges_by_presence_without_a_deployed_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No ``PRECIS_SLICE_ROOT`` — a dev shell, the suite — means no
+    trustworthy reference lock, so the probe stays presence-only and never
+    reads a label."""
+    monkeypatch.delenv("PRECIS_SLICE_ROOT", raising=False)
+    monkeypatch.delenv(cap.GATE_PREFLIGHT_ENV, raising=False)
+    monkeypatch.setattr(cap, "_image_present", lambda image: True)
+
+    def no_label(image: str, key: str) -> str:
+        raise AssertionError("label read without a deployed reference")
+
+    monkeypatch.setattr(cap, "_image_label", no_label)
+    assert cap._probe_gate_image() == 1
+
+
+def test_gate_image_lock_state_reports_the_baked_checksum(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr815620: ``meta.gate_image_lock`` carries the checksum the int
+    capability cannot — the baked label, the deployed reference and the
+    verdict — for placement's retraction and an alert's evidence."""
+    import hashlib
+
+    monkeypatch.delenv(cap.GATE_PREFLIGHT_ENV, raising=False)
+    (tmp_path / "uv.lock").write_bytes(b"lock\n")
+    want = hashlib.sha256(b"lock\n").hexdigest()
+    monkeypatch.setenv("PRECIS_SLICE_ROOT", str(tmp_path))
+    monkeypatch.setattr(cap, "_image_label", lambda image, key: "0" * 64)
+    state = cap.gate_image_lock_state()
+    assert state is not None
+    assert state["precis-dev:uv_lock_sha256"] == "0" * 64
+    assert state["reference_uv_lock_sha256"] == want
+    assert state["stale"] is True
+    monkeypatch.setattr(cap, "_image_label", lambda image, key: want)
+    state = cap.gate_image_lock_state()
+    assert state is not None and state["stale"] is False
+    monkeypatch.setattr(cap, "_image_label", lambda image, key: None)
+    assert cap.gate_image_lock_state() is None
+
+
+def test_probe_soft_signals_reports_gate_image_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The soft ``gate_image_lock`` gauge reads 0 on a stale managed host
+    and 1 on a current one; with no deployed reference it stays absent."""
+
+    monkeypatch.delenv(cap.GATE_PREFLIGHT_ENV, raising=False)
+    monkeypatch.setattr(cap, "_gate_image_stale", lambda: True)
+    signals = cap.probe_soft_signals()
+    assert signals["gate_image_lock"] == 0
+    monkeypatch.setattr(cap, "_gate_image_stale", lambda: False)
+    assert cap.probe_soft_signals()["gate_image_lock"] == 1
+    monkeypatch.setattr(cap, "_gate_image_stale", lambda: None)
+    assert "gate_image_lock" not in cap.probe_soft_signals()
+
+
 def test_image_present_tells_absent_from_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2213,6 +2213,19 @@ def _collect_and_upsert(
     if serving:
         meta["serving"] = dict(serving)
 
+    # gr815620: the gate image's baked uv.lock checksum and its verdict
+    # against the deployed lock — the row placement retracts is only an
+    # int, so an alert and an operator read the evidence from meta.
+    # Best-effort: absent where the image or lock cannot be asked.
+    try:
+        from precis.workers.capability_probe import gate_image_lock_state
+
+        gate_lock = gate_image_lock_state()
+        if gate_lock:
+            meta["gate_image_lock"] = gate_lock
+    except Exception:
+        log.warning("heartbeat: gate_image_lock meta probe failed", exc_info=True)
+
     # gr647996 S7b: the running-vs-admitted census — ``meta.unadmitted``
     # (what burns without a hold/job/daemon match), ``admitted_mem_mb`` /
     # ``used_mem_mb``, ``meta.footprint_drift``. Best-effort: the census

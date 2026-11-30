@@ -1409,9 +1409,21 @@ matters. Operator steps; the coordinator does not run them for a builder.
    advertises them with a job's other tokens, `land_slice`/`run_slice`
    place only on hosts that advertise them; until then placement ignores
    the rollout tokens, so the rollout never strands every build. Set
-   `precis_builder_gate_image_source` to a host that has them and the
-   builder role loads the missing ones (`docker save | docker load`). The
-   role's toolchain tasks install the rest of the ship toolchain for the
+   `precis_builder_gate_image_source` to the image source host and
+   `precis_builder_gate_image_source_repo` to its checkout, or use the
+   source host's `precis_fix_repo_dir`. The role refreshes missing images
+   and refreshes `precis-dev` when its lock checksum differs from the
+   deployed checkout (gr815620). Build the source image with
+   `scripts/build-image precis-dev --tag <distribution-tag>` and map
+   `precis-dev` to that tag in `precis_builder_gate_image_source_tags`.
+   `scripts/image-dist-check` verifies the source lock label and checkout
+   paths, then the role transfers that image by ID and keeps the previous
+   `precis-dev` as `precis-dev:prev-rollback`. The same file check covers
+   `precis-mcp:premodels` when it was seeded from a dev image. For a
+   standalone cache, rebuild the Dockerfile's `models` target from current
+   code so it carries the cache-only label and mounts the seed outside
+   its image layers.
+   The role's toolchain tasks install the rest of the ship toolchain for the
    builder user: `gh` (apt on Linux, brew on Darwin), `uv` under
    `~/.local/bin`, a neutral global git identity (`precis_builder_git_name`
    / `precis_builder_git_email` — no hostname, no personal address) and

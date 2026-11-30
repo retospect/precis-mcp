@@ -3542,6 +3542,87 @@ def test_poll_counts_reported_git_failure_only_with_an_empty_push(
         assert seams["lands"] == []
 
 
+def test_stale_image_preflight_declines_without_an_attempt(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.workers import capability_probe
+
+    monkeypatch.setattr(
+        capability_probe,
+        "gate_host_lack",
+        lambda: capability_probe.GATE_IMAGE_STALE_LACK,
+    )
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams)
+
+    assert handle is None
+    assert ctx.status == "failed"
+    assert ctx.meta_set[run_slice.ATTEMPT_FREE_KEY] == "builder-image-stale"
+    assert "builder image stale: coordinator task" in (ctx.failure or "")
+    assert "STATUS:open" in store.tag_strings(42)
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "is_error", "suffix", "waived"),
+    [
+        (0, False, "", True),
+        (1, True, "", False),
+        (0, False, "\nFetch failed after the test attempt.", False),
+    ],
+)
+def test_only_a_terminal_stale_image_receipt_is_attempt_free(
+    seams: dict[str, Any],
+    exit_code: int,
+    is_error: bool,
+    suffix: str,
+    waived: bool,
+) -> None:
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams)
+    result = {
+        "type": "result",
+        "is_error": is_error,
+        "result": f"tests: NOT RUN — builder image stale: coordinator task{suffix}",
+    }
+    _finish(handle, exit_code, json.dumps(result) + "\n")
+    pctx = _poll_ctx(store, ctx)
+
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    tags = store.tag_strings(42)
+    assert "STATUS:open" in tags
+    assert "claimed-by:lane-claude-sub" not in tags
+    assert (run_slice.ATTEMPT_FREE_KEY in pctx.meta_set) is waived
+    assert any(t.startswith("attempt:") for t in tags) is not waived
+
+
+def test_a_clean_report_mentioning_the_marker_stays_a_normal_failure(
+    seams: dict[str, Any],
+) -> None:
+    """The marker only excuses the lease when the run actually failed —
+    a session that finished its work keeps the ordinary writeback."""
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams)
+    seams["ahead"] = "abc1234 fix(x): y (td42)\n"
+    result = {
+        "type": "result",
+        "is_error": False,
+        "result": (
+            "the stale-image refusal reads 'builder image stale: "
+            "coordinator task' — noted for the handoff.\ntests: ran"
+        ),
+    }
+    _finish(handle, 0, json.dumps(result) + "\n")
+    pctx = _poll_ctx(store, ctx)
+
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded"
+    assert run_slice.ATTEMPT_FREE_KEY not in pctx.meta_set
+
+
 def test_git_writability_preserves_an_existing_lane_requirement(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

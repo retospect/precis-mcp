@@ -42,6 +42,15 @@ secrets/
 .claude/
 scratch/
 
+# Test-run leftovers a dev checkout accumulates (gr815620): preflight stamps,
+# regenerated-baseline schema dumps, hang-stack dumps and dotfile scratch. A
+# build from a checkout where tests ran baked them into `COPY . /app`.
+.precis-preflight
+.precis-test-schema-*.sql
+.test-hang-stacks/
+.scratch/
+.scratch_*
+
 # The live cluster overlay, dated copies of it and the vault password are
 # private and per-checkout (.gitignore). The dev stage's `COPY . /app` baked
 # all three into the gate image (gr787149). Only the scrubbed template

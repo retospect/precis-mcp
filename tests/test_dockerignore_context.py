@@ -100,6 +100,23 @@ def test_build_context_leaves_out_the_private_overlay(path: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
+        ".scratch/dump.sql",
+        ".scratch_probe.py",
+        ".precis-preflight",
+        ".precis-test-schema-1234.sql",
+        ".test-hang-stacks/stacks.txt",
+    ],
+)
+def test_build_context_leaves_out_test_run_leftovers(path: str) -> None:
+    """gr815620: a build from a checkout where tests ran baked preflight
+    stamps, schema dumps, hang stacks and dotfile scratch into the gate
+    image's ``COPY . /app`` layer."""
+    assert not _sent(path), f".dockerignore sends {path} to the image builder"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "deploy/inventory.example/hosts.yml",
         "deploy/inventory.example/group_vars/all/vault.yml.example",
         "deploy/roles/precis_worker/tasks/main.yml",

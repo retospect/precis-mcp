@@ -170,14 +170,14 @@ ENV HF_HOME=/opt/precis/models/hf \
 # This dodges the multi-hour silent hang on bge-m3 shard fetch through HF.
 # Pass `--build-context premodels=docker-image://precis-mcp:premodels`
 # (or any image with /opt/precis/models populated) to skip the download.
-# If no premodels context is provided, COPY --from is a no-op (the named
-# stage exists but holds an empty scratch tree).
-COPY --from=premodels / /tmp/premodels-root/
-RUN mkdir -p "${HF_HOME}" "${MODEL_CACHE_DIR}" && \
+# The bind mount keeps the seed root out of the resulting image layers.
+# With no premodels context the scratch stage supplies an empty filesystem.
+RUN --mount=type=bind,from=premodels,target=/tmp/premodels-root \
+    mkdir -p "${HF_HOME}" "${MODEL_CACHE_DIR}" && \
     if [ -d /tmp/premodels-root/opt/precis/models ]; then \
         cp -r /tmp/premodels-root/opt/precis/models/. /opt/precis/models/; \
-    fi && \
-    rm -rf /tmp/premodels-root
+    fi
+LABEL precis.model_cache_only=1
 COPY docker/bake-models.py /tmp/bake-models.py
 RUN /opt/venv/bin/python /tmp/bake-models.py && \
     rm /tmp/bake-models.py
@@ -192,6 +192,7 @@ RUN /opt/venv/bin/python /tmp/bake-models.py && \
 # on builder.
 # =============================================================================
 FROM models AS builder
+LABEL precis.model_cache_only=0
 
 COPY . /build/precis-mcp/
 RUN --mount=type=cache,id=uv,target=/root/.cache/uv \
@@ -712,12 +713,11 @@ FROM deps-embed AS models-embed
 ENV HF_HOME=/opt/precis/models/hf \
     PRECIS_BAKE_ONLY=embed
 
-COPY --from=premodels / /tmp/premodels-root/
-RUN mkdir -p "${HF_HOME}" && \
+RUN --mount=type=bind,from=premodels,target=/tmp/premodels-root \
+    mkdir -p "${HF_HOME}" && \
     if [ -d /tmp/premodels-root/opt/precis/models ]; then \
         cp -r /tmp/premodels-root/opt/precis/models/. /opt/precis/models/; \
-    fi && \
-    rm -rf /tmp/premodels-root
+    fi
 COPY docker/bake-models.py /tmp/bake-models.py
 RUN /opt/venv/bin/python /tmp/bake-models.py && rm /tmp/bake-models.py
 

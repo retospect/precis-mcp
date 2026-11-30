@@ -43,26 +43,25 @@ cadence halt state when applying a supervisor verdict.
 The watchdog exits nonzero on overdue DB waits, bypassing DB-backed logs
 that could stall the restart (gr807861).
 Overdue rescue pauses Claude claims.
+Gate placement withdraws stale dev images. Heartbeats expose the baked
+and deployed lock checksums for diagnosis.
 
 Job digests
 -------------
-:func:`run_loop` logs :class:`.runner.BatchResult` records to
-``worker_logs.payload`` (``precis logs --pass <name> --payload``).
-Counters use ``extra``; blocked claims set ``report_only``. Crashes retain
-``payload.handler`` (gr328589). Pass-dead follows unpinned scheduler
-outcomes fleet-wide because lease winners change.
+:func:`run_loop` logs :class:`.runner.BatchResult` to ``worker_logs.payload``
+(``precis logs --pass <name> --payload``). Counters use ``extra`` and blocked
+claims set ``report_only``. Crashes retain ``payload.handler`` (gr328589).
+Pass-dead tracks unpinned scheduler outcomes fleet-wide across lease winners.
 
 Profiles + service registry
 ---------------------------
-``--profile system`` (every node) / ``agent`` (OAuth + MCP-config gateway:
-``job_claude_inproc``, ``quota_check``) / ``all`` (union, one daemon/host;
-topology: ``deploy/README.md``). Profiles own passes, not live switches.
-``registry.py`` declares one frozen
-:class:`~precis.workers.registry.ServiceSpec` per pass/job-type/compute
-service/daemon/serving endpoint. ``cli/worker.py`` derives its profile
-sets via ``service_names_for_profile()``; the ``/env`` inspector reads
-rows carrying an ``AgentIntrospect``; ``tests/test_worker_registry.py``
-AST-parses ``cli/worker.py`` and fails CI on wiring/spec drift.
+``--profile system`` (every node), ``agent`` (OAuth + MCP-config gateway for
+``job_claude_inproc`` and ``quota_check``) or ``all`` (union, one daemon/host).
+See ``deploy/README.md``. Profiles own passes. ``registry.py`` registers one
+frozen :class:`~precis.workers.registry.ServiceSpec` per service.
+``cli/worker.py`` derives profiles via ``service_names_for_profile()`` and
+``/env`` reads ``AgentIntrospect`` rows. ``tests/test_worker_registry.py``
+AST-checks CLI wiring against the registry.
 
 Run control — ``service_config`` is live, env is deploy-time only
 -----------------------------------------------------------------

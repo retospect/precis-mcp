@@ -128,6 +128,7 @@ def _run_build(
     extra_env: dict[str, str] | None = None,
     *,
     lock_text: str | None = None,
+    args: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     tree, compose, fakebin = _stage(tmp_path)
     if lock_text is not None:
@@ -143,7 +144,7 @@ def _run_build(
     )
     env.update(extra_env or {})
     proc = subprocess.run(
-        ["bash", str(tree / "scripts" / "build-image"), "precis-dev"],
+        ["bash", str(tree / "scripts" / "build-image"), "precis-dev", *args],
         cwd=tree,
         env=env,
         capture_output=True,
@@ -182,6 +183,32 @@ def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
     assert smoke[0].endswith("-c import autocatpath")
     assert f"docker tag {temp} precis-dev" in log
     assert log.index(f"docker tag {temp} precis-dev") > log.index(smoke[0])
+
+
+def test_tag_flag_publishes_only_the_distribution_tag_after_smoke(
+    tmp_path: Path,
+) -> None:
+    proc, log = _run_build(tmp_path, args=("--tag", "precis-dev:builders-abc123"))
+    assert proc.returncode == 0, proc.stderr
+    [tag] = _calls(log, "tag")
+    assert tag.endswith(" precis-dev:builders-abc123")
+    smoke = next(line for line in _calls(log, "run") if "--entrypoint python" in line)
+    assert tag.split()[2] in smoke
+    assert log.index(tag) > log.index(smoke)
+
+
+def test_tag_env_publishes_only_the_distribution_tag(tmp_path: Path) -> None:
+    proc, log = _run_build(tmp_path, {"PRECIS_BUILD_TAG": "precis-dev:builders-def456"})
+    assert proc.returncode == 0, proc.stderr
+    [tag] = _calls(log, "tag")
+    assert tag.endswith(" precis-dev:builders-def456")
+
+
+def test_tag_flag_rejects_an_unusable_tag_name(tmp_path: Path) -> None:
+    proc, log = _run_build(tmp_path, args=("--tag", "bad tag;rm"))
+    assert proc.returncode == 2
+    assert "invalid image tag" in proc.stderr
+    assert _calls(log, "tag") == []
 
 
 def test_dev_build_without_locked_commit_stops_before_docker(tmp_path: Path) -> None:

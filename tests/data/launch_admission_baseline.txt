@@ -48,6 +48,8 @@ scripts/hooks/_pykind_hits.py::pykind_hits 1
 scripts/hooks/codex-efficiency.py::rewrite 1
 scripts/hooks/kimi-adapt.py::main 1
 scripts/hooks/map-staleness-reminder.py::_migration_collision 1
+scripts/image-dist-check::_run 1
+scripts/image-dist-check::app_files 1
 scripts/last-gated-main-sha::<module> 1
 scripts/lib/check-entry-points.py::_reinstall 1
 scripts/lib/gate_fast.py::impacted 1

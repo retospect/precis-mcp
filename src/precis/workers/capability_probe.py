@@ -31,6 +31,7 @@ hard-codes the service list.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -87,6 +88,12 @@ _UPLOAD_STAGING_RESOURCE = "upload_staging"
 #: the capability an on-demand ``anki_sync`` job is held queued for.
 _ANKI_SYNC_RESOURCE = "anki_sync"
 
+#: The soft ``gate_image_lock`` gauge (gr815620): ``0`` on a managed gate host
+#: whose precis-dev image's baked uv.lock differs from the deployed checkout's
+#: — the staleness an alert reads before builds fail on the host. ``1``
+#: current, absent where no deployed reference exists.
+_GATE_IMAGE_LOCK_RESOURCE = "gate_image_lock"
+
 #: Nominal capacity per soft resource, for the heartbeat writer (each soft gauge
 #: has its own — ``mem`` is a multi-bucket headroom, ``container_agent`` is 0/1).
 _SOFT_CAPS = {_MEM_RESOURCE: _MEM_CAP, _CONTAINER_AGENT_RESOURCE: _CONTAINER_AGENT_CAP}
@@ -98,7 +105,12 @@ _SOFT_CAPS = {_MEM_RESOURCE: _MEM_CAP, _CONTAINER_AGENT_RESOURCE: _CONTAINER_AGE
 #: opted-in host, so its absence means "opted out → retract the stale chip".
 #: ``upload_staging`` the same: a host whose env went away stops advertising.
 RETRACTABLE_SOFT_SIGNALS = frozenset(
-    {_CONTAINER_AGENT_RESOURCE, _UPLOAD_STAGING_RESOURCE, _ANKI_SYNC_RESOURCE}
+    {
+        _CONTAINER_AGENT_RESOURCE,
+        _UPLOAD_STAGING_RESOURCE,
+        _ANKI_SYNC_RESOURCE,
+        _GATE_IMAGE_LOCK_RESOURCE,
+    }
 )
 
 
@@ -468,6 +480,14 @@ def _probe_repo_checkout() -> int | None:
 #: dies on a host without the first, the gate container is the second
 #: (gr701559).
 GATE_IMAGES: tuple[str, ...] = ("precis-mcp:premodels", "precis-dev")
+#: The gate images whose ``precis.uv_lock_sha256`` label must match the
+#: deployed checkout's lock before the host may gate (gr815620): precis-dev
+#: bakes the test venv ``scripts/test`` refuses to run skewed; the premodels
+#: cache has no lock to drift on.
+GATE_LOCK_IMAGES: tuple[str, ...] = ("precis-dev",)
+#: The image label ``scripts/build-image`` stamps with the build checkout's
+#: uv.lock sha256 (docker/Dockerfile).
+GATE_LOCK_LABEL = "precis.uv_lock_sha256"
 #: ``PRECIS_GATE_PREFLIGHT=off`` skips the gate-host checks (every gate
 #: probe answers present): for a host that gates elsewhere, and the test
 #: suite, which runs without docker.
@@ -520,10 +540,99 @@ def _image_present(image: str) -> bool | None:
     return False if _IMAGE_ABSENT_RE.search(stderr) else None
 
 
+def _image_label(image: str, key: str) -> str | None:
+    """One label value of ``image`` via a narrow ``--format``; ``""`` when the
+    image carries no such label, ``None`` when the daemon or the image could
+    not be asked (same "could not tell" contract as :func:`_image_present`)."""
+    if shutil.which("docker") is None:
+        return None
+    fmt = '{{index .Config.Labels "' + key + '"}}'
+    try:
+        done = subprocess.run(
+            ["docker", "image", "inspect", "--format", fmt, image],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    out = done.stdout.decode("utf-8", "replace").strip()
+    return "" if out == "<no value>" else out
+
+
+def _deployed_lock_sha256() -> str | None:
+    """sha256 of the deployed checkout's uv.lock — the reference a gate
+    image's baked lock is judged against (gr815620).
+
+    Read only on a managed gate host, identified by ``PRECIS_SLICE_ROOT``
+    (the worker/slices unit sets it; the deploy plays keep that checkout at
+    the commit being deployed). Anywhere else — a dev shell, the test suite —
+    there is no trustworthy reference and the probe answers ``None`` (judge
+    by presence alone), never by the checkout this module happens to run
+    from: a dirty dev tree is not the deployed lock."""
+    root = os.environ.get("PRECIS_SLICE_ROOT", "").strip()
+    if not root:
+        return None
+    try:
+        return hashlib.sha256((Path(root) / "uv.lock").read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _gate_image_stale(want: str | None = None) -> bool | None:
+    """``True`` when a :data:`GATE_LOCK_IMAGES` image's baked uv.lock sha256
+    label differs from the deployed checkout's lock — the skewed-image case
+    of gr815620, where ``scripts/test`` refuses outright. An image answering
+    with no lock label cannot prove currency and counts stale. ``None``
+    when it cannot be told (no deployed reference, or the daemon did not
+    answer) — leave the row, mirroring :func:`_probe_gate_image`.
+    ``want`` may carry the already-computed deployed sha256."""
+    if want is None:
+        want = _deployed_lock_sha256()
+    if want is None:
+        return None
+    for image in GATE_LOCK_IMAGES:
+        label = _image_label(image, GATE_LOCK_LABEL)
+        if label is None:
+            return None
+        if label != want:
+            return True
+    return False
+
+
+def gate_image_lock_state() -> dict[str, object] | None:
+    """The lock-checked gate image's lock verdict for ``host_heartbeat.meta``
+    — the checksum the ``gate_image`` capability row itself cannot carry as
+    an int (gr815620), so placement's retraction and an alert's evidence both
+    read it here. ``None`` when the image cannot be asked; the dict carries
+    ``uv_lock_sha256`` (the baked label, ``None`` when unlabelled) plus, when
+    a deployed reference exists, ``reference_uv_lock_sha256`` and ``stale``."""
+    if gate_preflight_off():
+        return None
+    state: dict[str, object] = {}
+    for image in GATE_LOCK_IMAGES:
+        label = _image_label(image, GATE_LOCK_LABEL)
+        if label is None:
+            return None
+        state[f"{image}:uv_lock_sha256"] = label or None
+    want = _deployed_lock_sha256()
+    if want is not None:
+        state["reference_uv_lock_sha256"] = want
+        state["stale"] = any(
+            (state.get(f"{image}:uv_lock_sha256") or "") != want
+            for image in GATE_LOCK_IMAGES
+        )
+    return state
+
+
 def _probe_gate_image() -> int | None:
-    """Both :data:`GATE_IMAGES` exist locally — the host can run
-    ``scripts/ship`` and ``scripts/test``. ``0`` when either is missing
-    (retract: a bare host must never be handed a land or a build);
+    """Both :data:`GATE_IMAGES` exist locally and the lock-checked ones match
+    the deployed lock — the host can run ``scripts/ship`` and ``scripts/test``.
+    ``0`` when either is missing or a lock-checked image is behind the
+    deployed checkout's uv.lock (retract: gr815620 — a stale host that kept
+    advertising got handed builds whose tests then refused outright);
     ``None`` when the daemon could not be asked (leave the row)."""
     if gate_preflight_off():
         return 1
@@ -533,7 +642,17 @@ def _probe_gate_image() -> int | None:
         if present is False:
             return 0
         unknown = unknown or present is None
-    return None if unknown else 1
+    if unknown:
+        return None
+    want = _deployed_lock_sha256()
+    if want is None:
+        # No deployed reference (a dev shell, the test suite): judge by
+        # presence alone, as before.
+        return 1
+    stale = _gate_image_stale(want)
+    if stale is None:
+        return None
+    return 0 if stale else 1
 
 
 def _probe_tool_on_slice_path(tool: str) -> int:
@@ -569,6 +688,9 @@ GATE_TOOLS: tuple[str, ...] = ("git", "uv", "docker")
 LAND_TOOLS: tuple[str, ...] = ("gh",)
 
 
+GATE_IMAGE_STALE_LACK = f"image {GATE_LOCK_IMAGES[0]} (uv.lock skew)"
+
+
 def gate_host_lack(*, land: bool = False) -> str | None:
     """What this host lacks to run a gate — ``"image precis-dev"``,
     ``"tool uv"``, ``"tool gh"`` — or ``None`` when it has all of it (or
@@ -583,6 +705,8 @@ def gate_host_lack(*, land: bool = False) -> str | None:
     for image in GATE_IMAGES:
         if _image_present(image) is False:
             return f"image {image}"
+    if _gate_image_stale() is True:
+        return GATE_IMAGE_STALE_LACK
     return None
 
 
@@ -1112,6 +1236,17 @@ def probe_soft_signals() -> dict[str, int | None]:
             signals[_ANKI_SYNC_RESOURCE] = 1
     except Exception:
         log.warning("capability_probe: anki_sync probe raised", exc_info=True)
+    # gr815620: a managed gate host whose precis-dev is behind the deployed
+    # lock reads 0 — the staleness an alert can see before builds refuse on
+    # it. No deployed reference (no PRECIS_SLICE_ROOT) or an unanswerable
+    # daemon omits the gauge entirely.
+    if not gate_preflight_off():
+        try:
+            stale = _gate_image_stale()
+            if stale is not None:
+                signals[_GATE_IMAGE_LOCK_RESOURCE] = 0 if stale else 1
+        except Exception:
+            log.warning("capability_probe: gate_image_lock probe raised", exc_info=True)
     return signals
 
 
@@ -1507,6 +1642,7 @@ __all__ = [
     "capability_vocabulary",
     "claude_auth_present",
     "claude_bin_present",
+    "gate_image_lock_state",
     "mem_capacity",
     "mem_free_mb",
     "mem_reserve_mb",

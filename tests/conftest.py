@@ -817,6 +817,9 @@ class _LockSkewCheckError(RuntimeError):
 
 _LOCK_SKEW_REFUSAL = """refused: installed package(s) differ from uv.lock:
   {stale}
+builder image stale: coordinator task
+On a fleet builder, report this refusal as the final handoff line:
+tests: NOT RUN — builder image stale: coordinator task
 This environment predates the lockfile, so a test verdict under it is not
 authoritative (gr564507: a warned-but-continuing run burned 31 minutes and
 failed against the stale engine, not the change under test).

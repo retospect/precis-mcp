@@ -1,0 +1,224 @@
+#!/usr/bin/env -S uv run --no-project --python >=3.12 python
+"""Verify a precis image before distributing it to builders.
+
+gr815620: the hand repair found a `precis-dev` image built from a checkout
+without the overlay ``.dockerignore`` carried the vault password and the live
+inventories inside ``COPY . /app`` — a `docker save | docker load` would have
+put them on every builder. An image may be distributed only when:
+
+  a. its ``/app/deploy`` holds no ``.vault-pass`` and no ``inventory*`` other
+     than ``inventory.example``, and
+  b. ``find /app -type f`` minus ``git ls-files`` of the built commit is
+     empty (no untracked leftovers — schema dumps, preflight stamps, scratch).
+
+Usage:
+
+  scripts/image-dist-check [--lock-sha256 SHA] [--print-id] <image> [<repo>]
+
+<repo> is a clone holding the image's ``precis.git_sha`` commit — the expected
+file list comes from ``git -C <repo> ls-tree -r --name-only <sha>``. Default:
+the checkout this script sits in. A commit the clone does not hold (an
+unpushed or rebased-away build) refuses: the file list cannot be verified.
+
+A model-cache image may omit /app when its build declares a cache-only stage.
+Use --print-id to pass the verified immutable ID to docker image save.
+
+Reads the ``precis.git_sha`` label with a narrow ``docker image inspect
+--format`` (never a whole inspect, never the env). Exits 0 clean, 1 on any
+finding, 2 when it cannot produce a verdict (missing label, unreadable repo,
+docker or git failed) — a caller MUST treat 2 as "not distributed": an
+unverified image is not a clean one.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHA_LABEL = "precis.git_sha"
+LOCK_LABEL = "precis.uv_lock_sha256"
+MODEL_CACHE_LABEL = "precis.model_cache_only"
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+
+EXIT_FINDINGS = 1
+EXIT_UNKNOWN = 2
+
+#: ``deploy/`` entries the image may hold for the private overlay (gr787149).
+#: ``deploy/inventory.example`` is the scrubbed template and the only
+#: ``inventory*`` allowed.
+_ALLOWED_INVENTORY = "inventory.example"
+
+
+def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+
+
+def resolve_image(image: str) -> str | None:
+    """Resolve a mutable tag before inspecting the image or listing its files."""
+    try:
+        result = _run(["docker", "image", "inspect", "--format", "{{.Id}}", image])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    image_id = result.stdout.strip()
+    return image_id if result.returncode == 0 and IMAGE_ID.fullmatch(image_id) else None
+
+
+def image_label(image: str, key: str) -> str | None:
+    """One label value via a narrow ``--format``; ``None`` when the daemon or
+    the image could not be asked (missing image, daemon down), ``""`` when the
+    label is absent."""
+    fmt = '{{index .Config.Labels "' + key + '"}}'
+    try:
+        r = _run(["docker", "image", "inspect", "--format", fmt, image])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    out = r.stdout.strip()
+    return "" if out == "<no value>" else out
+
+
+def app_files(image: str) -> list[str] | None:
+    """List /app entries relevant to distribution, or fail closed.
+
+    Include directories matching overlay names so an empty inventory is
+    detected. An absent /app is represented by an empty list and an existing
+    /app by a list that includes the root entry.
+    """
+    try:
+        r = _run(
+            [
+                "docker", "run", "--rm", "--pull=never", "--network=none",
+                "--read-only",
+                "--workdir",
+                "/", "--entrypoint", "/bin/sh", image, "-ec",
+                '[ ! -L /app ]; if [ -e /app ]; then '
+                r'find /app \( ! -type d -o -path /app '
+                r'-o \( -path "/app/deploy/*" ! -path "/app/deploy/*/*" '
+                r'-name "inventory*" ! -name inventory.example \) '
+                r'-o -name .vault-pass \) -print0; fi',
+            ]
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return sorted(
+        "" if path == "/app" else path.removeprefix("/app/")
+        for path in r.stdout.split("\0")
+        if path
+    )
+
+
+def tracked_files(repo: Path, sha: str) -> set[str] | None:
+    """The tracked file list of ``sha`` in ``repo`` (``git ls-tree`` — the
+    commit's own list, unlike ``git ls-files`` which reads the index).
+    ``None`` when git or the commit could not be read."""
+    try:
+        r = _run(["git", "-C", str(repo), "ls-tree", "-rz", "--name-only", sha])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return {line for line in r.stdout.split("\0") if line}
+
+
+def findings(files: list[str], tracked: set[str]) -> list[str]:
+    """Every reason the image must not be distributed: overlay files under
+    ``deploy/`` and files in ``/app`` the built commit does not track."""
+    out: list[str] = []
+    for path in files:
+        parts = path.split("/")
+        if parts[0] == "deploy" and len(parts) > 1:
+            rest = parts[1:]
+            if any(p == ".vault-pass" for p in rest):
+                out.append(f"{path}: the vault password is baked into /app")
+            elif rest[0].startswith("inventory") and rest[0] != _ALLOWED_INVENTORY:
+                out.append(
+                    f"{path}: /app/deploy holds {rest[0]}, an operator "
+                    f"inventory — only {_ALLOWED_INVENTORY} may ship"
+                )
+        if path and path not in tracked:
+            out.append(f"{path}: in the image but not tracked by the built commit")
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("image", help="image ref to check (e.g. precis-dev:latest)")
+    ap.add_argument(
+        "repo",
+        nargs="?",
+        default=str(ROOT),
+        help="clone holding the image's built commit (default: this script's)",
+    )
+    ap.add_argument("--lock-sha256", help="required precis.uv_lock_sha256 label")
+    ap.add_argument("--allow-model-cache", action="store_true")
+    ap.add_argument("--print-id", action="store_true", help="emit only the verified image ID")
+    args = ap.parse_args(argv)
+    report = sys.stderr if args.print_id else sys.stdout
+
+    image_id = resolve_image(args.image)
+    if image_id is None:
+        print(f"REFUSE: cannot resolve image ID for {args.image}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    if args.lock_sha256 is not None:
+        lock = image_label(image_id, LOCK_LABEL)
+        if lock != args.lock_sha256:
+            print(
+                f"REFUSE: {args.image} uv.lock label {lock or 'missing'} "
+                f"does not match deployed {args.lock_sha256}",
+                file=sys.stderr,
+            )
+            return EXIT_FINDINGS
+
+    entries = app_files(image_id)
+    if entries is None:
+        print(f"REFUSE: cannot list /app in {args.image}", file=sys.stderr)
+        return EXIT_UNKNOWN
+
+    if not entries and args.allow_model_cache and image_label(
+        image_id, MODEL_CACHE_LABEL
+    ) == "1":
+        print(f"clean: {args.image} is a model-cache image without /app", file=report)
+    else:
+        sha = image_label(image_id, SHA_LABEL)
+        if not entries or not sha or not COMMIT_ID.fullmatch(sha):
+            print(
+                f"REFUSE: {args.image} needs /app and a valid {SHA_LABEL} label",
+                file=sys.stderr,
+            )
+            return EXIT_UNKNOWN
+        tracked = tracked_files(Path(args.repo), sha)
+        if tracked is None:
+            print(f"REFUSE: cannot list tracked files of {sha} in {args.repo}", file=sys.stderr)
+            return EXIT_UNKNOWN
+
+        bad = findings(entries, tracked)
+        for line in bad:
+            print(f"  {line}", file=sys.stderr)
+        if bad:
+            print(f"REFUSE: {args.image} fails distribution checks", file=sys.stderr)
+            return EXIT_FINDINGS
+        print(f"clean: {args.image} /app checked against {sha[:12]}", file=report)
+    if args.print_id:
+        print(image_id)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

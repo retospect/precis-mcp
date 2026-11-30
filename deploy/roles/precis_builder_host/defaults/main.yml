@@ -198,3 +198,15 @@ precis_builder_gate_images:
   - precis-mcp:premodels
   - precis-dev
 precis_builder_gate_image_source: ""
+
+# Gate images whose `precis.uv_lock_sha256` label must match the deployed
+# checkout's uv.lock (gr815620): precis-dev bakes the test venv scripts/test
+# refuses to run skewed, so a present-but-behind tag is refreshed too, not
+# only a missing one. precis-mcp:premodels is a model cache — presence-only.
+precis_builder_gate_lock_images:
+  - precis-dev
+# Source checkout containing scripts/image-dist-check and the built commit.
+# Empty falls back to the source host's precis_fix_repo_dir.
+precis_builder_gate_image_source_repo: ""
+# Optional mapping from builder tag to source tag for distribution-only builds.
+precis_builder_gate_image_source_tags: {}

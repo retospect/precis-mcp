@@ -11,11 +11,16 @@
 # Usage:
 #   scripts/build-image                # builds the `precis` service
 #   scripts/build-image precis-dev     # builds the dev image
+#   scripts/build-image precis-dev --tag precis-dev:builders-$(git rev-parse --short=12 HEAD)
+#                                      # publishes only the distribution tag
+#
+# Explicit --tag names (or one PRECIS_BUILD_TAG) replace the service's default
+# output tag. All output tags are applied after the smoke check.
 #
 # Safety (gr544137): refuses below a free-disk floor
 # (PRECIS_BUILD_MIN_FREE_GB, default 60), builds to a temp tag, smoke-runs
-# `python -c 'import autocatpath'` in it, and retags the service's own tag
-# only on success — a failed build never leaves :latest broken.
+# `python -c 'import autocatpath'` in it, and publishes the output tags
+# only on success — a failed build leaves the previous image active.
 #
 # The compose file lives in this repo at
 # docker/dev/compose.yaml (override with $PRECIS_COMPOSE).
@@ -33,7 +38,44 @@ if [[ ! -f "${INFRA_COMPOSE}" ]]; then
     exit 1
 fi
 
-SERVICE="${1:-precis}"
+SERVICE=""
+OUTPUT_TAGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --tag)
+            [[ $# -ge 2 ]] || { echo "ERR: --tag needs a name" >&2; exit 2; }
+            OUTPUT_TAGS+=("$2")
+            shift 2
+            ;;
+        --tag=*)
+            OUTPUT_TAGS+=("${1#--tag=}")
+            shift
+            ;;
+        -*)
+            echo "ERR: unknown flag $1" >&2
+            exit 2
+            ;;
+        *)
+            [[ -z "$SERVICE" ]] || { echo "ERR: one service per build" >&2; exit 2; }
+            SERVICE="$1"
+            shift
+            ;;
+    esac
+done
+SERVICE="${SERVICE:-precis}"
+# PRECIS_BUILD_TAG is the env form of --tag (one name); it loses to the flag.
+if [[ -z "${OUTPUT_TAGS[0]+set}" && -n "${PRECIS_BUILD_TAG:-}" ]]; then
+    OUTPUT_TAGS+=("${PRECIS_BUILD_TAG}")
+fi
+for _tag in ${OUTPUT_TAGS[@]+"${OUTPUT_TAGS[@]}"}; do
+    case "$_tag" in
+        "" | *[!A-Za-z0-9._:/-]* | -* | .*)
+            echo "ERR: invalid image tag '${_tag}'" >&2
+            exit 2
+            ;;
+    esac
+done
+unset _tag
 
 # The test-image repair must have an exact lock commit before touching Docker.
 # shellcheck source=scripts/lib/autocatpath-wheel.sh
@@ -194,8 +236,12 @@ if [[ "${smoke_rc}" != 0 ]]; then
     exit 1
 fi
 
-docker tag "${TEMP_TAG}" "${IMAGE}"
-# Untag the temp name: left behind it would pin this image's layers after the
-# next build moves ${IMAGE} on (tens of GB per generation).
+if [[ -z "${OUTPUT_TAGS[0]+set}" ]]; then
+    OUTPUT_TAGS=("${IMAGE}")
+fi
+for output_tag in ${OUTPUT_TAGS[@]+"${OUTPUT_TAGS[@]}"}; do
+    docker tag "${TEMP_TAG}" "${output_tag}"
+    echo "[build-image] ${output_tag} retagged from ${TEMP_TAG} (smoke passed)" >&2
+done
+# The temporary build name must not pin this generation's layers.
 docker rmi "${TEMP_TAG}" >/dev/null || true
-echo "[build-image] ${IMAGE} retagged from ${TEMP_TAG} (smoke passed)" >&2

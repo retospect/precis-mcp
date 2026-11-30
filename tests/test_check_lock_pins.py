@@ -245,6 +245,7 @@ def test_wheel_install_is_stale_refusal_names_repair(
     assert excinfo.value.returncode == int(pytest.ExitCode.USAGE_ERROR)
     msg = excinfo.value.msg
     assert "revision skew" in msg
+    assert "builder image stale: coordinator task" in msg
     assert "scripts/build-image precis-dev" in msg
     assert "gh auth login" in msg
     assert "git+https://" not in msg

@@ -527,6 +527,18 @@ ATTEMPT_FREE_KEY = "attempt_free"
 #: the task's pushed work is intact and a later launch continues from it.
 WORKSPACE_KEY = "workspace"
 
+#: The coordinator refreshes the gate image after conftest rejects lock skew.
+BUILDER_IMAGE_STALE_KEY = "builder-image-stale"
+BUILDER_IMAGE_STALE_MARK = "builder image stale: coordinator task"
+_BUILDER_IMAGE_STALE_RECEIPT = f"tests: NOT RUN — {BUILDER_IMAGE_STALE_MARK}"
+_BUILDER_IMAGE_STALE_ACCEPTANCE_RE = re.compile(
+    r"^Devin acceptance tests failed \(exit 4\)\n"
+    r"[\s\S]*?^(?:!+ )?(?:_pytest\.outcomes\.)?Exit: refused: installed package\(s\) differ from uv\.lock:\n"
+    r"(?:  [^\n]+\n)+"
+    rf"{re.escape(BUILDER_IMAGE_STALE_MARK)}$",
+    re.MULTILINE,
+)
+
 #: ``meta.attempt_free`` of a launch whose precis MCP preflight got no
 #: usable answer — a timeout, a refused connection or an unparseable HTTP
 #: reply, the server or its local proxy being down (gr731751, closing gr707371; both symptoms live
@@ -7930,7 +7942,11 @@ def submit(ctx: Any, spec: Any) -> Any:
 
     lack = capability_probe.gate_host_lack()
     if lack is not None:
-        ctx.record_failure(f"run_slice: host lacks {lack}")
+        if lack == capability_probe.GATE_IMAGE_STALE_LACK:
+            ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
+            ctx.record_failure(f"run_slice: {BUILDER_IMAGE_STALE_MARK} ({lack})")
+        else:
+            ctx.record_failure(f"run_slice: host lacks {lack}")
         return None
     reason = _acceptance_artifacts_rejection(params.get("acceptance_tests", {}))
     if reason is not None:
@@ -13052,8 +13068,36 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
 
     _revoke_slice_grant(ctx, todo_id, grant, "failed")
     attempt = None
+    # A standalone receipt from a normally completed session declares the
+    # blocker. Worker acceptance runs carry the runner's actual exit and
+    # conftest diagnostic. Transcript text can quote either form.
+    stale_image = (
+        not vanished
+        and not human_hits
+        and not denied
+        and budget_note is None
+        and not git_blocked
+        and set(gate_failed) <= {"tests_ran"}
+        and (
+            bool(_BUILDER_IMAGE_STALE_ACCEPTANCE_RE.search(test_failure or ""))
+            or (
+                clean
+                and not tests_observed
+                and (result or "").rstrip().rsplit("\n", 1)[-1]
+                == _BUILDER_IMAGE_STALE_RECEIPT
+            )
+        )
+    )
     try:
-        attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
+        if stale_image:
+            # gr815620: conftest's lock-skew refusal names the coordinator's
+            # repair, not the slice's — the lease goes back without an
+            # attempt and the tick re-queues once the builder's image is
+            # refreshed (its gate_image capability retracts meanwhile).
+            ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
+            unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
+        else:
+            attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
     except Exception:  # pragma: no cover — defensive; the job still fails
         log.warning("run_slice: lease release on td%d failed", todo_id, exc_info=True)
     tail = log_text[-_TAIL_CAP:].strip()
@@ -13097,6 +13141,10 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     )
     if attempt is not None:
         lease_note = f"todo td{todo_id} back to open, attempt:{attempt}"
+    elif stale_image:
+        lease_note = (
+            f"todo td{todo_id} back to open (no attempt: {BUILDER_IMAGE_STALE_KEY})"
+        )
     elif (standing := _terminal_status(ctx.store, todo_id)) is not None:
         lease_note = f"todo td{todo_id} stays STATUS:{standing} (result discarded)"
     else:

@@ -1,14 +1,5 @@
----
-# The gate images `scripts/ship` / `scripts/test` need on this builder's
-# docker daemon (gr701559): compose's additional_contexts resolves
-# docker-image://precis-mcp:premodels and the gate runs in precis-dev. A host
-# without them is not advertised for land_slice/run_slice (the `gate_image`
-# heartbeat capability), so this is what flips it on.
-#
-# Opt-in: set precis_builder_gate_image_source to an inventory host that has
-# both images and ssh trust to this one; the images stream `docker save | docker
-# load` (tens of GB: the first play takes a while). Unset, the task only
-# reports what is missing and the operator seeds the host by hand.
+# Seed missing gate images and refresh precis-dev when the deployed lock moves.
+# The source verifies an immutable image ID before the builder imports it.
 
 - name: The builder's docker socket env
   ansible.builtin.set_fact:
@@ -19,8 +10,27 @@
                 'XDG_RUNTIME_DIR': '/run/user/' ~ _builder_uid}
                if (precis_builder_rootless_docker | bool) else {}) }}
 
-- name: Which gate images does the builder's docker lack
-  ansible.builtin.command: docker image inspect {{ item }}
+- name: The deployed checkout's lock sha256
+  ansible.builtin.stat:
+    path: "{{ precis_fix_repo_dir }}/uv.lock"
+    checksum_algorithm: sha256
+  register: _builder_lock_stat
+  become: true
+  become_user: "{{ precis_builder_user }}"
+
+- name: The lock sha256 a current gate image must carry
+  ansible.builtin.set_fact:
+    _builder_lock_sha256: "{{ _builder_lock_stat.stat.checksum | default('') }}"
+
+- name: Each gate image's baked uv.lock label
+  ansible.builtin.command:
+    argv:
+      - docker
+      - image
+      - inspect
+      - --format
+      - '{% raw %}{{index .Config.Labels "precis.uv_lock_sha256"}}{% endraw %}'
+      - "{{ item }}"
   loop: "{{ precis_builder_gate_images }}"
   register: _builder_gate_probe
   changed_when: false
@@ -29,32 +39,76 @@
   become_user: "{{ precis_builder_user }}"
   environment: "{{ _builder_docker_env | default({}) }}"
 
-- name: Load the missing gate images from the source host
+- name: The source host's checkout for the distribution check
+  ansible.builtin.set_fact:
+    _gate_source_repo: >-
+      {{ precis_builder_gate_image_source_repo
+         or hostvars.get(precis_builder_gate_image_source, {}).get('precis_fix_repo_dir', '') }}
+
+- name: Load the missing or stale gate images from the source host
   when:
-    - (precis_builder_gate_image_source | default('')) | length > 0
-    - item.rc != 0
-  ansible.builtin.shell: >-
-    set -o pipefail;
-    ssh {{ precis_builder_gate_image_source }} docker save {{ item.item }} | docker load
+    - precis_builder_gate_image_source | length > 0
+    - _gate_source_repo | length > 0
+    - item.item not in precis_builder_gate_lock_images or _builder_lock_sha256 | length > 0
+    - >-
+      item.rc != 0 or (item.item in precis_builder_gate_lock_images
+                       and (item.stdout | trim) != _builder_lock_sha256)
+  vars:
+    _gate_source_image: "{{ precis_builder_gate_image_source_tags.get(item.item, item.item) }}"
+    _gate_verify_args: >-
+      {{ ['--lock-sha256', _builder_lock_sha256] if item.item in precis_builder_gate_lock_images
+         else ['--allow-model-cache'] if item.item == 'precis-mcp:premodels' else [] }}
+    _gate_verify_command: >-
+      {{ ([_gate_source_repo ~ '/scripts/image-dist-check', '--print-id']
+          + _gate_verify_args + ['--', _gate_source_image, _gate_source_repo])
+         | map('quote') | join(' ') }}
+  ansible.builtin.shell: |
+    set -e -o pipefail
+    source={{ precis_builder_gate_image_source | quote }}
+    target={{ item.item | quote }}
+    image_id=$(ssh -- "$source" {{ ('PATH=$HOME/.local/bin:$PATH ' ~ _gate_verify_command) | quote }})
+    [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+    ssh -- "$source" docker image save "$image_id" | docker image load
+    {% if item.rc == 0 %}
+    docker image tag "$target" {{ (item.item | regex_replace(':[^/:]+$', '') ~ ':prev-rollback') | quote }}
+    {% endif %}
+    docker image tag "$image_id" "$target"
   args:
     executable: /bin/bash
   loop: "{{ _builder_gate_probe.results }}"
   loop_control:
     label: "{{ item.item }}"
+  register: _builder_gate_load
+  changed_when: _builder_gate_load.rc == 0
+  failed_when: false
   become: true
   become_user: "{{ precis_builder_user }}"
   environment: "{{ _builder_docker_env | default({}) }}"
-  changed_when: true
 
-- name: Say what is still missing (the host stays unadvertised for lands)
-  when:
-    - (precis_builder_gate_image_source | default('')) | length == 0
-    - item.rc != 0
+- name: Say which images the source could not deliver
+  when: item.rc is defined and item.rc != 0
   ansible.builtin.debug:
     msg: >-
-      {{ inventory_hostname }} lacks {{ item.item }}: no land_slice/run_slice
-      until it is loaded (set precis_builder_gate_image_source, or
-      scripts/build-image precis-dev on the host).
+      {{ inventory_hostname }} could not refresh {{ item.item.item }} from
+      {{ precis_builder_gate_image_source }} (exit {{ item.rc }}).
+      {{ item.stderr | trim }}
+  loop: "{{ _builder_gate_load.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+
+- name: Say which images still need a source or a deployed lock
+  when:
+    - >-
+      precis_builder_gate_image_source | length == 0 or _gate_source_repo | length == 0
+      or (item.item in precis_builder_gate_lock_images and _builder_lock_sha256 | length == 0)
+    - >-
+      item.rc != 0 or (item.item in precis_builder_gate_lock_images
+                       and (item.stdout | trim) != _builder_lock_sha256)
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} needs {{ item.item }} refreshed.
+      Set precis_builder_gate_image_source and precis_builder_gate_image_source_repo
+      and ensure the deployed checkout has uv.lock.
   loop: "{{ _builder_gate_probe.results }}"
   loop_control:
     label: "{{ item.item }}"

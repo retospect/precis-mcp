@@ -917,6 +917,81 @@ def test_deploy_colima_build_repairs_either_gate_tag() -> None:
     assert build["ansible.builtin.command"] == "scripts/build-image precis-dev"
 
 
+# ── gate image currency (gr815620) ─────────────────────────────────────
+
+
+def test_gate_image_probe_renders_the_docker_template() -> None:
+    tasks = _tasks("gate_images.yml")
+    probe = _task(tasks, "Each gate image's baked uv.lock label")
+    argv = probe["ansible.builtin.command"]["argv"]
+    assert [_eval(arg, item="precis-dev") for arg in argv] == [
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        '{{index .Config.Labels "precis.uv_lock_sha256"}}',
+        "precis-dev",
+    ]
+    assert probe["loop"] == "{{ precis_builder_gate_images }}"
+    stat = _task(tasks, "The deployed checkout's lock sha256")
+    assert stat["ansible.builtin.stat"]["path"].endswith("/uv.lock")
+
+
+def test_gate_image_refresh_conditions_cover_missing_and_stale_images() -> None:
+    load = _task(_tasks("gate_images.yml"), "Load the missing or stale gate images")
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    wants_load = [env.compile_expression(condition) for condition in load["when"]]
+    defaults = dict(
+        precis_builder_gate_image_source="source",
+        _gate_source_repo="/checkout",
+        _builder_lock_sha256="current",
+        precis_builder_gate_lock_images=["precis-dev"],
+    )
+
+    def should_load(image: str, rc: int, label: str, **overrides: str) -> bool:
+        ctx = (
+            defaults | overrides | {"item": {"item": image, "rc": rc, "stdout": label}}
+        )
+        return all(condition(**ctx) for condition in wants_load)
+
+    assert should_load("precis-dev", 0, "old")
+    assert not should_load("precis-dev", 0, "current")
+    assert not should_load("precis-dev", 1, "", _builder_lock_sha256="")
+    assert should_load("precis-mcp:premodels", 1, "")
+    assert not should_load("precis-mcp:premodels", 1, "", _gate_source_repo="")
+
+
+def test_gate_image_transfer_uses_the_verified_id() -> None:
+    load = _task(_tasks("gate_images.yml"), "Load the missing or stale gate images")
+    assert "image-dist-check" in load["vars"]["_gate_verify_command"]
+    assert "--lock-sha256" in load["vars"]["_gate_verify_args"]
+    assert "--allow-model-cache" in load["vars"]["_gate_verify_args"]
+    shell = load["ansible.builtin.shell"]
+    assert "image_id=$(ssh" in shell
+    assert 'docker image save "$image_id" | docker image load' in shell
+    assert 'docker image tag "$image_id" "$target"' in shell
+
+
+def test_gate_image_delivery_diagnostic_handles_skipped_items() -> None:
+    diagnostic = _task(
+        _tasks("gate_images.yml"), "Say which images the source could not deliver"
+    )
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    condition = env.compile_expression(diagnostic["when"])
+    probe = {"item": "precis-dev", "rc": 0}
+    assert not condition(item={"item": probe, "skipped": True})
+    assert not condition(item={"item": probe, "rc": 0})
+    assert condition(item={"item": probe, "rc": 1})
+
+
+def test_gate_image_defaults_lock_check_precis_dev_only() -> None:
+    d = _defaults()
+    assert d["precis_builder_gate_lock_images"] == ["precis-dev"]
+    assert "precis-mcp:premodels" in d["precis_builder_gate_images"]
+    assert "precis-dev" in d["precis_builder_gate_images"]
+    assert d["precis_builder_gate_image_source_repo"] == ""
+
+
 def test_node_exporter_colima_metric_probes_deploys_vm() -> None:
     ne = _yaml(_ROLE.parent / "node_exporter" / "defaults" / "main.yml")
     assert ne["node_exporter_colima_user"] == "deploy"
