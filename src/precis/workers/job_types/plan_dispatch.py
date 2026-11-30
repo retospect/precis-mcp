@@ -4638,6 +4638,51 @@ def _denied_noop_reason(store: Any, plan: _Plan, w: _Writer, t: _Node) -> str | 
     return f"the no-op rebuild's review finding {denied}" if denied else None
 
 
+def _unchanged_approved_conflict(plan: _Plan, reviewer: _Node, target: _Node) -> str:
+    """Return the approved head when a conflict rebuild re-holds it.
+
+    Match the rearmed LAND verdict to the failed land and its conflict
+    stamp. A failed conflict try may still defer its inherited head on a
+    clean exit with an empty push. That hold must go back to the conflict
+    dispatcher before it can release the reviewer.
+    """
+    review = _dict_of(reviewer.meta.get("review"))
+    review_job = review.get("job")
+    if (
+        reviewer.meta.get(_templates.PRELAND_REVIEW_KEY) is not True
+        or target.status != "done"
+        or plan.live_job(target)
+        or review.get("verdict") != "LAND"
+        or not isinstance(review_job, int)
+        or reviewer.meta.get("rearmed_after_job") != review_job
+    ):
+        return ""
+    state, _, _ = _conflict_view(plan, target)
+    if state not in ("try", "spent"):
+        return ""
+    conflict = _dict_of(target.meta.get(CONFLICT_KEY))
+    head = str(target.meta[_templates.PENDING_LAND_KEY].get("head") or "")
+    if not head or head != conflict.get("head"):
+        return ""
+    land = next(
+        (
+            job
+            for job in reversed(plan.jobs(target))
+            if job.meta.get("job_type") == "land_slice"
+        ),
+        None,
+    )
+    if (
+        land is not None
+        and land.id > review_job
+        and land.status == "failed"
+        and _stamp_by(conflict, land)
+        and _dict_of(land.meta.get("params")).get("head") == head
+    ):
+        return head
+    return ""
+
+
 def _step_reviews(
     store: Any,
     plan: _Plan,
@@ -4691,6 +4736,17 @@ def _step_reviews(
             and not (isinstance(seen, dict) and seen.get("job") == jobs[-1].id)
         )
         if not unread:
+            # An unchanged approved head still needs a conflict resolution.
+            # Reopen the build so conflict dispatch can retry or apply its cap.
+            for t in _pending_targets(plan, n):
+                if head := _unchanged_approved_conflict(plan, n, t):
+                    w.stamp_meta(t, {_templates.PENDING_LAND_KEY: None})
+                    w.remove_tags(t, _claims(t))
+                    w.set_status(t, "open")
+                    res.notes.append(
+                        f"td{t.id}: review td{n.id} LAND stands on {head[:12]}; "
+                        "the conflict remains unresolved (gr816598)"
+                    )
             # gr762396: the reviewer is about to be released onto a held
             # land — never onto the head its last send-back rejected,
             # unless a newer `brief:` on the reviewer or `validated:` on

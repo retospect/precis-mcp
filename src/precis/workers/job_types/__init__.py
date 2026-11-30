@@ -31,9 +31,9 @@ re-check; its before/after inventories are reporting only.
 
 Slice cleanup and Git-writable retries: :mod:`.run_slice`.
 
-A pre-land coordinator ask holds the builder and reviewer together;
-builds can finish with a pending land, so a review checks the build's
-ask apart from sequencing on its status.
+Pre-land coordinator asks hold both build and review independently of
+status. An unchanged approved head goes back to conflict dispatch because
+its LAND verdict still covers it. A new resolution commit needs review.
 
 ``elsevier_abstract_backfill`` is deterministic: confirmed IDs, an
 expected-count guard and a dry-run default re-arm fetch pins without

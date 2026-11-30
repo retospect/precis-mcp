@@ -567,6 +567,52 @@ def test_a_pending_resolutions_reviewer_gets_the_top_score(store: Store) -> None
     assert meta["params"]["resolution"] == {"of": _H0, "ref": _REF.format(build)}
 
 
+@pytest.mark.parametrize("pushed", [False, True])
+def test_conflict_rebuild_reviews_only_a_new_commit(store: Store, pushed: bool) -> None:
+    mint = _reviewed_pending(store, "review: LAND", head=_H0)
+    build, review = mint.ids["build"], mint.ids["review"]
+    pd.run_pass(store)
+    review_jobs = _jobs_under(store, review)
+    verdict = _meta(store, review)["review"]
+    assert verdict["verdict"] == "LAND"
+    land, land_meta = _jobs_under(store, build)[-1]
+    assert land_meta["job_type"] == "land_slice"
+    held = _meta(store, build)["pending_land"]
+    store.stamp_ref_meta(
+        build, {"build_ref": _build_ref(build), "conflict": _conflict(build, job=land)}
+    )
+    _set_job_status(store, land, "failed")
+    _event(store, land, f"✖ {_CONFLICT_LINE}")
+    run_slice.release_todo(store, build, "claude-sub")
+    assert run_slice.rearm_preland_review(store, build) == [review]
+
+    pd.run_pass(store)
+    ((attempt, _),) = _conflict_jobs(store, build)
+    _end_try(store, attempt, pushed=pushed)
+    # A clean exit can defer the inherited commit even on an empty push.
+    _set_job_status(store, attempt, "succeeded")
+    head = "2" * 40 if pushed else _H0
+    store.stamp_ref_meta(build, {"pending_land": {**held, "head": head}})
+    _mark_done(store, build)
+
+    pd.run_pass(store)
+    assert _meta(store, review)["review"] == verdict
+    if pushed:
+        _, (_, new_review) = _jobs_under(store, review)
+        assert new_review["params"]["resolution"]["of"] == _H0
+    else:
+        assert _jobs_under(store, review) == review_jobs
+        assert _meta(store, build).get("pending_land") is None
+        _, (_, retry) = _conflict_jobs(store, build)
+        assert retry["params"]["conflict"]["try"] == 2
+        assert retry["params"]["conflict"]["head"] == _H0
+    assert [
+        jid
+        for jid, meta in _jobs_under(store, build)
+        if meta["job_type"] == "land_slice"
+    ] == [land]
+
+
 # ── 5. clearing ─────────────────────────────────────────────────────
 
 
