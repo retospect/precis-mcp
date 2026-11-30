@@ -760,13 +760,14 @@ def _acronym_keymap(abbrevs: dict[str, str]) -> dict[str, str]:
     return out
 
 
-#: Unicode subscript / superscript digits + signs → the literal chars
+#: Unicode subscript / superscript digits, signs and letters → the literal chars
 #: they stand for. pylatexenc has no mapping for these (it would ``keep``
 #: them verbatim, and a literal ``₂`` is a hard ``inputenc`` error under
 #: pdflatex — the MoS₂ / CO₂ class), so we transliterate runs of them to
 #: ``\textsubscript{…}`` / ``\textsuperscript{…}`` *before* pylatexenc.
 _SUBSCRIPT: dict[int, str] = {0x2080 + i: str(i) for i in range(10)}
 _SUBSCRIPT.update({0x208A: "+", 0x208B: "-", 0x208C: "=", 0x208D: "(", 0x208E: ")"})
+_SUBSCRIPT.update({0x2090 + i: letter for i, letter in enumerate("aeoxəhklmnpst")})
 _SUPERSCRIPT: dict[int, str] = {0x2070: "0", 0x00B9: "1", 0x00B2: "2", 0x00B3: "3"}
 _SUPERSCRIPT.update({0x2074 + i: str(i + 4) for i in range(6)})  # ⁴..⁹
 _SUPERSCRIPT.update(
@@ -828,7 +829,7 @@ def _encode_unicode(escaped: str) -> str:
     """Translate non-ASCII characters to LaTeX commands (``≈`` →
     ``\\approx``, ``α`` → ``\\alpha``), leaving ASCII (incl. backslash
     escapes just emitted) untouched (``non_ascii_only``). Sub/superscript
-    digits are transliterated first (pylatexenc has no mapping and would
+    characters are transliterated first (pylatexenc has no mapping and would
     pass them through verbatim). CJK runs (also kept verbatim by
     pylatexenc) are wrapped in ``\\cjktext{…}`` for CJK-font rendering
     instead of a missing-glyph rule — the single biggest determinism

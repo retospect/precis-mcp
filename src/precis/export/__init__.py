@@ -2,6 +2,8 @@
 
 The packaged preamble loads ``fontspec``, so PDF compilation and the CLI's
 manual compile hint use LuaLaTeX (``latexmk -lualatex``).
+LaTeX prose lowers ordinary letters with ``\\textsubscript`` for Unicode
+letter subscripts because Latin Modern lacks the precomposed glyphs.
 Adsorbate stars share the literal-star decision with Word and house-style
 lint. LaTeX emits remaining prose stars with an explicit centered-star
 command so automatic notation and author-escaped stars use the same glyph;

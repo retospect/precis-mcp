@@ -11,11 +11,9 @@ Subcommands:
   ``pdfpages`` appendix (see ``precis.export.sources``).
   ``--audience external`` replaces internal record links with supplement
   references and writes ``supplement.zip`` next to the document.
+  ``--pdf`` compiles the project, and ``--docx`` writes ``main.docx`` instead.
 * ``precis draft papers <slug> [--out FILE]`` — zip the draft's cited
   paper/datasheet PDFs + a manifest.txt bibliography.
-
-The compile + LLM-repair loop and the Word/pandoc path land as later
-subcommands of ``precis draft``.
 """
 
 from __future__ import annotations
@@ -36,11 +34,12 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 
     ex = dsub.add_parser(
         "export",
-        help="Render a draft to a compilable LaTeX project.",
+        help="Render a draft to LaTeX, PDF, or Word.",
         description=(
             "Resolve a draft's chunks into main.tex + refs.bib + a copy "
             "of the standard preamble. Cross-refs (¶), citations (§/paper:), "
             "and defined abbreviations are all resolved automatically. "
+            "Use --docx to write a Word document instead. "
             "Output is disposable — re-export, don't hand-edit."
         ),
     )
@@ -54,20 +53,26 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     ex.add_argument(
         "--out",
         default=None,
-        help="Output directory for the LaTeX project. Default: ./export/<slug>/.",
+        help="Output directory. Default: ./export/<slug>/.",
     )
     ex.add_argument(
         "--format",
         choices=("tex",),
         default="tex",
-        help="Export format. Only 'tex' so far (docx via pandoc is a later increment).",
+        help="LaTeX project format. Use --docx for Word output.",
     )
-    ex.add_argument(
+    output = ex.add_mutually_exclusive_group()
+    output.add_argument(
         "--pdf",
         action="store_true",
         help="Also compile the project to PDF with latexmk (biber + "
         "makeglossaries run automatically). No-op with a warning if "
         "latexmk isn't installed.",
+    )
+    output.add_argument(
+        "--docx",
+        action="store_true",
+        help="Write main.docx with plain numbered citations.",
     )
     ex.add_argument(
         "--include-sources",
@@ -327,6 +332,12 @@ def _run_audio(args: argparse.Namespace) -> None:
 
 
 def _run_export(args: argparse.Namespace) -> None:
+    if args.docx and (args.include_sources or args.bib_style is not None):
+        print(
+            "draft export: --include-sources and --bib-style require LaTeX output.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     dsn = resolve_dsn(args.database_url)
     store = Store.connect(dsn)
     try:
@@ -336,6 +347,29 @@ def _run_export(args: argparse.Namespace) -> None:
             print(f"draft export: no draft {args.slug!r}", file=sys.stderr)
             sys.exit(2)
         out = Path(args.out) if args.out else Path("export") / str(ref.slug or ref.id)
+        if args.docx:
+            from precis.export.docx import export_docx
+
+            word = export_docx(
+                store,
+                ref,
+                target_path=out / "main.docx",
+                audience=args.audience,
+                doi_links=not args.no_doi_links,
+                library_links=not args.no_library_links,
+                claim_appendix=not args.no_claim_appendix,
+                repeat_cites=args.repeat_cites,
+                record_override=True,
+            )
+            for warning in word.warnings:
+                print(f"draft export: {warning}", file=sys.stderr)
+            if args.audience == "external":
+                print(
+                    f"draft export: data supplement {out / 'supplement.zip'}",
+                    file=sys.stderr,
+                )
+            print(f"draft export: wrote {word.path}", file=sys.stderr)
+            return
         result = export_draft(
             store,
             ref,

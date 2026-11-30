@@ -87,6 +87,7 @@ coverage is incomplete or checks were skipped; its first line is red for
 ```
 precis draft export <slug> [--out DIR]   # → main.tex + refs.bib + preamble.tex
 precis draft export <slug> --pdf          # …and run latexmk to produce main.pdf
+precis draft export <slug> --docx [--out DIR]  # → main.docx
 precis draft export <slug> [--no-doi-links] [--no-library-links]
 precis draft export <slug> --audience external [--pdf]
 precis draft remarkable <slug> [--folder /Precis] [--dry-run]
@@ -140,7 +141,7 @@ biblatex style — `numeric-comp` (default), `chem-rsc` (alias `rsc`),
 - **PDF** — deterministic but slow, so it runs as a **job**
   (`put(kind='job', ...)` above), landing the path in
   `job_summary`/`meta.pdf`; no TeX toolchain → a friendly error instead.
-- **Word/.docx** — toolchain-free and **synchronous**, with acronym
+- **Word/.docx** — CLI `precis draft export <slug> --docx`; toolchain-free and **synchronous**, with acronym
   first-use expansion + list; figure, table and equation numbers and
   cross-references are Word fields (update fields renumbers); styles below.
 

@@ -629,6 +629,12 @@ def test_unicode_superscripts_and_runs_grouped() -> None:
     assert r"\textsubscript{10}" in out
 
 
+def test_unicode_letter_subscripts_transliterated() -> None:
+    assert latex._normalize_subsup("ₐₑₒₓₔₕₖₗₘₙₚₛₜ") == r"\textsubscript{aeoxəhklmnpst}"
+    out, _ = _inline("amorphous LiₓSi and Li₁₋ₓSi")
+    assert out == r"amorphous Li\textsubscript{x}Si and Li\textsubscript{1-x}Si"
+
+
 def test_cjk_runs_wrapped_in_cjktext() -> None:
     # A Japanese / Chinese run has no LaTeX-command mapping (pylatexenc keeps
     # it verbatim) and no glyph in Latin Modern — it would render as a

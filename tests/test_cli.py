@@ -778,3 +778,51 @@ def test_draft_export_hint_uses_packaged_preamble_engine(
     )
     draft._run_export(args)
     assert f"latexmk -lualatex -cd {main_tex}" in capsys.readouterr().err
+
+
+def test_draft_export_docx(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from precis.cli import draft
+    from precis.export import docx
+
+    ref = SimpleNamespace(id=1, slug="nt")
+    store = Mock()
+    store.get_ref.return_value = ref
+    monkeypatch.setattr(draft, "resolve_dsn", lambda database_url: "unused")
+    monkeypatch.setattr(draft.Store, "connect", lambda dsn: store)
+    path = tmp_path / "main.docx"
+    export_word = Mock(return_value=docx.DocxResult(path, warnings=["sample warning"]))
+    export_tex = Mock()
+    monkeypatch.setattr(docx, "export_docx", export_word)
+    monkeypatch.setattr(draft, "export_draft", export_tex)
+    args = cli._build_parser().parse_args(
+        ["draft", "export", "1", "--docx", "--out", str(tmp_path), "--no-doi-links"]
+    )
+    draft._run_export(args)
+
+    store.get_ref.assert_called_once_with(kind="draft", id=1)
+    store.close.assert_called_once_with()
+    export_word.assert_called_once_with(
+        store,
+        ref,
+        target_path=path,
+        audience="dev",
+        doi_links=False,
+        library_links=True,
+        claim_appendix=True,
+        repeat_cites=False,
+        record_override=True,
+    )
+    export_tex.assert_not_called()
+    stderr = capsys.readouterr().err
+    assert "sample warning" in stderr
+    assert f"wrote {path}" in stderr
+
+
+def test_draft_export_rejects_pdf_with_docx() -> None:
+    with pytest.raises(SystemExit, match="2"):
+        cli._build_parser().parse_args(["draft", "export", "nt", "--pdf", "--docx"])
