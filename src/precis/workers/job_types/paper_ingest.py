@@ -9,9 +9,11 @@ rides the same ingest path ``put(kind='paper', doi=…)`` uses
 (``Store.upsert_stub_paper`` + ``Store.pin_stub_for_fetch`` → the
 ``fetch_oa`` worker), and the ack names the job instead of apologising.
 
-Single and batch paper gets can mint this job without a view.
-An explicit view requests stored data, including default-renderer
-aliases such as ``meta``, ``text``, ``body``, and ``full`` (gr715493).
+Single and batch paper gets mint this job on an unheld DOI — the
+viewless get is the request (gr819220 restored the ruling the opt-in
+rolled back). An explicit view requests stored data and mints nothing,
+including default-renderer aliases such as ``meta``, ``text``,
+``body``, and ``full`` — its miss answers "not held" (gr715493).
 
 Bulk paper puts (``doi=[...]``) queue one job per eligible unheld DOI, up to 50
 DOIs per request. Puts bypass the rolling daily cap on automatic get

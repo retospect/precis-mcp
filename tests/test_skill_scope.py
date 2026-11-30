@@ -260,23 +260,25 @@ def test_chunk_slots_are_stable_across_scopes() -> None:
 
 
 def test_doi_queue_resubmit_is_fenced_on_read_scope() -> None:
-    """gr790191 review: the DOI-miss resubmit — the same ``get`` reissued
-    with ``args={'queue': 'bounded'}`` — mints a job a read connection
-    cannot run (``get`` stays a read verb, so ``is_write_call`` never
-    filters it; the mint just refuses inside). The skills teaching the
-    resubmit fence it, so the read serve shows the pointer instead of an
-    unfollowable call."""
+    """A viewless DOI get can mint ingest, so fence its acquisition guidance."""
+    import re
+
     from precis.handlers.skill import _load_skills_map
 
     skills = _load_skills_map()
     for skill_id in (
         "precis-paper-help",
+        "precis-get-help",
+        "precis-doi-resolution",
         "precis-cite-resolve-help",
         "precis-identify-publication-help",
     ):
         read, dropped = render(skills[skill_id], "read")
-        assert "'queue': 'bounded'" not in read, skill_id
-        assert '"queue": "bounded"' not in read, skill_id
+        write, _ = render(skills[skill_id], "write")
+        bare_doi_get = r"""get\(kind=['"]paper['"], id=['"](?:10\.[^'"]+|<DOI>)['"]\)"""
+        assert not re.search(bare_doi_get, read), skill_id
+        assert "viewless `get`" in write, skill_id
+        assert "viewless `get`" not in read, skill_id
         assert dropped, skill_id
 
 

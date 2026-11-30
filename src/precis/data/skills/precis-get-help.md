@@ -221,12 +221,21 @@ get(kind="paper", id="10.1038/nature10352", view="toc")
 ## Skip the slug lookup when I already know the identifier
 
 ```python
-get(kind="paper", id="10.1038/nature10352")
 get(kind="paper", id="10.1038/nature10352", view="bibtex")
 ```
 
-The DOI resolves to its slug transparently. If the DOI isn't ingested,
-the call raises — register a finding via `precis-finding-help`.
+The DOI resolves to the held paper. A named view answers `not held`
+when the DOI is absent. Use `view="lookup"` to check availability.
+
+<!-- write -->
+A viewless `get` on an unheld DOI queues bounded ingestion. Retry the
+original read once the paper is held. See [[precis-paper-help]] for the
+queue limits and acquisition options.
+
+```python
+get(kind="paper", id="10.1038/nature10352")
+```
+<!-- /write -->
 
 ## Compute a fresh answer instead of reading a ref
 ## Use get as a calculator or fact lookup

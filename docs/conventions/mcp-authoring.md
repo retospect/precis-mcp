@@ -76,8 +76,8 @@ hint is real. The writes behind a lookup are incidental: identifier
 lookups fetch and refresh an expired cached result, and `get` can incur
 a paid Perplexity charge or meter spend — caching and metering do not
 change the read-only classification. The one heavier effect, minting a
-`paper_ingest` job on a DOI miss, requires the caller's explicit
-`args={'queue': …}` opt-in and itself refuses under a read-only scope
+`paper_ingest` job on a DOI miss, fires on a viewless paper `get` and
+itself refuses under a read-only scope
 (`src/precis/handlers/paper.py::_queue_doi_ingest`).
 
 `put`, `edit`, `tag` and `link` advertise `readOnlyHint=false` and

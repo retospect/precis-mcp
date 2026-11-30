@@ -85,11 +85,11 @@ class TestSkillSlugAndDoi:
         assert "orientation, verbs, addressing" in out
 
     def test_kindless_get_doi(self, runtime: PrecisRuntime) -> None:
-        """A bare DOI routes to the read-only paper lookup."""
+        """A bare DOI routes to the paper get — which queues the bounded
+        ingest on an unheld DOI (gr819220)."""
         out = runtime.dispatch("get", {"id": DOI})
-        assert "[error:NotFound]" in out
-        assert "not ingested" in out
-        assert f"put(kind='paper', doi='{DOI}')" in out
+        assert "[error" not in out
+        assert "queued ingest job" in out
 
     @pytest.mark.parametrize("read_only", [False, True])
     def test_unheld_doi_toc_renders_scope_appropriate_next_calls(
@@ -98,30 +98,23 @@ class TestSkillSlugAndDoi:
         monkeypatch: pytest.MonkeyPatch,
         read_only: bool,
     ) -> None:
-        from precis.tools.command_parser import parse_command
-
+        """gr819220: a viewed DOI get on an unheld DOI answers not held
+        as data, with the doors the caller may run."""
         if read_only:
             monkeypatch.setenv("PRECIS_MCP_READ_ONLY", "1")
         out = runtime.dispatch("get", {"kind": "paper", "id": DOI, "view": "toc"})
-        head, first_next, *_ = out.splitlines()
-        assert head == f"[error:NotFound] paper with DOI '{DOI}' not ingested"
-        verb, kwargs = parse_command(first_next.removeprefix("  next: "))
+        assert "[error" not in out
+        assert f"{DOI}: not held" in out
         if read_only:
-            assert verb == "search"
-            assert kwargs == {"kind": "paper", "q": "<title>"}
+            assert "search(kind='paper', q='<title>')" in out
             assert "put(kind=" not in out
-            # The queue opt-in get is omitted under read scope — there
-            # the job mint is refused and the hint would loop.
+            # The queueing get is omitted under read scope — there the
+            # job mint is refused and the hint would loop.
             assert "queue" not in out
         else:
-            # gr790191: the first next is the same-verb call that does
-            # the work — the queue opt-in get; the mint stays offered.
-            assert verb == "get"
-            assert kwargs == {
-                "kind": "paper",
-                "id": DOI,
-                "args": {"queue": "bounded"},
-            }
+            # gr819220: the doors are the viewless get that queues the
+            # bounded ingest and the write-side mint.
+            assert f"get(kind='paper', id='{DOI}')" in out
             assert f"put(kind='paper', doi='{DOI}')" in out
 
     def test_unknown_string_still_reaches_missing_kind(

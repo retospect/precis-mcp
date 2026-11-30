@@ -129,15 +129,13 @@ bar.
 
 **Queue last.** `put(kind='paper', doi='<verified DOI>')` (or
 `arxiv=`/`title=`) only *after* the candidate clears the identity bar.
-A paper `get` on an unheld DOI queues nothing by default; it answers not
-held. Queueing before verification can burn a fetch slot and leave a
-stub for the wrong paper.
+A paper `get` naming `view=` on an unheld DOI answers not held and
+mints nothing. Queueing before verification can burn a fetch slot and
+leave a stub for the wrong paper.
 <!-- write -->
-The miss hints the same `get` reissued viewless with
-`args={'queue': 'bounded'}` and the `put` mint — run the hinted call as
-written, then retry the original read once the paper is held. Only
-`args={'queue': 'bounded'}` (or `'explicit'`) on a view-less `get`
-queues ingest; `view=` always disables it.
+A viewless `get` on an unheld DOI queues the bounded ingest itself —
+then retry the original read once the paper is held; the `put` mint it
+also names is the direct door. `view=` always disables queueing.
 <!-- /write -->
 
 ## Which providers are native, and what when one can't answer?

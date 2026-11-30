@@ -169,51 +169,54 @@ def test_doi_status_reports_availability_without_queuing(
 
 
 @pytest.mark.parametrize("q", [None, "band gap"])
-def test_unheld_doi_get_offers_acquisition_without_writing(
+def test_unheld_doi_get_queues_without_opt_in(
     store: Store, handler: PaperHandler, q: str | None
 ) -> None:
-    with pytest.raises(NotFound, match="not ingested") as miss:
-        handler.get(id=DOI, q=q)
-    assert isinstance(miss.value.next, list)
-    # gr790191: the queue opt-in get leads — the same-verb retry the
-    # caller was already making — then the write-side mint.
-    assert miss.value.next[0] == (
-        f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})"
-    )
-    assert miss.value.next[1] == f"put(kind='paper', doi='{DOI}')"
-    assert _jobs(store) == []
-    assert _stub_for_doi(store, DOI) is None
+    """gr819220: the viewless DOI get queues the bounded ingest itself —
+    the opt-in spelling the miss used to name was never followed."""
+    resp = handler.get(id=DOI, q=q)
+    (job,) = _jobs(store)
+    assert "queued ingest job" in resp.body
+    assert f"for {DOI}" in resp.body
+    assert job["meta"]["params"] == {"doi": DOI}
 
 
 @pytest.mark.parametrize("q", [None, "band gap"])
-def test_unheld_doi_batch_get_offers_acquisition_without_writing(
+def test_unheld_doi_batch_get_queues_without_opt_in(
     store: Store, handler: PaperHandler, q: str | None
 ) -> None:
     ids: list[str | int] = [f"10.1234/missing-{i}" for i in range(7)]
     response = handler.get(id=ids, q=q, args={"confirm_bulk": True})
-    assert response.body.count("not ingested") == len(ids)
-    for doi in ids:
-        assert f"put(kind='paper', doi='{doi}')" in response.body
-    assert _jobs(store) == []
+    if q is None:
+        # The viewless batch honours confirm_bulk: all seven mint.
+        assert response.body.count("queued ingest job") == len(ids)
+        assert len(_jobs(store)) == len(ids)
+    else:
+        # The find-in-ref batch runs its own fixed per-call budget.
+        assert response.body.count("queued ingest job") == 5
+        assert response.body.count("cap reached") == 2
+        assert len(_jobs(store)) == 5
 
 
 def test_unheld_doi_hint_still_parses_for_apostrophe_suffix(
     store: Store, handler: PaperHandler
 ) -> None:
-    """A DOI suffix can legally carry an apostrophe — the queue hint and
-    the mint interpolate with ``!r`` so every ``next:`` call still
-    parses back into the resubmit."""
+    """A DOI suffix can legally carry an apostrophe — the not-held doors
+    and the resolver's mint offers interpolate with ``!r`` so every
+    ``next:`` call still parses back into the resubmit."""
     from precis.tools.command_parser import parse_command
 
     doi = "10.1234/o'brien"
-    with pytest.raises(NotFound, match="not ingested") as miss:
-        handler.get(id=doi)
-    nxt = miss.value.next
-    assert isinstance(nxt, list)
-    verb, kwargs = parse_command(nxt[0])
+    resp = handler.get(id=doi, view="abstract")
+    assert "not held" in resp.body
+    get_offer = f"get(kind='paper', id={doi!r})"
+    put_offer = f"put(kind='paper', doi={doi!r})"
+    assert get_offer in resp.body
+    assert put_offer in resp.body
+    verb, kwargs = parse_command(get_offer)
     assert verb == "get"
-    assert kwargs == {"kind": "paper", "id": doi, "args": {"queue": "bounded"}}
-    verb, kwargs = parse_command(nxt[1])
+    assert kwargs == {"kind": "paper", "id": doi}
+    verb, kwargs = parse_command(put_offer)
     assert verb == "put"
     assert kwargs == {"kind": "paper", "doi": doi}
 
@@ -341,7 +344,6 @@ def test_doi_miss_renders_no_unfollowable_skill_link(
     [
         ("cfp", ("read:cfp", "read:skill"), "precis-get-help"),
         ("datasheet", ("read:datasheet", "read:skill"), "precis-datasheet-help"),
-        ("paper", ("write:paper", "read:skill"), "precis-paper-help"),
     ],
 )
 def test_doi_miss_skill_link_survives_when_followable(
@@ -353,11 +355,23 @@ def test_doi_miss_skill_link_survives_when_followable(
     """The breadcrumb is dropped only for a caller that cannot run it:
     a token holding ``read:skill`` still gets the actual skill link
     dispatch resolved for its kind (``cfp`` has no kind skill, so the
-    verb help is the link; ``paper`` additionally needs the write the
-    recipe performs)."""
+    verb help is the link). ``paper`` sits out of this table: a
+    ``write:paper`` caller's DOI miss queues instead of erroring
+    (gr819220)."""
     with _capability_gate(scopes):
         out = runtime_with_store.dispatch("get", {"kind": kind, "id": DOI})
     assert f"get(kind='skill', id='{linked}')" in out
+
+
+def test_doi_miss_on_paper_queues_for_a_write_token(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr819220: a ``write:paper`` capability token's plain DOI get
+    mints the job — the read is the request, so no NotFound renders."""
+    with _capability_gate(("write:paper",)):
+        out = runtime_with_store.dispatch("get", {"kind": "paper", "id": DOI})
+    assert "[error" not in out
+    assert "queued ingest job" in out
 
 
 class TestUnheldDoiGetQueues:
@@ -392,9 +406,10 @@ class TestUnheldDoiGetQueues:
     def test_abstract_miss_does_not_queue(
         self, store: Store, handler: PaperHandler
     ) -> None:
-        """gr717456: inspecting an abstract must not launch acquisition."""
-        with pytest.raises(NotFound):
-            handler.get(id=DOI, view="abstract")
+        """gr717456: inspecting an abstract must not launch acquisition —
+        gr819220 keeps the read door shut and answers not held."""
+        resp = handler.get(id=DOI, view="abstract")
+        assert "not held" in resp.body
         assert _jobs(store) == []
         assert _stub_for_doi(store, DOI) is None
 
@@ -404,7 +419,7 @@ class TestUnheldDoiGetQueues:
     ) -> None:
         ids: list[str | int] = [f"10.1234/abstract-miss-{i}" for i in range(7)]
         resp = handler.get(id=ids, view="abstract", args={"confirm_bulk": confirm_bulk})
-        assert resp.body.count("not found") == len(ids)
+        assert resp.body.count("not ingested") == len(ids)
         assert "confirm_bulk" not in resp.body
         assert _jobs(store) == []
 
@@ -520,39 +535,36 @@ class TestUnheldDoiGate:
 
 
 class TestViewGetDoesNotQueue:
-    """gr715493: a get that names a view is a read of stored data — for
-    an unheld DOI there is nothing to render, so the miss answers the
-    NotFound with the acquire hint and no job row
-    lands. The gr551840 queue door opens only for a view-less get."""
+    """gr715493/gr819220: a get that names a view is a read of stored
+    data — for an unheld DOI the read answer is "not held" rendered as
+    data (not a NotFound), naming the acquisition doors, and no job row
+    lands. The queue door opens only for a view-less get."""
 
-    def test_bibtex_view_miss_does_not_queue(
+    def test_bibtex_view_miss_answers_not_held(
         self, store: Store, handler: PaperHandler
     ) -> None:
-        with pytest.raises(NotFound, match="not ingested") as excinfo:
-            handler.get(id=DOI, view="bibtex")
-        nxt = excinfo.value.next
-        assert isinstance(nxt, list)
-        assert nxt[0] == (f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})")
-        assert nxt[1] == f"put(kind='paper', doi='{DOI}')"
+        resp = handler.get(id=DOI, view="bibtex")
+        assert resp.result_count == 0
+        assert "not held" in resp.body
+        assert f"get(kind='paper', id='{DOI}')" in resp.body
+        assert f"put(kind='paper', doi='{DOI}')" in resp.body
         assert _jobs(store) == []
 
     def test_view_path_alias_does_not_queue(
         self, store: Store, handler: PaperHandler
     ) -> None:
-        with pytest.raises(NotFound, match="not ingested"):
-            handler.get(id=DOI, view="cite/bib")
+        resp = handler.get(id=DOI, view="cite/bib")
+        assert "not held" in resp.body
         assert _jobs(store) == []
 
     @pytest.mark.parametrize("view", ["meta", "text", "body", "full"])
     def test_default_renderer_alias_does_not_queue(
         self, store: Store, handler: PaperHandler, view: str
     ) -> None:
-        with pytest.raises(NotFound, match="not ingested") as excinfo:
-            handler.get(id=DOI, view=view)
-        nxt = excinfo.value.next
-        assert isinstance(nxt, list)
-        assert nxt[0] == (f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})")
-        assert nxt[1] == f"put(kind='paper', doi='{DOI}')"
+        resp = handler.get(id=DOI, view=view)
+        assert "not held" in resp.body
+        assert f"get(kind='paper', id='{DOI}')" in resp.body
+        assert f"put(kind='paper', doi='{DOI}')" in resp.body
         assert _jobs(store) == []
 
     def test_find_in_ref_with_view_does_not_queue(
@@ -577,15 +589,23 @@ class TestViewGetDoesNotQueue:
         assert _jobs(store) == []
 
     @pytest.mark.parametrize("view", ["bibtex", "meta", "text", "body", "full"])
+    @pytest.mark.parametrize("queue", [None, "bounded", "explicit"])
     def test_batch_with_view_does_not_queue_or_ask_confirm(
-        self, store: Store, handler: PaperHandler, view: str
+        self, store: Store, handler: PaperHandler, view: str, queue: str | None
     ) -> None:
         """A view batch is a read: no confirm_bulk pre-scan demand and
-        no per-element mints — every unheld DOI reads as not-found."""
+        no per-element mints — every unheld DOI reads its not-held line
+        naming the queueing door."""
         dois: list[str | int] = [f"10.1021/viewcap{i}" for i in range(7)]
-        resp = handler.get(id=dois, view=view, args={"queue": "bounded"})
+        resp = handler.get(id=dois, view=view, args={"queue": queue})
         assert "confirm_bulk" not in resp.body
-        assert resp.body.count("not found") == 7
+        assert resp.body.count("not ingested") == 7
+        for doi in dois:
+            assert (
+                f"{doi}  not ingested — request with a viewless "
+                f"get(kind='paper', id={doi!r})" in resp.body
+            )
+        assert f"get(kind='paper', id={dois[0]!r}, view='full')" in resp.body
         assert _jobs(store) == []
 
     def test_batch_opt_in_without_view_queues(
@@ -964,9 +984,10 @@ class TestGetQueueBounds:
         self, store: Store, handler: PaperHandler
     ) -> None:
         """A view get stays a read even with the flag — ``queue`` names
-        intent, it does not turn a read into a write."""
-        with pytest.raises(NotFound, match="not ingested"):
-            handler.get(id=DOI, view="bibtex", args={"queue": "explicit"})
+        intent, it does not turn a read into a write; the miss answers
+        not held (gr819220)."""
+        resp = handler.get(id=DOI, view="bibtex", args={"queue": "explicit"})
+        assert "not held" in resp.body
         assert _jobs(store) == []
 
     def test_batch_over_cap_asks_for_confirmation(
@@ -991,6 +1012,26 @@ class TestGetQueueBounds:
         resp = handler.get(id=dois, args={"queue": "bounded", "confirm_bulk": True})
         assert resp.body.count("queued ingest job") == 7
         assert "cap reached" not in resp.body
+        assert len(_jobs(store)) == 7
+
+    @pytest.mark.parametrize("queue", ["explicit", True])
+    def test_bulk_confirmation_retains_daily_cap_bypass(
+        self,
+        store: Store,
+        handler: PaperHandler,
+        monkeypatch: pytest.MonkeyPatch,
+        queue: str | bool,
+    ) -> None:
+        from ast import literal_eval
+
+        monkeypatch.setenv(paper_ingest.GET_DOI_QUEUE_DAILY_ENV, "1")
+        dois: list[str | int] = [f"10.1021/explicitbulk{i}" for i in range(7)]
+        hint = handler.get(id=dois, args={"queue": queue}).body
+        assert _jobs(store) == []
+        resubmit = literal_eval(hint.split("with args=", 1)[1].split(" to queue", 1)[0])
+        assert resubmit == {"confirm_bulk": True, "queue": "explicit"}
+        resp = handler.get(id=dois, args=resubmit)
+        assert resp.body.count("queued ingest job") == 7
         assert len(_jobs(store)) == 7
 
     def test_batch_at_cap_queues_without_confirmation(
@@ -1093,19 +1134,27 @@ class TestGetQueueBounds:
     def test_read_capability_miss_offers_only_the_search_fallback(
         self, store: Store, handler: PaperHandler, view: str | None
     ) -> None:
-        """gr790191 review round 6: single and ``view='abstract'`` misses
-        under a read-capability token name no write call — no
-        ``queue=`` resubmit and no ``put`` mint — and keep the
-        ``search(kind='paper')`` fallback."""
+        """gr790191 review round 6 / gr819220: single and
+        ``view='abstract'`` misses under a read-capability token name no
+        write call — no queueing door and no ``put`` mint — and keep the
+        ``search(kind='paper')`` fallback (the viewed miss answers not
+        held; the viewless one keeps its NotFound)."""
         with _capability_gate(("read",)):
-            with pytest.raises(NotFound, match="not ingested") as excinfo:
-                handler.get(id=DOI, view=view)
-            nxt = excinfo.value.next
-            assert isinstance(nxt, list)
-            joined = "\n".join(nxt)
-            assert "put(" not in joined
-            assert "queue" not in joined
-            assert "search(kind='paper'" in joined
+            if view is None:
+                with pytest.raises(NotFound, match="not ingested") as excinfo:
+                    handler.get(id=DOI)
+                nxt = excinfo.value.next
+                assert isinstance(nxt, list)
+                joined = "\n".join(nxt)
+                assert "put(" not in joined
+                assert "queue" not in joined
+                assert "search(kind='paper'" in joined
+            else:
+                resp = handler.get(id=DOI, view=view)
+                assert "not held" in resp.body
+                assert "put(" not in resp.body
+                assert "queue" not in resp.body
+                assert "search(kind='paper'" in resp.body
         assert _jobs(store) == []
 
     @pytest.mark.parametrize(
@@ -1117,22 +1166,24 @@ class TestGetQueueBounds:
         ],
     )
     def test_miss_to_help_link_requires_paper_write_and_skill_read(
-        self, handler: PaperHandler, scopes: tuple[str, ...], offers_help: bool
+        self, scopes: tuple[str, ...], offers_help: bool
     ) -> None:
-        """The breadcrumb requires access to both the skill and its queue call."""
+        """The breadcrumb requires access to both the skill and the write
+        the recipe performs (gr819220: a ``write:paper`` caller's own
+        miss queues instead of erroring, so the live path never reaches
+        this — exercise the hint logic on a raised miss)."""
         from precis.runtime.hints import HintsMixin
 
         stub = cast(
             Any, SimpleNamespace(hub=SimpleNamespace(kinds={"paper": object()}))
         )
+        err = NotFound(f"paper with DOI '{DOI}' not ingested")
         with _capability_gate(scopes):
-            with pytest.raises(NotFound, match="not ingested") as excinfo:
-                handler.get(id=DOI)
-            err = excinfo.value
             HintsMixin._maybe_add_skill_hint(stub, err, "get", {"kind": "paper"})
-        joined = "\n".join(err.next) if isinstance(err.next, list) else str(err.next)
+        joined = (
+            "\n".join(err.next) if isinstance(err.next, list) else str(err.next or "")
+        )
         assert ("precis-paper-help" in joined) is offers_help
-        assert ("'queue': 'bounded'" in joined) is ("write:paper" in scopes)
 
     @pytest.mark.parametrize("size", [5, 7])
     def test_read_capability_batch_miss_offers_only_search(
@@ -1155,18 +1206,11 @@ class TestGetQueueBounds:
     def test_write_paper_capability_token_still_queues(
         self, store: Store, handler: PaperHandler
     ) -> None:
-        """``write:paper`` implies read on the kind, so the bearer both
-        sees the resubmit hint and mints through the opt-in — the same
-        ``_KIND_GATE`` probe answers inside the allow-list."""
+        """``write:paper`` implies read on the kind, so the bearer's
+        plain DOI get mints the job — the ``_KIND_GATE`` probe answers
+        inside the allow-list (gr819220: no opt-in needed)."""
         with _capability_gate(("write:paper",)):
-            with pytest.raises(NotFound, match="not ingested") as excinfo:
-                handler.get(id=DOI)
-            nxt = excinfo.value.next
-            assert isinstance(nxt, list)
-            assert nxt[0] == (
-                f"get(kind='paper', id='{DOI}', args={{'queue': 'bounded'}})"
-            )
-            resp = handler.get(id=DOI, args={"queue": "bounded"})
+            resp = handler.get(id=DOI)
             assert "queued ingest job" in resp.body
         assert len(_jobs(store)) == 1
 

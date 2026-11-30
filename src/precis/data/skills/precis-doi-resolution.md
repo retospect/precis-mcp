@@ -7,9 +7,9 @@ answers:
   - how do I open a paper when all I have is a DOI?
   - why does view= have to be a kwarg when I address by DOI?
   - does a pasted doi.org URL work as an id?
-  - what do I do when get(kind='paper', id='<DOI>') raises NotFound?
+  - what do I do when a DOI lookup reports not held?
   - how do I find which ingested papers cite a given DOI?
-applies-to: get(kind='paper', id='<DOI>')
+applies-to: get(kind='paper', id='<DOI>', view='full')
 status: active
 tags: [addressing]
 kinds: [paper]
@@ -26,7 +26,7 @@ you do not need a separate resolve step.
 ## I have a DOI — how do I read the paper?
 
 ```python
-get(kind="paper", id="10.1038/nature10352")  # full overview
+get(kind="paper", id="10.1038/nature10352", view="full")  # full overview
 get(kind="paper", id="10.1038/nature10352", view="abstract")  # DOI + view = kwarg only
 get(kind="paper", id="10.1038/nature10352", view="toc")
 get(kind="paper", id="10.1038/nature10352", view="bibtex")
@@ -52,7 +52,6 @@ the `view=` kwarg:
 
 ```python
 get(kind="paper", id="10.1038/nature10352", view="toc")  # works
-get(kind="paper", id="10.1038/nature10352/toc")  # ambiguous — don't
 ```
 
 Same rule for chunk selectors: `id='<DOI>~38..42'` is fine because
@@ -67,7 +66,7 @@ Strip the URL prefix and pass the bare DOI:
 
 ```python
 get(
-    kind="paper", id="10.1038/s41531-025-01018-8"
+    kind="paper", id="10.1038/s41531-025-01018-8", view="full"
 )  # from https://doi.org/10.1038/s41531-025-01018-8
 ```
 
@@ -87,11 +86,17 @@ get(kind="paper", id="10.1038/nature10352", view="endnote")
 
 ## Handle a DOI that isn't in the corpus
 ## Recover when a DOI lookup misses
-## What if get(kind='paper', id='<DOI>') raises NotFound?
+## What if a DOI lookup reports not held?
 
-The DOI isn't ingested. Stub it so the fetch worker chases a copy:
+A named view reports `not held` when the DOI is absent. Use
+`view="lookup"` to check availability.
+
+<!-- write -->
+A viewless `get` queues bounded ingest. Retry your read once the paper
+is held. To mint the stub directly, use `put`.
 
 ```python
+get(kind="paper", id="10.1038/nature10352")
 put(kind="paper", doi="10.1038/nature10352")
 ```
 
@@ -100,6 +105,7 @@ put(kind="paper", doi="10.1038/nature10352")
 paper lands, mint the finding in **acquisition mode** instead
 (`wants=[{'doi': '10.1038/nature10352'}]` + `provenance=<citing
 chunk>` in place of `cited_in=`) — see `precis-finding-help`.
+<!-- /write -->
 
 ## Find which ingested papers cite a given DOI
 ## Search the corpus for body-text mentions of a DOI
@@ -110,8 +116,8 @@ search(kind="paper", q="10.1038/nature10352")
 ```
 
 Searching a DOI string finds papers that *mention* it in body text
-(typically citing it). To fetch the paper itself, use
-`get(kind='paper', id='<DOI>')`.
+(typically citing it). To read the held paper itself, use
+`get(kind='paper', id='<DOI>', view='full')`.
 
 ## See also
 

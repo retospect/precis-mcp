@@ -63,8 +63,8 @@ MCP annotations describe the full verb; a client receives them before it
 chooses a kind or mode. ``get`` and ``search`` carry
 ``readOnlyHint=true`` — the same two verbs ``READ_ONLY_VERBS`` serves
 alone under ``--read-only``; the only writes behind them are lookup
-cache refreshes, telemetry, and a ``get`` DOI-ingest mint that is
-opt-in and refuses under a read-only scope
+cache refreshes, telemetry, and a ``get`` DOI-ingest mint a viewless
+paper lookup performs, which refuses under a read-only scope
 (``handlers/paper.py::_queue_doi_ingest``). The four additive write
 verbs (``put``/``edit``/``tag``/``link``) carry
 ``destructiveHint=false``; ``delete`` keeps ``destructiveHint=true``

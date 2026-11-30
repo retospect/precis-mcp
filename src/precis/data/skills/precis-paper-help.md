@@ -34,7 +34,6 @@ chunk handles `pc<id>` (e.g. `pc512`).
 get(kind="paper", id="pa40")  # full overview, by handle
 get(kind="paper", id="pa40", view="toc")  # TOC — the whole-paper map
 get(kind="paper", id="pa40", q="NOx")  # passages inside the paper (find-in-ref)
-get(kind="paper", id="10.1038/nature10352")  # bare DOI resolves via metadata
 get(kind="paper", id="10.1038/nature10352", view="abstract")  # DOI + view = kwarg only
 get(kind="paper", id="10.1038/nature10352", view="toc")
 ```
@@ -52,46 +51,42 @@ held handle (possibly a stub) or not held. Pass `id=[...]` to check a batch.
 
 ## The DOI isn't indexed yet — how do I get the paper?
 
-A `get` is a read: on a well-formed unheld DOI it answers not held and
-queues nothing by default. Check first whether a published or preprint
-version of the same work is already held
-(`search(kind="paper", q="<title>")`) so you do not ingest a duplicate.
+A `get` naming a `view=` is a read of stored data: on a well-formed
+unheld DOI it answers `not held` — there is nothing to render — and
+mints nothing. Check first whether a published or preprint version of
+the same work is already held (`search(kind="paper", q="<title>")`) so
+you do not ingest a duplicate.
 
 <!-- write -->
-The miss's `next:` opens with the same `get` reissued viewless with
-`args={"queue": "bounded"}` — run that call as written, even when the
-miss came from a `view=` read: `view=` always disables queueing, so
-keeping it re-fails with the same NotFound. It mints the `paper_ingest`
-job; retry the original read (with its `view=`) once the paper is held.
-The `next:` then names the write-side `put(kind="paper", doi=…)` that
-mints the stub directly and pins it to the open-access fetch pass (no
-fetch runs inside either call).
-
-To have the `get` itself queue a `paper_ingest` job, opt in with
-`args={"queue": "bounded"}`: the answer is `not ingested yet; queued
+A viewless `get` on a well-formed unheld DOI queues the bounded
+`paper_ingest` job itself: the answer is `not ingested yet; queued
 ingest job jo<N> for <doi>; retry get in a few minutes`. Repeating the
-same opted-in `get` reuses the job (any DOI spelling), so polling is safe;
-a job that already failed inside the 24h window reports its failure
-instead of requeueing. The worker verifies the DOI against Semantic
-Scholar / the DOI registries before minting.
+same `get` reuses the job (any DOI spelling), so polling is safe; a job
+that already failed inside the 24h window reports its failure instead of
+requeueing. The worker verifies the DOI against Semantic Scholar / the
+DOI registries before minting. Retry the original read (with its
+`view=`) once the paper is held. The write-side
+`put(kind="paper", doi=…)` mints the stub directly and pins it to the
+open-access fetch pass (no fetch runs inside either call).
 
-An explicit `view=` never queues, even with the opt-in (`meta`, `text`,
-`body`, `full` included): an unheld DOI answers not found.
+An explicit `view=` never queues (`meta`, `text`, `body`, `full`
+included): an unheld DOI answers `not held` and names the acquisition
+doors instead of erroring.
 
-The opt-in queue is bounded — an ingest job can reach the paid OpenAlex
+The queue is bounded — an ingest job can reach the paid OpenAlex
 fetch leg: at most 5 mints per batch `get`, a fleet-wide 50 per rolling
 24h (`PRECIS_GET_DOI_QUEUE_DAILY`), and no queue for a DOI whose paper was
 deleted or on a read-only serve. Past the daily bound the `get` answers
 `not ingested; daily get-queue cap reached` — resubmit with
 `args={"queue": "explicit"}` (the unbounded-explicit lane, like `put`) or
 use `put(kind="paper", doi=…)`. The flag lifts the daily cap only. A
-batch over the per-call mint bound asks for
-`args={"queue": "bounded", "confirm_bulk": True}` up front (echo the
-`queue` value you used). With `q=`, the call can queue up to five jobs
-before reporting capped IDs; retry those in batches of at most five.
+batch over the per-call mint bound asks for `args={"confirm_bulk": True}`
+up front and includes `"queue": "explicit"` if you used the bypass.
+With `q=`, the call can queue up to five jobs before reporting
+capped IDs; retry those in batches of at most five.
 
 ```python
-get(kind="paper", id="10.1126/sciadv.aeh2779", args={"queue": "bounded"})  # → queued ingest job jo<N>
+get(kind="paper", id="10.1126/sciadv.aeh2779")  # → queued ingest job jo<N>
 get(kind="paper", id="10.1126/sciadv.aeh2779")  # retry the original read (view= ok) once held
 ```
 
@@ -135,11 +130,11 @@ author + year + title; search for the paper and copy the handle:
 
 ```python
 search(kind="paper", q="<author or topic>")  # → rows carry pa<id>/pc<id>
-get(kind="paper", id="<DOI>")  # DOI of a held paper → its overview; read the handle
+get(kind="paper", id="<DOI>", view="lookup")  # DOI of a held paper → its handle
 ```
 
 Holding several ids, pass them at once:
-`get(kind='paper', id=['pa1', 'pa2', 'slug-or-doi'])` returns one compact
+`get(kind='paper', id=['pa1', 'pa2', 'paper-slug'])` returns one compact
 block per id (handle, title, byline/venue, block count; ≤50, a missing id
 is a `not found` line, not a failed call). `view=` maps the single-id view
 over the batch (`view='abstract'` for each), `view='status'` gives the
@@ -259,7 +254,7 @@ numeric like `1.523 eV`, where embeddings blur the match. Note it's the
 `english` FTS config, so it stems and drops stop-words — precise on rare
 tokens, **not** a verbatim substring grep. Default hybrid also ranks rare
 tokens high, so either works for a unique string. Searching a DOI this way
-finds *citing* papers; use `get(kind='paper', id='<DOI>')` to fetch the
+finds *citing* papers; use `get(kind='paper', id='<DOI>', view='full')` to read the
 paper itself. A `q=` that *is* a bare DOI short-circuits to the held
 paper's record — honouring the call's ref-level filters, so on a cohort
 search (`unread`, an id bound, a `cited=`/`uncited=` scope) a filtered

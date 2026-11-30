@@ -3032,9 +3032,10 @@ class PaperHandler(Handler):
         ``queue`` is the raw ``args={'queue': …}`` value — the
         dispatcher forwards it because this signature declares the
         kwarg (gr740575); :func:`_queue_explicit_value` reads the
-        'explicit' spelling out of it. ``_queue_budget`` is the
-        per-batch mint counter (:data:`_BATCH_DOI_QUEUE_CAP`) the list
-        form threads into each element's unheld-DOI queue door —
+        'explicit' spelling out of it (the retired 'bounded' opt-in is
+        accepted as the default it now is — gr819220). ``_queue_budget``
+        is the per-batch mint counter (:data:`_BATCH_DOI_QUEUE_CAP`) the
+        list form threads into each element's unheld-DOI queue door —
         private, one mutable slot.
         """
         from precis.handlers._find_in_ref import find_preflight, find_response
@@ -3090,9 +3091,7 @@ class PaperHandler(Handler):
                         ).body
                     )
                 except NotFound:
-                    blocks.append(
-                        _batch_paper_miss(str(elem), view, kind=self.spec.kind)
-                    )
+                    blocks.append(_batch_paper_miss(str(elem), kind=self.spec.kind))
                 except Gone:
                     blocks.append(f"{elem}  deleted")
             return Response(
@@ -3103,10 +3102,13 @@ class PaperHandler(Handler):
                 result_count=len(id),
             )
         find_preflight(kind=self.spec.kind, id=id, view=view, q=q)
-        queues = view is None and _doi_queue_requested(queue)
+        # gr819220: the unheld-DOI miss itself queues — no opt-in. The
+        # kind gate keeps the door off cfp/datasheet, whose read a
+        # ``paper_ingest`` stub can never satisfy.
+        queues = view is None and self.spec.kind == "paper"
         try:
             raw_id = _maybe_resolve_doi(self.store, str(id), kind=self.spec.kind)
-        except NotFound as miss:
+        except NotFound:
             queued = _queue_doi_ingest(
                 self.store,
                 str(id),
@@ -3116,9 +3118,9 @@ class PaperHandler(Handler):
             )
             if queued is not None:
                 return queued
-            _prepend_doi_queue_hint(
-                miss, str(id), attempted=queues, kind=self.spec.kind
-            )
+            not_held = _viewed_doi_not_held(str(id), view=view, kind=self.spec.kind)
+            if not_held is not None:
+                return not_held
             raise
         slug, chunk_spec, path_view, s_window = _parse_paper_id(raw_id, self.spec.kind)
         if path_view is not None or s_window is not None:
@@ -3223,18 +3225,23 @@ class PaperHandler(Handler):
             # Check availability before the DOI miss can request acquisition.
             return self._fetch_status_view([str(id)])
         id = self._rewrite_chunk_handle(id)
-        queues = view is None and _doi_queue_requested((args or {}).get("queue"))
+        # gr819220: a viewless DOI get queues the bounded ingest itself
+        # (gr551840 restored) — the opt-in spelling kept agents on a
+        # retry loop the error named but they never followed. A named
+        # view stays a read: its miss answers "not held" with the
+        # acquisition doors, and a non-paper kind keeps the NotFound.
+        queues = view is None and self.spec.kind == "paper"
         try:
             raw_id = _maybe_resolve_doi(self.store, str(id), kind=self.spec.kind)
-        except NotFound as miss:
+        except NotFound:
             queued = _queue_doi_ingest(
                 self.store, str(id), queue=queues, explicit=_queue_explicit(args)
             )
             if queued is not None:
                 return queued
-            _prepend_doi_queue_hint(
-                miss, str(id), attempted=queues, kind=self.spec.kind
-            )
+            not_held = _viewed_doi_not_held(str(id), view=view, kind=self.spec.kind)
+            if not_held is not None:
+                return not_held
             raise
         kind = self.spec.kind
         slug, chunk_spec, path_view, s_window = _parse_paper_id(raw_id, kind)
@@ -3465,9 +3472,9 @@ class PaperHandler(Handler):
         so such a batch renders the plain per-element misses
         (gr790191 review).
 
-        ``view='abstract'`` is a read-only existence check (gr717456):
-        it skips the ``confirm_bulk`` pre-scan and never queues, so an
-        unheld DOI reads as plain not-found.
+        A batch carrying a view is a read (gr715493): it skips the
+        ``confirm_bulk`` pre-scan and never queues, so each unheld DOI
+        reads as its not-held line with the acquisition doors.
         """
         kind = self.spec.kind
         if not ids:
@@ -3494,7 +3501,8 @@ class PaperHandler(Handler):
             # other verb (the gr501175 arg sample).
             return self._fetch_status_view([str(i) for i in ids])
         confirm_bulk = bool((args or {}).get("confirm_bulk"))
-        queues = view is None and _doi_queue_requested((args or {}).get("queue"))
+        explicit = _queue_explicit(args)
+        queues = view is None and kind == "paper"
         if not confirm_bulk and queues and _paper_write_permitted():
             pending = 0
             for elem in ids:
@@ -3510,13 +3518,15 @@ class PaperHandler(Handler):
                 except Gone:
                     pass
             if pending > _BATCH_DOI_QUEUE_CAP:
+                resubmit: dict[str, str | bool] = {"confirm_bulk": True}
+                if explicit:
+                    resubmit["queue"] = "explicit"
                 return Response(
                     body=(
                         f"{pending} of {len(ids)} ids are unheld DOIs that "
                         "would each queue a new ingest job — over the "
                         f"per-call cap ({_BATCH_DOI_QUEUE_CAP}); resubmit "
-                        f"with args={{'queue': {(args or {}).get('queue')!r}, "
-                        "'confirm_bulk': True} to queue all "
+                        f"with args={resubmit!r} to queue all "
                         f"{pending} in this one call"
                     )
                 )
@@ -3544,20 +3554,26 @@ class PaperHandler(Handler):
                     shown,
                     budget=queue_budget,
                     queue=queues,
-                    explicit=_queue_explicit(args),
+                    explicit=explicit,
                 )
                 blocks.append(
                     queued
                     if queued is not None
-                    else Response(body=_batch_paper_miss(shown, view, kind=kind))
+                    else Response(body=_batch_paper_miss(shown, kind=kind))
                 )
             except Gone:
                 blocks.append(Response(body=f"{shown}  deleted"))
         header = f"# {len(ids)} {kind}s (batch)\n\n"
+        # A DOI navigation link must stay a read even if the paper is unheld.
+        first_view = (
+            ", view='full'"
+            if kind == "paper" and _queueable_doi(str(ids[0]).strip())
+            else ""
+        )
         trailer = render_next_section(
             [
                 (
-                    f"get(kind='{kind}', id={ids[0]!r})",
+                    f"get(kind='{kind}', id={ids[0]!r}{first_view})",
                     f"read the first {kind} in full",
                 ),
                 (
@@ -14132,8 +14148,8 @@ def _maybe_resolve_doi(store: Store, raw: str, *, kind: str = "paper") -> str:
     than falling through to the generic illegal-character error. The
     hint is mint-led here: this resolver also serves ``scope=`` /
     ``exclude=`` resolution and the edit doors, where a queueing get is
-    not the call being retried — the get path prepends that same-verb
-    resubmit itself (:func:`_prepend_doi_queue_hint`, gr790191).
+    not the call being retried — the get path queues the bounded ingest
+    itself (:func:`_queue_doi_ingest`, gr819220).
     """
     base, sep, sel = raw.partition("~")
     if not base:
@@ -14284,48 +14300,50 @@ def _paper_job_follow_up(job_id: int | None) -> str:
     return "Retry the paper read in a few minutes."
 
 
-def _prepend_doi_queue_hint(
-    miss: NotFound, raw: str, *, attempted: bool, kind: str
-) -> None:
-    """Lead a get-path DOI miss with the same-verb queue opt-in (gr790191).
+def _viewed_doi_not_held(raw: str, *, view: Any, kind: str) -> Response | None:
+    """The viewed-get answer for an unheld paper DOI (gr819220).
 
-    The observed failure mode is the session retrying the identical
-    ``get``, so ``next`` opens with the ``args={'queue': 'bounded'}``
-    resubmit that turns the natural retry into the ingest request — the
-    ``put`` mint stays next as the unbounded write-side door. The hint is
-    only added where it names a usable action, so it is skipped when:
-
-    * a non-paper ``kind`` — ``cfp``/``datasheet`` inherit this get path,
-      but the opt-in mints a ``paper_ingest`` job that can never satisfy
-      their read;
-    * ``attempted`` — this call already opted in and the queue request
-      was refused behind a silent ``None`` (a read-only DB role makes
-      the job mint raise): repeating the identical call would loop the
-      error, and the mint is the door that names why;
-    * a caller without ``put(kind='paper')`` permission
-      (:func:`_paper_write_permitted`) — read process scope refuses the
-      mint outright, and a capability token without ``write:paper``
-      passes its read-verb allow-list on the resubmit only to be
-      refused inside; echoing the call loops the same miss either way;
-    * a non-queueable id — there is no DOI to queue.
-
-    ``{doi!r}`` quoting: a DOI suffix can legally carry an apostrophe
-    (``10.x/o'brien``); repr picks the quote style that still parses.
-    """
-    if kind != "paper":
-        return
-    if attempted:
-        return
+    ``view='lookup'`` already answers an existence probe with a
+    non-error "not held"; every other view earns the same treatment —
+    a viewed get is a read of stored data, and on an unheld DOI "not
+    held" IS the read answer (the mint door stays view-less so nothing
+    queues, gr715493/gr717456). Rendering it as data instead of
+    ``[error:NotFound]`` ends the retry-to-success loop the gripe
+    counted: callers either retried the identical read or routed
+    around it to an outside tool. The ``Next:`` section names the
+    doors the caller may run — for a ``put``-permitted caller the
+    viewless get that queues the bounded ingest and the direct mint;
+    for everyone else the read-side search fallback. A non-DOI id or a
+    non-paper kind returns ``None`` so the caller keeps the resolver's
+    NotFound — a ``paper_ingest`` stub can never satisfy a
+    ``cfp``/``datasheet`` read."""
+    if view is None or kind != "paper":
+        return None
     doi = _queueable_doi(raw)
     if doi is None:
-        return
-    if not _paper_write_permitted():
-        return
-    hint = f"get(kind='paper', id={doi!r}, args={{'queue': 'bounded'}})"
-    if isinstance(miss.next, list):
-        miss.next.insert(0, hint)
+        return None
+    if _paper_write_permitted():
+        offers = [
+            (
+                f"get(kind='paper', id={doi!r})",
+                "queue a bounded ingest, then retry this read",
+            ),
+            (f"put(kind='paper', doi={doi!r})", "mint the stub directly"),
+        ]
     else:
-        miss.next = hint
+        offers = [
+            (
+                f"search(kind='{kind}', q='<title>')",
+                "find an edition already held",
+            )
+        ]
+    return Response(
+        body=(
+            f"{raw}: not held — a view get is a read of stored data, "
+            "so it mints nothing" + render_next_section(offers)
+        ),
+        result_count=0,
+    )
 
 
 def _retired_paper_id_for_doi(store: Store, doi: str) -> int | None:
@@ -14348,8 +14366,8 @@ def _retired_paper_id_for_doi(store: Store, doi: str) -> int | None:
     return int(row[0]) if row else None
 
 
-def _batch_paper_miss(raw: str, view: str | None, *, kind: str = "paper") -> str:
-    doi = _queueable_doi(raw) if view is None else None
+def _batch_paper_miss(raw: str, *, kind: str = "paper") -> str:
+    doi = _queueable_doi(raw)
     if doi is None:
         return f"{raw}  not found"
     if not _paper_write_permitted():
@@ -14360,14 +14378,17 @@ def _batch_paper_miss(raw: str, view: str | None, *, kind: str = "paper") -> str
         # search names the requested kind — a ``read:cfp`` /
         # ``read:datasheet`` token cannot run a paper search.
         return f"{raw}  not ingested — search(kind='{kind}', q='<title>')"
+    if kind == "paper":
+        # The viewless get itself queues the ingest (gr819220) — the
+        # cheapest door is the retry the caller was already making.
+        return (
+            f"{raw}  not ingested — request with a viewless "
+            f"get(kind='paper', id={doi!r}) or "
+            f"put(kind='paper', doi={doi!r})"
+        )
+    # cfp/datasheet: a paper_ingest stub never satisfies their read —
+    # keep the direct mint offer the resolver's hint also leads with.
     return f"{raw}  not ingested — request with put(kind='paper', doi={doi!r})"
-
-
-def _doi_queue_requested(value: Any) -> bool:
-    """Accept a capped queue request or its existing explicit override."""
-    return _queue_explicit_value(value) or (
-        isinstance(value, str) and value.strip().lower() == "bounded"
-    )
 
 
 def _queue_explicit(args: dict[str, Any] | None) -> bool:
@@ -14398,7 +14419,12 @@ def _queue_doi_ingest(
     queue: bool,
     explicit: bool = False,
 ) -> Response | None:
-    """Queue acquisition only after an opt-in on a viewless get.
+    """Queue acquisition on a viewless paper get's DOI miss (gr819220).
+
+    Restores the gr551840 ruling the opt-in (td770084) rolled back: a
+    well-formed DOI nobody holds earns an ingest job, not a repeated
+    "not ingested" — the gripe showed the opt-in spelling kept callers
+    on an identical-retry loop or routed them to outside tools.
 
     Returns the ack for a queueable DOI id, including an arXiv
     DataCite DOI. Other identifier shapes return ``None`` and follow
@@ -14424,16 +14450,20 @@ def _queue_doi_ingest(
     (``state == 'queued'``) spends one, reuse/blocked/capped outcomes
     spend nothing. ``None`` also when the caller may not write
     ``paper`` (:func:`_paper_write_permitted` — read-only scope, or a
-    capability token whose allow-list lacks ``write:paper``: the queue
-    opt-in still classifies as a ``get`` to ``_capability_refusal``, so
-    the mint is re-judged as the write it is — gr790191 review) or when
+    capability token whose allow-list lacks ``write:paper``: the mint
+    still classifies as a ``get`` to ``_capability_refusal``, so it is
+    re-judged as the write it is — gr790191 review) or when
     a mint raises the read-only / privilege errors — ``get`` is in
     ``READ_ONLY_VERBS``, so on a read-only serve or a read-only DB role
     the caller's original NotFound with the acquire hint is the honest
     answer.
 
-    A lookup without queue opt-in, or with a view, returns its
-    tombstone answer or lets the caller report NotFound.
+    ``queue=False`` marks a call that may not mint — a get naming a
+    view (a read of stored data, gr715493) or a non-paper kind whose
+    read a ``paper_ingest`` stub can never satisfy. The tombstone
+    answer still renders; everything else returns ``None`` so the
+    caller reports its own miss (:func:`_viewed_doi_not_held` for a
+    viewed paper get, else the resolver's NotFound).
 
     The queued/reused/blocked acks name the job (``jo<id>`` receipt)
     and a ``get(kind='job', …)`` link, but the link renders only when
