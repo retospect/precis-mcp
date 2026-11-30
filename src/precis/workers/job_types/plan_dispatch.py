@@ -1950,16 +1950,27 @@ class _Writer:
         #: later steps of the same pass read them (gr738860).
         self.dry_comments: list[tuple[int, str]] = []
 
-    def set_status(self, n: _Node, value: str) -> None:
+    def set_status(self, n: _Node, value: str, *, settled: bool = False) -> None:
         n.status = value
         if self.dry_run:
             return
-        self.store.add_tag(
-            n.id, Tag.closed("STATUS", value), set_by="system", replace_prefix=True
-        )
+        tag = Tag.closed("STATUS", value)
         if value == "done":
-            # Picks-7d accounting, as the todo handler's tag path writes it.
-            self.store.append_event(n.id, source=NAME, event="status:done")
+            # Keep the accounting event bound to the STATUS write so a
+            # settled plan can distinguish that close from a later ruling.
+            with self.store.atomic() as conn:
+                self.store.add_tag(
+                    n.id, tag, set_by="system", replace_prefix=True, conn=conn
+                )
+                self.store.append_event(
+                    n.id,
+                    source=NAME,
+                    event="status:done",
+                    payload={"subtree_settled": True} if settled else None,
+                    conn=conn,
+                )
+        else:
+            self.store.add_tag(n.id, tag, set_by="system", replace_prefix=True)
 
     def stamp_meta(self, n: _Node, updates: dict[str, Any]) -> None:
         n.meta.update(updates)
@@ -3671,6 +3682,46 @@ def _open_preland_reviewers(plan: _Plan, n: _Node) -> list[_Node]:
     ]
 
 
+def _review_target_ids(plan: _Plan, store: Any, n: _Node) -> list[int]:
+    """The land-target todo ids the reviewer ``n`` gates — the set
+    :func:`_dead_land_targets` and :func:`_restore_dead_chain` share:
+    ``generate.from``'s todo's non-ask children when it has them (a
+    slicer's slices), else ``from`` itself, else the non-ask
+    ``blocked-by`` edges. ``[]`` for a sha-keyed reviewer — it judges a
+    commit already on main, no land could fail it (td704507, td728642)."""
+    ids = [t.id for t in _review_targets(plan, n)]
+    if ids:
+        return ids
+    fid = _review_from(n)
+    if fid is not None:
+        return [fid]
+    if _review_sha(n) is not None:
+        return []
+    return [b.id for b in plan.blockers.get(n.id, []) if not b.is_ask]
+
+
+def _dead_land_target(store: Any, tid: int) -> bool:
+    """``tid`` reads as a dead land target: terminal STATUS, no
+    ``landed:`` comment, no ``meta.pending_land`` (gr818067).
+
+    The marks flank the status read, then the status repeats once: the
+    writebacks move the pieces in an order that keeps a torn read
+    detectable — ``land_slice._fail``'s ``release_todo`` reopens the
+    todo BEFORE ``rearm_preland_review`` clears the stamp and
+    ``_record_land`` writes ``landed:`` before clearing it, while a
+    rebuild's defer RE-stamps ``pending_land`` BEFORE closing ``done``
+    — so a mark observed after a terminal read, or a status that no
+    longer reads terminal after clean marks, proves the read was torn
+    between the lander's two writes."""
+    if _pending_land(store, tid) or _landed_sha(store, tid) is not None:
+        return False
+    if _todo_status(store, tid) not in BLOCKER_TERMINAL_STATUSES:
+        return False
+    if _pending_land(store, tid) or _landed_sha(store, tid) is not None:
+        return False
+    return _todo_status(store, tid) in BLOCKER_TERMINAL_STATUSES
+
+
 def _dead_land_targets(plan: _Plan, store: Any, n: _Node) -> list[int]:
     """The reviewer ``n``'s land targets when EVERY one closed with no
     ``landed:`` comment — the review has nothing left to judge
@@ -3688,48 +3739,22 @@ def _dead_land_targets(plan: _Plan, store: Any, n: _Node) -> list[int]:
     ``done``, and honors a ``won't-do`` drop ruling as a plain close
     (gr663738, review td676510).
 
+    The terminal read is the STORE's, not the loaded plan's (gr818067):
+    a failed land's ``_fail`` writeback reopens the build
+    (``release_todo``) and clears ``meta.pending_land``
+    (``rearm_preland_review``) in one breath — a pass that loaded
+    ``done`` while the land was still in flight would otherwise read
+    ``done`` + no ``pending_land`` + no ``landed:`` as a dead chain and
+    close the reviewer and its wait-for-prod/validate dependants over
+    the reopen the lander just wrote. :func:`_dead_land_target` reads
+    the store the same way in an order the writeback cannot split.
+
     A sha-keyed reviewer (:func:`_review_sha`) with no td target has
     nothing that could fail to land, so it is never dead here whatever
     its blockers did."""
-    pairs: list[tuple[int, str]] = [(t.id, t.status) for t in _review_targets(plan, n)]
-    if not pairs:
-        fid = _review_from(n)
-        if fid is not None:
-            node = plan.nodes.get(fid)
-            blocker = next(
-                (b for b in plan.blockers.get(n.id, []) if b.id == fid), None
-            )
-            pairs = [
-                (
-                    fid,
-                    node.status
-                    if node is not None
-                    else plan.status_of(blocker)
-                    if blocker is not None
-                    else _todo_status(store, fid),
-                )
-            ]
-        elif _review_sha(n) is not None:
-            # A sha-keyed reviewer judges a commit already on main: it has
-            # no land that could fail. Its ``blocked-by`` edges are other
-            # work (a rescue's diagnose task), whose close without a
-            # ``landed:`` comment is not "nothing landed to review"
-            # (td704507, td728642).
-            return []
-        else:
-            pairs = [
-                (b.id, plan.status_of(b))
-                for b in plan.blockers.get(n.id, [])
-                if not b.is_ask
-            ]
-    dead = [
-        tid
-        for tid, status in pairs
-        if status in BLOCKER_TERMINAL_STATUSES
-        and _landed_sha(store, tid) is None
-        and not _pending_land(store, tid)
-    ]
-    return dead if pairs and len(dead) == len(pairs) else []
+    ids = _review_target_ids(plan, store, n)
+    dead = [tid for tid in ids if _dead_land_target(store, tid)]
+    return dead if ids and len(dead) == len(ids) else []
 
 
 def _close_dead_chain(
@@ -3748,8 +3773,11 @@ def _close_dead_chain(
     pass while the targets stay dead (``_step_reviews`` runs it for a
     closed reviewer too), so the straggler closes once its job ends
     instead of holding the root open forever. A gate descendant closes
-    through :func:`_close_node_status`'s row lock (gr807328 review): a
-    watchdog ``done`` landing since the read is never overwritten.
+    through :func:`_gate_write_recheck`'s row lock (gr807328 review): a
+    watchdog ``done`` landing since the read is never overwritten. Each
+    close stamps its receipt (:func:`_close_dead_chain_node`) so a later
+    pass can prove the standing ``won't-do`` is still THIS close —
+    :func:`_restore_dead_chain` heals the premature case (gr818067).
 
     The carve-out (gr663738): a dead target stamped
     ``meta.preland_defer_failed`` is a lost push, not a dead land — its
@@ -3836,9 +3864,7 @@ def _close_dead_chain(
         f"review target {', '.join(f'td{t}' for t in dead)} closed with no "
         "`landed:` comment — nothing landed to review"
     )
-    if not _closed(n):
-        w.comment(n, f"plan_dispatch: {why}")
-        w.set_status(n, "won't-do")
+    if not _closed(n) and _close_dead_chain_node(w, n, f"plan_dispatch: {why}", res):
         res.phases_closed += 1
         res.notes.append(f"td{n.id}: review closed won't-do — {why}")
     starved = 0
@@ -3852,21 +3878,311 @@ def _close_dead_chain(
             if plan.live_job(m):
                 res.notes.append(f"td{m.id} has a live job; dead-chain close deferred")
                 continue
-            if not _close_node_status(
-                w.store,
-                w,
-                m,
-                "won't-do",
-                f"plan_dispatch: {why}; its land chain is dead",
-                res,
+            if _close_dead_chain_node(
+                w, m, f"plan_dispatch: {why}; its land chain is dead", res
             ):
-                continue
-            res.phases_closed += 1
-            starved += 1
+                res.phases_closed += 1
+                starved += 1
     if starved:
         res.notes.append(
             f"td{n.id}: {starved} dead-chain node(s) closed won't-do with it"
         )
+
+
+_DEAD_CHAIN_REVIEW_MARK = "nothing landed to review"
+_DEAD_CHAIN_DEP_MARK = "its land chain is dead"
+
+#: ``meta`` key of the receipt the dead-chain close stamps on each node
+#: it closes ``won't-do`` (gr818067 review): the ``created_at`` of the
+#: STATUS row the close wrote — the row's only identity under
+#: ``replace_prefix``'s delete + re-insert. A STATUS row rewritten
+#: since carries another ``created_at``, so the restore can prove the
+#: standing row is the sweep's own close and not a newer ruling.
+_DEAD_CHAIN_RECEIPT_KEY = "dead_chain_close"
+
+
+def _status_row(
+    conn: Any, todo_id: int
+) -> tuple[str, str | None, datetime, str | None] | None:
+    """Read the sole standing STATUS row and its write identity."""
+    rows = conn.execute(
+        "SELECT t.value, rt.set_by, rt.created_at, rt.principal FROM ref_tags rt "
+        "JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
+        (todo_id,),
+    ).fetchall()
+    if len(rows) != 1:
+        return None
+    value, actor, created_at, principal = rows[0]
+    return str(value), actor, created_at, principal
+
+
+def _close_dead_chain_node(w: _Writer, n: _Node, text: str, res: PassResult) -> bool:
+    """Commit the audit, STATUS and recovery receipt together."""
+    if w.dry_run:
+        w.comment(n, text)
+        w.set_status(n, "won't-do")
+        return True
+    with w.store.atomic() as conn:
+        skip, status = _gate_write_recheck(w.store, conn, n.id, n.meta.get("gate"))
+        if skip is not None:
+            if status is not None:
+                n.status = status
+            why = (
+                f"already {status} under the lock"
+                if skip == "terminal"
+                else _GATE_SKIP_WHY[skip]
+            )
+            res.notes.append(f"td{n.id}: {why} — no won't-do close")
+            return False
+        _comment_on(w.store, conn, n.id, text)
+        w.store.add_tag(
+            n.id,
+            Tag.closed("STATUS", "won't-do"),
+            set_by="system",
+            replace_prefix=True,
+            conn=conn,
+        )
+        row = _status_row(conn, n.id)
+        assert row is not None
+        stamps = {_DEAD_CHAIN_RECEIPT_KEY: row[2].isoformat()}
+        w.store.stamp_ref_meta(n.id, stamps, conn=conn)
+    n.meta.update(stamps)
+    n.status = "won't-do"
+    return True
+
+
+def _dead_chain_marked(store: Any, n: _Node, mark: str) -> datetime | None:
+    """Return the standing close's identity if the dead-chain sweep owns it."""
+    if n.status != "won't-do":
+        return None
+    with store.pool.connection() as conn:
+        row = _status_row(conn, n.id)
+    if row is None or row[:2] != ("won't-do", "system"):
+        return None
+    closed_at = row[2]
+    if _DEAD_CHAIN_RECEIPT_KEY in n.meta:
+        receipt = n.meta[_DEAD_CHAIN_RECEIPT_KEY]
+        if isinstance(receipt, str):
+            try:
+                if datetime.fromisoformat(receipt) == closed_at:
+                    return closed_at
+            except ValueError:
+                pass
+        return None
+
+    # Legacy gates wrote the audit and status in one transaction. Other
+    # legacy nodes wrote adjacent transactions, so their audit can only
+    # establish a bounded inference. Require the exact worker message and
+    # reject a later writer or a later comment that supersedes the close.
+    for c in _comments(store, n.id):
+        if c.text.startswith("plan_dispatch:"):
+            if not (
+                c.text.startswith("plan_dispatch: review target ")
+                and c.text.endswith(mark)
+                and str(row[3]).startswith("worker:")
+                and c.meta.get("principal") == row[3]
+            ):
+                return None
+            elapsed = closed_at - c.created_at
+            if isinstance(n.meta.get("gate"), dict):
+                return closed_at if elapsed == timedelta(0) else None
+            return closed_at if timedelta(0) <= elapsed < timedelta(seconds=1) else None
+    return None
+
+
+def _dead_chain_dependants(plan: _Plan, n: _Node, alive_ids: list[int]) -> list[_Node]:
+    """Todos under ``n.root`` ``blocked-by``-dependent on any id in
+    ``alive_ids``, transitively — the mirror of the close walk, reaching
+    the wait-for-prod/validate nodes a premature dead-chain close
+    starved (gr818067)."""
+    dependents: dict[int, set[int]] = {}
+    for src, targets in plan.blockers.items():
+        for b in targets:
+            dependents.setdefault(b.id, set()).add(src)
+    seen = set(alive_ids)
+    frontier = list(alive_ids)
+    out: list[_Node] = []
+    while frontier:
+        cur = frontier.pop()
+        for dep_id in sorted(dependents.get(cur, ())):
+            if dep_id in seen:
+                continue
+            seen.add(dep_id)
+            m = plan.nodes.get(dep_id)
+            if m is None or m.kind != "todo" or m.root != n.root:
+                continue
+            frontier.append(dep_id)
+            if m.id != n.id:
+                out.append(m)
+    return out
+
+
+def _reopen_dead_closed(
+    w: _Writer,
+    n: _Node,
+    closed_at: datetime,
+    text: str,
+    meta: dict[str, Any] | None = None,
+) -> bool:
+    """Swap the recorded close for open under the STATUS replacement lock."""
+    stamps = {**(meta or {}), _DEAD_CHAIN_RECEIPT_KEY: None}
+    if w.dry_run:
+        w.comment(n, text)
+        w.set_status(n, "open")
+        w.stamp_meta(n, stamps)
+        return True
+    store = w.store
+    with store.atomic() as conn:
+        locked = conn.execute(
+            "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL "
+            "FOR NO KEY UPDATE",
+            (n.id,),
+        ).fetchone()
+        if locked is None:
+            return False
+        row = _status_row(conn, n.id)
+        if row is None or row[:3] != (n.status, "system", closed_at):
+            return False
+        store.add_tag(
+            n.id,
+            Tag.closed("STATUS", "open"),
+            set_by="system",
+            replace_prefix=True,
+            conn=conn,
+        )
+        store.stamp_ref_meta(n.id, stamps, conn=conn)
+        _comment_on(store, conn, n.id, text)
+    n.meta.update(stamps)
+    n.status = "open"
+    return True
+
+
+def _restore_dead_chain(
+    plan: _Plan,
+    w: _Writer,
+    res: PassResult,
+    n: _Node,
+    settled_at: datetime | None = None,
+) -> None:
+    """Restore sweep-owned nodes once a reviewed build is live or has landed."""
+    alive = [
+        tid
+        for tid in _review_target_ids(plan, w.store, n)
+        if not _dead_land_target(w.store, tid)
+    ]
+    if not alive:
+        return
+    # A landed build's verification still needs to run. Its pre-land
+    # reviewer stays closed because a REVERT verdict could undo merged work.
+    bypassed = n.meta.get(_templates.PRELAND_REVIEW_KEY) is True and all(
+        _todo_status(w.store, tid) in BLOCKER_TERMINAL_STATUSES
+        and not _pending_land(w.store, tid)
+        for tid in alive
+    )
+    eligible = [
+        (m, closed_at)
+        for m in _dead_chain_dependants(plan, n, alive)
+        if (closed_at := _dead_chain_marked(w.store, m, _DEAD_CHAIN_DEP_MARK))
+        is not None
+    ]
+    review_at = (
+        None if bypassed else _dead_chain_marked(w.store, n, _DEAD_CHAIN_REVIEW_MARK)
+    )
+    if not eligible and review_at is None:
+        return
+    why = (
+        f"plan_dispatch: land target {', '.join(f'td{t}' for t in alive)} live again "
+        "after a dead-chain close; chain restored (gr818067)"
+    )
+    if settled_at is not None:
+        root = plan.nodes[n.root]
+        if _closed(root):
+            # The root must have settled after the close it is recovering.
+            closes = [at for _, at in eligible]
+            if review_at is not None:
+                closes.append(review_at)
+            if max(closes) > settled_at or not _reopen_dead_closed(
+                w, root, settled_at, why
+            ):
+                return
+    if review_at is not None:
+        ended = [j for j in plan.jobs(n) if j.status in _JOB_ENDED]
+        rearm = {"rearmed_after_job": ended[-1].id} if ended else None
+        if _reopen_dead_closed(w, n, review_at, why, rearm):
+            res.notes.append(f"td{n.id}: dead-chain reviewer restored")
+    restored = sum(_reopen_dead_closed(w, m, at, why) for m, at in eligible)
+    if restored:
+        explanation = " after land bypassed the review" if bypassed else ""
+        res.notes.append(
+            f"td{n.id}: {restored} dead-chain node(s) restored{explanation}"
+        )
+
+
+def _restore_settled_dead_chains(plan: _Plan, w: _Writer, res: PassResult) -> None:
+    """Find settled plans through closed chain members before the orphan sweep."""
+    with w.store.pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT root.ref_id, status.created_at
+              FROM ref_tags status JOIN tags done USING (tag_id)
+              JOIN refs root ON root.ref_id = status.ref_id
+              JOIN tags p ON p.namespace = 'OPEN' AND p.value = 'plan:' || root.ref_id
+              JOIN ref_tags member ON member.tag_id = p.tag_id
+             WHERE done.namespace = 'STATUS' AND done.value = 'done'
+               AND status.set_by = 'system' AND root.kind = 'todo'
+               AND root.retired_at IS NULL
+               AND EXISTS (
+                   SELECT 1 FROM ref_events e WHERE e.ref_id = root.ref_id
+                     AND e.source = %s AND e.event = 'status:done'
+                     AND (
+                         (e.payload->>'subtree_settled' = 'true' AND e.ts = status.created_at)
+                         OR (e.payload IS NULL AND e.ts > status.created_at
+                             AND e.ts < status.created_at + interval '1 second')
+                     )
+               )
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags closed JOIN tags t USING (tag_id)
+                   JOIN chunks c ON c.ref_id = closed.ref_id
+                    WHERE closed.ref_id = member.ref_id AND closed.set_by = 'system'
+                      AND t.namespace = 'STATUS' AND t.value = 'won''t-do'
+                      AND c.chunk_kind = 'todo_comment'
+                      AND c.text LIKE 'plan_dispatch: review target %%'
+                      AND closed.created_at <= status.created_at
+               )
+             ORDER BY root.ref_id, status.created_at
+            """,
+            (NAME,),
+        ).fetchall()
+    for root_id, settled_at in rows:
+        if root_id in plan.nodes:
+            continue
+        recovered = _load(w.store, [int(root_id)])
+        root = recovered.nodes.get(int(root_id))
+        if (
+            root is None
+            or root.status != "done"
+            or node_kind(root.meta) not in ("phase", "generator")
+        ):
+            continue
+        for n in recovered.todos():
+            if (
+                _is_reviewer(n)
+                and not recovered.paused(n)
+                and not recovered.child_todos(n)
+                and not recovered.live_job(n)
+                and not _preland_review_held(recovered, n)
+            ):
+                _restore_dead_chain(recovered, w, res, n, settled_at)
+        if root.status == "open":
+            plan.roots = sorted(
+                [root.id, *(r for r in plan.roots if r not in recovered.nodes)]
+            )
+            plan.nodes.update(recovered.nodes)
+            plan.blockers.update(recovered.blockers)
+            res.notes.append(
+                f"td{root.id}: settled plan reopened for dead-chain recovery"
+            )
 
 
 def _mint_preland_land(
@@ -4896,6 +5212,11 @@ def _step_reviews(
         if dead:
             _close_dead_chain(plan, w, res, n, dead, now)
             continue
+        # gr818067: a reviewer/chain closed won't-do by a pass that raced
+        # the failed land's writeback comes back the moment its close is
+        # no longer justified — the target reopened, re-held its land,
+        # or landed through the review bypass.
+        _restore_dead_chain(plan, w, res, n)
         if _closed(n):
             continue
         jobs = plan.jobs(n)
@@ -6696,7 +7017,7 @@ def _step_phases(plan: _Plan, w: _Writer, res: PassResult) -> None:
             if n.id in unsettled_subtrees:
                 continue
             if kids:
-                w.set_status(n, "done")
+                w.set_status(n, "done", settled=True)
                 res.phases_closed += 1
                 res.notes.append(f"{kind} td{n.id} closed: subtree settled")
             elif not kids and _analysis_posted(plan, w.store, n):
@@ -14318,11 +14639,12 @@ def run_pass(
         if not got:
             res.skipped = "another tick holds the lock"
             return res
+        w = _Writer(store, dry_run)
         plan = _load(store)
+        _restore_settled_dead_chains(plan, w, res)
         res.roots = len(plan.roots)
         lane_table = _lanes.load_lanes(store)
         rules = _spend_rules(store)
-        w = _Writer(store, dry_run)
         plan = _release_test_holds(plan, w, res)
         _step_dead_roots(store, plan, w, res)
         _step_gates(store, plan, w, res, now)

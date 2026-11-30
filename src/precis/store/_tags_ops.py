@@ -414,6 +414,14 @@ class TagsMixin:
                     c.execute(
                         "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,)
                     )
+                if replace_prefix and namespace == "STATUS":
+                    # Conditional todo transitions take this same lock before
+                    # checking STATUS. Take it before DELETE starts its snapshot.
+                    c.execute(
+                        "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
+                        "FOR NO KEY UPDATE",
+                        (ref_id,),
+                    )
                 if replace_prefix and namespace not in ("FLAG", "OPEN"):
                     c.execute(
                         "DELETE FROM ref_tags rt "

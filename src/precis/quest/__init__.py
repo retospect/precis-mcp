@@ -1,11 +1,10 @@
 """Quest layer runtime — the striving's autonomous research loop.
 
-Surface: :mod:`precis.handlers.quest`. Submodules: `reweight` (rotation,
-acquisition and reading via the ``serves`` DAG), `gaps` (quest health/queue),
-`logbook` (WORM entries), `synthesis` (graph linearisation and figures),
-`dossier` (deprecated synthesis), `tick` (bounded LLM step), `compute`
-(candidate sims), `frontier` (Pareto rank), `results_table` (objective basis
-and pathway credit), `protocol` (dispatch/harvest drift and histograms),
+Surface: :mod:`precis.handlers.quest`. Submodules: `reweight` (``serves``
+DAG rotation, acquisition, reading), `gaps` (health/queue), `logbook` (WORM),
+`synthesis` (graph linearisation, figures), `dossier` (deprecated synthesis),
+`tick` (bounded LLM step), `compute` (simulations), `frontier` (Pareto rank),
+`results_table` (objective basis, pathway credit), `protocol` (dispatch/harvest drift, histograms),
 `environment_basis` and `correction_policy` (engine-free hashes/tuples),
 `atomcost` (element prices), `figures` (Pareto/profile plots and draft exports),
 `replay` (coverage and regret vs seeded random baseline, gr608711),

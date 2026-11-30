@@ -6945,6 +6945,363 @@ def test_dead_chain_wontdo_ruling_on_stamped_target_closes_the_rest(
     assert (res3.asks, res3.dispatched) == (0, 0)
 
 
+def test_dead_land_targets_read_the_store_status_not_the_snapshot(
+    store: Store,
+) -> None:
+    """gr818067: a pass that loaded ``done`` while the land was still in
+    flight must not read the chain as dead once the failed land's
+    writeback reopened the build and cleared ``meta.pending_land`` —
+    the terminal read is the store's, not the loaded plan's."""
+    gid = int(insert_gripe(store, "the raced land", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, review = mint.ids["build"], mint.ids["review"]
+    # The store state the lander's writeback leaves: build reopened,
+    # the hold stamp gone. Forge the stale in-pass snapshot: ``done``.
+    plan = pd._load(store)
+    plan.nodes[build].status = "done"
+    assert pd._dead_land_targets(plan, store, plan.nodes[review]) == []
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["receipt", "legacy"])
+def test_dead_chain_restored_when_the_failed_lands_target_reopens(
+    store: Store, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    """The live build brings back the review and verification tail of a settled plan."""
+    gid = int(insert_gripe(store, "the rebuilt fix", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, review, gate, validate = (
+        mint.ids[k] for k in ("build", "review", "gate", "validate")
+    )
+    _mark_done(store, build)
+
+    def legacy_close(w: pd._Writer, n: pd._Node, text: str, res: pd.PassResult) -> bool:
+        return pd._close_node_status(store, w, n, "won't-do", text, res)
+
+    set_status = pd._Writer.set_status
+
+    def legacy_set_status(
+        w: pd._Writer, n: pd._Node, value: str, *, settled: bool = False
+    ) -> None:
+        if not settled:
+            set_status(w, n, value)
+            return
+        n.status = value
+        store.add_tag(
+            n.id, Tag.closed("STATUS", value), set_by="system", replace_prefix=True
+        )
+        store.append_event(n.id, source=pd.NAME, event="status:done")
+
+    with monkeypatch.context() as patch:
+        if legacy:
+            patch.setattr(pd, "_close_dead_chain_node", legacy_close)
+            patch.setattr(pd._Writer, "set_status", legacy_set_status)
+        pd.run_pass(store)
+    for tid in (review, gate, validate):
+        assert _status(store, tid) == "won't-do"
+        ref = store.get_ref(kind="todo", id=tid)
+        assert ref is not None
+        assert ("dead_chain_close" in ref.meta) != legacy
+    assert _status(store, mint.root_id) == "done"
+
+    # Simulate the failed lander's writeback. Leave the root settled.
+    store.add_tag(
+        build, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
+    )
+    res = pd.run_pass(store)
+    for tid in (mint.root_id, review, gate, validate):
+        assert _status(store, tid) == "open"
+    assert any(
+        "dead-chain" in n and "restored" in n and f"td{review}" in n for n in res.notes
+    )
+
+
+def test_dead_chain_does_not_reopen_a_rewritten_root(store: Store) -> None:
+    gid = int(insert_gripe(store, "the deliberately settled plan", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build = mint.ids["build"]
+    _mark_done(store, build)
+    pd.run_pass(store)
+    assert _status(store, mint.root_id) == "done"
+
+    # A fresh system done row has no matching subtree-settled receipt.
+    _mark_done(store, mint.root_id)
+    run_slice._append_comment(store, build, "landed: abc1234de — the fix")
+
+    pd.run_pass(store)
+    assert _status(store, mint.root_id) == "done"
+    assert _status(store, mint.ids["gate"]) == "won't-do"
+    assert _status(store, mint.ids["validate"]) == "won't-do"
+
+
+def test_dead_chain_close_rolls_back_without_its_receipt(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gid = int(insert_gripe(store, "the interrupted close", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    review = mint.ids["review"]
+    n = pd._load(store).nodes[review]
+
+    def fail_stamp(
+        ref_id: int, meta: dict[str, Any], *, conn: Connection[Any] | None = None
+    ) -> None:
+        assert conn is not None
+        assert ref_id == review
+        assert "dead_chain_close" in meta
+        raise RuntimeError("receipt write failed")
+
+    monkeypatch.setattr(store, "stamp_ref_meta", fail_stamp)
+    with pytest.raises(RuntimeError, match="receipt write failed"):
+        pd._close_dead_chain_node(
+            pd._Writer(store, False),
+            n,
+            "plan_dispatch: dead-chain close",
+            pd.PassResult(dry_run=False),
+        )
+    assert _status(store, review) == "open"
+    assert "plan_dispatch: dead-chain close" not in _todo_comments(store, review)
+
+
+def test_todo_status_replacement_waits_for_the_conditional_reopen_lock(
+    store: Store,
+) -> None:
+    gid = int(insert_gripe(store, "the concurrent ruling", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    review = mint.ids["review"]
+    dsn = store.dsn
+    assert dsn is not None
+    with store.atomic() as conn:
+        conn.execute(
+            "SELECT 1 FROM refs WHERE ref_id = %s FOR NO KEY UPDATE", (review,)
+        )
+        with pytest.raises(LockNotAvailable), connect(dsn) as other:
+            other.execute("SET LOCAL lock_timeout = '100ms'")
+            store.add_tag(
+                review,
+                Tag.closed("STATUS", "won't-do"),
+                replace_prefix=True,
+                conn=other,
+            )
+    assert _status(store, review) == "open"
+
+
+def test_dead_land_target_survives_the_writeback_tearing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr818067 review: ``_dead_land_target`` reads the land marks
+    around the STATUS read, so neither writeback order can split it —
+    ``_fail``'s ``release_todo`` reopen landing between the two status
+    reads, the rebuild defer's ``pending_land`` re-stamp landing
+    between the terminal read and the mark re-check, or
+    ``_record_land``'s ``landed:`` comment landing mid-read."""
+    monkeypatch.setattr(pd, "_pending_land", lambda s, i: False)
+    monkeypatch.setattr(pd, "_landed_sha", lambda s, i: None)
+    # The failed land's writeback: the reopen lands between the two
+    # status reads — the stale ``done`` must not pair with the
+    # already-cleared stamp.
+    statuses = iter(["done", "open"])
+    monkeypatch.setattr(pd, "_todo_status", lambda s, i: next(statuses))
+    assert pd._dead_land_target(store, 1) is False
+
+    # The defer's writeback: ``pending_land`` is re-stamped between the
+    # terminal read and the mark re-check.
+    monkeypatch.setattr(pd, "_todo_status", lambda s, i: "done")
+    stamps = iter([False, True])
+    monkeypatch.setattr(pd, "_pending_land", lambda s, i: next(stamps))
+    assert pd._dead_land_target(store, 1) is False
+
+    # The success writeback: ``landed:`` lands between the mark reads.
+    monkeypatch.setattr(pd, "_pending_land", lambda s, i: False)
+    landed = iter([None, "abc1234de"])
+    monkeypatch.setattr(pd, "_landed_sha", lambda s, i: next(landed))
+    assert pd._dead_land_target(store, 1) is False
+
+    # A stably dead target still reads dead.
+    monkeypatch.setattr(pd, "_landed_sha", lambda s, i: None)
+    assert pd._dead_land_target(store, 1) is True
+
+
+def test_dead_chain_restored_after_a_land_that_bypassed_the_review(
+    store: Store,
+) -> None:
+    """gr818067 review: healing keyed on a target being nonterminal
+    missed the rebuild that finished between ticks — it landed through
+    ``_preland_reviewer``'s bypass (no open reviewer → the clean exit
+    mints ``land_slice`` itself) and left the chain closed forever.
+    The restore re-judges on the current state: the landed build's
+    gate + validate come back so the fix is still verified on prod;
+    the review itself stays won't-do — the shipped land can't be
+    unjudged."""
+    gid = int(insert_gripe(store, "the bypassed review", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, review, gate, validate = (
+        mint.ids[k] for k in ("build", "review", "gate", "validate")
+    )
+    _mark_done(store, build)
+
+    pd.run_pass(store)
+    for key, tid in (("review", review), ("gate", gate), ("validate", validate)):
+        assert _status(store, tid) == "won't-do", key
+
+    # Both the build and root remain done after the late land.
+    assert _status(store, mint.root_id) == "done"
+    run_slice._append_comment(store, build, f"landed: {_LANDED_SHA[:9]} — the fix")
+    land_slice._write_gate(store, gate, _LANDED_SHA, build)
+    res = pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+    assert _status(store, gate) == "open"
+    assert _status(store, validate) == "open"
+    assert any(f"td{review}" in n and "bypassed" in n for n in res.notes)
+
+    _deploy(store, _LANDED_SHA)
+    pd.run_pass(store)
+    assert _status(store, gate) == "done"
+    plan = pd._load(store)
+    assert not plan.blocked(plan.nodes[validate])
+
+
+def test_dead_chain_restore_leaves_a_ruling_written_since(
+    store: Store,
+) -> None:
+    """gr818067 review: an old mark comment is not proof the CURRENT
+    ``won't-do`` is the sweep's — a coordinator's hand ruling on the
+    reviewer (the tag handler's ``set_by='agent'``) and a STATUS row
+    rewritten since the mark (a later machine close) both stand while
+    the sweep's own still-marked dependant heals."""
+    gid = int(insert_gripe(store, "the ruled chain", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, review, gate, validate = (
+        mint.ids[k] for k in ("build", "review", "gate", "validate")
+    )
+    _mark_done(store, build)
+
+    pd.run_pass(store)
+    for key, tid in (("review", review), ("gate", gate), ("validate", validate)):
+        assert _status(store, tid) == "won't-do", key
+
+    # The failed land's writeback reopens the build for the rebuild.
+    for tid in (build, mint.root_id):
+        store.add_tag(
+            tid, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
+        )
+    # The coordinator re-rules the reviewer won't-do by hand — no
+    # ``plan_dispatch:`` comment, an ``agent`` STATUS write.
+    store.add_tag(
+        review,
+        Tag.closed("STATUS", "won't-do"),
+        set_by="agent",
+        replace_prefix=True,
+    )
+    # And a ``system`` row rewritten an hour after the sweep's mark is
+    # likewise not the sweep's close.
+    store.add_tag(
+        gate, Tag.closed("STATUS", "won't-do"), set_by="system", replace_prefix=True
+    )
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE ref_tags rt SET created_at = now() + interval '1 hour' "
+            "FROM tags t WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s "
+            "AND t.namespace = 'STATUS'",
+            (gate,),
+        )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+    assert _status(store, gate) == "won't-do"
+    assert _status(store, validate) == "open"
+
+
+def test_dead_chain_restore_ignores_an_immediate_status_rewrite(
+    store: Store,
+) -> None:
+    """gr818067 review: the mark binds the standing ``won't-do`` to the
+    exact close row, not a time window — a ``system`` rewrite one
+    second after the close (inside the two-minute window a timestamp
+    check still claimed) is a NEWER row the receipt does not name, a
+    ruling that stands while the untouched dependants still heal."""
+    gid = int(insert_gripe(store, "the rewritten close", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, review, gate, validate = (
+        mint.ids[k] for k in ("build", "review", "gate", "validate")
+    )
+    _mark_done(store, build)
+
+    pd.run_pass(store)
+    for key, tid in (("review", review), ("gate", gate), ("validate", validate)):
+        assert _status(store, tid) == "won't-do", key
+
+    # The failed land's writeback reopens the build for the rebuild.
+    for tid in (build, mint.root_id):
+        store.add_tag(
+            tid, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
+        )
+    # A ``system`` ``won't-do`` rewritten a second after the sweep's own
+    # — the unrelated rewrite a window check could not tell apart.
+    store.add_tag(
+        review,
+        Tag.closed("STATUS", "won't-do"),
+        set_by="system",
+        replace_prefix=True,
+    )
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE ref_tags rt SET created_at = rt.created_at + interval '1 second' "
+            "FROM tags t WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s "
+            "AND t.namespace = 'STATUS'",
+            (review,),
+        )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+    assert _status(store, gate) == "open"
+    assert _status(store, validate) == "open"
+
+
+def test_dead_chain_restored_postland_reviewer_over_a_late_land(
+    store: Store,
+) -> None:
+    """gr818067 review: the keep-closed exception is PRE-LAND only — a
+    post-land reviewer (``templates.mint_reviewer``: no
+    ``meta.preland_review``) was minted to judge the landed squash, so
+    a target that landed between ticks brings it back with the chain;
+    judging it cannot revert merged work the way a re-opened pre-land
+    REVERT could. The gripe plan's own pre-land reviewer over the same
+    land still stays closed."""
+    gid = int(insert_gripe(store, "the post-land review", status="fixing").id)
+    mint = T.mint_gripe_fix(store, None, gripe_id=gid, direct=True)
+    build, review, gate, validate = (
+        mint.ids[k] for k in ("build", "review", "gate", "validate")
+    )
+
+    def other_(m: T._Minter) -> None:
+        m.node("root", "Other plan", {"auto_close": True})
+
+    other = T._run(store, None, other_)
+    postland = T.mint_reviewer(store, other.root_id, build)
+    _mark_done(store, build)
+
+    pd.run_pass(store)
+    for key, tid in (
+        ("review", review),
+        ("postland", postland),
+        ("gate", gate),
+        ("validate", validate),
+    ):
+        assert _status(store, tid) == "won't-do", key
+
+    # The land succeeded between ticks: the build stays ``done`` with a
+    # ``landed:`` comment — the squash a post-land reviewer exists to
+    # judge. Both roots stay candidates (as in the bypassed test).
+    run_slice._append_comment(store, build, "landed: abc1234de — the fix")
+    for tid in (mint.root_id, other.root_id):
+        store.add_tag(
+            tid, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
+        )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+    assert _status(store, postland) == "open"
+    assert _status(store, gate) == "open"
+    assert _status(store, validate) == "open"
+    assert any(f"td{postland}" in n and "restored" in n for n in res.notes)
+
+
 def test_dead_plan_root_closes_its_open_children(store: Store) -> None:
     """gr612091: a plan root closed ``won't-do`` by hand drops the whole
     subtree out of ``_candidate_roots`` — without the sweep the pass's

@@ -3,17 +3,12 @@
 Each job_type module exports:
 
 - ``PARAMS_SCHEMA`` (jsonschema dict): validated at submit.
-- ``COMPATIBLE_EXECUTORS`` (frozenset[str]): which executors this
-  type runs under; dispatch rejects a put naming one outside it.
-- ``REQUIRES`` (frozenset[str]): what the executor host must
-  provide; dispatch rejects when PROVIDES does not cover it.
-- ``DESCRIPTION`` (str): one-line summary; surfaced in
-  ``precis-job-help``.
-- ``run(...)``: the worker entry point the executor's runner
-  invokes once a row is claimed.
-- ``dispatch(ctx, spec)`` (optional): the per-job dispatch
-  wrapper — plugins ship their own; built-ins keep theirs in
-  the executor module.
+- ``COMPATIBLE_EXECUTORS`` (frozenset[str]): allowed executors, enforced at dispatch.
+- ``REQUIRES`` (frozenset[str]): host capabilities required in PROVIDES.
+- ``DESCRIPTION`` (str): one-line summary in ``precis-job-help``.
+- ``run(...)``: worker entry point after claim.
+- ``dispatch(ctx, spec)`` (optional): plugin dispatch wrapper; built-in
+  wrappers live in the executor module.
 
 ``pcb_place`` reports outer LP legalisation re-route attempts separately
 from failure-driven part shoves; the counters and translation distances
@@ -56,7 +51,10 @@ the dispatching todo verifies approved edits against rule body text.
 
 ``plan_dispatch`` prefers independent review vendors, fallback limits
 file-overlap holds, and verdictless reviews default to two attempts.
-Rescue sends sampled clean exits at the retry cap to run-quality judging
+Dead-chain recovery checks close receipts under the todo STATUS lock
+to preserve later rulings. Legacy audit records can recover settled plans.
+After land, production verification resumes with pre-land review closed
+(gr818067). Rescue sends sampled clean exits at the retry cap to run-quality judging
 (judge tasks still enter rescue, their backlink preventing another).
 Retryable Devin empty responses move reviews without model pins to their
 configured independent fallback; the next dispatch prefers a different
