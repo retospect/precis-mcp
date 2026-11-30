@@ -413,12 +413,17 @@ def _translate_status_check() -> Iterator[None]:
 #: comment); ``None`` is the default title-card read. ``'abstract'`` is
 #: the paper/patent spelling generalised onto gripes (gr503549) — it
 #: reads as ``'body'``; ``'tags'`` reads as the title card, which
-#: already is that. Applied to a single-id get without q= only; the
-#: reply names it.
+#: already is that. ``'status'`` is the todo spelling (the card's
+#: tags line already carries STATUS:) and ``'detail'`` the alert
+#: spelling for the complete read — ``'full'`` (gr819219: prod kept
+#: guessing view names and eating unknown-view refusals). Applied to
+#: a single-id get without q= only; the reply names it.
 _VIEW_ALIASES: dict[str, str | None] = {
     "default": None,
     "abstract": "body",
     "tags": None,
+    "status": None,
+    "detail": "full",
 }
 
 #: ``title:`` line cap on the bare get (gr499040's title card) so a
@@ -816,6 +821,14 @@ class GripeHandler(NumericRefHandler):
     paged_list_views: ClassVar[frozenset[str]] = frozenset(
         {"open", "wontfix", "parked", "done", "held", "holds"}
     )
+
+    def _search_view_names(self) -> frozenset[str]:
+        # The dispatcher serves 'meta'/'tags'/'flow' as kind-level
+        # introspection and 'count' is the search-side aggregate. 'meta'
+        # has a per-ref read and 'tags' is a concrete-gripe alias, so
+        # both are handled before this redirect; a get that still names
+        # one of these redirects to search (gr48523's shape; gr819219).
+        return frozenset({"count", "flow", "meta", "tags"})
 
     def _list_view(
         self,
@@ -3368,6 +3381,40 @@ class GripeHandler(NumericRefHandler):
                     next="copy the get call from the gripe block truncation note",
                 )
             export_start = _export_offset(block_offset, "block_offset")
+        cohort_views = (*self._supported_list_views(), "match")
+        if view in cohort_views and (id is None or id == f"/{view}"):
+            # ``view='open'`` & friends — the caller spelled a cohort
+            # list in view= (alone, or beside the same ``id='/<view>'``);
+            # ``id='/<view>'`` is the one reading (mcp-authoring rule 9;
+            # gr819219 — prod kept eating the unknown-view refusal on
+            # this guess). Recurse so every /<x> intercept and arg gate
+            # runs unchanged, and name the reading.
+            reading = (
+                f"view={view!r} repeats id='/{view}'"
+                if id is not None
+                else f"view={view!r} read as id='/{view}'"
+            )
+            return interpreted(
+                self.get(
+                    id=f"/{view}",
+                    q=q,
+                    page=page,
+                    page_size=page_size,
+                    sort=sort,
+                    comment=comment,
+                    comments=comments,
+                    queue=queue,
+                    host=host,
+                    batch=batch,
+                    trace=trace,
+                    closed_since=closed_since,
+                    closed_until=closed_until,
+                    tag_prefixes=tag_prefixes,
+                    offset=offset,
+                    **_kw,
+                ),
+                [reading],
+            )
         # ``args={'page': N}`` pages the id='/open' / '/wontfix' lists; the
         # base reads it back out of the forwarded kwargs (gr497175).
         if id == "/stats":
@@ -3548,6 +3595,17 @@ class GripeHandler(NumericRefHandler):
                     "get(kind='gripe', id='/batch', args={'batch': '<slug>'})",
                 ],
             )
+        if raw_view is not None and isinstance(id, str) and id.startswith("/"):
+            # Validate the list ID before the view guard offers a retry
+            # or the single-ref handling redirects it to search.
+            if id[1:] not in cohort_views:
+                view_list = ", ".join(f"/{name}" for name in cohort_views)
+                raise Unsupported(
+                    f"unknown list view {id!r} for kind={self.kind!r}",
+                    options=list(cohort_views),
+                    next=f"list views available for {self.kind!r}: {view_list}",
+                )
+            self._check_list_id_view(id, view)
         if view == "fix" and id is not None and not isinstance(id, list):
             ref = self._resolve_live_ref(self._coerce_id(id))
             tags = self.store.tags_for(ref.id)
@@ -3663,29 +3721,91 @@ class GripeHandler(NumericRefHandler):
                 readings,
             )
         if view is not None and view not in _BASE_VIEWS:
+            from precis.utils import handle_registry
+
             views = [*_BASE_VIEWS, "body", "comments", "fix", "summary"]
-            near = nearest_option(view, views)
-            lead = f"nearest is view={near!r}. " if near else ""
-            # gr613469: lead with the corrected call — the caller's own
-            # get (every arg preserved, review td680653) with the
-            # nearest valid view swapped in — ahead of the vocabulary
-            # walk-through.
-            corrected = (
-                retry_call(
-                    "get",
-                    kind="gripe",
-                    id=id if id is not None else "<id>",
-                    view=near,
+            if view in self._search_view_names():
+                # A search-side view name — the verb that owns it is
+                # search (gr48523's get→search redirect shape).
+                raise BadInput(
+                    f"{view!r} is a search view for kind='gripe', not a get view",
+                    next=f"search(kind='gripe', view={view!r})",
                 )
-                if near
-                else None
-            )
-            nexts = [corrected] if corrected else []
+            nexts: list[str] = []
+            if view in (*self._supported_list_views(), "match"):
+                # A cohort-list name in view= on a concrete id — the
+                # list lives at id='/<view>' and can't ride a ref.
+                nexts.append(
+                    "get(kind='gripe', id='/match', args={'trace': '<trace>'})"
+                    if view == "match"
+                    else f"get(kind='gripe', id='/{view}')"
+                )
+            elif handle_registry.is_known_kind(view):
+                # A kind name in view= — kind= picks the kind, but this
+                # id is a gripe's, so the call needs that kind's own id.
+                # The search-first hint requires a REGISTERED search:
+                # the handle registry knows a kind even when boot gated
+                # it out (missing optional dep) or its plugin failed to
+                # load, and a search hint against such a dark kind
+                # dead-ends on the dispatch refusal (review td819547).
+                # Get-only kinds name their own get; a dark kind is
+                # reported unavailable, with its boot reason when the
+                # hub recorded one.
+                other = self.hub.handler_for(view) if self.hub is not None else None
+                if other is not None and other.spec.supports_search:
+                    nexts.append(
+                        f"search(kind={view!r}, q=<words>) to find the "
+                        f"{view}'s own id, then get(kind={view!r}, "
+                        f"id=<{view} id>)"
+                    )
+                elif other is not None:
+                    nexts.append(
+                        f"get(kind={view!r}, id=<{view} id>) — {view!r} has "
+                        "no search; see its skill for the id it takes"
+                    )
+                else:
+                    verdict = (
+                        getattr(self.hub, "loadabilities", {}).get(view)
+                        if self.hub is not None
+                        else None
+                    )
+                    reason = (
+                        verdict.reason
+                        if verdict is not None and not verdict.loaded
+                        else None
+                    )
+                    nexts.append(
+                        f"kind={view!r} is not available in this build"
+                        + (f" ({reason})" if reason else "")
+                        + " — no get or search reaches it here"
+                    )
+            else:
+                near = nearest_option(view, views)
+                # gr613469: lead with the corrected call — the caller's
+                # own get (every arg preserved, review td680653) with
+                # the nearest valid view swapped in.
+                corrected = (
+                    retry_call(
+                        "get",
+                        kind="gripe",
+                        id=id if id is not None else "<id>",
+                        view=near,
+                    )
+                    if near
+                    else None
+                )
+                if corrected:
+                    nexts.append(corrected)
             nexts.append(
-                lead + "get(kind='gripe', id=<id>, view='comments') — every "
+                "get(kind='gripe', id=<id>, view='comments') — every "
                 "comment, paged whole (args={'comments': K} newest K, "
                 "{'comments': 'A-B'} a window, {'comment': K} one); "
-                "view='body' the body; the plain get is title + tags + count"
+                "view='body' the body; 'full'/'summary'/'fix' the "
+                "complete-, summary- and wave-reads; the plain get is "
+                "title + tags + count. The cohort lists ride id= — "
+                "'/open', '/wontfix', '/done', '/parked', '/held', "
+                "'/holds', '/queue', '/batch', '/stats', '/match', "
+                "'/recent'"
             )
             raise Unsupported(
                 f"unknown view {view!r} for kind='gripe'",

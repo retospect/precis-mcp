@@ -319,3 +319,225 @@ def test_comment_selector_gapped_numbers_list_what_exists(hub: Hub) -> None:
     assert "valid numbers: 1, 3" in str(exc.value)
     assert "valid: 1..3" not in str(exc.value)
     assert str(exc.value.next) == f"get(kind='gripe', id={rid}, view='comments')"
+
+
+# ── gr819219: cohort-list and kind names spelled in view= ──────────
+
+
+def test_list_view_name_in_view_reads_as_id_path(hub: Hub) -> None:
+    """gr819219: ``get(kind='gripe', view='open')`` — the caller spelled
+    the cohort list in ``view=``; ``id='/open'`` is the one reading, so
+    the get folds to it and says so (mcp-authoring rule 9)."""
+    handler = GripeHandler(hub=hub)
+    _gripe(handler)
+    resp = handler.get(view="open")
+    assert resp.body.startswith("interpreted: view='open' read as id='/open'")
+    assert "hint fixture body" in resp.body
+
+
+def test_stats_name_in_view_reads_as_the_stats_page(hub: Hub) -> None:
+    handler = GripeHandler(hub=hub)
+    resp = handler.get(view="stats")
+    assert resp.body.startswith("interpreted: view='stats' read as id='/stats'")
+    assert "Gripe progress" in resp.body
+
+
+def test_match_name_in_view_lands_on_the_match_gate(hub: Hub) -> None:
+    """``view='match'`` folds to ``id='/match'`` — its own arg gate then
+    names the missing trace."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(BadInput) as exc:
+        handler.get(view="match")
+    assert "trace" in str(exc.value)
+
+
+def test_list_id_with_same_named_view_drops_the_duplicate(hub: Hub) -> None:
+    """``id='/open', view='open'`` is redundant, not ambiguous — the
+    duplicate view= drops and the listing renders."""
+    handler = GripeHandler(hub=hub)
+    _gripe(handler)
+    resp = handler.get(id="/open", view="open")
+    assert resp.body.startswith("interpreted: view='open' repeats id='/open'")
+    assert "hint fixture body" in resp.body
+
+
+def test_unrelated_slash_id_with_view_is_not_folded(hub: Hub) -> None:
+    """Only a cohort name folds: ``id='/foo', view='foo'`` is no list."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported, match="unknown list view '/foo'") as exc:
+        handler.get(id="/foo", view="foo")
+    hint = str(exc.value.next)
+    assert hint.startswith("list views available for 'gripe': ")
+    assert {"/open", "/stats", "/queue", "/match"} <= set(
+        hint.split(": ")[1].split(", ")
+    )
+    assert "/foo" not in hint
+
+
+def test_search_view_on_a_list_id_keeps_the_list_guard(hub: Hub) -> None:
+    """review td819547 on gr819219: ``id='/open', view='flow'`` is a
+    list id with a stray view= — the refusal is the base's "list id
+    takes no view=", not the get→search redirect. The ``/stats`` early
+    intercept already guarded itself; the base-routed lists only met
+    the guard inside super().get(), AFTER the view= vocabulary — so
+    ``/open`` was pointed at ``search()`` while ``/stats`` was told to
+    drop view=."""
+    handler = GripeHandler(hub=hub)
+    for lid in ("/open", "/wontfix", "/done", "/parked", "/held", "/recent"):
+        with pytest.raises(Unsupported) as exc:
+            handler.get(id=lid, view="flow")
+        assert f"list id {lid!r} takes no view=" in str(exc.value)
+        assert "search(" not in str(exc.value.next)
+
+
+def test_count_view_on_a_list_id_keeps_the_list_guard(hub: Hub) -> None:
+    """Same ordering for the other search-view name: ``id='/open',
+    view='count'`` refuses as a stray view=, not a ``search()``
+    redirect — the concrete-id redirect test below keeps its shape."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id="/open", view="count")
+    assert "list id '/open' takes no view=" in str(exc.value)
+
+
+def test_known_get_view_on_a_list_id_keeps_the_list_guard(hub: Hub) -> None:
+    """``id='/open', view='comments'`` — a real single-ref view name on
+    a list id is still the list-id refusal, not a failed ref coerce."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id="/open", view="comments")
+    assert "list id '/open' takes no view=" in str(exc.value)
+
+
+def test_gripe_owned_list_ids_keep_their_own_view_guards(hub: Hub) -> None:
+    """The early intercepts keep their more specific refusals:
+    ``/match`` names its trace arg, ``/queue`` the fix-loop filters."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(BadInput) as exc:
+        handler.get(id="/match", view="flow")
+    assert "id='/match' takes no view=" in str(exc.value)
+    assert "args={'trace':" in str(exc.value.next)
+    with pytest.raises(BadInput) as exc:
+        handler.get(id="/queue", view="flow")
+    assert "id='/queue' takes no view=" in str(exc.value)
+
+
+def test_stats_list_id_guard_names_stats(hub: Hub) -> None:
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id="/stats", view="flow")
+    assert "list id '/stats' takes no view=" in str(exc.value)
+
+
+def test_list_id_with_plain_listing_view_still_renders(hub: Hub) -> None:
+    """``view='index'`` folds to the plain listing (gr492994) — the
+    guard's own fold still applies on the gripe path."""
+    handler = GripeHandler(hub=hub)
+    _gripe(handler)
+    resp = handler.get(id="/open", view="index")
+    assert "hint fixture body" in resp.body
+
+
+def test_match_view_on_concrete_id_names_the_trace_arg(hub: Hub) -> None:
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id=_gripe(handler), view="match")
+    assert "args={'trace':" in str(exc.value.next)
+
+
+def test_list_name_in_view_with_id_refuses_naming_the_path(hub: Hub) -> None:
+    """A cohort-list name in view= on a CONCRETE id is ambiguous — the
+    refusal leads with the ``id='/<view>'`` call, not a nearest
+    single-ref view."""
+    handler = GripeHandler(hub=hub)
+    rid = _gripe(handler)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id=rid, view="open")
+    assert "unknown view 'open'" in str(exc.value)
+    assert str(exc.value.next).find("id='/open'") >= 0
+
+
+def test_kind_name_in_view_names_the_kind_call(hub: Hub) -> None:
+    """gr819219's 'alert' shape: a kind name in view= means the caller
+    wants ``kind=<that>`` — the refusal says so."""
+    from precis.handlers.alert import AlertHandler
+
+    hub.register_handler("alert", AlertHandler(hub=hub))
+    handler = GripeHandler(hub=hub)
+    rid = _gripe(handler)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id=rid, view="alert")
+    assert "unknown view 'alert'" in str(exc.value)
+    nxt = str(exc.value.next)
+    assert "search(kind='alert'" in nxt
+    assert "get(kind='alert', id=<alert id>)" in nxt
+    assert f"id={rid}" not in nxt.split("get(kind='gripe'")[0]
+
+
+def test_search_view_name_in_view_redirects_to_search(hub: Hub) -> None:
+    """``view='count'`` is search-side — the get redirect names the
+    verb that owns it (gr48523's shape)."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(BadInput) as exc:
+        handler.get(id=_gripe(handler), view="count")
+    assert "search view" in str(exc.value)
+    assert "search(kind='gripe', view='count')" in str(exc.value.next)
+
+
+def test_status_and_detail_spellings_fold(hub: Hub) -> None:
+    """The card already carries STATUS: — 'status' folds to the card;
+    'detail' (the alert spelling) folds to 'full'. Each names the
+    reading."""
+    handler = GripeHandler(hub=hub)
+    rid = _gripe(handler)
+    body = handler.get(id=rid, view="status").body
+    assert body.startswith("interpreted: view='status' read as the default view")
+    body = handler.get(id=rid, view="detail").body
+    assert body.startswith("interpreted: view='detail' read as view='full'")
+    assert "hint fixture body" in body
+
+
+def test_get_only_kind_in_view_gets_no_search_hint(hub: Hub) -> None:
+    """``view='calc'``: calc has no search, so the refusal must not
+    recommend ``search(kind='calc')``."""
+    from precis.handlers.calc import CalcHandler
+
+    hub.register_handler("calc", CalcHandler(hub=hub))
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id=_gripe(handler), view="calc")
+    nxt = str(exc.value.next)
+    assert "search(kind='calc'" not in nxt
+    assert "get(kind='calc'" in nxt
+
+
+def test_unregistered_kind_in_view_is_reported_unavailable(hub: Hub) -> None:
+    """Review td819547: the handle registry knows 'calc' even when boot
+    dropped the kind (missing optional dep, failed plugin import), so
+    with no handler registered the refusal must report the kind
+    unavailable — not point at a search that dead-ends on dispatch."""
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id=_gripe(handler), view="calc")
+    nxt = str(exc.value.next)
+    assert "search(kind='calc'" not in nxt
+    assert "get(kind='calc'" not in nxt
+    assert "kind='calc' is not available in this build" in nxt
+
+
+def test_unavailable_kind_hint_carries_the_boot_reason(hub: Hub) -> None:
+    """A dark kind's hint names the boot verdict's reason when the hub
+    recorded one (``loadabilities``), matching the dispatch refusal."""
+    from precis.kind_gate import Loadability
+
+    hub.loadabilities["calc"] = Loadability(
+        kind="calc", loaded=False, reason="optional dep not installed"
+    )
+    handler = GripeHandler(hub=hub)
+    with pytest.raises(Unsupported) as exc:
+        handler.get(id=_gripe(handler), view="calc")
+    nxt = str(exc.value.next)
+    assert (
+        "kind='calc' is not available in this build (optional dep not installed)" in nxt
+    )
+    assert "search(kind='calc'" not in nxt

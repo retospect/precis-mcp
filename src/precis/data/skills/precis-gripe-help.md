@@ -410,6 +410,28 @@ get(kind="gripe", id=42, view="comments")  # every comment, oldest first,
 get(kind="gripe", id=42, view="full")  # summary + body + comments on one page
 ```
 
+The `view=` vocabulary on one gripe: `body`, `summary`, `comments`,
+`full`, `fix`, plus the shared ref views `links`, `dependants`, `log`,
+`raw`, `meta`, `history`, `diff`, `retired`; `default`/`abstract`/
+`tags`/`status`/`detail` fold to the card, the body or `full` with an
+`interpreted:` line. The cohort lists are `id=` spellings, not view
+names — `id='/open'` (the live queue), `'/wontfix'`, `'/done'`,
+`'/parked'`, `'/held'`, `'/holds'`, `'/queue'`, `'/batch'`, `'/stats'`,
+`'/match'`, `'/recent'`; a list name passed as `view=` on a no-id get
+(or beside the same `id='/<name>'`) reads as that `id='/<name>'` call
+with an `interpreted:` line; on a concrete id it refuses. A kind name
+(`view='alert'`) is `kind=`: search that kind for its own id. The hint
+to search first applies only to a kind with a live search here; a
+get-only kind (`calc`) names its own get, and a kind this build did not
+load is reported unavailable, not pointed at a dead search.
+`view='count'` on a get redirects to `search(kind='gripe',
+view='count')`; `view='flow'` beside a concrete gripe id redirects the
+same way — a `/<list>` id is already the listing and refuses `view=`
+(`id='/open', view='flow'` → "list id '/open' takes no view=" —
+`/stats`, `/recent` and the rest refuse the same way). An id-less
+`get(kind='gripe', view='flow')` is served directly — the dispatcher
+answers it as the flow view.
+
 A missing comment number reports the count and supplies a working
 `next=` call. With zero comments, it opens the full read. With contiguous
 numbers, it reports the valid span and opens the highest numbered comment.
