@@ -680,6 +680,7 @@ from precis.plans.nodes import (
     DISPATCH_HOLD_KEY,
     MINT_HOLD_TAG,
     MOOT_TAG,
+    RESCUE_PASS_LOCK_KEY,
     any_verdict,
     finish_mint,
     generator_verdict,
@@ -1872,8 +1873,27 @@ class PassResult:
         default_factory=dict, init=False, repr=False
     )
 
-    def dispatch_hold(self, n: _Node, reason: str) -> None:
+    #: The nodes whose mint this pass actually validated against the
+    #: registry and params schema — the dispatch loop's candidates plus
+    #: every refused node :func:`_revalidate_refusals` re-checked after
+    #: the loop skipped it (a rescue tag, a pause). A refused stamp
+    #: clears only through a pass in here (gr764807).
+    validated: set[int] = field(default_factory=set, init=False, repr=False)
+
+    #: The held nodes whose hold is a REFUSAL — the tick's own
+    #: registry/schema check rejected the mint (an unregistered
+    #: job_type or a params-schema problem, gr764807): an engine
+    #: defect, not a wait, so the stall watchdog holds the node and
+    #: never files the unanswerable retry/rewrite/drop ask. A
+    #: ``validate_submit`` problem is not a refusal — it can wait.
+    refusals: set[int] = field(default_factory=set, init=False, repr=False)
+
+    def dispatch_hold(self, n: _Node, reason: str, *, refused: bool = False) -> None:
         self.dispatch_holds[n.id] = reason
+        if refused:
+            self.refusals.add(n.id)
+        else:
+            self.refusals.discard(n.id)
         self.notes.append(f"td{n.id}: {reason}")
 
     def counts(self) -> dict[str, Any]:
@@ -5771,20 +5791,25 @@ def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
         if n.meta.get(CONFLICT_TRIES_KEY) is not None:
             stamp[CONFLICT_TRIES_KEY] = None
         # A node whose rescue ended in the rescue pass's own ask: the
-        # human's answer IS the clearing (td584381 S1a F1) — the
-        # ``rescue:<cls>`` tag would otherwise keep it excluded from
-        # dispatch and hygiene forever. ``meta.rescue.n`` stays: a
-        # second exhaustion re-enters rescue and asks the human again.
-        # ``rescue_answered`` records the episode for the rescue pass
-        # (gr598110): a re-tag of the answered class with no newer job
-        # re-arms instead of re-asking.
+        # answer clears the rescue tag so dispatch can try again. Keep
+        # the re-arm and escalation limits for the same class and job,
+        # even when a later ask replaces the answer record (gr764807).
         cleared = [v for v in n.open_tags if v.startswith("rescue:")]
         if cleared:
-            stamp["rescue_answered"] = {
-                "cls": cleared[0][len("rescue:") :],
-                "ask": newest_ask.id,
-                "job": ended[-1].id if ended else None,
-            }
+            cls = cleared[0][len("rescue:") :]
+            jobs = plan.jobs(n)
+            job = jobs[-1].id if jobs else None
+            previous = n.meta.get("rescue_answered")
+            answer: dict[str, Any] = {"cls": cls, "ask": newest_ask.id, "job": job}
+            if (
+                isinstance(previous, dict)
+                and previous.get("cls") == cls
+                and previous.get("job") == job
+            ):
+                for key in ("rearmed", "escalated"):
+                    if previous.get(key):
+                        answer[key] = previous[key]
+            stamp["rescue_answered"] = answer
         w.stamp_meta(n, stamp)
         if n.status == "paused":
             # Resume lifts ``STATUS:paused`` (Reto 2026-11-16); a
@@ -8651,6 +8676,16 @@ def _pin_releases(plan: _Plan, n: _Node) -> list[_Node]:
     ]
 
 
+def _repo_release_params(plan: _Plan, n: _Node, params: dict[str, Any]) -> bool:
+    """Supply release params from the governing second-repo tag."""
+    tagged = _node_repos(plan, n)
+    if not tagged or tagged[0] == _lanes.DEFAULT_REPO:
+        return False
+    params["repo"] = tagged[0]
+    params.setdefault("todo_id", n.id)
+    return True
+
+
 def _pin_params(
     plan: _Plan, n: _Node, params: dict[str, Any]
 ) -> tuple[dict[str, Any], str | None]:
@@ -11383,22 +11418,18 @@ def _step_dispatch(
                     node_deny = _node_deny_paths(w.store, plan, n)
         if plan.blocked(n) or plan.paused(n):
             continue
-        if _is_repo_release(n):
+        if _is_repo_release(n) and not _repo_release_params(plan, n, params):
             # td659522 step 3: the release job cuts a tag in a second
             # repo; it takes the node's repo like a build does. A node
             # that resolves to precis or to nothing is not its business
             # (precis releases go through release_cut).
-            tagged = _node_repos(plan, n)
-            if not tagged or tagged[0] == _lanes.DEFAULT_REPO:
-                res.dispatch_hold(
-                    n,
-                    f"{REPO_RELEASE_OP} not dispatched — no "
-                    "second-repo repo: tag; precis releases go through "
-                    "release_cut",
-                )
-                continue
-            params["repo"] = tagged[0]
-            params.setdefault("todo_id", n.id)
+            res.dispatch_hold(
+                n,
+                f"{REPO_RELEASE_OP} not dispatched — no "
+                "second-repo repo: tag; precis releases go through "
+                "release_cut",
+            )
+            continue
         if _is_pin_bump(n):
             # td659522 step 4: the pin-bump job names its release node and
             # the repo it pins; it builds in precis (no ``repo`` param).
@@ -11819,11 +11850,23 @@ def _step_dispatch(
                 res.notes.append(f"td{n.id}: {override}")
             if pin_note:
                 res.notes.append(f"td{n.id}: {pin_note}")
+        res.validated.add(n.id)
         spec = get_job_type(job_type)
         if spec is None:
-            res.dispatch_hold(n, f"meta.op job_type {job_type!r} is not registered")
+            res.dispatch_hold(
+                n,
+                f"meta.op job_type {job_type!r} is not registered",
+                refused=True,
+            )
             continue
         problem = _params_problem(spec.params_schema, params)
+        # gr764807: a params-schema refusal is an engine defect no
+        # ruling answers — the ``refused`` flag on the hold stamp lets
+        # the stall watchdog hold the node instead of rescuing it into
+        # an unanswerable ask. A ``validate_submit`` problem is NOT:
+        # release_deploy's refusal is an ordinary wait ("cut td43
+        # pending"), and every other submit check may answer a ruling.
+        schema_refused = problem is not None
         if problem is None and not w.dry_run and spec.validate_submit is not None:
             problem = spec.validate_submit(w.store, gripe_id=None, params=params)
         refusal = f"{job_type} not dispatched — {problem}" if problem else None
@@ -11832,7 +11875,7 @@ def _step_dispatch(
         elif job_type == "release_deploy":
             _log_deploy_refusal(w, res, n, f"td{n.id}: {refusal}" if refusal else None)
         if refusal:
-            res.dispatch_hold(n, refusal)
+            res.dispatch_hold(n, refusal, refused=schema_refused)
             continue
         executor = _pick_executor(spec.compatible_executors)
         if w.dry_run:
@@ -11903,7 +11946,60 @@ def _step_dispatch(
             )
         res.dispatched += 1
 
+    _revalidate_refusals(plan, w.store, res)
     _stamp_dispatch_holds(plan, w, res, now)
+
+
+def _revalidate_refusals(plan: _Plan, store: Any, res: PassResult) -> None:
+    """Re-run the registry/schema check on every refused node the
+    dispatch loop did NOT validate this pass (gr764807 review: a rescue
+    tag — or a pause, a claim, a live job — excludes the node from
+    ``waiting``, so without this its refusal stamp was kept forever and
+    the node stayed wedged after the schema was fixed). Validation
+    only: the node is still not dispatched here — a rescue-tagged one
+    belongs to the rescue pass. A passing check lands the node in
+    ``res.validated`` so :func:`_stamp_dispatch_holds` clears the stamp;
+    a failing one re-records the hold, so an unchanged refusal keeps its
+    ``since``. ``validate_submit`` is never re-run: its problems are
+    ordinary waits, not refusals."""
+    for n in plan.todos():
+        if n.id in res.validated:
+            continue
+        hold = n.meta.get(DISPATCH_HOLD_KEY)
+        if not (isinstance(hold, dict) and hold.get("refused")):
+            continue
+        # A re-land uses the failed land's payload and hub pin, even
+        # when the node's own op is a build.
+        reland = _reland_params(plan, n, store)
+        if reland is None:
+            job_type, params = _resolve_op(n)
+            if _is_repo_release(n) and not _repo_release_params(plan, n, params):
+                continue
+            if _is_pin_bump(n):
+                params, pin_problem = _pin_params(plan, n, params)
+                if pin_problem is not None:
+                    continue
+                land_host = _pin_land_host(plan, n)
+                if land_host is not None:
+                    params.setdefault("target_node", land_host)
+        else:
+            job_type, params = "land_slice", reland
+        pin = _hub_pin(plan, store, n, job_type)
+        if pin is not None:
+            _pin_job_host(params, pin[0], pin[1])
+        spec = get_job_type(job_type)
+        if spec is None:
+            res.dispatch_hold(
+                n,
+                f"meta.op job_type {job_type!r} is not registered",
+                refused=True,
+            )
+            continue
+        problem = _params_problem(spec.params_schema, params)
+        if problem is not None:
+            res.dispatch_hold(n, f"{job_type} not dispatched — {problem}", refused=True)
+            continue
+        res.validated.add(n.id)
 
 
 def _stamp_dispatch_holds(
@@ -11918,20 +12014,39 @@ def _stamp_dispatch_holds(
     for n in plan.todos():
         reason = res.dispatch_holds.get(n.id)
         previous = n.meta.get(DISPATCH_HOLD_KEY)
+        prev_rec = previous if isinstance(previous, dict) else {}
+        refused = n.id in res.refusals
+        if prev_rec.get("refused") and not refused and n.id not in res.validated:
+            # A prerequisite can prevent validation and leave an ordinary
+            # hold. Keep the refusal until the payload passes validation.
+            continue
         if reason is None:
-            if previous is not None:
-                w.stamp_meta(n, {DISPATCH_HOLD_KEY: None})
-        elif not (
-            isinstance(previous, dict)
-            and previous.get("reason") == reason
-            and previous.get("since")
-        ):
-            since = None
-            if isinstance(previous, dict) and _op_type(n) == "release_deploy":
-                since = previous.get("since")
-            w.stamp_meta(
-                n, {DISPATCH_HOLD_KEY: {"reason": reason, "since": since or _iso(now)}}
-            )
+            if previous is None:
+                continue
+            _write_hold(w, n, None)
+            continue
+        same = bool(prev_rec.get("reason") == reason and prev_rec.get("since"))
+        if same and bool(prev_rec.get("refused")) == refused:
+            continue
+        keep = same or _op_type(n) == "release_deploy"
+        stamp: dict[str, Any] = {
+            "reason": reason,
+            "since": (prev_rec.get("since") if keep else None) or _iso(now),
+        }
+        if refused:
+            stamp["refused"] = True
+        _write_hold(w, n, stamp)
+
+
+def _write_hold(w: _Writer, n: _Node, stamp: dict[str, Any] | None) -> None:
+    """Stamp (or clear) ``meta.dispatch_hold`` under the rescue pass's
+    advisory lock: the ask's check-and-mint reads the refusal under the
+    same lock, so a refusal never commits between that read and the ask's
+    insert (gr764807)."""
+    n.meta[DISPATCH_HOLD_KEY] = stamp
+    with w.store.atomic() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (RESCUE_PASS_LOCK_KEY,))
+        w.store.stamp_ref_meta(n.id, {DISPATCH_HOLD_KEY: stamp}, conn=conn)
 
 
 # ── (5) hygiene ────────────────────────────────────────────────────
@@ -13460,6 +13575,11 @@ def _step_hygiene(
             res.notes.append(f"td{n.id}: released stale {', '.join(stale)}")
     for n in plan.todos():
         if _closed(n) or not _dispatchable(plan, n) or _in_rescue(n):
+            continue
+        hold = n.meta.get(DISPATCH_HOLD_KEY)
+        if n.id in res.refusals or (
+            isinstance(hold, dict) and hold.get("refused") and n.id not in res.validated
+        ):
             continue
         job_type, params = _resolve_op(n)
         pick_table = lane_table

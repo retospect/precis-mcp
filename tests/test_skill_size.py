@@ -92,6 +92,15 @@ _ALLOWLIST["precis-job-observe-help"] = (
     "gr663858 adds worker-liveness diagnoses beside raw logs; preserve the "
     "existing fleet-view reference pending the owner's section-access split"
 )
+#: Over cap since td765908 (2026-11-30) added the rescue inactivity/refusal
+#: contract with the pin_bump row kept whole; restructuring is the skill
+#: owner's editorial call, so it rides the allowlist like the
+#: grandfathered entries until then.
+_ALLOWLIST["precis-job-factory-help"] = (
+    "over cap since td765908 added the rescue refusal/re-arm contract "
+    "(gr764807) with pin_bump's full row restored; pending the owner's "
+    "section-access split"
+)
 
 
 #: Floor on the swept corpus — parametrization over an empty glob

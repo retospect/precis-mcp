@@ -85,11 +85,49 @@ any current deploy blocker.
 The ask reads each
 engine-review blocker's next step, with a per-step cap to keep long
 instructions from hiding later blockers.
+The stamp includes ``refused: true`` when the job
+registry or parameter schema rejects the mint. The watchdog reports
+that hold without asking for a ruling. Submit checks remain ordinary
+dispatch holds.
+
+The refusal stamp's life is a four-state machine (gr764807) — clean,
+refused (the stamp stands), rescue-tagged, and both — driven by three
+events:
+
+- the dispatch tick's registry/schema validation, pass: a clean node
+  dispatches; a refused one clears the stamp and dispatches; a
+  rescue-tagged one is not validated (the tick never dispatches it); a
+  refused and rescue-tagged one is revalidated — the stamp clears, the
+  tag stays, nothing mints.
+- the dispatch tick's validation, refuse: a clean node becomes refused;
+  a refused one keeps its stamp (an unchanged reason keeps ``since``);
+  a rescue-tagged one is not validated, so it gains no stamp; a refused
+  and rescue-tagged one keeps the stamp.
+- the rescue pass: a refused node is held and reported, never rescued;
+  a rescue-tagged one is judged (one re-arm, one escalation per
+  episode); a refused and rescue-tagged one waits unjudged — no ask is
+  filed while the stamp stands. An answered ask clears the tag (the
+  re-arm), turning refused-and-tagged back into refused; the stamp
+  alone still bars dispatch.
+
+The stamp is cleared only by a passing validation. Every dispatch tick
+tries to revalidate a refused node, including nodes tagged for rescue.
+If a prerequisite prevents validation, the refusal takes precedence over
+ordinary dispatch holds. Retry-cap hygiene skips refused nodes because
+their job history cannot resolve the payload defect.
+
+
 File overlap can hold a queued job at claim time,
 so the tick checks queued builds as well as unminted candidates. A source
 gripe's open blocker holds a new build before mint and an existing job
 at claim. The chain and node stall checks also read the live edge because
 a sequenced build can be jobless and inactive for the entire stall window.
+
+The stall clock excludes rescue bookkeeping and discounts heartbeat
+gaps inside the idle window because dispatch could not mint during them.
+An answered rescue ask permits one re-arm and one escalation for the
+same rescue class and newest job. Once the escalation is answered, a
+further re-trip stays in rescue until the episode changes.
 
 A task class without an enabled lane is a configuration gap, not capacity
 pressure: dispatch blocks the node on one coordinator ask before minting a

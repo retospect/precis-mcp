@@ -16,9 +16,18 @@ post-land write that never landed — and sends each to RESCUE through
 :func:`precis.workers.factory_rescue.enter_rescue` (one ``rescue:<class>``
 tag, one gripe per failure signature). The ``tick-silent`` heartbeat
 rescues the recurring ``plan_dispatch`` todo once when the tick ran no
-succeeded pass in 30 min. A hold is not a stall: ``waiting-for:``,
+succeeded pass in 30 min. The stall clock ignores the pass's own
+bookkeeping — the ``rescue:`` tag and every comment opening
+``rescue:`` never count as activity — and idle-stage silence
+discounts measured dispatcher downtime: heartbeat gaps while
+``plan_dispatch`` itself was not ticking are the outage's, not the
+node's (gr764807). A hold is not a stall: ``waiting-for:``,
 ``halt``, paused, an open ask, ``rescue:`` or a live ``blocked-by``
-target exempt a node — and so does a job-less node at a non-``open``
+target exempt a node — and so does a refused dispatch
+(``meta.dispatch_hold`` ``refused``: the tick's own registry or
+parameter-schema check rejected the mint — an engine defect, held
+and reported on both passes, never rescued into the ask no ruling
+answers, gr764807) and a job-less node at a non-``open``
 STATUS or under a ``claimed-by:`` lease, a hand-worked node dispatch
 could never mint for (gr659982); release plans belong to
 ``release_poll::watch_stuck`` and are skipped. DB-only but for one
@@ -53,7 +62,11 @@ with a ``won't-do`` up its parent chain), which the pass closes
 :data:`precis.workers.factory_rescue.ORPHAN_BATCH` closes a pass
 (gr576258) — and except an already-old rescue: a node silent past
 :data:`precis.workers.factory_rescue.STALE_ASK_AFTER` closes the same
-way, one ask per LIVE node (gr666159). A rescued node that closed
+way, one ask per LIVE node (gr666159). An answered ask buys one
+re-arm and one escalation for the same class and newest job; a
+further re-trip stays in rescue, no re-arm/ask loop (gr764807). A
+rescued node under a refused ``dispatch_hold`` waits unjudged — the
+refusal is an engine defect, never an ask. A rescued node that closed
 terminal with its ask still open — its job ran after all, it landed,
 a hand close won — is settled first. Its live rescue asks close ``won't-do``
 and their blocker edges are removed. A ``done`` node sheds its rescue tag
@@ -99,6 +112,9 @@ DESCRIPTION: str = (
     "settled (rescue ask won't-do, blocker edge removed, rescue tag shed on done). "
     "Read-only while "
     "the factory kill switch is on."
+    " Rescue bookkeeping is excluded from activity, and idle silence discounts "
+    "dispatcher downtime. A refused dispatch holds the node, including automatic "
+    "closes. An answered ask allows one re-arm and one escalation per class and job."
 )
 
 

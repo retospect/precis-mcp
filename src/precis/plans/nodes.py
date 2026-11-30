@@ -39,7 +39,17 @@ from typing import Any, Literal, NotRequired, TypedDict
 NodeKind = Literal["task", "phase", "gate", "loop", "generator"]
 
 #: The dispatcher-owned current wait, with its reason and UTC since time.
+#: ``refused: true`` marks the tick's own refusal — an unregistered
+#: job_type or a params-schema rejection, an engine defect no ruling
+#: answers, held and never rescued (gr764807). A ``validate_submit``
+#: problem is deliberately not flagged: it can be an ordinary wait.
 DISPATCH_HOLD_KEY = "dispatch_hold"
+
+#: ``pg_advisory_xact_lock`` key (the "rescuep3" bytes) serialising the
+#: rescue pass's mint/ask/re-arm writes AND the dispatcher's refusal
+#: stamp, so an ask never files against a refusal that commits after its
+#: read (gr764807).
+RESCUE_PASS_LOCK_KEY = 0x7265736375657033
 
 #: The meta keys this module owns -- the todo handler's edit allowlist
 #: widens by exactly these.

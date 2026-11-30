@@ -5,6 +5,8 @@ its task done) between passes."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from inspect import getsource
@@ -21,6 +23,7 @@ from precis.plans import lanes as L
 from precis.plans import release as R
 from precis.plans import route as _route
 from precis.plans import templates as T
+from precis.plans.nodes import RESCUE_PASS_LOCK_KEY
 from precis.plans.todo_chain import REPORT_BOUNDARY
 from precis.store import Store
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
@@ -1627,6 +1630,235 @@ def test_an_index_lock_land_wait_relands_without_a_builder(store: Store) -> None
     assert res.dispatched == 1
     _job_id, meta = _jobs_under(store, task)[-1]
     assert meta["job_type"] == "land_slice" and meta["params"] == land_params
+
+
+def test_infra_red_land_with_head_relands_in_one_pass(store: Store) -> None:
+    """gr764807 defect 3's contract: a failed land's params carry
+    ``head`` (and ``ref``) — the tick's re-mint must validate against
+    ``land_slice``'s schema in one pass. gr697793's slip refused it on
+    every pass and the refusal was never recorded."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    land_params = {
+        "todo_id": task,
+        "worktree": f"/checkout/.claude/worktrees/slice-td{task}",
+        "branch": f"slice/{task}",
+        "ref": f"refs/factory/build/{task}/9",
+        "head": "d" * 40,
+        "target_node": "slice-host",
+        "checked": True,
+    }
+    _slice_job(
+        store,
+        task,
+        "land_slice",
+        "failed",
+        params=land_params,
+        meta={"attempt_free": "infra-land", "red_class": "gate infrastructure"},
+    )
+    res = pd.run_pass(store)
+    assert (res.dispatched, res.asks) == (1, 0)
+    _job_id, meta = _jobs_under(store, task)[-1]
+    assert meta["job_type"] == "land_slice" and meta["params"] == land_params
+    assert _meta(store, task).get("dispatch_hold") is None
+
+
+def test_a_refused_reland_stays_held_until_its_retry_validates(store: Store) -> None:
+    task = _one_task_plan(store).ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    params = {
+        "todo_id": task,
+        "worktree": f"/checkout/.claude/worktrees/slice-td{task}",
+        "branch": f"slice/{task}",
+        "head": "d" * 40,
+        "target_node": "slice-host",
+        "bogus": True,
+    }
+    failed = _slice_job(
+        store,
+        task,
+        "land_slice",
+        "failed",
+        params=params,
+        meta={"attempt_free": "infra-land", "red_class": "gate infrastructure"},
+    )
+    first = pd.run_pass(store)
+    hold = _meta(store, task)["dispatch_hold"]
+    assert first.dispatched == 0 and task in first.refusals
+    assert hold["refused"] and "land_slice" in hold["reason"]
+    store.add_tag(task, Tag.open("rescue:builder"), set_by="system")
+
+    unchanged = pd.run_pass(store)
+    assert unchanged.dispatched == 0 and task in unchanged.refusals
+    assert _meta(store, task)["dispatch_hold"] == hold
+
+    del params["bogus"]
+    store.stamp_ref_meta(failed, {"params": params})
+    recovered = pd.run_pass(store)
+    assert recovered.dispatched == 0 and task not in recovered.refusals
+    assert _meta(store, task).get("dispatch_hold") is None
+    assert "rescue:builder" in _open_tags(store, task)
+    assert _jobs_under(store, task)[-1][0] == failed
+
+
+def test_a_schema_refused_mint_is_stamped_refused_and_held(store: Store) -> None:
+    """gr764807 defect 2: a mint the tick's own params/schema check
+    refuses leaves a trace — ``meta.dispatch_hold`` carries the reason
+    flagged ``refused`` (the stall watchdog parks the node on it instead
+    of rescuing it into the unanswerable ask), and an unchanged refusal
+    keeps its ``since``."""
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node(
+            "task",
+            "Bad mint",
+            {"op": {"type": "run_slice", "params": {"bogus": 1}}},
+        )
+
+    mint = T._run(store, None, build)
+    task = mint.ids["task"]
+
+    res = pd.run_pass(store)
+    assert res.dispatched == 0 and task in res.refusals
+    hold = _meta(store, task)["dispatch_hold"]
+    assert hold["refused"] is True
+    assert "run_slice not dispatched" in hold["reason"]
+    assert "bogus" in hold["reason"]
+
+    # An unchanged refusal keeps the original stamp.
+    assert pd.run_pass(store).dispatched == 0
+    assert _meta(store, task)["dispatch_hold"] == hold
+
+    # A fixable node clears the stamp when the mint goes through.
+    store.stamp_ref_meta(task, {"op": "run_slice"})
+    assert pd.run_pass(store).dispatched == 1
+    assert _meta(store, task).get("dispatch_hold") is None
+
+
+def test_a_refusal_survives_a_pass_that_skips_the_node(store: Store) -> None:
+    """gr764807 review: a rescue tag landing after the refusal makes the
+    dispatch loop skip the node, but the tick still revalidates the
+    refusal — params unchanged, the same stamp (and ``since``) stays."""
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node(
+            "task",
+            "Bad mint",
+            {"op": {"type": "run_slice", "params": {"bogus": 1}}},
+        )
+
+    task = T._run(store, None, build).ids["task"]
+    pd.run_pass(store)
+    hold = _meta(store, task)["dispatch_hold"]
+    assert hold["refused"] is True
+
+    store.add_tag(task, Tag.open("rescue:builder"), set_by="system")
+    pd.run_pass(store)
+    assert _meta(store, task)["dispatch_hold"] == hold
+
+
+def test_a_refused_rescue_tagged_node_clears_on_a_valid_tick(store: Store) -> None:
+    """gr764807 review, the wedge: refused AND rescue-tagged, the params
+    fixed — the next tick's revalidation clears the stamp with no hand
+    edit of ``dispatch_hold``. The tag stays (the rescue pass owns the
+    node), so nothing mints yet."""
+    task = T._run(store, None, _bad_mint_build).ids["task"]
+    pd.run_pass(store)
+    assert _meta(store, task)["dispatch_hold"]["refused"] is True
+    store.add_tag(task, Tag.open("rescue:builder"), set_by="system")
+
+    store.stamp_ref_meta(task, {"op": "run_slice"})
+    res = pd.run_pass(store)
+
+    assert res.dispatched == 0 and task not in res.refusals
+    assert _meta(store, task).get("dispatch_hold") is None
+    assert "rescue:builder" in _open_tags(store, task)
+    assert not _jobs_under(store, task)
+
+
+def test_a_rescue_tagged_node_without_a_stamp_is_never_validated(
+    store: Store,
+) -> None:
+    """The tick never judges a rescue-tagged node: bad params on one
+    gain no refusal stamp (the rescue pass owns it), so there is nothing
+    to clear when the tag lifts."""
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node(
+            "task",
+            "Bad mint",
+            {"op": {"type": "run_slice", "params": {"bogus": 1}}},
+        )
+
+    task = T._run(store, None, build).ids["task"]
+    store.add_tag(task, Tag.open("rescue:builder"), set_by="system")
+
+    res = pd.run_pass(store)
+
+    assert res.dispatched == 0 and task not in res.refusals
+    assert _meta(store, task).get("dispatch_hold") is None
+
+
+def test_a_refused_paused_node_clears_on_a_valid_tick(store: Store) -> None:
+    """The revalidation is not rescue-specific: any skip (here
+    ``STATUS:paused``) leaves the stamp to the tick's re-check, and a
+    fixed op clears it without a dispatch."""
+    task = T._run(store, None, _bad_mint_build).ids["task"]
+    pd.run_pass(store)
+    assert _meta(store, task)["dispatch_hold"]["refused"] is True
+    store.add_tag(
+        task, Tag.closed("STATUS", "paused"), set_by="system", replace_prefix=True
+    )
+
+    store.stamp_ref_meta(task, {"op": "run_slice"})
+    res = pd.run_pass(store)
+
+    assert res.dispatched == 0
+    assert _meta(store, task).get("dispatch_hold") is None
+
+
+def _bad_mint_build(m: T._Minter) -> None:
+    m.node("root", "Plan", {"auto_close": True})
+    m.node(
+        "task",
+        "Bad mint",
+        {"op": {"type": "run_slice", "params": {"bogus": 1}}},
+    )
+
+
+def test_a_refusal_stamp_takes_the_rescue_pass_lock(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal write and the rescue ask's check-and-mint serialise on
+    one advisory lock, so no refusal commits between the ask's read and
+    its insert."""
+    seen: list[Any] = []
+    orig = store.atomic
+
+    @contextlib.contextmanager
+    def spy() -> Iterator[Any]:
+        with orig() as conn:
+            real = conn.execute
+
+            def execute(sql: Any, params: Any = None, *a: Any, **k: Any) -> Any:
+                seen.append(params)
+                return real(sql, params, *a, **k)
+
+            setattr(conn, "execute", execute)
+            yield conn
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Plan", {"auto_close": True})
+        m.node("task", "Bad", {"op": {"type": "run_slice", "params": {"bogus": 1}}})
+
+    T._run(store, None, build)
+    monkeypatch.setattr(store, "atomic", spy)
+    pd.run_pass(store)
+    assert (RESCUE_PASS_LOCK_KEY,) in seen
 
 
 # ── the host pin (gr741695): a hub is local to its host ─────────────
@@ -14682,6 +14914,79 @@ def test_repo_release_node_takes_its_ancestors_repo(
     pd.run_pass(store)
     ((_jid, meta),) = _jobs_under(store, mint.ids["rel"])
     assert meta["params"]["repo"] == "catpath"
+
+
+def test_refused_repo_release_revalidates_with_derived_params(
+    store: Store, release_op: Any
+) -> None:
+    mint = _release_plan(store, reviewed=False)
+    rel = mint.ids["rel"]
+    _mark_done(store, mint.ids["b1"])
+    store.add_tag(mint.root_id, Tag.open("repo:catpath"), set_by="system")
+    store.stamp_ref_meta(rel, {"op": {"type": "repo_release", "params": {"bad": 1}}})
+    pd.run_pass(store)
+    hold = _meta(store, rel)[pd.DISPATCH_HOLD_KEY]
+    assert hold["refused"] is True
+    assert "unknown keys" in hold["reason"]
+
+    store.add_tag(rel, Tag.open("rescue:stalled"), set_by="system")
+    store.stamp_ref_meta(rel, {"op": {"type": "repo_release", "params": {}}})
+    pd.run_pass(store)
+
+    assert _meta(store, rel).get(pd.DISPATCH_HOLD_KEY) is None
+    assert _jobs_under(store, rel) == []
+
+
+def test_refused_repo_release_keeps_hold_when_repo_tag_is_removed(
+    store: Store, release_op: Any
+) -> None:
+    mint = _release_plan(store, reviewed=False)
+    rel = mint.ids["rel"]
+    _mark_done(store, mint.ids["b1"])
+    repo_tag = Tag.open("repo:catpath")
+    store.add_tag(rel, repo_tag, set_by="system")
+    store.stamp_ref_meta(rel, {"op": {"type": "repo_release", "params": {"bad": 1}}})
+    pd.run_pass(store)
+    hold = _meta(store, rel)[pd.DISPATCH_HOLD_KEY]
+    assert hold["refused"] is True
+
+    store.remove_tag(rel, repo_tag)
+    res = pd.run_pass(store)
+    assert rel in res.dispatch_holds
+    assert _meta(store, rel)[pd.DISPATCH_HOLD_KEY] == hold
+
+    store.add_tag(rel, repo_tag, set_by="system")
+    store.stamp_ref_meta(rel, {"op": {"type": "repo_release", "params": {}}})
+    pd.run_pass(store)
+    assert _meta(store, rel).get(pd.DISPATCH_HOLD_KEY) is None
+    assert len(_jobs_under(store, rel)) == 1
+
+
+@pytest.mark.parametrize("remove_repo", [False, True])
+def test_refused_repo_release_skips_retry_cap_hygiene(
+    store: Store, release_op: Any, remove_repo: bool
+) -> None:
+    mint = _release_plan(store, reviewed=False)
+    rel = mint.ids["rel"]
+    _mark_done(store, mint.ids["b1"])
+    store.add_tag(rel, Tag.open("repo:catpath"), set_by="system")
+    store.stamp_ref_meta(
+        rel, {"op": {"type": "repo_release", "params": {"bad": 1}}, "retries": 2}
+    )
+    _slice_job(store, rel, "repo_release", "failed")
+    pd.run_pass(store)
+    hold = _meta(store, rel)[pd.DISPATCH_HOLD_KEY]
+    assert hold["refused"] is True
+
+    store.stamp_ref_meta(rel, {"retries": 1})
+    if remove_repo:
+        store.remove_tag(rel, Tag.open("repo:catpath"))
+    for dry_run in (True, False):
+        res = pd.run_pass(store, dry_run=dry_run)
+        assert (rel in res.refusals) is not remove_repo
+        assert (res.asks, res.rescued) == (0, 0)
+        assert not any(tag.startswith("rescue:") for tag in _open_tags(store, rel))
+        assert _meta(store, rel)[pd.DISPATCH_HOLD_KEY] == hold
 
 
 @pytest.mark.parametrize("tag", [None, "repo:precis"])

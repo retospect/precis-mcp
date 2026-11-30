@@ -40,11 +40,10 @@ cadence halt state when applying a supervisor verdict.
 ``run_loop`` rotates serially. Scheduler leases, the GPU lane
 (``deploy/README.md``), and threaded heartbeats isolate slow handlers.
 :mod:`.activity` stamps ref passes in ``host_heartbeat.meta.activity`` (Status **Now**).
-The watchdog exits nonzero on overdue DB waits, bypassing DB-backed logs
-that could stall the restart (gr807861).
-Overdue rescue pauses Claude claims.
-Gate placement withdraws stale dev images. Heartbeats expose the baked
-and deployed lock checksums for diagnosis.
+On overdue DB waits, the watchdog exits nonzero, bypassing logs that
+could stall restart (gr807861).
+Overdue rescue pauses Claude claims. :mod:`.factory_rescue` explains dispatch refusals.
+Gate placement withdraws stale dev images. Heartbeats expose both lock checksums.
 
 Job digests
 -------------

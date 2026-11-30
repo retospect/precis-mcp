@@ -598,6 +598,18 @@ its silence is the claimer's work time. `release-pass`
 plans are skipped (the
 `release-stuck` watchdog owns release stages).
 
+The watchdog excludes its own `rescue:` comments and tags from the
+signal clock. The idle stage also discounts heartbeat gaps beyond a
+15-minute grace period when dispatcher heartbeats establish the gap;
+only a completed dispatch pass is a heartbeat — throttled,
+lock-skipped, read-only and crashed pass rows, and dry-run or skipped
+tick jobs, bridge no gap.
+Other stages use elapsed time. When dispatch rejects an unregistered
+job type or invalid job parameters, it records the reason in
+`meta.dispatch_hold` with `refused: true`. The watchdog reports
+`refused dispatch` and holds the node without opening a ruling ask.
+An unchanged refusal keeps its original `since` timestamp.
+
 The `tick-silent` heartbeat reads the dispatcher's real liveness — the
 newest `plan_dispatch`/`plan_tick` pass heartbeat in `worker_logs` or a
 succeeded `plan_dispatch` job's STATUS stamp, whichever moved last —
@@ -662,12 +674,17 @@ failed or unparsable diagnose, and every straight-ask case file ONE
 task closes `done` on a verdict, `won't-do` on a failure, and a
 retry-cap ask the tick filed on it is closed superseded.
 
+Closing the rescue ask clears the tag for another dispatch attempt.
+If the same rescue class returns with the same newest job, the watchdog
+re-arms it once. The next recurrence files one escalation ask, and any
+further recurrence in that episode stays in rescue.
+
 Read a pass on the node: its `rescue:` comments (`re-armed from td…`,
-`asked td…`), `meta.rescue`, the `brief:` comment, and the diagnose
-task's comments. After answering an ask, remove the `rescue:<class>`
-tag — the pass never clears it. Dry run (`params.dry_run`) and the kill
-switch cover the rescue pass too: `would` lists mint/rearm/ask actions
-and nothing is written.
+`asked td…`), `meta.rescue`, `meta.rescue_answered` (its `rearmed` stamp is the re-arm time, its
+`escalated` stamp the escalation ask's todo id), the `brief:`
+comment, and the diagnose task's comments. Dry run (`params.dry_run`)
+and the kill switch cover the rescue pass too. The `would` list shows
+mint, re-arm, and ask actions without writing them.
 
 ## CI watch (ci_watch)
 

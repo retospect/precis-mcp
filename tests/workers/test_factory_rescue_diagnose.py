@@ -1149,7 +1149,9 @@ def test_rescued_gripe_is_skipped_with_a_note(store: Store) -> None:
     assert _ask_refs(store) == [] and _diagnose_tasks(store) == []
 
 
-def test_cap_ask_on_diagnose_task_is_superseded(store: Store) -> None:
+def test_cap_ask_on_diagnose_task_is_superseded(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """plan_dispatch already filed its retry-cap ask on the diagnose
     task: the pass files the node's ask and closes the cap ask so no ask
     is orphaned."""
@@ -1175,6 +1177,29 @@ def test_cap_ask_on_diagnose_task_is_superseded(store: Store) -> None:
         src_ref_id=diag, dst_ref_id=cap, relation="blocked-by", set_by="system"
     )
 
+    check_hold = fr._rescued_hold
+
+    def stamp_after_read(store_: Store, node: Any) -> str | None:
+        hold = check_hold(store_, node)
+        if node.id == task:
+            assert hold is None
+            store_.stamp_ref_meta(
+                task,
+                {"dispatch_hold": {"refused": True, "reason": "invalid params"}},
+            )
+        return hold
+
+    diag_status = _status(store, diag)
+    with monkeypatch.context() as patch:
+        patch.setattr(fr, "_rescued_hold", stamp_after_read)
+        held = fr.run_rescue_pass(store, NOW)
+    assert held.waiting == 1 and held.asked == []
+    assert _status(store, diag) == diag_status
+    assert _status(store, cap) == "open"
+    assert _blocked_by(store, diag) == [cap]
+    assert _ask_refs(store) == [cap]
+
+    store.stamp_ref_meta(task, {"dispatch_hold": None})
     res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
 
     assert res.asked == [task]
@@ -1406,6 +1431,46 @@ def test_nofix_fixed_dry_run_writes_nothing(
     assert all(a[0] != "fetch" for a in git_calls)
     assert _status(store, task) == "open"
     assert _status(store, gid) == "open" and _gripe_comments(store, gid) == []
+
+
+@pytest.mark.parametrize("action", ["stale", "fixed"])
+def test_refusal_after_rescue_hold_read_prevents_close(
+    store: Store,
+    git_calls: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    if action == "fixed":
+        _, task, diag, gid = _fixed_case(store, _FIXED_REPLY)
+        diag_status = _status(store, diag)
+    else:
+        task = _stale_rescued(store, _root(store))
+    status = _status(store, task)
+    comments = _comments(store, task)
+    check_hold = fr._rescued_hold
+
+    def stamp_after_read(store_: Store, node: Any) -> str | None:
+        hold = check_hold(store_, node)
+        if node.id == task:
+            assert hold is None
+            store_.stamp_ref_meta(
+                task,
+                {"dispatch_hold": {"refused": True, "reason": "invalid params"}},
+            )
+        return hold
+
+    monkeypatch.setattr(fr, "_rescued_hold", stamp_after_read)
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.closed == res.asked == []
+    assert res.waiting == 1
+    assert any("refused dispatch" in note for note in res.notes)
+    assert _status(store, task) == status
+    assert _comments(store, task) == comments
+    if action == "fixed":
+        assert ["merge-base", "--is-ancestor", SHA, "origin/main"] in git_calls
+        assert _status(store, diag) == diag_status
+        assert _status(store, gid) == "open" and _gripe_comments(store, gid) == []
 
 
 @pytest.mark.parametrize(
@@ -1736,6 +1801,259 @@ def test_done_node_with_no_live_ask_keeps_its_tag(store: Store) -> None:
     assert res.settled == []
     assert _status(store, ask) == "done"
     assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+def test_second_retag_on_a_consumed_episode_escalates_once(store: Store) -> None:
+    """gr764807: the re-tag after an answered ask re-arms ONCE — the
+    same episode re-tripping with no new job escalates to one ask, and
+    that open ask then holds the node. The
+    re-arm/comment/reset/re-tag loop that wrote 175 of gr697793's
+    rescue comments cannot recur."""
+    root = _root(store)
+    task = _rescued(store, root, cls="stalled", status="doing")
+    job = _newest_job(store, task)
+    ask = _rescue_ask(store, root, task, "stalled", status="done")
+    store.stamp_ref_meta(
+        task, {"rescue_answered": {"cls": "stalled", "ask": ask, "job": job}}
+    )
+
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+    assert res.rearmed == [task] and res.asked == []
+    assert _meta(store, task)["rescue_answered"]["rearmed"]
+
+    # The stall pass re-trips — no job was ever minted (the
+    # ``rescue:`` re-arm comment it writes no longer delays this).
+    fr.enter_rescue(store, task, "stalled", _ev())
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=2))
+
+    assert res.rearmed == [] and res.asked == [task]
+    asks = _ask_refs(store)
+    assert len(asks) == 2
+    assert "second ruling is a human call" in _meta(store, asks[-1])["ask"]["context"]
+
+    # The new open ask holds every later pass: no re-arm, no third ask.
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=3))
+    assert res.rearmed == [] and res.asked == []
+    assert len(_ask_refs(store)) == 2
+
+    # Closing the escalation lets dispatch try again. A refused mint
+    # leaves the job unchanged, so its answer must retain the limit.
+    store.stamp_ref_meta(task, {"op": {"type": "run_slice", "params": {"bogus": 1}}})
+    store.add_tag(
+        asks[-1], Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+    pd.run_pass(store)
+    assert _newest_job(store, task) == job
+    assert _rescue_tags(store, task) == []
+    answered = _meta(store, task)["rescue_answered"]
+    assert answered["ask"] == asks[-1]
+    assert answered["rearmed"]
+    assert answered["escalated"] == asks[-1]
+
+    fr.enter_rescue(store, task, "stalled", _ev())
+    # The tag now stands over the refusal — a pass here would hold the
+    # node unjudged and could never exercise the escalation limit
+    # (td765909 review). Revalidate under the tag: the tick clears the
+    # stamp and mints nothing, so the same newest job trips the
+    # consumed episode's wait branch.
+    store.stamp_ref_meta(task, {"op": "run_slice"})
+    tick = pd.run_pass(store)
+    assert tick.dispatched == 0
+    assert _meta(store, task).get("dispatch_hold") is None
+    assert _newest_job(store, task) == job
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=4))
+    assert res.rearmed == [] and res.asked == []
+    assert len(_ask_refs(store)) == 2
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+def test_a_mid_judgment_refusal_on_the_stale_path_propagates(store: Store) -> None:
+    """td765909 review: ``_ask_node``'s stale close takes the advisory
+    lock like every close — a dispatch refusal committed between the
+    pass's read and that lock blocks it (``_hold_mid_judgment``), and
+    ``_ask_node`` propagates ``"refused"`` so ``_judge_diagnose`` keeps
+    the diagnose task and its verdict instead of spending them on a
+    held node."""
+    root = _root(store)
+    task = _stale_rescued(store, root)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    # The refusal commits after the pass's snapshot and before the
+    # close's lock — stamping before the direct call models that
+    # interleave; ``stamp_ref_meta`` writes no signal row, so the node
+    # stays stale.
+    store.stamp_ref_meta(
+        task,
+        {
+            "dispatch_hold": {
+                "reason": "run_slice not dispatched — meta.op params",
+                "since": "2026-11-20T00:00:00+00:00",
+                "refused": True,
+            }
+        },
+    )
+    res = fr.RescuePassResult(dry_run=False)
+
+    out = fr._ask_node(
+        store,
+        NOW,
+        res,
+        plan,
+        n,
+        "stalled",
+        NOW,
+        "NOFIX — nothing to fix",
+        diagnose="td1",
+        reply=None,
+        pd=pd,
+    )
+
+    assert out == "refused"
+    assert res.closed == [] and res.waiting == 1
+    assert _status(store, task) == "open"
+    assert any("refused dispatch" in note for note in res.notes)
+    assert not any("stale rescue closed" in c for c in _comments(store, task))
+
+
+def test_a_rescued_node_under_a_refused_hold_waits_unjudged(store: Store) -> None:
+    """gr764807 review: the interleave the stall snapshot misses — a
+    node tagged into rescue AFTER dispatch's refusal stamp — is held
+    on the persisted refusal, never judged into the ask no ruling
+    answers; the tick's revalidation clears the stamp once the params
+    are valid, and the same episode is judged next pass."""
+    root = _root(store)
+    task = _node(
+        store,
+        root,
+        meta={"op": {"type": "run_slice", "params": {"bogus": 1}}},
+    )
+    _job(store, task, status="failed")
+    # The tick's own check stamps the refusal on the untagged node…
+    pd.run_pass(store)
+    assert _meta(store, task)["dispatch_hold"]["refused"] is True
+    # …and the tag lands over it (the snapshot race, or a hand rescue).
+    fr.enter_rescue(store, task, "stalled", _ev())
+
+    res = fr.run_rescue_pass(store, NOW)
+
+    assert res.asked == [] and res.diagnosing == [] and res.waiting == 1
+    assert _ask_refs(store) == [] and _diagnose_tasks(store) == []
+    assert any("refused dispatch" in n for n in res.notes)
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+    # The schema fix: the next tick's revalidation clears the stamp —
+    # no hand edit of ``dispatch_hold`` — and the episode is judged.
+    store.stamp_ref_meta(task, {"op": "run_slice"})
+    pd.run_pass(store)
+    assert _meta(store, task).get("dispatch_hold") is None
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+    assert res.asked == [task]
+    assert len(_ask_refs(store)) == 1
+
+
+def test_a_refused_rescue_tagged_node_unwedges_and_rearms_once(store: Store) -> None:
+    """gr764807 review, the wedge td765909 named: refused AND
+    rescue-tagged. Once the params are valid the next tick clears the
+    stamp — no hand edit of ``dispatch_hold`` — and mints nothing while
+    the tag stands; the rescue pass then spends the answered ask on the
+    one re-arm. No ask is minted at any point."""
+    root = _root(store)
+    task = _node(
+        store,
+        root,
+        meta={"op": {"type": "run_slice", "params": {"bogus": 1}}},
+    )
+    job = _job(store, task, status="failed")
+    # The tick refuses the re-mint (the schema slip)…
+    pd.run_pass(store)
+    assert _meta(store, task)["dispatch_hold"]["refused"] is True
+    # …the tag lands over the stamp, and the episode's ask stands
+    # answered with the tick's re-arm already recorded
+    # (``rearmed_by_ask``), so later ticks leave the tag to the rescue
+    # pass.
+    fr.enter_rescue(store, task, "stalled", _ev())
+    ask = _rescue_ask(store, root, task, "stalled", status="done")
+    store.stamp_ref_meta(
+        task,
+        {
+            "rescue_answered": {"cls": "stalled", "ask": ask, "job": job},
+            "rearmed_by_ask": ask,
+        },
+    )
+
+    # While the stamp stands the rescue pass holds the node unjudged —
+    # no re-arm of the answered episode, no ask.
+    res = fr.run_rescue_pass(store, NOW)
+    assert res.rearmed == [] and res.asked == [] and res.waiting == 1
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+    # A tick with the params still bad keeps the stamp.
+    pd.run_pass(store)
+    assert _meta(store, task)["dispatch_hold"]["refused"] is True
+
+    # The schema fix: the next tick clears the stamp and mints nothing
+    # (the tag stays); the rescue pass then re-arms the episode once.
+    store.stamp_ref_meta(task, {"op": "run_slice"})
+    tick = pd.run_pass(store)
+    assert tick.dispatched == 0
+    assert _meta(store, task).get("dispatch_hold") is None
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+    assert _newest_job(store, task) == job
+
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+    assert res.rearmed == [task] and res.asked == []
+    assert _rescue_tags(store, task) == []
+    assert _meta(store, task)["rescue_answered"]["rearmed"]
+    assert _ask_refs(store) == [ask]
+
+
+@pytest.mark.parametrize("action", ["diagnose", "rearm", "answered"])
+def test_refusal_after_rescue_hold_read_prevents_writes(
+    store: Store, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    root = _root(store)
+    cls = "stalled" if action == "answered" else "builder"
+    task = _rescued(store, root, cls=cls, status="doing")
+    if action == "rearm":
+        diag = _minted_diagnose(store, task, root)
+        _job(store, diag, status="succeeded")
+        _comment(store, diag, "handoff: rescue: REARM — use the corrected brief")
+    elif action == "answered":
+        ask = _rescue_ask(store, root, task, cls, status="done")
+        store.stamp_ref_meta(
+            task,
+            {
+                "rescue_answered": {
+                    "cls": cls,
+                    "ask": ask,
+                    "job": _newest_job(store, task),
+                }
+            },
+        )
+    previous_diagnoses = _diagnose_tasks(store)
+    previous_asks = _ask_refs(store)
+    check_hold = fr._rescued_hold
+
+    def stamp_after_read(store_: Store, node: Any) -> str | None:
+        hold = check_hold(store_, node)
+        if node.id == task:
+            assert hold is None
+            store_.stamp_ref_meta(
+                task,
+                {"dispatch_hold": {"refused": True, "reason": "invalid params"}},
+            )
+        return hold
+
+    monkeypatch.setattr(fr, "_rescued_hold", stamp_after_read)
+    res = fr.run_rescue_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.waiting == 1
+    assert any("refused dispatch" in note for note in res.notes)
+    assert res.diagnosing == res.rearmed == res.asked == []
+    assert _diagnose_tasks(store) == previous_diagnoses
+    assert _ask_refs(store) == previous_asks
+    assert _rescue_tags(store, task) == [f"rescue:{cls}"]
+    assert _status(store, task) == "doing"
 
 
 def test_settle_dry_run_writes_nothing(store: Store) -> None:

@@ -336,7 +336,9 @@ class TestMarkWeaveQuest:
         def __init__(self, ref_id: int, meta: dict[str, Any]) -> None:
             self._refs = {ref_id: dict(meta)}
 
-        def stamp_ref_meta(self, ref_id: int, updates: dict[str, Any]) -> None:
+        def stamp_ref_meta(
+            self, ref_id: int, updates: dict[str, Any], *, conn: Any = None
+        ) -> None:
             self._refs.setdefault(ref_id, {}).update(updates)
 
         def get_ref(self, *, kind: str, id: int) -> SimpleNamespace:

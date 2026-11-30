@@ -8175,6 +8175,59 @@ def test_mint_land_checked_param(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "checked" not in minted[0]["params"]
 
 
+def test_every_land_param_emitted_validates_against_the_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr764807 defect 3's contract: every key ``_land_params`` and
+    ``_mint_land`` emit must validate against
+    ``land_slice.PARAMS_SCHEMA`` — a producer/schema drift (the
+    gr697793 ``head`` slip) fails here, not as an invisible refused
+    mint on every tick."""
+    import precis.workers._mint as mint_mod
+    from precis.workers.job_types import land_slice, plan_dispatch
+
+    minted: list[dict[str, Any]] = []
+
+    def fake_once(store: Any, **kw: Any) -> tuple[int, bool]:
+        minted.append(kw)
+        return 555, False
+
+    monkeypatch.setattr(mint_mod, "mint_job_once", fake_once)
+    store = _Store()
+    store.add_todo(42, "Build it")
+    monkeypatch.setattr(store, "tx", lambda: _Tx(), raising=False)
+    ctx = _Ctx(
+        store,
+        {"todo_id": 42, "target_node": "node-a", "repo": "catpath"},
+        plan_root=40,
+    )
+    # The fullest param set the producer emits, and the minimal one.
+    full = run_slice._land_params(
+        ctx, 42, "claude-sub", True, ref="refs/factory/build/42/9", head="d" * 40
+    )
+    assert plan_dispatch._params_problem(land_slice.PARAMS_SCHEMA, full) is None
+    bare = run_slice._land_params(_Ctx(store, {}), 42, None, False, ref=None, head=None)
+    assert plan_dispatch._params_problem(land_slice.PARAMS_SCHEMA, bare) is None
+    # What the minted job carries is the same valid shape.
+    run_slice._mint_land(
+        ctx,
+        42,
+        Path("/t/slice-td42"),
+        "claude-sub",
+        ref="refs/factory/build/42/9",
+        head="d" * 40,
+    )
+    assert (
+        plan_dispatch._params_problem(land_slice.PARAMS_SCHEMA, minted[0]["params"])
+        is None
+    )
+    # And the schema still bites on drift: an unknown key refuses.
+    assert (
+        plan_dispatch._params_problem(land_slice.PARAMS_SCHEMA, {**full, "drift": 1})
+        is not None
+    )
+
+
 def test_poll_failure_releases_lease_and_bumps_attempt(seams: dict[str, Any]) -> None:
     store = _Store()
     store.add_todo(42, "t", tags=("attempt:1",))

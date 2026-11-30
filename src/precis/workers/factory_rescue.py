@@ -13,6 +13,12 @@ hand close won — has its live rescue ask settled ``won't-do`` and its
 blocker edge removed by the same pass. A ``done`` close also sheds the tag
 (gr812810).
 
+The stall clock ignores rescue comments and tags so the watchdog's own
+writes cannot restart the timer. Idle time discounts measured dispatcher
+downtime. Registry and parameter-schema refusals hold without a ruling
+ask because dispatch must fix the mint. An answered ask permits one
+re-arm and one escalation for the same class and newest job.
+
 A node in RESCUE carries the open tag ``rescue:<class>``. ``enter_rescue``
 is the one writer: it tags the node once, files or finds ONE live gripe
 per failure signature (``rescue-sig:<sha12>``), links node → gripe, and
@@ -50,13 +56,15 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from psycopg import Connection
 
 from precis.errors import BadInput, NotFound
 from precis.plans.logbook import log_plan_event
 from precis.plans.nodes import (
+    DISPATCH_HOLD_KEY,
+    RESCUE_PASS_LOCK_KEY,
     any_verdict,
     finish_mint,
     node_kind,
@@ -320,6 +328,29 @@ def _live_sig_gripe(conn: Connection, sig: str) -> int | None:
     return int(row[0]) if row else None
 
 
+def _refusal_reason(hold: Any) -> str | None:
+    """The reason a ``meta.dispatch_hold`` record is the tick's own
+    refused mint — an unregistered job_type or a params-schema
+    rejection, an engine defect no ruling answers (gr764807) — else
+    ``None`` (no hold, or an ordinary dispatcher wait)."""
+    if isinstance(hold, dict) and hold.get("refused"):
+        return str(hold.get("reason") or "refused dispatch")
+    return None
+
+
+def _refusal(
+    store: Store, ref_id: int, *, conn: Connection | None = None
+) -> str | None:
+    """``_refusal_reason`` on the CURRENT persisted ``dispatch_hold`` —
+    read off the live row, never a plan snapshot: the snapshot ages
+    over a pass and dispatch can stamp the refusal mid-pass, so the
+    tag and ask transitions judge the live row (gr764807 review)."""
+    ref = store.fetch_refs_by_ids([ref_id], include_deleted=False, conn=conn).get(
+        ref_id
+    )
+    return _refusal_reason(ref.meta.get(DISPATCH_HOLD_KEY)) if ref is not None else None
+
+
 def enter_rescue(
     store: Store,
     node: int,
@@ -517,8 +548,10 @@ def enter_rescue(
 # (a ``_DOABLE_EXCLUSION_TAGS`` tag or a live ``claimed-by:`` lease on
 # the parent), the coordinator's ``hold:no-dispatch``, the td603849
 # file-overlap sequence (its mint queues; the claim loop skips the job
-# until the blocker lands, gr702610), the free-failure backoff and a
-# ``child-failed:``-latched transient park's ``retry_after`` — and a
+# until the blocker lands, gr702610), the free-failure backoff, a
+# ``child-failed:``-latched transient park's ``retry_after``, a mint the
+# tick's own registry/schema check refused (``dispatch_hold`` stamped
+# ``refused``, an engine defect no ruling answers, gr764807) — and a
 # queued job the claim loop can never take (gr685082, gr788297): its
 # placement tokens (a pinned lane's ``<adapter>_bin``, td543917)
 # advertised by no live host together, or every host able to take it
@@ -731,7 +764,15 @@ def _held_db(store: Store, ref_id: int) -> str | None:
 
 def _signal_rows(store: Store, ids: list[int]) -> dict[int, tuple[Any, ...]]:
     """``{ref_id: (created_at, tag_set, chunk_at, event_at)}`` — the
-    signal sources of the stall clock, one query for every ref."""
+    signal sources of the stall clock, one query for every ref.
+
+    The rescue pass's own bookkeeping never counts (gr764807): on a
+    non-job ref the OPEN ``rescue:*`` tag rows and comment chunks
+    opening ``rescue:`` are excluded — the evidence comment, every
+    ``rescue:`` note the pass leaves, the tag itself. One such comment
+    resetting the clock re-tripped the node it explained on every pass
+    (175 of gr697793's 190). A job's rows are unfiltered: a claimed,
+    logging job is live regardless."""
     if not ids:
         return {}
     with store.pool.connection() as conn:
@@ -739,9 +780,16 @@ def _signal_rows(store: Store, ids: list[int]) -> dict[int, tuple[Any, ...]]:
             """
             SELECT r.ref_id, r.created_at,
                    (SELECT max(rt.created_at) FROM ref_tags rt
-                     WHERE rt.ref_id = r.ref_id),
+                      JOIN tags t ON t.tag_id = rt.tag_id
+                     WHERE rt.ref_id = r.ref_id
+                       AND (r.kind = 'job' OR t.namespace <> 'OPEN'
+                            OR t.value NOT LIKE 'rescue:%%')),
                    (SELECT max(c.created_at) FROM chunks c
-                     WHERE c.ref_id = r.ref_id),
+                     WHERE c.ref_id = r.ref_id
+                       AND (r.kind = 'job'
+                            OR c.chunk_kind
+                               NOT IN ('todo_comment', 'gripe_comment')
+                            OR c.text NOT LIKE 'rescue:%%')),
                    (SELECT max(e.ts) FROM ref_events e
                      WHERE e.ref_id = r.ref_id)
               FROM refs r WHERE r.ref_id = ANY(%s)
@@ -1110,6 +1158,94 @@ def _transient_park(n: Any, jobs: list[Any]) -> tuple[datetime, str] | None:
     return max(stamps), f"retry_after on {', '.join(f'jo{i}' for i in ids)}"
 
 
+#: A gap between ``plan_dispatch`` tick heartbeats longer than this is
+#: dispatcher downtime, not a slow pass (gr764807). Well under
+#: ``TICK_SILENT_AFTER`` — the dead-tick alarm — and well over the
+#: service's per-cycle spacing.
+_TICK_GAP_AFTER = timedelta(minutes=15)
+
+
+def _tick_dead_time(store: Store, since: datetime, now: datetime) -> timedelta:
+    """How much of ``[since, now]`` the ``plan_dispatch`` tick was
+    provably not ticking (gr764807): heartbeat gaps longer than
+    ``_TICK_GAP_AFTER``, each gap less the grace a slow pass keeps,
+    plus the same excess in the silence after the newest beat.
+
+    A ``worker_logs`` row is a beat only for a completed,
+    dispatch-capable pass — the runner's digest row carrying every
+    ``PassResult.counts()`` key, ``report_only`` false, no ``skipped``
+    and no error (gr764807 review). A throttled call mints a bare
+    zero-counts row, a lock-skipped or read-only pass reports without
+    ticking, and a crashed pass is the downtime itself: all four minted
+    rows would otherwise erase the gap they prove. A succeeded
+    ``plan_dispatch`` job's STATUS stamp is a beat only when its
+    ``meta.plan_dispatch`` (the pass's own ``counts()``) says the pass
+    ran — not a dry run, not skipped.
+
+    No beat at or before the end of the window
+    returns 0: unmeasurable downtime is never discounted. The shape
+    this answers is a long silence BETWEEN beats — the 2026-11-16/17
+    landing freeze and outage, whose hours the idle clock counted as
+    the node's own."""
+    from precis.workers.job_types import plan_dispatch as pd
+
+    # The producer's own list: ``cli/worker._plan_tick_pass`` merges
+    # every ``counts()`` key but ``dry_run`` into ``BatchResult.extra``,
+    # so a row carrying all of them ran a real pass.
+    count_keys = sorted(
+        k for k in pd.PassResult(dry_run=False).counts() if k != "dry_run"
+    )
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            """
+            WITH beats AS NOT MATERIALIZED (
+                SELECT rt.created_at AS ts
+                  FROM refs r
+                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
+                  JOIN tags t ON t.tag_id = rt.tag_id
+                 WHERE r.kind = 'job' AND r.retired_at IS NULL
+                   AND r.meta->>'job_type' = 'plan_dispatch'
+                   AND r.meta->'plan_dispatch'->>'dry_run' = 'false'
+                   AND NOT (r.meta->'plan_dispatch' ? 'skipped')
+                   AND t.namespace = 'STATUS' AND t.value = 'succeeded'
+                   AND rt.created_at <= %s
+                UNION ALL
+                SELECT ts FROM worker_logs
+                 WHERE ((payload ? 'handler'
+                         AND payload->>'handler' = ANY(%s))
+                        OR pass = ANY(%s))
+                   AND payload ?& %s::text[]
+                   AND payload->>'report_only' = 'false'
+                   AND NOT (payload ? 'skipped')
+                   AND NOT (payload ? 'error')
+                   AND NOT (payload ? 'error_class')
+                   AND ts <= %s
+            )
+            SELECT ts FROM beats WHERE ts > %s
+            UNION ALL
+            SELECT max(ts) FROM beats WHERE ts <= %s
+            ORDER BY ts
+            """,
+            (
+                now,
+                list(_TICK_PASS_NAMES),
+                list(_TICK_PASS_NAMES),
+                count_keys,
+                now,
+                since,
+                since,
+            ),
+        ).fetchall()
+    beats = [ts for (ts,) in rows if ts is not None]
+    dead = timedelta(0)
+    prev = None
+    for ts in [*beats, now]:
+        if prev is not None:
+            dead += max(timedelta(0), ts - max(since, prev + _TICK_GAP_AFTER))
+        prev = ts
+    return dead
+
+
 def _dispatcher_hold(
     now: datetime, plan: Any, n: Any, jobs: list[Any]
 ) -> tuple[datetime, str] | None:
@@ -1390,12 +1526,24 @@ def _stage_for(
     store: Store, now: datetime, plan: Any, n: Any, is_gate: bool
 ) -> tuple[str, str, Any, str] | None:
     """``(class, stage, newest job or None, stable error_line)`` by stage
-    precedence: cancelled, post-land-write, gate, queued, land/review/
+    precedence: refusal, cancelled, post-land-write, gate, queued, land/review/
     build by live job, idle. ``None`` when the node is parked."""
     from precis.workers.job_types import plan_dispatch as pd
 
     jobs = plan.jobs(n)
     j = jobs[-1] if jobs else None
+    hold_rec = n.meta.get(DISPATCH_HOLD_KEY)
+    if not is_gate and isinstance(hold_rec, dict) and hold_rec.get("refused"):
+        # gr764807: the tick's own registry/schema check refused the
+        # mint — an engine defect no retry/rewrite/drop ruling answers.
+        # The node is held and reported, never rescued; the stamp
+        # clears on the first pass the refusal lifts.
+        return (
+            "parked",
+            "parked",
+            j,
+            f"refused dispatch — {hold_rec.get('reason') or '?'}",
+        )
     if not is_gate and j is not None and j.status == "cancelled":
         # The tick re-queues a cancelled newest job — but only an op on
         # its re-queue allowlist (run_slice plus read-only ops; a
@@ -1496,6 +1644,18 @@ def _stage_for(
         # binary (gr778684): a review waits on the one host-gap ask, a
         # build until its pin drops — a wait, not a per-node stall ask.
         return "parked", "parked", j, f"waiting ({gap_hold['reason']})"
+    hold_rec = n.meta.get(DISPATCH_HOLD_KEY)
+    if isinstance(hold_rec, dict) and hold_rec.get("refused"):
+        # gr764807: the tick's own registry/schema check refused the
+        # mint — an engine defect no retry/rewrite/drop ruling answers.
+        # The node is held and reported, never rescued; the stamp
+        # clears on the first pass the refusal lifts.
+        return (
+            "parked",
+            "parked",
+            j,
+            f"refused dispatch — {hold_rec.get('reason') or '?'}",
+        )
     job_type, params = pd._resolve_op(n)
     if job_type == pd.DEFAULT_OP:
         verdict = _lane_verdict(store, now, plan, n, params)
@@ -1764,6 +1924,17 @@ def _rescue(
     plan: Any = None,
     expect_gate: dict[str, Any] | None = None,
 ) -> None:
+    refused = _refusal(store, ref_id)
+    if refused is not None:
+        # gr764807 review: the stamp landed after this pass's plan
+        # snapshot, where ``_stage_for`` reads — held and reported like
+        # the snapshot-visible refusal, never tagged. A tag still
+        # landing through the residual window (or a hand
+        # ``enter_rescue``) is held by ``_rescued_hold`` on the rescue
+        # pass instead — waiting, never judged into the ask.
+        res.held += 1
+        res.notes.append(f"td{ref_id}: refused dispatch — {refused}; held")
+        return
     if res.dry_run:
         res.would_rescue.append((ref_id, cls, stage))
         res.notes.append(f"td{ref_id}: would rescue ({cls}, stage {stage})")
@@ -2001,7 +2172,36 @@ def _judge_node(
         error_line = "pinned lane held by an open lane-breaker ask past its deadline"
         lines.append(f"lane check: {error_line}")
     deadline = STAGE_DEADLINES[stage]
-    if now - newest <= deadline:
+    dead = timedelta(0)
+    if stage == "idle" and now - newest > deadline:
+        # gr764807: silence while the dispatcher itself was not ticking
+        # is the outage's, not the node's — an idle node had no mint to
+        # miss. The job stages keep the raw clock: a live job is not
+        # the tick's silence. The scan runs only for a node already
+        # past its deadline — an idle node inside it cannot rescue
+        # whatever the probe answers — and a probe failure discounts
+        # nothing rather than ending the pass.
+        try:
+            dead = _tick_dead_time(store, newest, now)
+        except Exception as exc:
+            log.warning(
+                "factory_rescue: dead-time scan for td%d raised; counting no downtime",
+                n.id,
+                exc_info=True,
+            )
+            res.notes.append(
+                f"td{n.id}: dead-time scan failed ({type(exc).__name__}: {exc})"
+            )
+    idle_since = newest + dead
+    if dead:
+        lines.append(f"dispatcher downtime in the idle window: {dead} not counted")
+    if now - idle_since <= deadline:
+        if dead:
+            res.held += 1
+            res.notes.append(
+                f"td{n.id}: {dead} of its idle silence was dispatcher "
+                "downtime — the tick's clock, not the node's"
+            )
         return
     if is_gate and cls == "stalled":
         # gr807328: evaluate the gate itself before rescuing it — an OPEN
@@ -2662,7 +2862,7 @@ DIAGNOSE_TASK_CLASS = "diagnose"
 #: rescue pass's mint/ask/re-arm writes (the ``_SIG_LOCK_KEY`` pattern):
 #: two ticks, or a tick and a hand run, mint one diagnose task, file one
 #: ask and re-arm once per rescue episode.
-_RESCUE_PASS_LOCK_KEY = 0x7265736375657033
+_RESCUE_PASS_LOCK_KEY = RESCUE_PASS_LOCK_KEY
 
 #: Cap on the diagnose task's brief (its whole instruction) and on the
 #: re-arm ``brief:`` comment.
@@ -2916,13 +3116,19 @@ def _closed_rescued(
 def _rescued_hold(store: Store, n: Any) -> str | None:
     """The hold that leaves a rescued node waiting (the pass's rule a):
     the ``_held_tags`` set minus the node's own ``rescue:`` tag — being
-    in rescue is why the node is judged, never a hold — plus STATUS
-    paused on it or an ancestor. ``blocked-by`` and open asks are NOT
-    holds here: the diagnose task and the episode's ask are exactly
-    those blockers, and the pass judges them itself."""
+    in rescue is why the node is judged, never a hold — plus a refused
+    ``dispatch_hold`` read off the live row (gr764807 review: the stamp
+    can land after the tag and after this pass's plan load; the tick's
+    own refusal is an engine defect the pass waits on, never asks) and
+    STATUS paused on it or an ancestor. ``blocked-by`` and open asks
+    are NOT holds here: the diagnose task and the episode's ask are
+    exactly those blockers, and the pass judges them itself."""
     held = _held_tags(n.open_tags, ignore="rescue:")
     if held is not None:
         return held
+    refused = _refusal(store, n.id)
+    if refused is not None:
+        return f"refused dispatch — {refused}"
     with store.pool.connection() as conn:
         ids = [n.id, *_ancestor_ids(conn, n.id)]
         paused = conn.execute(
@@ -3351,6 +3557,18 @@ def _resolve_lane_pin(
     return params, note
 
 
+def _hold_mid_judgment(
+    store: Store, conn: Connection, res: RescuePassResult, ref_id: int
+) -> bool:
+    """Honor a dispatch refusal committed before rescue took the lock."""
+    refused = _refusal(store, ref_id, conn=conn)
+    if refused is None:
+        return False
+    res.waiting += 1
+    res.notes.append(f"td{ref_id}: refused dispatch — {refused} (stamped mid-judgment)")
+    return True
+
+
 def _mint_diagnose(
     store: Store,
     res: RescuePassResult,
@@ -3387,6 +3605,8 @@ def _mint_diagnose(
     root = _plan_root_of(n)
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _hold_mid_judgment(store, conn, res, n.id):
+            return
         # Recheck under the lock: a racing tick that minted while this
         # pass read sees its task committed here, and this pass writes
         # nothing (the ``enter_rescue`` tag-check pattern).
@@ -3518,6 +3738,8 @@ def _rearm_node(
     )
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _hold_mid_judgment(store, conn, res, n.id):
+            return
         # Recheck under the lock: a racer that removed the tag (or
         # re-armed) while this pass read wins; this pass writes nothing.
         tags_now = store.tags_for(n.id, conn=conn)
@@ -3603,14 +3825,15 @@ def _ask_node(
     diagnose: str | None,
     reply: str | None,
     pd: Any,
-) -> int | None:
+    escalation: dict[str, Any] | None = None,
+) -> int | Literal["refused"] | None:
     """File the ONE ruling ask for this rescue episode — the
     ``plan_dispatch._mint_ask`` insert shape (``_mint_ask`` itself is
     unusable: it reads ``plan.jobs(n)[-1]`` and is retry-cap worded; a
     rescued node may have no job) — link the node ``blocked-by`` it,
     stamp ``meta.rescue`` (an existing ``n`` kept; ``n=1`` when a
     diagnose ran this episode) and comment the node. Returns the ask's
-    id, or ``None`` read-only / when a racer filed first."""
+    id, ``"refused"`` for a dispatch hold, or ``None`` when no ask is filed."""
     # gr666159, the same rule on every ask path — the diagnose branches
     # reach here without ``_judge_rescued``'s stale check: never mint an
     # ask on a node whose last real signal is already old; it closes
@@ -3631,7 +3854,7 @@ def _ask_node(
             res.waiting += 1
             res.notes.append(f"td{n.id}: stale; close batch full this pass")
         else:
-            _close_stale(store, now, res, n, cls, last_at)
+            return _close_stale(store, now, res, n, cls, last_at)
         return None
     if res.dry_run:
         res.would.append((n.id, "ask"))
@@ -3693,6 +3916,8 @@ def _ask_node(
         if _episode_ask(conn, n.id, tag_at) is not None:
             res.notes.append(f"td{n.id}: an ask appeared under the lock; skipped")
             return None
+        if _hold_mid_judgment(store, conn, res, n.id):
+            return "refused"
         open_ask = _open_class_ask(conn, n.id, cls)
         if open_ask is not None:
             # One open ask per node and class (gr598110): a racer's — or
@@ -3754,7 +3979,10 @@ def _ask_node(
         if diagnose is not None:
             rescue_meta["n"] = 1
             rescue_meta["diagnose"] = diagnose
-        store.stamp_ref_meta(n.id, {"rescue": rescue_meta}, conn=conn)
+        stamp = {"rescue": rescue_meta}
+        if escalation is not None:
+            stamp["rescue_answered"] = {**escalation, "escalated": int(ref.id)}
+        store.stamp_ref_meta(n.id, stamp, conn=conn)
         _comment(
             store,
             conn,
@@ -3809,6 +4037,7 @@ def _nudge_open_ask(
 
 def _rearm_answered(
     store: Store,
+    now: datetime,
     res: RescuePassResult,
     n: Any,
     cls: str,
@@ -3819,7 +4048,14 @@ def _rearm_answered(
     the answer stands (gr598110, td598406). The tag off, ``STATUS:doing``
     back to ``open`` and every dead ``claimed-by:`` lease released (a
     stuck claim kept ``_step_dispatch`` from the node — the reason it
-    re-tagged at all). Never a second ask for the same class."""
+    re-tagged at all).
+
+    ONCE per episode (gr764807): ``rescue_answered.rearmed`` marks the
+    episode spent, so the NEXT re-tag on the same newest job escalates
+    (:func:`_judge_rescued`) instead of re-arming again — the re-arm's
+    own ``rescue:`` comment no longer counts as a signal, but a node
+    the tick still cannot mint for would otherwise ping-pong through
+    here on every pass pair."""
     ask = stamp.get("ask")
     if res.dry_run:
         res.would.append((n.id, "rearm"))
@@ -3828,6 +4064,8 @@ def _rearm_answered(
     released: list[str] = []
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _hold_mid_judgment(store, conn, res, n.id):
+            return
         # Recheck under the lock (the ``_rearm_node`` pattern): a racer
         # that removed the tag (or moved the node) wins; this pass
         # writes nothing.
@@ -3852,6 +4090,11 @@ def _rearm_answered(
         released = [v for v in current if v.startswith("claimed-by:")]
         for v in released:
             store.remove_tag(n.id, Tag.open(v), conn=conn)
+        store.stamp_ref_meta(
+            n.id,
+            {"rescue_answered": {**stamp, "rearmed": _iso(now)}},
+            conn=conn,
+        )
         _comment(
             store,
             conn,
@@ -3870,7 +4113,8 @@ def _stall_activity_at(store: Store, plan: Any, n: Any) -> datetime:
     counts except the rescue pass's own bookkeeping — the OPEN
     ``rescue:*`` tag rows and comment chunks opening ``rescue:`` (the
     evidence comment and every note the pass leaves; the
-    ``_newest_comment(…, "rescue:")`` convention) — so a human comment,
+    ``_newest_comment(…, "rescue:")`` convention), the same filter
+    :func:`_signal_rows` applies everywhere — so a human comment,
     a re-armed ``brief:`` or a fresh STATUS after the tag keeps the
     node live instead of reading as silence (gr666159 review). A child
     job's signals are unfiltered — a job still claimed or still logging
@@ -3880,30 +4124,8 @@ def _stall_activity_at(store: Store, plan: Any, n: Any) -> datetime:
     td673697 review)."""
     jobs = plan.jobs(n)
     ids = [n.id, *[j.id for j in jobs]]
-    with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.created_at,
-                   (SELECT max(rt.created_at) FROM ref_tags rt
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id
-                       AND (r.kind = 'job' OR t.namespace <> 'OPEN'
-                            OR t.value NOT LIKE 'rescue:%%')),
-                   (SELECT max(c.created_at) FROM chunks c
-                     WHERE c.ref_id = r.ref_id
-                       AND (r.kind = 'job'
-                            OR c.chunk_kind
-                               NOT IN ('todo_comment', 'gripe_comment')
-                            OR c.text NOT LIKE 'rescue:%%')),
-                   (SELECT max(e.ts) FROM ref_events e
-                     WHERE e.ref_id = r.ref_id)
-              FROM refs r WHERE r.ref_id = ANY(%s)
-            """,
-            (ids,),
-        ).fetchall()
-    signals = {int(r[0]): tuple(r[1:]) for r in rows}
     newest, _label, _lines = _node_signals(
-        n, jobs, signals, _unblocked_at(store, plan, n)
+        n, jobs, _signal_rows(store, ids), _unblocked_at(store, plan, n)
     )
     return newest
 
@@ -3915,7 +4137,7 @@ def _close_wont_do(
     n: Any,
     cls: str,
     note: str,
-) -> None:
+) -> Literal["refused"] | None:
     """The won't-do close shared by the orphan and stale paths: STATUS +
     one audit comment + ``meta.rescue`` stamped (an existing ``n`` kept
     — the count is about re-arms, not closes), and every live ask on
@@ -3926,13 +4148,18 @@ def _close_wont_do(
     below is the rescue pass's own and the gate closer does not hold
     it, so without the row-lock recheck a watchdog ``done`` landing
     since this pass read the node could be overwritten with the
-    won't-do — and a spec rewritten since owns its own verdict."""
+    won't-do — and a spec rewritten since owns its own verdict.
+    Returns ``"refused"`` when a dispatch refusal committed mid-judgment
+    blocks the close — the caller propagates it so a diagnose verdict
+    is not spent on a held node (td765909 review) — else ``None``."""
     if res.dry_run:
         res.would.append((n.id, "close"))
         res.notes.append(f"td{n.id}: would close won't-do ({note})")
-        return
+        return None
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _hold_mid_judgment(store, conn, res, n.id):
+            return "refused"
         # Recheck under the lock (the ``_rearm_node`` pattern): a racer
         # that moved the node off the statuses ``_rescued_nodes``
         # selects — a close, a pause — wins; this pass writes nothing.
@@ -3940,7 +4167,7 @@ def _close_wont_do(
         status = next((str(t.value) for t in tags_now if t.prefix == "STATUS"), "open")
         if status not in ("open", "doing"):
             res.notes.append(f"td{n.id}: STATUS {status} under the lock; not closed")
-            return
+            return None
         spec = n.meta.get("gate")
         if isinstance(spec, dict):
             # gr807328 review: serialize with the gate closers on the
@@ -3958,7 +4185,7 @@ def _close_wont_do(
                     else _pd._GATE_SKIP_WHY[skip]
                 )
                 res.notes.append(f"td{n.id}: gate {why} — no won't-do close")
-                return
+                return None
         store.add_tag(
             n.id,
             Tag.closed("STATUS", "won't-do"),
@@ -3993,6 +4220,7 @@ def _close_wont_do(
     root = _plan_root_of(n)
     if root is not None:
         log_plan_event(store, n.id, note, root=root)
+    return None
 
 
 def _close_orphan(
@@ -4020,12 +4248,14 @@ def _close_stale(
     n: Any,
     cls: str,
     last_at: datetime,
-) -> None:
+) -> Literal["refused"] | None:
     """Close the stale rescue ``STATUS:won't-do`` — the node's last real
     signal predates ``STALE_ASK_AFTER``, so the stall it reports is
-    already-old work with nothing left to rule on (gr666159)."""
+    already-old work with nothing left to rule on (gr666159). Returns
+    ``_close_wont_do``'s ``"refused"`` when a mid-judgment dispatch
+    refusal blocked the close."""
     hours = int(STALE_ASK_AFTER.total_seconds() // 3600)
-    _close_wont_do(
+    return _close_wont_do(
         store,
         now,
         res,
@@ -4295,6 +4525,8 @@ def _close_fixed(
     gnote = ""
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _hold_mid_judgment(store, conn, res, n.id):
+            return True
         # Recheck under the lock (the ``_close_orphan`` pattern): a racer
         # that moved the node off open/doing wins; nothing is written.
         tags_now = store.tags_for(n.id, conn=conn)
@@ -4380,13 +4612,15 @@ def _judge_diagnose(
             reply=None,
             pd=pd,
         )
+        if ask_id == "refused":
+            return
         _close_diagnose(
             store,
             res,
             task_id,
             "won't-do",
             f"rescue: diagnose ended — {failed}",
-            superseded=cap_asks,
+            superseded=cap_asks if ask_id is not None else (),
             ask_id=ask_id,
         )
         return
@@ -4412,6 +4646,8 @@ def _judge_diagnose(
             reply=raw,
             pd=pd,
         )
+        if ask_id == "refused":
+            return
         _close_diagnose(
             store,
             res,
@@ -4445,7 +4681,8 @@ def _judge_diagnose(
         reply=raw,
         pd=pd,
     )
-    del ask_id
+    if ask_id == "refused":
+        return
     _close_diagnose(store, res, task_id, "done", None)
 
 
@@ -4497,14 +4734,38 @@ def _judge_rescued(
             return
         _close_orphan(store, now, res, n, cls, term)
         return
-    # gr598110: a re-tag of the class whose ask ``_step_rearm`` already
-    # cleared on the answer — and no job ran since — is the same
-    # episode: re-arm (the answer stands), never a second ask.
+    # With the same class and newest job, the answer buys one re-arm
+    # and one escalation. Once the escalation is answered, another
+    # re-tag stays in rescue until the episode changes (gr764807).
     answered = n.meta.get("rescue_answered")
     if isinstance(answered, dict) and answered.get("cls") == cls:
         jobs = plan.jobs(n)
         if (jobs[-1].id if jobs else None) == answered.get("job"):
-            _rearm_answered(store, res, n, cls, answered)
+            if answered.get("escalated"):
+                res.waiting += 1
+                res.notes.append(
+                    f"td{ref_id}: escalation td{answered['escalated']} already filed; "
+                    "no new job"
+                )
+            elif answered.get("rearmed"):
+                _ask_node(
+                    store,
+                    now,
+                    res,
+                    plan,
+                    n,
+                    cls,
+                    tag_at,
+                    f"re-armed once after ask td{answered.get('ask')} was "
+                    "answered and it re-tripped with no new job — a "
+                    "second ruling is a human call",
+                    diagnose=None,
+                    reply=None,
+                    pd=pd,
+                    escalation=answered,
+                )
+            else:
+                _rearm_answered(store, now, res, n, cls, answered)
             return
     with store.pool.connection() as conn:
         ask = _episode_ask(conn, ref_id, tag_at)

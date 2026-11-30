@@ -11,6 +11,7 @@ target exempt a node."""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
@@ -165,19 +166,61 @@ def _tick_todo(store: Store, *, status: str = "open") -> int:
     return int(ref.id)
 
 
-def _pass_heartbeat(store: Store, *, age: timedelta = timedelta(0)) -> None:
-    """One ``worker_logs`` liveness row for the lane ticker's pass (the
-    runner's BatchResult digest shape, ``payload->>'handler' =
-    'plan_tick'``) stamped ``age`` ago — the service-pass half of the
-    tick's liveness (gr576145)."""
+def _pass_heartbeat(
+    store: Store, *, age: timedelta = timedelta(0), kind: str = "completed"
+) -> None:
+    """One ``worker_logs`` liveness row for the lane ticker's pass
+    (``payload->>'handler' = 'plan_tick'``) stamped ``age`` ago — the
+    service-pass half of the tick's liveness (gr576145).
+
+    ``kind`` picks the row ``cli/worker._plan_tick_pass`` and the runner
+    mint (the ``_result_payload`` shape — every ``PassResult.counts()``
+    key but ``dry_run`` merged under the core fields):
+
+    * ``completed``: a pass that ran — dispatch-capable even when it
+      found no work; the only kind that is a heartbeat (gr764807).
+    * ``throttled``: inside the tick's min interval — a bare
+      zero-counts row, no DB pass.
+    * ``skipped``: another tick held the lock —
+      ``report_only`` + ``skipped``.
+    * ``read_only``: a dry run — the counts are what it *would* do;
+      ``report_only``.
+    * ``failed``: the pass raised — the runner's ``error`` row.
+    """
+    from precis.workers.job_types import plan_dispatch as pd
+
+    counts = {
+        k: v for k, v in pd.PassResult(dry_run=False).counts().items() if k != "dry_run"
+    }
+    payload: dict[str, Any] = {
+        "handler": "plan_tick",
+        "claimed": 0,
+        "ok": 0,
+        "failed": 0,
+        "duration_ms": 3,
+    }
+    if kind == "completed":
+        payload.update(counts)
+        payload["report_only"] = False
+    elif kind == "throttled":
+        payload["report_only"] = False
+    elif kind == "skipped":
+        payload["report_only"] = True
+        payload["skipped"] = "another tick holds the lock"
+    elif kind == "read_only":
+        payload.update(counts)
+        payload["report_only"] = True
+    elif kind == "failed":
+        payload["failed"] = 1
+        payload["error"] = "RuntimeError"
+    else:
+        raise ValueError(f"unknown pass row kind {kind!r}")
     with store.pool.connection() as conn:
         conn.execute(
             "INSERT INTO worker_logs (ts, host, process, level, logger, "
             "message, payload) VALUES (now() - %s::interval, 'h', 'p', "
-            "'INFO', 'precis.workers.runner', 'worker: batch', "
-            "jsonb_build_object('handler', 'plan_tick', 'claimed', 0, "
-            "'ok', 0, 'failed', 0))",
-            (f"{age.total_seconds()} seconds",),
+            "'INFO', 'precis.workers.runner', 'worker: batch', %s::jsonb)",
+            (f"{age.total_seconds()} seconds", json.dumps(payload)),
         )
         conn.commit()
 
@@ -264,6 +307,24 @@ def _stamp_tags(store: Store, ref_id: int, at: datetime) -> None:
         conn.execute(
             "UPDATE ref_tags SET created_at = %s WHERE ref_id = %s", (at, ref_id)
         )
+
+
+def _age_signals(store: Store, ids: list[int], *, by: timedelta) -> None:
+    """Backdate every signal row of ``ids`` — ref, tag sets, chunks,
+    events (the test_factory_rescue_diagnose helper's shape): after it,
+    only a later write reads as activity."""
+    past = datetime.now(UTC) - by
+    with store.pool.connection() as conn:
+        for table, col in (
+            ("refs", "created_at"),
+            ("ref_tags", "created_at"),
+            ("chunks", "created_at"),
+            ("ref_events", "ts"),
+        ):
+            conn.execute(
+                f"UPDATE {table} SET {col} = %s WHERE ref_id = ANY(%s)",
+                (past, ids),
+            )
 
 
 def _job_meta(store: Store, ref_id: int) -> dict[str, Any]:
@@ -2817,6 +2878,303 @@ def test_tick_silent_when_neither_source_moves(store: Store) -> None:
 
     assert res.rescued == [(tid, "tick-silent", "heartbeat")]
     assert _rescue_tags(store, tid) == ["rescue:tick-silent"]
+
+
+# ── gr764807: bookkeeping signals, refusals and tick downtime ──────
+
+
+def test_the_rescues_own_comment_never_resets_the_clock(store: Store) -> None:
+    """gr764807 defect 1: a ``rescue:`` comment the pass itself wrote is
+    not activity — 175 of gr697793's 190 comments were re-trips on the
+    rescue's own bookkeeping resetting then re-tripping the clock. Only
+    the node's real signals judge it."""
+    root = _root(store)
+    task = _node(store, root)
+    job = _job(store, task, status="failed")
+    # Every real signal is an hour old; only the rescue note is fresh.
+    _age_signals(store, [task, job], by=timedelta(hours=1))
+    _comment(
+        store,
+        task,
+        "rescue: stalled re-tagged after ask td9 was answered — the "
+        "answer stands; re-armed, no new ask",
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == [(task, "stalled", "idle")]
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_a_refused_dispatch_is_held_and_reported_not_rescued(
+    store: Store,
+    status: str,
+) -> None:
+    """gr764807 defect 2: a mint the tick's own schema check
+    refused is an engine defect — the node is held and reported as a
+    refused dispatch, never rescued into the unanswerable
+    retry/rewrite/drop ask."""
+    root = _root(store)
+    task = _node(store, root)
+    job = _job(store, task, status=status)
+    _age_signals(store, [task, job], by=timedelta(hours=1))
+    store.stamp_ref_meta(
+        task,
+        {
+            "dispatch_hold": {
+                "reason": "land_slice not dispatched — params carry "
+                "unknown keys ['head']",
+                "since": NOW.isoformat(),
+                "refused": True,
+            }
+        },
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == []
+    assert _rescue_tags(store, task) == []
+    assert any("refused dispatch" in n for n in res.notes)
+
+
+def test_an_unflagged_dispatch_hold_still_stalls(store: Store) -> None:
+    """Only a ``refused`` hold is an engine defect: an ordinary
+    dispatcher wait keeps the old reading — silence past the deadline
+    still rescues."""
+    root = _root(store)
+    task = _node(store, root)
+    job = _job(store, task, status="failed")
+    _age_signals(store, [task, job], by=timedelta(hours=1))
+    store.stamp_ref_meta(
+        task,
+        {
+            "dispatch_hold": {
+                "reason": "held — 'lint' free failure x2 in a row",
+                "since": NOW.isoformat(),
+            }
+        },
+    )
+
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == [(task, "stalled", "idle")]
+
+
+def test_a_refusal_stamped_after_the_snapshot_still_holds(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr764807 review: dispatch's refusal stamp can land after the
+    stall pass's plan snapshot — ``_stage_for`` reads the snapshot, so
+    the tag transition rechecks the live row: the node is held and
+    reported like the snapshot-visible refusal, never rescued."""
+    root = _root(store)
+    task = _node(store, root)
+    job = _job(store, task, status="failed")
+    _age_signals(store, [task, job], by=timedelta(hours=1))
+
+    stage_for = fr._stage_for
+
+    def refuse_mid_pass(
+        store_: Store, now: datetime, plan: Any, n: Any, is_gate: bool
+    ) -> Any:
+        verdict = stage_for(store_, now, plan, n, is_gate)
+        if n.id == task:
+            # Dispatch's stamp lands between the snapshot and the tag.
+            store.stamp_ref_meta(
+                task,
+                {
+                    "dispatch_hold": {
+                        "reason": "land_slice not dispatched — params "
+                        "carry unknown keys ['head']",
+                        "since": NOW.isoformat(),
+                        "refused": True,
+                    }
+                },
+            )
+        return verdict
+
+    monkeypatch.setattr(fr, "_stage_for", refuse_mid_pass)
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == []
+    assert _rescue_tags(store, task) == []
+    assert any("refused dispatch" in n for n in res.notes)
+
+
+def test_dispatcher_downtime_does_not_count_toward_the_idle_clock(
+    store: Store,
+) -> None:
+    """gr764807 (lower confidence): silence while plan_dispatch was not
+    ticking is the outage's, not the node's — heartbeat gaps over
+    ``_TICK_GAP_AFTER`` are discounted. The freeze's false alarms stay
+    held; a node already overdue on live tick time still rescues."""
+    root = _root(store)
+    frozen = _node(store, root, title="silenced by the freeze")
+    stale = _node(store, root, title="stale long before it")
+    frozen_job = _job(store, frozen, status="failed")
+    stale_job = _job(store, stale, status="failed")
+    _age_signals(store, [frozen, frozen_job], by=timedelta(hours=2))
+    _age_signals(store, [stale, stale_job], by=timedelta(hours=3))
+    # Tick alive at -119m and -30s, dead between: ~103 min of downtime
+    # discounted, so ``frozen``'s live-tick silence is ~17 min.
+    _pass_heartbeat(store, age=timedelta(minutes=119))
+    _pass_heartbeat(store, age=timedelta(seconds=30))
+
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == [(stale, "stalled", "idle")]
+    assert _rescue_tags(store, frozen) == []
+    assert _rescue_tags(store, stale) == ["rescue:stalled"]
+    assert any("dispatcher downtime" in n for n in res.notes)
+
+
+def test_dispatcher_downtime_clips_gap_that_started_before_idle(store: Store) -> None:
+    # The grace period starts at the preceding heartbeat. By the time
+    # the node goes idle, the dispatcher has already missed that grace.
+    _pass_heartbeat(store, age=timedelta(minutes=60))
+    _pass_heartbeat(store, age=timedelta(minutes=1))
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT max(ts) FROM worker_logs WHERE payload->>'handler' = 'plan_tick'"
+        ).fetchone()
+    assert row is not None and row[0] is not None
+    now = row[0] + timedelta(minutes=1)
+
+    dead = fr._tick_dead_time(store, now - timedelta(minutes=30), now)
+
+    assert dead == timedelta(minutes=29)
+
+
+def test_only_completed_passes_bridge_a_freeze(store: Store) -> None:
+    """gr764807 review: throttled, lock-skipped, read-only and crashed
+    pass rows are not heartbeats — through a two-hour freeze where only
+    those rows continued, the gap is dispatcher downtime and the node
+    is held, not rescued."""
+    root = _root(store)
+    task = _node(store, root)
+    job = _job(store, task, status="failed")
+    _age_signals(store, [task, job], by=timedelta(hours=2))
+    # Real ticks bracket the freeze; inside it only non-tick rows ran.
+    _pass_heartbeat(store, age=timedelta(minutes=125))
+    for i, kind in enumerate(("throttled", "skipped", "read_only", "failed") * 5):
+        _pass_heartbeat(store, age=timedelta(minutes=115 - 5 * i), kind=kind)
+    _pass_heartbeat(store, age=timedelta(seconds=30))
+
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == []
+    assert _rescue_tags(store, task) == []
+    assert any("dispatcher downtime" in n for n in res.notes)
+
+
+def test_completed_no_work_rows_mean_no_downtime(store: Store) -> None:
+    """gr764807 review: a completed pass that found nothing to do IS a
+    heartbeat — no-work rows every five minutes keep the idle clock
+    running, and the overdue node rescues."""
+    root = _root(store)
+    task = _node(store, root)
+    job = _job(store, task, status="failed")
+    _age_signals(store, [task, job], by=timedelta(hours=2))
+    for age in range(115, 0, -5):
+        _pass_heartbeat(store, age=timedelta(minutes=age))
+    _pass_heartbeat(store, age=timedelta(seconds=30))
+
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert res.rescued == [(task, "stalled", "idle")]
+    assert _rescue_tags(store, task) == ["rescue:stalled"]
+    assert not any("dispatcher downtime" in n for n in res.notes)
+
+
+def test_a_dry_run_or_skipped_tick_job_is_not_a_beat(store: Store) -> None:
+    """gr764807 review: on the job path a succeeded ``plan_dispatch``
+    job is a heartbeat only when its ``meta.plan_dispatch`` — the
+    pass's own ``counts()`` — says the pass ran: a dry run's and a
+    lock-skipped pass's stamps bridge no gap."""
+    root = _root(store)
+    _pass_heartbeat(store, age=timedelta(minutes=125))
+    _pass_heartbeat(store, age=timedelta(seconds=30))
+    dry = _job(
+        store,
+        root,
+        job_type="plan_dispatch",
+        executor="job_inproc",
+        status="succeeded",
+        meta_extra={"plan_dispatch": {"dispatched": 0, "dry_run": True}},
+    )
+    skipped = _job(
+        store,
+        root,
+        job_type="plan_dispatch",
+        executor="job_inproc",
+        status="succeeded",
+        meta_extra={
+            "plan_dispatch": {
+                "dispatched": 0,
+                "dry_run": False,
+                "skipped": "another tick holds the lock",
+            }
+        },
+    )
+    # Their STATUS stamps sit mid-freeze; a pass that did not run must
+    # not bridge the gap.
+    _age_signals(store, [dry, skipped], by=timedelta(minutes=60))
+
+    now = datetime.now(UTC)
+    dead = fr._tick_dead_time(store, now - timedelta(hours=2), now)
+
+    # Beats: -125m and -30s — ~109.5m of dead gap. Were the job stamps
+    # counted the discount would drop to ~94.5m.
+    assert timedelta(minutes=105) < dead < timedelta(minutes=112)
+
+
+def test_a_completed_tick_job_is_a_beat(store: Store) -> None:
+    """The job path's own liveness still counts: a succeeded
+    ``plan_dispatch`` job whose ``meta.plan_dispatch`` reports a real
+    pass bridges the gap its stamp lands in."""
+    root = _root(store)
+    job = _job(
+        store,
+        root,
+        job_type="plan_dispatch",
+        executor="job_inproc",
+        status="succeeded",
+        meta_extra={"plan_dispatch": {"dispatched": 0, "dry_run": False}},
+    )
+    _age_signals(store, [job], by=timedelta(minutes=60))
+
+    now = datetime.now(UTC)
+    dead = fr._tick_dead_time(store, now - timedelta(hours=2), now)
+
+    # The lone beat at -60m leaves only the trailing ~45m over grace
+    # dead; no beat at all would discount nothing.
+    assert timedelta(minutes=40) < dead < timedelta(minutes=50)
+
+
+def test_a_dead_time_probe_failure_counts_no_downtime(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr764807 review: a fault inside ``_tick_dead_time`` is not the
+    pass's — the exception is logged, the node keeps its raw clock
+    (still rescued), and judging goes on for the rest."""
+    root = _root(store)
+    task = _node(store, root)
+    other = _node(store, root, title="also idle")
+    task_job = _job(store, task, status="failed")
+    other_job = _job(store, other, status="failed")
+    _age_signals(store, [task, task_job, other, other_job], by=timedelta(hours=1))
+
+    def boom(store_: Store, since: datetime, now: datetime) -> timedelta:
+        raise RuntimeError("probe down")
+
+    monkeypatch.setattr(fr, "_tick_dead_time", boom)
+    res = fr.run_stall_pass(store, NOW + timedelta(minutes=1))
+
+    assert sorted(res.rescued) == sorted(
+        [(task, "stalled", "idle"), (other, "stalled", "idle")]
+    )
+    assert sum("dead-time scan failed" in n for n in res.notes) == 2
 
 
 # ── the job type ──────────────────────────────────────────────────
