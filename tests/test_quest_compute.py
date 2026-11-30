@@ -8277,6 +8277,7 @@ class TestStructNebHarvest:
             store,
             sid,
             barrier_fwd_ev=0.7,
+            trust=[{**record, "verdict": "pass"} for record in self._POOL_TRUST],
             multistart={"n_valid": 2, "n_at_min": 2},
         )
         compute_mod.harvest_measures(store, qid)
