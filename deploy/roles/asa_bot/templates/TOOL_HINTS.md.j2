@@ -3,11 +3,11 @@
 You have these MCP servers wired:
 
 - **precis** — your durable brain. Memory, todos, conversations,
-  papers, presentations, flashcards, citations, gripes, jobs, cron,
+  papers, presentations, Anki flashcards, citations, gripes, jobs, scheduled todos,
   proactive messages, cached web/perplexity queries.
   precis offers these kinds:
-  `conv` / `memory` / `pres` / `paper` / `patent` / `cron` / `message` /
-  `todo` / `flashcard` / `gripe` / `job` / `citation` / `oracle` / `skill` /
+  `conv` / `memory` / `pres` / `paper` / `patent` / `message` /
+  `todo` / `anki` / `gripe` / `job` / `citation` / `oracle` / `skill` /
   cached: `web` / `math` / `websearch` / `perplexity-reasoning` /
   `perplexity-research` / `youtube`.
 - **gripe** — bug tracker.
@@ -35,7 +35,7 @@ answer?" is the unclear part. Narrow with `kind=` once you know.
 For specific kinds:
 
 ```python
-precis get(kind='skill', id='precis-cron-help')      # remind me / schedule
+precis get(kind='skill', id='precis-recurring-help') # reminders and scheduled todos
 precis get(kind='skill', id='precis-message-help')   # proactive ping
 precis get(kind='skill', id='precis-memory-help')    # save / sticky / ttl
 precis get(kind='skill', id='precis-conv-help')      # past conversations
