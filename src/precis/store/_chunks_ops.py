@@ -1809,8 +1809,14 @@ class ChunkStore:
                 )
             # Stable chunk tie-break keeps fused pages repeatable.
             return (
-                f"SELECT {proj}, {_REFS_COLS_ALIASED}, {rank} AS rank "
-                f"{source_sql} ORDER BY rank DESC, c.chunk_id ASC LIMIT %s OFFSET %s"
+                "WITH ranked AS ("
+                f"SELECT c.chunk_id, c.ref_id, {rank} AS rank {source_sql} "
+                "ORDER BY rank DESC, c.chunk_id ASC LIMIT %s OFFSET %s"
+                ") "
+                f"SELECT {proj}, {_REFS_COLS_ALIASED}, ranked.rank "
+                "FROM ranked JOIN chunks c ON c.chunk_id = ranked.chunk_id "
+                "JOIN refs r ON r.ref_id = ranked.ref_id "
+                "ORDER BY ranked.rank DESC, ranked.chunk_id ASC"
             )
 
         from precis.store.pool import apply_checkout_budget
@@ -2460,18 +2466,19 @@ class ChunkStore:
         lex_any_union = ""
         lex_any_score = ""
         if or_leg:
-            rare_order = "(c.ref_id = ANY(%s)) DESC, " if rare_refs else ""
+            rare_tier = "NOT (c.ref_id = ANY(%s))" if rare_refs else "false"
             lex_any_cte = f"""lex_any AS (
-                SELECT c.chunk_id AS cid,
-                       row_number() OVER (
-                           ORDER BY {rare_order}ts_rank_cd(c.tsv, oq.oq, {LEX_RANK_NORMALIZATION}) DESC, c.chunk_id
-                       ) AS rnk
-                FROM {lexical_source},
-                     (SELECT {_OR_TSQUERY}) oq(oq)
-                WHERE c.tsv @@ oq.oq
-                      {where_extra}
-                      AND NOT EXISTS (SELECT 1 FROM lex)
-                LIMIT %s
+                SELECT cid, row_number() OVER (ORDER BY tier, score DESC, cid) AS rnk
+                FROM (
+                    SELECT c.chunk_id AS cid, {rare_tier} AS tier,
+                           ts_rank_cd(c.tsv, oq.oq, {LEX_RANK_NORMALIZATION}) AS score
+                    FROM {lexical_source}, (SELECT {_OR_TSQUERY}) oq(oq)
+                    WHERE c.tsv @@ oq.oq
+                          {where_extra}
+                          AND NOT EXISTS (SELECT 1 FROM lex)
+                    ORDER BY tier, score DESC, cid
+                    LIMIT %s
+                ) candidates
             ),
             """
             lex_any_union = "SELECT cid FROM lex_any\n                    UNION\n                    "
@@ -2565,17 +2572,16 @@ class ChunkStore:
         outer_page = "" if collect_pool else "LIMIT %s OFFSET %s"
         sql = f"""
             WITH lex AS (
-                SELECT c.chunk_id AS cid,
-                       row_number() OVER (
-                           -- chunk_id tiebreak: same determinism fix as
-                           -- search_chunks_lexical (rank ties shuffle).
-                           ORDER BY ts_rank_cd(c.tsv, qq.qq, {LEX_RANK_NORMALIZATION}) DESC, c.chunk_id
-                       ) AS rnk
-                FROM {lexical_source},
-                     websearch_to_tsquery('english', %s) qq(qq)
-                WHERE c.tsv @@ qq.qq
-                      {where_extra}
-                LIMIT %s
+                SELECT cid, row_number() OVER (ORDER BY score DESC, cid) AS rnk
+                FROM (
+                    SELECT c.chunk_id AS cid,
+                           ts_rank_cd(c.tsv, qq.qq, {LEX_RANK_NORMALIZATION}) AS score
+                    FROM {lexical_source}, websearch_to_tsquery('english', %s) qq(qq)
+                    WHERE c.tsv @@ qq.qq
+                          {where_extra}
+                    ORDER BY score DESC, cid
+                    LIMIT %s
+                ) candidates
             ),
             {lex_any_cte}{sem_raw_cte}sem AS (
                 SELECT x.cid, x.d, row_number() OVER (ORDER BY x.d ASC) AS rnk
