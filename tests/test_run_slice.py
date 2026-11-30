@@ -8563,10 +8563,15 @@ def review_launch_history(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
     launches: list[datetime] = []
 
     def execute(_sql: str, params: tuple[int, datetime, str]) -> types.SimpleNamespace:
+        if "job_event" not in _sql:
+            # any other query through this connection (for example
+            # _blocked_by_ci_digest) sees no rows
+            return types.SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
         todo_id, since, prefix = params
         assert todo_id == 42 and prefix == "run_slice: launched td42 "
         return types.SimpleNamespace(
-            fetchone=lambda: (1,) if any(at >= since for at in launches) else None
+            fetchone=lambda: (1,) if any(at >= since for at in launches) else None,
+            fetchall=lambda: [],
         )
 
     conn = types.SimpleNamespace(execute=execute)
