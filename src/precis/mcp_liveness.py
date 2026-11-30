@@ -185,6 +185,7 @@ def _deadlined(
             log.debug("mcp liveness: probe call failed", exc_info=True)
             elapsed = time.monotonic() - started
             outcome.append(f"{type(exc).__name__}: {exc} after {elapsed:.1f}s")
+            log.debug("mcp-liveness probe call failed", exc_info=True)
         else:
             outcome.append(None)
 

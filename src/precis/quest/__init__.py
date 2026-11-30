@@ -25,8 +25,6 @@ Package-level invariants (detail lives on the named module):
   strips citation decoration and legacy capped stubs (cap before strip,
   so a filed key re-keys to itself); repeats bump even parked gripes
   without merging distinct lane prefixes.
-- **Literature continuations freeze the default upper bound** so later
-  arrivals cannot shift page offsets.
 - **Operational commits advance ticks.**
 - **Acquire folds spend no fetch slot.** The logbook names the held survivor.
 - **Environment objectives preserve missing evidence.**

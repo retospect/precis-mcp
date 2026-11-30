@@ -37,7 +37,8 @@ support, no literature, low-mastery served concepts, un-answered hypotheses);
 queue.
 
 ``view='synthesis'`` linearises the quest graph for the writer and attaches
-live frontier figures as MCP images.
+live frontier figures as MCP images. ``view='literature'`` continuations
+freeze the default upper bound, so later arrivals cannot shift page offsets.
 """
 
 from __future__ import annotations
@@ -2501,7 +2502,7 @@ class QuestHandler(NumericRefHandler):
         try:
             states = dark_switch_states(self.store)
         except Exception:
-            log.debug("quest: loop switch state unreadable", exc_info=True)
+            log.debug("quest status: dark-switch read failed", exc_info=True)
             return "loop: unknown"
         for row in states:
             if row.get("service") == "quest_loop_reconcile":
