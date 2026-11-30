@@ -570,22 +570,26 @@ def _parked_reason(meta: dict[str, Any]) -> str:
     return line if len(line) <= 160 else line[:159] + "…"
 
 
-# ── put(mode='setting') + id='/claim' — the ``claim.*`` app_state knobs
-# (gr556919) ─────────────────────────────────────────────────────────
+# ── put(mode='setting') + id='/claim' — the ``claim.*`` and
+# ``census.resident.*`` app_state knobs (gr556919, gr815430) ────────────
 #: The three override families the claim substrate reads live out of
 #: ``app_state``: a per-host running cap per job_type (``0`` suspends the
 #: type entirely), a per-executor slicing flag, and a per-executor slice
 #: wall budget in seconds. Before this door an override needed a raw
 #: ``INSERT INTO app_state`` through prod-psql — which agents may not
-#: write. The setter validates the key against the job_type / executor
-#: registries and the value's type+range, requires a reason, and audits
-#: each write to ``worker_logs`` (the ``precis limits`` precedent).
+#: write. The setter validates a ``claim.*`` key against the job_type /
+#: executor registries and the value's type+range; a
+#: ``census.resident.<host>:<owner>:<name>`` key is checked for shape
+#: only (the host is whichever worker reads it). Both require a reason
+#: and audit each write to ``worker_logs`` (the ``precis limits``
+#: precedent).
 _CLAIM_MAX_RUNNING_MAX = 64
 
-#: Only the CLI may write a ``claim.*`` override — an
-#: explicit allowlist, NOT the ``is_owner`` gradient: the deployed worker
-#: lanes run ``PRECIS_SOURCE=precis-worker*``, which ``is_owner``'s
-#: forward-compatible "unknown → owner" default would wave through.
+#: Only the CLI may write a ``claim.*`` / ``census.resident.*``
+#: override — an explicit allowlist, NOT the ``is_owner`` gradient: the
+#: deployed worker lanes run ``PRECIS_SOURCE=precis-worker*``, which
+#: ``is_owner``'s forward-compatible "unknown → owner" default would
+#: wave through.
 _CLAIM_SETTING_SOURCES: frozenset[str] = frozenset({"cli"})
 
 _CLAIM_SETTING_NEXT = (
@@ -593,8 +597,10 @@ _CLAIM_SETTING_NEXT = (
     "'claim.max_running.<job_type>' | 'claim.slicing.<executor>' | "
     "'claim.slice_s.<executor>' | 'claim.executor_cap.<executor>[.<host>]' | "
     "'claim.reserve.<executor>[.<host>]' | "
-    "'claim.footprint.<work>.cpu_milli', 'value': <v>, 'reason': '<why>'}; "
-    "clear with args={'key': ..., 'unset': true, 'reason': ...})"
+    "'claim.footprint.<work>.cpu_milli' | "
+    "'census.resident.<host>:<owner>:<name>' (value True), "
+    "'value': <v>, 'reason': '<why>'}; "
+    "clear with args={'key': ..., 'unset': True, 'reason': ...})"
 )
 
 #: Ceiling on a ``claim.footprint.<work>.cpu_milli`` override — 256 cores;
@@ -621,14 +627,37 @@ def _work_footprint_defaults() -> dict[str, Any]:
     return dict(_WORK_FOOTPRINTS)
 
 
+def _census_resident_leaf(key: str) -> str:
+    """Validate ``census.resident.<host>:<owner>:<name>``: the fields are
+    ``:``-separated because both a hostname and a process/container name
+    may carry dots (owner ``*`` = any; name keeps a tag's own ``:``)."""
+    from precis.workers.heartbeat import (
+        CENSUS_RESIDENT_KEY_PREFIX,
+        parse_census_resident_key,
+    )
+
+    if parse_census_resident_key(key) is None:
+        raise BadInput(
+            f"{key!r}: expected {CENSUS_RESIDENT_KEY_PREFIX}<host>:<owner>:<name> "
+            "(<owner> is the launching user, '*' for any; <name> the exact "
+            "process or container name)",
+            next=_CLAIM_SETTING_NEXT,
+        )
+    return key[len(CENSUS_RESIDENT_KEY_PREFIX) :]
+
+
 def _claim_setting_leaf(key: str) -> str:
     """Split ``claim.<family>.<leaf>`` and validate the leaf names a real
     job_type / executor — a typo'd override must refuse at write time, not
-    sit inert in ``app_state``. ``claim.executor_cap`` / ``claim.reserve``
+    sit inert in ``app_state``. ``census.resident.*`` keys route to
+    :func:`_census_resident_leaf` (shape only, not checked against the
+    registries). ``claim.executor_cap`` / ``claim.reserve``
     also accept ``<executor>.<host>`` (gr676054: the per-host override the
     claim pass reads before the unsuffixed key); the host part is free-form
     but never empty. ``claim.footprint`` takes ``<work>.cpu_milli`` with
     ``<work>`` a run_slice work class (gr741695)."""
+    if key.startswith("census.resident."):
+        return _census_resident_leaf(key)
     if key.startswith(_FOOTPRINT_KEY_PREFIX):
         leaf = key[len(_FOOTPRINT_KEY_PREFIX) :]
         work, _dot, field_name = leaf.rpartition(".")
@@ -689,6 +718,14 @@ def _claim_setting_leaf(key: str) -> str:
 def _claim_setting_value(key: str, value: Any) -> str:
     """The canonical ``app_state`` string for ``key``'s typed value, or
     BadInput naming the accepted shape."""
+    if key.startswith("census.resident."):
+        if value is not True:
+            raise BadInput(
+                f"{key!r} takes value True (declare) — or args={{'unset': "
+                "True} to withdraw it",
+                next=_CLAIM_SETTING_NEXT,
+            )
+        return "true"
     if key.startswith(_FOOTPRINT_KEY_PREFIX):
         if isinstance(value, float) and value.is_integer():
             value = int(value)
@@ -2696,9 +2733,15 @@ class JobHandler(NumericRefHandler):
         ``claim.slice_s.<executor>`` (the per-claim wall budget;
         ``PRECIS_JOB_SLICE_S``, else :data:`DEFAULT_SLICE_S`), plus
         ``claim.footprint.<work>.cpu_milli`` (a run_slice work class's
-        spawn-ledger CPU, gr741695). Read-only —
+        spawn-ledger CPU, gr741695). A second section lists the audited
+        standing residents of the unadmitted-load census —
+        ``census.resident.<host>:<owner>:<name>`` declarations with who
+        declared each and why (gr815430); the view lists every resident
+        declared through the setting (resident keys are checked for
+        their shape only, not against the registries). Read-only —
         writes go through ``put(kind='job', mode='setting', ...)``, which
-        validates the key against the job_type / executor registries and
+        validates a ``claim.*`` key against the job_type / executor
+        registries (a ``census.resident.*`` key's shape only) and
         audits the change to ``worker_logs``. A row whose leaf names no
         current job_type / executor still renders (default ``-``) so a
         stale override stays visible instead of vanishing.
@@ -2769,7 +2812,7 @@ class JobHandler(NumericRefHandler):
             "factory launch reserves. Write: "
             "put(kind='job', mode='setting', args={'key': ..., "
             "'value': <v>, 'reason': '<why>'}) or args={'key': ..., "
-            "'unset': true, 'reason': ...}.",
+            "'unset': True, 'reason': ...}.",
             "",
             "## claim.max_running.<job_type>",
         ]
@@ -2959,6 +3002,56 @@ class JobHandler(NumericRefHandler):
             lines.append(
                 render_agent_table(occ, schema=["executor", "job_type", "running"])
             )
+        with self.store.pool.connection() as conn:
+            resident_rows = conn.execute(
+                "SELECT key, value, updated_at FROM app_state "
+                "WHERE key LIKE 'census.resident.%' ORDER BY key"
+            ).fetchall()
+        lines += [
+            "",
+            "## census.resident.<host>:<owner>:<name>",
+            "",
+            "Standing residents the unadmitted-load census skips: the "
+            "launching user ('*' = any) AND the exact process name on that "
+            "host (containers: owner '*', exact container name or exact "
+            "image). Read every heartbeat, no restart. Declare: "
+            "put(kind='job', mode='setting', args={'key': "
+            "'census.resident.<host>:<owner>:<name>', 'value': True, "
+            "'reason': '<why>'}); withdraw with 'unset': True. Every "
+            "resident declared through the setting lists here.",
+        ]
+        res_out = []
+        for rk, rv, rts in resident_rows:
+            from precis.workers.heartbeat import parse_census_resident_key
+
+            parsed = parse_census_resident_key(str(rk))
+            if parsed is None:
+                continue
+            try:
+                meta = json.loads(str(rv))
+            except ValueError:
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            res_out.append(
+                {
+                    "host": parsed[0],
+                    "owner": parsed[1],
+                    "name": parsed[2],
+                    "by": str(meta.get("by") or "-"),
+                    "reason": str(meta.get("reason") or "-"),
+                    "updated": _limits_ts(rts),
+                }
+            )
+        if res_out:
+            lines.append(
+                render_agent_table(
+                    res_out,
+                    schema=["host", "owner", "name", "by", "reason", "updated"],
+                )
+            )
+        else:
+            lines.append("no declared residents.")
         if other:
             lines += [
                 "",
@@ -2971,7 +3064,8 @@ class JobHandler(NumericRefHandler):
             + len(flag_rows)
             + len(budget_rows)
             + len(lane_rows)
-            + len(fp_rows),
+            + len(fp_rows)
+            + len(res_out),
         )
 
     def _render_throughput_view(self, query_string: str) -> Response:
@@ -4911,16 +5005,22 @@ class JobHandler(NumericRefHandler):
     def _put_claim_setting(
         self, *, key: Any, value: Any, reason: Any, unset: Any, **_kw: Any
     ) -> Response:
-        """Set or clear a ``claim.*`` ``app_state`` override (gr556919).
+        """Set or clear a ``claim.*`` / ``census.resident.*`` ``app_state``
+        override (gr556919, gr815430).
 
         ``put(kind='job', mode='setting', args={'key':
         'claim.max_running.<job_type>' | 'claim.slicing.<executor>' |
-        'claim.slice_s.<executor>' | 'claim.footprint.<work>.cpu_milli',
-        'value': <v>, 'reason': '<why>'})``;
-        ``args={'key': ..., 'unset': true, 'reason': ...}`` clears the
-        override. Mints no job row — every mint kwarg is refused. The key
-        must name a real job_type / executor / work class and the value
-        the family type (max_running int 0..64 — ``0`` suspends the type;
+        'claim.slice_s.<executor>' | 'claim.footprint.<work>.cpu_milli' |
+        'census.resident.<host>:<owner>:<name>', 'value': <v>, 'reason':
+        '<why>'})``; the last declares a standing resident of the
+        admission census on one host (value ``True``; stored with who and
+        why, read each beat, no restart; a resident key is checked for
+        its shape only, not against the job_type / executor registries);
+        ``args={'key': ..., 'unset': True, 'reason': ...}`` clears the
+        override. Mints no job row — every mint kwarg is refused. A
+        ``claim.*`` key must name a real job_type / executor / work class
+        and the value the family type (max_running int 0..64 — ``0``
+        suspends the type;
         slicing bool; slice_s positive seconds; footprint cpu_milli a
         positive int). ``reason=`` is required: the
         change (who, when, old → new, why) lands in ``worker_logs``, the
@@ -4943,13 +5043,15 @@ class JobHandler(NumericRefHandler):
             or current_background_actor() is not None
         ):
             raise Denied(
-                f"claim.* overrides are operator knobs — source {source!r} "
-                "may not write them",
+                "claim.* / census.resident.* overrides are operator knobs "
+                f"— source {source!r} may not write them",
                 next="run from the CLI (source cli)",
             )
         if not isinstance(key, str) or not key.strip():
             raise BadInput(
-                "mode='setting' requires args={'key': 'claim.<family>.<name>'}",
+                "mode='setting' requires args={'key': "
+                "'claim.<family>.<name>' | "
+                "'census.resident.<host>:<owner>:<name>'}",
                 next=_CLAIM_SETTING_NEXT,
             )
         key = key.strip()
@@ -4965,7 +5067,7 @@ class JobHandler(NumericRefHandler):
         if unset_flag:
             if value is not None:
                 raise BadInput(
-                    "args={'unset': true} and 'value' are mutually exclusive",
+                    "args={'unset': True} and 'value' are mutually exclusive",
                     next=_CLAIM_SETTING_NEXT,
                 )
             stored: str | None = None
@@ -4973,7 +5075,7 @@ class JobHandler(NumericRefHandler):
             if value is None:
                 raise BadInput(
                     "mode='setting' requires args={'value': <v>} — or "
-                    "args={'unset': true} to clear the override",
+                    "args={'unset': True} to clear the override",
                     next=_CLAIM_SETTING_NEXT,
                 )
             stored = _claim_setting_value(key, value)
@@ -4986,6 +5088,8 @@ class JobHandler(NumericRefHandler):
 
         ctx = current_revision_context()
         actor = (ctx.actor if ctx else None) or source or "agent"
+        if stored is not None and key.startswith("census.resident."):
+            stored = json.dumps({"by": actor, "reason": reason_s}, sort_keys=True)
         with self.store.tx() as conn:
             row = conn.execute(
                 "SELECT value FROM app_state WHERE key = %s FOR UPDATE", (key,)
@@ -5033,8 +5137,12 @@ class JobHandler(NumericRefHandler):
             body=(
                 f"{'cleared' if unset_flag else 'set'} {key}: "
                 f"{shown_old} -> {shown_new} by {actor}: {reason_s}. "
-                "effective on the next claim cycle; current: "
-                "get(kind='job', id='/claim')"
+                + (
+                    "applies on the host's next heartbeat (no restart); "
+                    if key.startswith("census.resident.")
+                    else "effective on the next claim cycle; "
+                )
+                + "current: get(kind='job', id='/claim')"
             )
         )
 

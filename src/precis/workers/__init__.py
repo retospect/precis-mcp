@@ -76,8 +76,9 @@ checked inside heavy-executor claims.
 :func:`.admission.admit` atomically reserves ``resource_slots`` (gr647996).
 :mod:`.heartbeat` reconciles load using Darwin physical footprint from
 ``top``, since fallback ``ps`` RSS overstates compressed VM memory;
-``meta`` UPSERTs the latest snapshot, ``host_heartbeat_log`` the series.
-Inherited cgroups cannot establish service identity.
+``meta`` holds the latest snapshot, ``host_heartbeat_log`` the series.
+Cgroups lack service identity. Residents: ``census.resident``
+settings, ``PRECIS_CENSUS_EXEMPT``.
 
 Scheduler cadences
 ------------------

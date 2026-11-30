@@ -336,3 +336,31 @@ def test_claim_view_marks_where_each_footprint_applies(jobs: JobHandler) -> None
     assert _claim_row(body, "dep_check")[5] == "detached launch only"
     assert _claim_row(body, "boundary_probe")[5] == "detached launch only"
     assert _claim_row(body, "land")[5] == "spawn"
+
+
+def test_census_resident_declare_read_withdraw(jobs: JobHandler, store: Store) -> None:
+    # a dotted host must round-trip intact through set, parse and view
+    key = "census.resident.gatehost.local:reto:com.apple.Virtualization.VirtualMachine"
+
+    _set(jobs, key, True, reason="Reto's own colima VM is a permanent resident")
+
+    stored = json.loads(store.get_setting(key) or "")
+    assert stored["reason"] == "Reto's own colima VM is a permanent resident"
+    assert stored["by"]
+    view = jobs.get(id="/claim").body
+    assert "census.resident" in view
+    assert "gatehost.local" in view
+    assert "com.apple.Virtualization.VirtualMachine" in view
+    assert "permanent resident" in view
+
+    jobs.put(mode="setting", key=key, unset=True, reason="gone")
+    assert store.get_setting(key) is None
+
+
+def test_census_resident_refuses_bad_key_and_value(jobs: JobHandler) -> None:
+    with pytest.raises(BadInput):
+        _set(jobs, "census.resident.gatehost:reto", True)
+    with pytest.raises(BadInput):
+        _set(jobs, "census.resident.gatehost.reto.vm", True)  # dot-split form
+    with pytest.raises(BadInput):
+        _set(jobs, "census.resident.gatehost:reto:vm", 3)

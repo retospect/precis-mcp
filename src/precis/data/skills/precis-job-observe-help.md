@@ -16,6 +16,7 @@ answers:
   - when does a cadence fire next?
   - is a live switch (app_settings / service_config row) set?
   - which claim.* overrides are set, vs the code defaults?
+  - which standing residents has the unadmitted-load census been told to skip?
   - how many garden proposals were approved, rejected or held for a human?
 applies-to: get/search/put (kind='job')
 tags: workflow, verbs, troubleshooting
@@ -388,8 +389,12 @@ get(kind="job", id="/claim")
 The `claim.*` `app_state` knobs the claim substrate reads live
 (`max_running`, `slicing`, `slice_s`, `executor_cap`, `reserve`), next
 to their code defaults, plus live per-`job_type` occupancy for the
-capped executors. What each knob means and how to set it:
-[[precis-job-ops-help]].
+capped executors. A second section lists the audited standing
+residents of the unadmitted-load census — every
+`census.resident.<host>:<owner>:<name>` declaration with who declared
+it and why (gr815430). The view lists every resident declared through
+the setting; the legacy `PRECIS_CENSUS_EXEMPT` is not listed. What each
+knob means and how to set it: [[precis-job-ops-help]].
 
 ## How healthy is the secrets vault? — /secrets
 

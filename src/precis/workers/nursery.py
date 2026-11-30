@@ -2095,8 +2095,11 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
     hold on this host's slots names no pid here), a running job's
     ``compute_handle`` / ``meta.container`` / deterministic container
     ``--name``, or an init-managed service (``ppid == 1`` alone doesn't
-    declare one — reparented orphans face the match too), and writes what
-    matches nothing to ``host_heartbeat.meta.unadmitted`` with a
+    declare one — reparented orphans face the match too). A declared
+    resident — a ``census.resident.<host>:<owner>:<name>`` setting whose
+    owner ('*' = any) and name match, or a ``PRECIS_CENSUS_EXEMPT``
+    regex — suppresses the entry before it lands; what matches nothing
+    writes to ``host_heartbeat.meta.unadmitted`` with a
     consecutive-``beats`` counter. Fire per host on any entry persisting
     two beats (a transient compile is one beat; the gr601479-class
     unadmitted gate/container is two). Entries carry
@@ -2148,7 +2151,13 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
                     f"holder for 2+ consecutive beats — {shown}. Every launch "
                     "must go through precis.workers.admission (gr647996): find "
                     "what launched these and route it through admit()/spawn(), "
-                    "or declare it a standing resident via PRECIS_CENSUS_EXEMPT."
+                    "or declare it a standing resident of this host "
+                    "(<owner> is the launching user — '*' matches any "
+                    "owner and is required for a container, where <name> "
+                    "is the exact container name or image): "
+                    "put(kind='job', mode='setting', args={'key': "
+                    "'census.resident.<host>:<owner>:<name>', 'value': True, "
+                    "'reason': '<why>'})."
                 ),
             )
         )

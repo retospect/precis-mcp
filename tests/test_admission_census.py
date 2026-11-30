@@ -28,7 +28,9 @@ from precis.workers import heartbeat as hb
 pytestmark = pytest.mark.db
 
 
-def _row(pid, pgid, ppid, *, rss_mb=0.0, cpu=0.0, age_s=120.0, comm="proc"):
+def _row(
+    pid, pgid, ppid, *, rss_mb=0.0, cpu=0.0, age_s=120.0, comm="proc", owner="svc"
+):
     return {
         "pid": pid,
         "pgid": pgid,
@@ -36,6 +38,7 @@ def _row(pid, pgid, ppid, *, rss_mb=0.0, cpu=0.0, age_s=120.0, comm="proc"):
         "rss_mb": rss_mb,
         "cpu": cpu,
         "age_s": age_s,
+        "owner": owner,
         "comm": comm,
     }
 
@@ -145,8 +148,8 @@ def test_darwin_footprint_parses_top_sample(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 _PS_CENSUS_OUT = (
-    "  101   101     1 90177536  2.0 10:00 VirtualMachine\n"
-    "  202   202     1   102400  0.5 05:00 python3.11\n"
+    "  101   101     1 90177536  2.0 10:00   501 VirtualMachine\n"
+    "  202   202     1   102400  0.5 05:00   501 python3.11\n"
 )
 
 
@@ -629,6 +632,42 @@ def test_census_exempt_env(store, monkeypatch):
     assert meta["unadmitted"] == []
 
 
+def test_census_resident_setting_matches_owner_and_name(store, monkeypatch):
+    host = "census-h6b.local"  # dotted: the key split must not eat it
+    vm = "com.apple.Virtualization.VirtualMachine"
+    rows = [
+        _row(951, 951, 7, rss_mb=900.0, comm=vm, owner="reto"),
+        _row(952, 952, 7, rss_mb=800.0, comm=vm, owner="deploy"),
+    ]
+    store.set_setting(hb.census_resident_key(host, "reto", vm), "{}")
+    # another host's declaration must not apply here — the shorter host
+    # "census-h6b" shares our host's prefix, so the ':' terminator is what
+    # keeps its residents out of our LIKE scan
+    store.set_setting(hb.census_resident_key("census-h6b", "deploy", vm), "{}")
+    _stub_census_io(monkeypatch, rows=rows)
+    meta = hb._admission_census(store, host)
+    assert [e["pgid"] for e in meta["unadmitted"]] == [952]
+
+
+def test_census_resident_wildcard_owner_exempts_container(store, monkeypatch):
+    host = "census-h6c"
+    store.set_setting(hb.census_resident_key(host, "*", "sglang"), "{}")
+    _stub_census_io(
+        monkeypatch,
+        containers=[
+            {
+                "name": "sglang",
+                "comm": "sglang",
+                "rss_mb": 3900.0,
+                "cpu": 0.0,
+                "oneoff": True,
+                "project": "",
+            }
+        ],
+    )
+    assert hb._admission_census(store, host)["unadmitted"] == []
+
+
 def test_census_two_beat_tracking(store, monkeypatch):
     host = "census-h7"
     _stub_census_io(
@@ -756,3 +795,30 @@ def test_footprint_drift_spread_arm(store, monkeypatch):
     assert "footprint-drift:spread:fat" in keys
     assert "footprint-drift:spread:thin" not in keys  # ratio 1.5
     assert "footprint-drift:spread:rare" not in keys  # n < 20
+
+
+def test_leaderless_group_has_no_owner() -> None:
+    rows = [
+        {
+            "pid": 11,
+            "pgid": 10,
+            "ppid": 1,
+            "rss_mb": 400.0,
+            "cpu": 0.0,
+            "age_s": 1.0,
+            "owner": "reto",
+            "comm": "vm",
+        },
+        {
+            "pid": 12,
+            "pgid": 10,
+            "ppid": 1,
+            "rss_mb": 400.0,
+            "cpu": 0.0,
+            "age_s": 1.0,
+            "owner": "deploy",
+            "comm": "vm",
+        },
+    ]
+    (g,) = hb._process_groups(rows)
+    assert g["owner"] is None

@@ -8,6 +8,7 @@ answers:
   - how do I move a queued job to the front or reprioritise it?
   - how do I move a queued pinned job to another node?
   - how do I set or clear a claim.* operator override?
+  - how do I declare a standing resident the unadmitted-load census skips?
   - how do I extend a live job's wall budget or wake a waiting_time job?
   - how do I retry a failed job and clear its child-failed tag?
   - what job statuses are there and what does waiting_ask_user mean?
@@ -131,8 +132,21 @@ factory launch of work class `slice`, `land`, `verify`, … reserves on
 the host's spawn ledger; a bad value falls back to the code default and
 one above 256000 clamps to it, gr741695; `dep_check` / `boundary_probe`
 synchronous steps keep their own reservation). A run_slice claim the ledger refuses logs one INFO line per
-job per 10 min naming host, work class and needed vs free units. Set or
-clear them with
+job per 10 min naming host, work class and needed vs free units.
+
+A second family rides the same door:
+`census.resident.<host>:<owner>:<name>` declares one process or
+container a standing resident of `<host>`'s unadmitted-load census
+(`unadmitted-load`, gr647996). The fields are `:`-separated because both
+a hostname (`gate.local`) and a name may carry dots. `<owner>` is the
+launching user (`*`
+matches any owner), `<name>` the exact process `comm`, and the value is
+`True`. A process group whose leader is gone has no reliable owner, so
+only an owner-`*` rule can match it. A container carries no owner: use
+owner `*` with the exact container name or the exact image string. The census reads it every heartbeat, so the ruling
+applies without a worker restart. Withdraw with `unset`.
+
+Set or clear them with
 the audited setter — `reason=` is required and the change (who, old →
 new, why) lands in `worker_logs`:
 
@@ -143,14 +157,23 @@ put(kind='job', mode='setting',
 put(kind='job', mode='setting',
     args={'key': 'claim.slicing.job_inproc', 'unset': True,
           'reason': '<why>'})
+# a person's own VM ruled a permanent resident (its sibling under
+# another user still counts):
+put(kind='job', mode='setting',
+    args={'key': 'census.resident.gate:reto:'
+                 'com.example.VirtualMachine',
+          'value': True, 'reason': '<why>'})
 ```
 
-The key must name a real job_type / executor and the value the family
-type. Writes are CLI-only: only the `cli` source may set or unset.
+The key must name a real job_type / executor (`claim.*`) or parse as
+`census.resident.<host>:<owner>:<name>`, and the value the family
+type (`census.resident.*` takes only `True`; the key is checked for its shape only, not against the registries). Writes are CLI-only: only the `cli` source may set or unset.
 Web sources, every worker source (`precis-worker*`, `asa-*`), and calls
 inside a background pass are denied.
 Read the live overrides next to their code defaults with
-`get(kind='job', id='/claim')` ([[precis-job-observe-help]]).
+`get(kind='job', id='/claim')` ([[precis-job-observe-help]]), which also
+lists every resident declared through the setting with who declared it
+and why.
 
 ## Sweeper guards — unschedulable, off-lane pins, control starvation
 

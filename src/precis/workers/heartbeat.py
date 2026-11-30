@@ -76,6 +76,7 @@ import glob
 import logging
 import os
 import platform
+import pwd
 import re
 import shutil
 import subprocess
@@ -474,10 +475,12 @@ def collect_top_cpu(n: int = 3) -> list[dict[str, Any]]:
 # a legitimately admitted container lacking ``meta.container`` is not
 # flagged. ``docker run`` one-shots and ``compose run`` one-offs are
 # workload and must match; long-running compose *service* containers are
-# declared standing infra and skip. ``PRECIS_CENSUS_EXEMPT``
-# (comma-separated regexes over comm/container names) names further
-# declared residents — e.g. the LLM servers deploy declares as host
-# reserves, which carry no holds by design.
+# declared standing infra and skip. Further declared residents come from
+# doors: the audited per-host setting ``census.resident.<host>:<owner>:<name>``
+# (``put(kind='job', mode='setting')``, read every beat so no restart;
+# matches the launching user AND the process name, ``*`` for any owner),
+# and the legacy ``PRECIS_CENSUS_EXEMPT`` (comma-separated regexes
+# over comm/container names, read once from the worker environment).
 
 #: A process group counts as real load past this RSS …
 CENSUS_RSS_MB = 512.0
@@ -493,10 +496,71 @@ _census_exempt_re: re.Pattern[str] | None = None
 _census_exempt_loaded = False
 
 
+#: ``app_state`` prefix of a declared standing resident:
+#: ``census.resident.<host>:<owner>:<name>``. The fields are
+#: ``:``-separated — a hostname (``gate.local``) and a process or
+#: container name may both carry dots, so dots cannot delimit them;
+#: neither a hostname nor a user name may carry ``:``. ``<owner>`` may be
+#: ``*`` = any; ``<name>`` is the exact process or container name (or
+#: image — a tag's own ``:`` stays inside it). The value is JSON
+#: ``{"by": ..., "reason": ...}`` written by ``put(kind='job',
+#: mode='setting')``.
+CENSUS_RESIDENT_KEY_PREFIX = "census.resident."
+
+
+def census_resident_key(host: str, owner: str, name: str) -> str:
+    """The ``app_state`` key declaring ``name`` (run by ``owner``) a
+    standing resident of ``host``."""
+    return f"{CENSUS_RESIDENT_KEY_PREFIX}{host}:{owner}:{name}"
+
+
+def parse_census_resident_key(key: str) -> tuple[str, str, str] | None:
+    """``(host, owner, name)`` of a resident key, or ``None`` if malformed."""
+    if not key.startswith(CENSUS_RESIDENT_KEY_PREFIX):
+        return None
+    parts = key[len(CENSUS_RESIDENT_KEY_PREFIX) :].split(":", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+def _declared_residents(store: Any, host: str) -> set[tuple[str, str]]:
+    """``{(owner, name)}`` declared standing residents of ``host``. A read
+    failure yields none declared (the census then over-flags, never
+    under-flags)."""
+    like = f"{CENSUS_RESIDENT_KEY_PREFIX}{host}:%"
+    try:
+        with store.pool.connection() as conn:
+            keys = [
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT key FROM app_state WHERE key LIKE %s", (like,)
+                ).fetchall()
+            ]
+    except Exception:
+        log.warning("heartbeat: census resident read failed", exc_info=True)
+        return set()
+    out: set[tuple[str, str]] = set()
+    for k in keys:
+        parsed = parse_census_resident_key(k)
+        if parsed and parsed[0] == host:
+            out.add((parsed[1], parsed[2]))
+    return out
+
+
+def _resident_declared(
+    residents: set[tuple[str, str]], owner: str | None, name: str
+) -> bool:
+    return (owner is not None and (owner, name) in residents) or (
+        "*",
+        name,
+    ) in residents
+
+
 def _census_exempt(name: str) -> bool:
-    """``PRECIS_CENSUS_EXEMPT`` (comma-separated regexes) declares standing
-    residents that carry no hold: LLM-server containers and other host
-    reserves. Compiled once per process."""
+    """``PRECIS_CENSUS_EXEMPT`` (comma-separated regexes over process and
+    container names) declares standing residents that carry no hold.
+    Compiled once per process."""
     global _census_exempt_re, _census_exempt_loaded
     if not _census_exempt_loaded:
         _census_exempt_loaded = True
@@ -645,8 +709,17 @@ def _darwin_physical_footprint_mb() -> dict[int, float] | None:
     return out
 
 
+def _owner_name(uid_text: str) -> str:
+    """User name for a ``ps`` uid column (the uid itself when unmapped)."""
+    try:
+        return pwd.getpwuid(int(uid_text)).pw_name
+    except (KeyError, ValueError, OverflowError):
+        return uid_text.strip()
+
+
 def _collect_process_rows() -> list[dict[str, Any]] | None:
-    """``ps`` census rows ``{pid, pgid, ppid, rss_mb, cpu, age_s, comm}``.
+    """``ps`` census rows ``{pid, pgid, ppid, rss_mb, cpu, age_s, owner,
+    comm}`` (``owner`` = the launching user's name, the uid when unmapped).
 
     ``etimes`` is GNU-only; macOS's BSD ``ps`` takes ``etime`` (the
     ``[[dd-]hh:]mm:ss`` form) instead — both normalise to seconds here.
@@ -661,7 +734,7 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
     age_col = "etimes" if system == "Linux" else "etime"
     try:
         res = subprocess.run(
-            ["ps", "-Ao", f"pid=,pgid=,ppid=,rss=,pcpu=,{age_col}=,comm="],
+            ["ps", "-Ao", f"pid=,pgid=,ppid=,rss=,pcpu=,{age_col}=,uid=,comm="],
             timeout=5,
             **_PROBE_KW,
         )
@@ -672,8 +745,8 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
     out = res.stdout
     rows: list[dict[str, Any]] = []
     for line in out.splitlines():
-        fields = line.split(None, 6)
-        if len(fields) < 7:
+        fields = line.split(None, 7)
+        if len(fields) < 8:
             continue
         try:
             pid = int(fields[0])
@@ -686,7 +759,7 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
         age_s = _parse_etime_seconds(fields[5])
         if age_s is None:
             age_s = 0.0
-        comm = os.path.basename(fields[6].strip()) or fields[6].strip()
+        comm = os.path.basename(fields[7].strip()) or fields[7].strip()
         rows.append(
             {
                 "pid": pid,
@@ -695,6 +768,7 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
                 "rss_mb": rss_kb / 1024.0,
                 "cpu": cpu,
                 "age_s": age_s,
+                "owner": _owner_name(fields[6]),
                 "comm": comm,
             }
         )
@@ -734,6 +808,7 @@ def _process_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "age_s": 0.0,
                 "leader_pid": 0,
                 "leader_ppid": 0,
+                "owner": r.get("owner"),
                 "comm": r["comm"],
             },
         )
@@ -746,6 +821,12 @@ def _process_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             g["leader_pid"] = r["pid"]
             g["leader_ppid"] = r["ppid"]
             g["comm"] = r["comm"]
+            g["owner"] = r.get("owner")
+    for g in groups.values():
+        if not g["leader_pid"]:
+            # No surviving leader: the first-listed member's owner/name
+            # are arbitrary, so an owner-specific rule must not match.
+            g["owner"] = None
     return [
         g
         for g in groups.values()
@@ -798,10 +879,11 @@ def _init_service(pid: int, launchd: set[int] | None) -> bool | None:
     service identity on its own. User units query the user manager.
     macOS checks the launchd domain roster snapshot (``launchd`` from
     :func:`_launchd_service_pids`, the caller's ``gui/<uid>`` domain —
-    system daemons other domains run are outside it and fall back to
-    ``PRECIS_CENSUS_EXEMPT``). ``None`` = indeterminate (probe failed or
-    unknown init); callers treat it as declared — a broken probe must
-    not flag every standing daemon at once.
+    system daemons other domains run are outside it; declare them through
+    the audited ``census.resident.<host>:<owner>:<name>`` setting, with
+    the legacy ``PRECIS_CENSUS_EXEMPT`` regexes as fallback). ``None`` =
+    indeterminate (probe failed or unknown init); callers treat it as
+    declared — a broken probe must not flag every standing daemon at once.
     """
     system = platform.system()
     if system == "Linux":
@@ -1211,9 +1293,17 @@ def _admission_census(
     """One beat's running-vs-admitted reconciliation → ``meta`` keys.
 
     ``{}`` when the ``ps`` half fails (a partial census must not flag).
-    Container/ps failures degrade their own half; the DB reads degrade
-    to "nothing admitted" only never — a failed read returns ``{}`` so a
-    DB hiccup can't flag every daemon. ``containers`` is the beat's
+    Container/ps failures degrade their own half. A failed admission-
+    ledger read skips the census (``{}``) so a DB hiccup can't flag every
+    daemon; a failed resident lookup (:func:`_declared_residents`) does
+    not skip it: the census runs with no audited exemptions, so it
+    over-flags rather than under-flags. A process group is exempt when
+    the audited ``census.resident.<host>:<owner>:<name>`` setting
+    matches its launching user and exact name (``*`` for any owner); a
+    container declaration requires owner ``*`` and matches either the
+    exact container name or the exact image. ``PRECIS_CENSUS_EXEMPT``
+    matches a process or container name by regex. ``containers`` is the
+    beat's
     already-collected :func:`_collect_containers` list when the caller
     has one (the memory snapshot shares it, gr813107); ``None``
     collects here.
@@ -1229,6 +1319,7 @@ def _admission_census(
         return {}
     if containers is None:
         containers = _collect_containers()
+    residents = _declared_residents(store, host)
     own = _own_group_chain(rows)
     launchd = _launchd_service_pids() if platform.system() == "Darwin" else None
     container_pids = _collect_container_pids()
@@ -1279,7 +1370,9 @@ def _admission_census(
             continue
         if pgid in admitted["job_pgids"] or g["pids"] & admitted["job_pids"]:
             continue  # a running job's detached tree
-        if _census_exempt(str(g["comm"])):
+        if _census_exempt(str(g["comm"])) or _resident_declared(
+            residents, g.get("owner"), str(g["comm"])
+        ):
             continue
         key = f"pgid:{pgid}"
         unadmitted[key] = _entry(key, str(g["comm"]), g["rss_mb"], g["cpu"])
@@ -1309,7 +1402,12 @@ def _admission_census(
             continue  # a declared compose *service* — standing infra
         if c["rss_mb"] < CENSUS_RSS_MB and c["cpu"] < CENSUS_CPU_PCT:
             continue  # below the load threshold (or stats unavailable)
-        if _census_exempt(name) or _census_exempt(str(c["comm"])):
+        if (
+            _census_exempt(name)
+            or _census_exempt(str(c["comm"]))
+            or _resident_declared(residents, None, name)
+            or _resident_declared(residents, None, str(c["comm"]))
+        ):
             continue
         key = f"container:{name}"
         unadmitted[key] = _entry(key, str(c["comm"]), c["rss_mb"], c["cpu"])
@@ -2441,8 +2539,11 @@ def _collect_and_upsert(
     # gr647996 S7b: the running-vs-admitted census — ``meta.unadmitted``
     # (what burns without a hold/job/daemon match), ``admitted_mem_mb`` /
     # ``used_mem_mb``, ``meta.footprint_drift``. Best-effort: the census
-    # is a report, never a liveness dependency. Reuses the beat's
-    # container collection (gr813107).
+    # is a report, never a liveness dependency. Residents match on the
+    # audited ``census.resident.<host>:<owner>:<name>`` setting (read each
+    # beat) or ``PRECIS_CENSUS_EXEMPT``; a failed resident lookup runs the
+    # census without audited exemptions, a failed admission-ledger lookup
+    # skips it. Reuses the beat's container collection (gr813107).
     try:
         meta.update(_admission_census(store, host, containers))
     except Exception:
