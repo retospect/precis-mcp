@@ -234,6 +234,25 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
         propose=propose_llm,
         embedder=embedder,
     )
+    # Zero ends a compact history page. Other detectors keep their own
+    # zero values, which can be meaningful parts of composite cursors.
+    merged_cursors = {**prev_cursors, **outcome.cursors}
+    history_refs = {
+        key: int(ref_id)
+        for key in merged_cursors
+        if key.startswith(("compact:restated:", "compact:retire:"))
+        and (ref_id := key.split(":")[2]).isascii()
+        and ref_id.isdecimal()
+        and merged_cursors[key] > 0
+    }
+    live = ctx.store.fetch_refs_by_ids(
+        set(history_refs.values()), include_deleted=False
+    )
+    for key in tuple(merged_cursors):
+        if key.startswith(("compact:restated:", "compact:retire:")):
+            ref = live.get(history_refs.get(key, 0))
+            if ref is None or ref.kind != "memory":
+                del merged_cursors[key]
     garden: dict[str, Any] = {
         "detector_skip_streaks": detector_skip_streaks(
             ctx.store,
@@ -262,7 +281,7 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
         "handoffs": outcome.handoffs,
         # Carried forward: a run over a subset of kinds/passes keeps
         # the other windows where the last run left them.
-        "cursors": {**prev_cursors, **outcome.cursors},
+        "cursors": merged_cursors,
     }
     ctx.set_meta(garden=garden)
     consumed = None

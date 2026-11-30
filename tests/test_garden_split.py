@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
+import time
+from typing import Any
 
 import pytest
 
@@ -11,7 +15,14 @@ from precis.embedder import MockEmbedder
 from precis.errors import BadInput
 from precis.graph.garden import apply as doors
 from precis.graph.garden import candidates as cand
-from precis.graph.garden.proposals import emit_proposal, key_block, pending_proposals
+from precis.graph.garden import proposer, runner
+from precis.graph.garden.proposals import (
+    emit_proposal,
+    key_block,
+    pending_proposals,
+    record_rejection,
+)
+from precis.graph.garden.proposer import Verdict
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
 from tests.test_garden_memory_apply import _body, _links
@@ -708,6 +719,27 @@ def test_span_with_home_links_instead_of_child(
     assert f"[me{home}]" in _body(store, target)
 
 
+def test_consumer_split_prompt_requires_affirmative_ownership(
+    store: Store, embedder: _StubEmbedder
+) -> None:
+    """gr800411 (review td800465): the Opus split review knows
+    evidence.homes is a bounded approximate probe — a span with no listed
+    home may still have an owner the probe missed, so a child under the
+    container's hub needs affirmative ownership evidence, not merely no
+    listed home."""
+    from precis.graph.garden import consumer
+
+    hub = _hub(store)
+    _topic_vectors(embedder)
+    target = _grab_bag(store, hub=hub)
+    review_id = _propose(store, _candidate(store, target))
+    (prop,) = [p for p in pending_proposals(store) if p.review_id == review_id]
+    prompt = consumer._prompt_for(prop, {})
+    assert "approximate probe" in prompt
+    assert "affirmatively" in prompt
+    assert "inconclusive" in prompt
+
+
 def test_span_without_home_stays_child_of_container(
     store: Store, embedder: _StubEmbedder
 ) -> None:
@@ -830,3 +862,177 @@ def test_grab_bag_resumes_after_last_evaluated_body(
     monkeypatch.setattr(cand, "deadline_at", lambda: None)
     found = cand.grab_bag_candidates(store, cursors=cursors)
     assert [candidate.target_id for candidate in found] == [second]
+
+
+def _seed_probe_corpus(store: Store) -> None:
+    """A prod-shaped embedded corpus for the plan evidence gr800411 asked
+    for (review td800465): thousands of embeddings across kinds, ANALYZEd
+    so the planner sees real stats — at fixture scale even a seqscan wins,
+    which would tell the plan check nothing."""
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO refs (kind, title) SELECT 'memory', 'probe noise m ' "
+            "|| g FROM generate_series(1, 3000) g"
+        )
+        conn.execute(
+            "INSERT INTO refs (kind, title) SELECT 'paper', 'probe noise p ' "
+            "|| g FROM generate_series(1, 3000) g"
+        )
+        conn.execute(
+            "INSERT INTO chunks (ref_id, ord, chunk_kind, text, meta) "
+            "SELECT ref_id, 0, 'memory_body', 'probe noise ' || ref_id, "
+            "'{}'::jsonb FROM refs WHERE title LIKE 'probe noise %'"
+        )
+        conn.execute(
+            "INSERT INTO chunk_embeddings (chunk_id, embedder, vector, status, "
+            "attempts) SELECT c.chunk_id, em.name, "
+            "('[' || '0,0,0,' || ((c.ref_id % 700) * 0.002)::text || "
+            "repeat(',0.02', em.dim - 4) || ']')::vector, 'ok', 1 "
+            "FROM chunks c CROSS JOIN ("
+            "  SELECT name, dim FROM embedders WHERE is_default LIMIT 1"
+            ") em WHERE c.text LIKE 'probe noise %'"
+        )
+        conn.execute("ANALYZE refs; ANALYZE chunks; ANALYZE chunk_embeddings")
+
+
+def test_grab_bag_homes_probes_the_filtered_ann(
+    store: Store, embedder: _StubEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411: the homes lookup runs one batched LATERAL probe under
+    the filtered-ANN GUCs (and the kind route), not the materialized
+    whole-corpus scan that outran the detector deadline. The probe
+    orders by distance alone — HNSW cannot serve a second sort key, so a
+    ``, ref_id`` tail would have PostgreSQL sort the whole filtered
+    stream per span; the tie-break runs over the bounded probe rows."""
+    from psycopg import Connection
+
+    import precis.store._chunks_ops as chunks_ops
+
+    calls = {"prep": 0, "route": 0}
+    real_prep = chunks_ops._prepare_filtered_ann
+    real_route = chunks_ops._ann_route
+
+    def prep(conn: Any, limit: int) -> None:
+        calls["prep"] += 1
+        real_prep(conn, limit)
+
+    def route(
+        conn: Any, kind: str | None, kinds: list[str] | None
+    ) -> tuple[str, str | None]:
+        calls["route"] += 1
+        return real_route(conn, kind, kinds)
+
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "WITH ORDINALITY AS q(v, o)" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(chunks_ops, "_prepare_filtered_ann", prep)
+    monkeypatch.setattr(chunks_ops, "_ann_route", route)
+    monkeypatch.setattr(Connection, "execute", spy)
+    hub, home_hub = _hub(store), _hub(store)
+    _topic_vectors(embedder)
+    home = _home(store, embedder, embedder.vectors[TOPIC_C.rstrip()], hub=home_hub)
+    target = _grab_bag(store, hub=hub)
+
+    candidate = _candidate(store, target)
+    assert [h["home"] for h in candidate.evidence["homes"]] == [f"me{home}"]
+    assert calls == {"prep": 1, "route": 1}
+    assert len(issued) == 1
+    (sql, params) = issued[0]
+    # The probe's ORDER BY must be distance-only for the index to serve it
+    # (then LIMIT, no second key); the explicit tie-break sorts only the
+    # bounded probe rows.
+    assert re.search(r"ORDER BY ce\.vector <=> q\.v::vector\s+LIMIT", sql)
+    assert "ORDER BY ce.vector <=> q.v::vector," not in sql
+    assert re.search(r"ORDER BY p\.d, p\.ref_id LIMIT 1", sql)
+    # The probe IS served by the HNSW index under normal planner settings —
+    # against a representative corpus the distance ordering comes from the
+    # index, and the analysed run stays far under the detector deadline.
+    # The profiling checkout runs the same _prepare_filtered_ann GUCs the
+    # detector installs on its own (review td800465: a fresh connection
+    # would measure the wrong plan — no iterative scan, stock ef_search).
+    _seed_probe_corpus(store)
+    with store.pool.connection() as conn:
+        real_prep(conn, cand._GRAB_BAG_HOME_PROBE)
+        plan = "\n".join(
+            str(r[0]) for r in conn.execute("EXPLAIN " + sql, params).fetchall()
+        )
+        analyzed = "\n".join(
+            str(r[0])
+            for r in conn.execute("EXPLAIN (ANALYZE) " + sql, params).fetchall()
+        )
+    assert "Index Scan using chunk_embeddings_vec_hnsw" in plan, plan
+    assert "Seq Scan on chunk_embeddings" not in plan, plan
+    match = re.search(r"Execution Time: ([0-9.]+) ms", analyzed)
+    assert match is not None
+    assert float(match.group(1)) < cand.DETECTOR_DEADLINE_S * 1000
+    # Detector level: the seeded grab-bag candidate comes back inside the
+    # deadline the 100%-skip alerts measured it missing — not merely an
+    # empty pass that happens to be fast.
+    start = time.monotonic()
+    got = {c.target_id for c in cand.grab_bag_candidates(store)}
+    assert time.monotonic() - start < cand.DETECTOR_DEADLINE_S
+    assert target in got
+
+
+def test_grab_bag_homes_tie_breaks_on_the_lower_ref_id(
+    store: Store, embedder: _StubEmbedder
+) -> None:
+    """Two homes at the same distance resolve on the lower ref_id — the
+    explicit (d, ref_id) sort over the probe rows, not index order."""
+    hub, home_hub = _hub(store), _hub(store)
+    _topic_vectors(embedder)
+    homes = [
+        _home(store, embedder, embedder.vectors[TOPIC_C.rstrip()], hub=home_hub)
+        for _ in range(2)
+    ]
+    target = _grab_bag(store, hub=hub)
+
+    candidate = _candidate(store, target)
+    assert [h["home"] for h in candidate.evidence["homes"]] == [f"me{min(homes)}"]
+
+
+def test_grab_bag_rejection_re_asks_under_its_own_prompt_version(
+    store: Store, embedder: _StubEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411: grab_bag rejections ride their own prompt version. The
+    homes reword ("no listed home" is inconclusive, not container-owned)
+    re-asks rejections the flat memory version recorded under the old
+    ownership rule — and a fresh rejection stamped
+    GRAB_BAG_PROMPT_VERSION closes the key so the next tick skips."""
+    hub = _hub(store)
+    _topic_vectors(embedder)
+    target = _grab_bag(store, hub=hub)
+    candidate = _candidate(store, target)
+    record_rejection(
+        store,
+        candidate,
+        rationale="kept one memory",
+        prompt_version=proposer.MEMORY_PROMPT_VERSION,
+    )
+    monkeypatch.setattr(
+        runner,
+        "run_detectors",
+        lambda *_a, **_kw: cand.DetectorRun(candidates=[candidate]),
+    )
+    asked: list[str] = []
+
+    def reject(_store: Store, c: cand.GardenCandidate) -> Verdict:
+        asked.append(c.key)
+        return Verdict(accept=False, rationale="still one memory")
+
+    out = runner.run_garden_tick(store, propose=reject)
+
+    assert asked == [candidate.key] and out.rejected == 1
+    latest = store.reviews_for("ref", target)[0]
+    assert latest.note is not None
+    assert (
+        json.loads(latest.note)["garden"]["prompt"] == proposer.GRAB_BAG_PROMPT_VERSION
+    )
+    again = runner.run_garden_tick(store, propose=reject)
+    assert (again.skipped_rejected, again.rejected) == (1, 0)
+    assert asked == [candidate.key]

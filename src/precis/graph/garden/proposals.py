@@ -335,6 +335,7 @@ def key_block(
     key: str,
     *,
     prompt_version: str | None = None,
+    rejection_key: str | None = None,
     conn: Any = None,
 ) -> str | None:
     """Why ``key`` may not be proposed now: ``'pending'``, ``'rejected'``,
@@ -356,7 +357,9 @@ def key_block(
     A proposer rejection (:func:`record_rejection`) blocks only a caller
     naming the same ``prompt_version`` — the runner, asking whether to
     re-ask. Without one (the emit path, after the runner decided) it
-    does not block."""
+    does not block. With a separate rejection key, the proposer verdict
+    is specific to the evidence while decisions and pending proposals
+    still use the canonical key."""
     reviews = store.reviews_for(target_kind, target_id, conn=conn)
     # An undo rejects changing/removing the restored body. Repo movement or
     # a different retirement route cannot reopen it. Other rejections retain
@@ -371,9 +374,22 @@ def key_block(
             and _undo_key(str(g.get("key") or "")) == _undo_key(key)
         ):
             return "rejected"
+    rejected = False
     for rev in reviews:
         g = _parse_note(rev.note)
-        if g is None or g.get("key") != key:
+        if g is None:
+            continue
+        row_key = g.get("key")
+        if rejection_key is not None and g.get("proposer_reject"):
+            if (
+                row_key == rejection_key
+                and rev.verdict == "rejected"
+                and rev.current
+                and g.get("prompt") == prompt_version
+            ):
+                rejected = True
+            continue
+        if row_key != key:
             continue
         if rev.verdict == "proposed":
             return "pending"
@@ -381,8 +397,8 @@ def key_block(
             if g.get("proposer_reject") and g.get("prompt") != prompt_version:
                 return None
             return "rejected"
-        return None
-    return None
+        break
+    return "rejected" if rejected else None
 
 
 def _key_pending(store: Store, target_kind: str, target_id: int, key: str) -> bool:

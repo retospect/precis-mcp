@@ -544,7 +544,11 @@ An approved split mints the payload's atomic children under the hub (a
 child naming its own hub hangs there: its claim's home, per evidence.homes)
 and retires or shrinks the parent; verify each child title states one claim,
 every span belongs to the detector's evidence and no child copies a claim
-its evidence.homes memory already states. A rejected proposal is closed.
+its evidence.homes memory already states. evidence.homes is a bounded
+approximate probe — a span with no listed home may still have an owner the
+probe missed, so approve a child under the container's hub only when the
+excerpts affirmatively show the claim is the container's own; a missing
+home is inconclusive, never ownership. A rejected proposal is closed.
 """
 
 

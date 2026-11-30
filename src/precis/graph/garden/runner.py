@@ -34,6 +34,7 @@ Verdict``. Default :func:`propose_llm` (one routed call per candidate).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -55,6 +56,7 @@ from precis.graph.garden.candidates import (
 from precis.graph.garden.proposals import emit_proposal, key_block, record_rejection
 from precis.graph.garden.proposer import (
     COMPACT_PROMPT_VERSION,
+    GRAB_BAG_PROMPT_VERSION,
     MEMORY_PROMPT_VERSION,
     PROMPT_VERSION,
     Verdict,
@@ -547,6 +549,28 @@ def run_garden_tick(
     # pending proposal, an error or a pause. A no-change verdict closes the
     # gripe only while nothing else may still repair it.
     open_gripes: set[int] = set()
+    # Pages parked for retry: a compact candidate's restated pages are
+    # consumed inside the detector before the proposer runs, so a
+    # candidate the tick never evaluates — the budget leaves it queued,
+    # the proposer pauses or errors — must not lose them; an advanced
+    # cursor with no verdict is a page that passes unseen every starved
+    # tick (gr800411, review td800465). ``page_holds`` parks the per-ref
+    # restated cursors; ``deferred`` rewinds the detector window so the
+    # candidate is re-emitted next tick. Proposer errors hold the page
+    # and retry on the next scan rotation so later windows can run.
+    page_holds: set[int] = set()
+    deferred: dict[str, set[int]] = {"compact": set(), "grab_bag": set()}
+
+    def _defer(cand: GardenCandidate, *, retry_on_rotation: bool = False) -> None:
+        """Park the evidence page a dropped candidate already consumed.
+
+        Pending decisions and proposer errors retry on the next scan
+        rotation. Rewinding for either can stall later windows.
+        """
+        if cand.detector == "compact":
+            page_holds.add(cand.target_id)
+        if not retry_on_rotation and cand.detector in deferred:
+            deferred[cand.detector].add(cand.target_id)
 
     def _one(cand: GardenCandidate) -> bool:
         """Propose one candidate; True when a proposal row was written.
@@ -604,8 +628,19 @@ def run_garden_tick(
             if uses_memory_policy(cand.detector, cand.evidence, cand.payload)
             else PROMPT_VERSION
         )
+        rejection_key = None
         if cand.detector == "compact":
             prompt_version = COMPACT_PROMPT_VERSION
+            # Scope proposer rejections to the visible restated matches.
+            # Pending plans and undo still use the target-wide proposal key.
+            restated = cand.evidence.get("related", {}).get("restated", [])
+            digest = hashlib.sha256(json.dumps(restated).encode("utf-8")).hexdigest()
+            rejection_key = f"{cand.key}:restated:{digest}"
+        elif cand.detector == "grab_bag":
+            # The gr800411 prompt reword sits under grab_bag's own
+            # version so cached rejections made under the old "no home ⇒
+            # the container owns it" rule are re-asked once (gr800411).
+            prompt_version = GRAB_BAG_PROMPT_VERSION
         gid = (
             int(cand.payload["gripe"])
             if cand.detector == "griped" and isinstance(cand.payload.get("gripe"), int)
@@ -617,12 +652,14 @@ def run_garden_tick(
             cand.target_id,
             cand.key,
             prompt_version=prompt_version,
+            rejection_key=rejection_key,
         )
         if block == "rejected":
             out.skipped_rejected += 1
             return False
         if block is not None:
             out.skipped_pending += 1
+            _defer(cand, retry_on_rotation=True)
             if gid is not None:
                 open_gripes.add(gid)
             return False
@@ -646,21 +683,25 @@ def run_garden_tick(
         except Exception as exc:
             log.warning("garden: proposer raised on %s: %s", cand.key, exc)
             out.llm_errors += 1
+            _defer(cand, retry_on_rotation=True)
             if gid is not None:
                 open_gripes.add(gid)
             return False
         if verdict is None:
+            _defer(cand, retry_on_rotation=True)
             if gid is not None:
                 open_gripes.add(gid)
             return False
         if verdict.paused:
             out.paused = True
+            _defer(cand)
             if gid is not None:
                 open_gripes.add(gid)
             return False
         if verdict.error is not None:
             out.llm_errors += 1
             out.llm_truncated += int(verdict.truncated)
+            _defer(cand, retry_on_rotation=True)
             if gid is not None:
                 open_gripes.add(gid)
             return False
@@ -674,6 +715,7 @@ def run_garden_tick(
                 prompt_version=prompt_version,
                 model=verdict.model,
                 reason="asked",
+                key=rejection_key,
             )
             if gid is not None:
                 open_gripes.add(gid)
@@ -689,6 +731,7 @@ def run_garden_tick(
                     rationale=verdict.rationale,
                     prompt_version=prompt_version,
                     model=verdict.model,
+                    key=rejection_key,
                 )
             if gid is not None:
                 _close_no_change_gripe(
@@ -743,6 +786,7 @@ def run_garden_tick(
         )
         if emitted is None:
             out.skipped_pending += 1
+            _defer(cand, retry_on_rotation=True)
             if gid is not None:
                 open_gripes.add(gid)
             return False
@@ -780,6 +824,27 @@ def run_garden_tick(
                 _one(queue.popleft())
             if not turned:
                 break
+    # Candidates the budget (or a pause) left queued never reached the
+    # proposer — park their consumed pages and rewind their detector
+    # windows so the next tick retries them instead of advancing past
+    # the evidence unseen (gr800411, review td800465).
+    for det in deferred:
+        for cand in queues.get(det, ()):
+            _defer(cand)
+    if page_holds:
+        saved = dict(cursors or {})
+        for rid in page_holds:
+            for suffix in ("t", "r", "tr"):
+                ckey = f"compact:restated:{rid}:{suffix}"
+                if ckey in saved:
+                    out.cursors[ckey] = saved[ckey]
+                else:
+                    out.cursors.pop(ckey, None)
+    for det, rids in deferred.items():
+        if rids:
+            # The window cursor is `ref_id > after`: resume just before
+            # the earliest unevaluated candidate so it re-emits.
+            out.cursors[f"{det}:memory"] = min(rids) - 1
     if out.paused or queues.get("grounding_audit"):
         from precis.graph.garden.grounding import BASELINE_DUE_KEY, CURSOR_KEY
 

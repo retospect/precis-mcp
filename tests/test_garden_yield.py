@@ -327,29 +327,48 @@ class TestScanCursor:
                 "VALUES ('test-host', 'graph_garden', 1) "
                 "ON CONFLICT (host, service) DO UPDATE SET prio = 1"
             )
+        live = _ref(store, "memory", "A live memory")
+        retired = _ref(store, "memory", "A retired memory")
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE refs SET retired_at = now() WHERE ref_id = %s", (retired,)
+            )
+        incoming = {
+            "dup_pair:memory": 41,
+            f"compact:restated:{live}:t": 7,
+            f"compact:restated:{live}:r": 8,
+            f"compact:restated:{live}:tr": 0,
+            f"compact:retire:{retired}": 9,
+        }
         _ref(
             store,
             "job",
             "earlier garden run",
             meta={
                 "job_type": "graph_garden",
-                "garden": {"proposals": 1, "cursors": {"dup_pair:memory": 41}},
+                "garden": {"proposals": 1, "cursors": incoming},
             },
         )
-        assert saved_cursors(store) == {"dup_pair:memory": 41}
+        assert saved_cursors(store) == incoming
         seen: dict[str, Any] = {}
 
         def _tick(_store: Store, **kw: Any) -> runner.GardenOutcome:
             seen.update(kw["cursors"])
-            return runner.GardenOutcome(cursors={"dup_pair:taxon": 5})
+            return runner.GardenOutcome(
+                cursors={
+                    "dup_pair:taxon": 5,
+                    f"compact:restated:{live}:t": 0,
+                }
+            )
 
         monkeypatch.setattr(runner, "run_garden_tick", _tick)
         ctx = _Ctx(store, {"pass": "merge", "kinds": ["taxon"]})
         _dispatch(ctx, SPEC)
-        assert seen == {"dup_pair:memory": 41}
+        assert seen == incoming
         assert ctx.meta["garden"]["cursors"] == {
             "dup_pair:memory": 41,
             "dup_pair:taxon": 5,
+            f"compact:restated:{live}:r": 8,
         }
 
 

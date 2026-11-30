@@ -76,10 +76,14 @@ multi-claim title smell or >=4 top-level items whose sentence embeddings
 cluster into >=3 groups; the reviewed split mints atomic children pinned to
 the detector's sentence spans, then retires the parent
 (``meta.split_into``) or shrinks it to a <=3-line summary. Its
-``evidence.homes`` names, per span, the nearest other live memory above the
-cluster leg's same-topic bar and that memory's hub: the evaluator links a
-claim its home already states, or parents the child on the home's hub
-(``children[].hub``), instead of copying it under the container (gr674663).
+``evidence.homes`` names, per span, the nearest other live memory the
+bounded approximate ANN probe found above the cluster leg's same-topic
+bar, and that memory's hub: the evaluator links a claim its home already
+states, or parents the child on the home's hub (``children[].hub``),
+instead of copying it under the container (gr674663). The probe is a
+hint, not a census — a span with no listed home is "none found", never
+proof no owner exists, so a miss leaves ownership inconclusive rather
+than container-owned (gr800411).
 ``thread_shape`` covers tagged thread children: a missing ``Left:``,
 terminal linked work, or a Left-line sha confirmed on ``origin/prod``
 proposes supersede by the nearest live ancestor with a current ``Left:``,
@@ -2416,6 +2420,26 @@ COMPACT_SENTENCE_CAP = 128
 COMPACT_RELATED_CAP = 24
 COMPACT_SCAN_CAP = 256
 COMPACT_CANDIDATE_CAP = 8
+#: Raw proposal rows the keeper-history page reads per keeper per pass,
+#: independent of how many partners qualify (review td800465, second
+#: half): the partner LIMIT alone still walked a keeper's whole index
+#: span whenever fewer than COMPACT_RELATED_CAP partners qualified —
+#: decided history accumulates unboundedly on a long-lived keeper, which
+#: is exactly the 100%-skip failure gr800411 measured. The page reads
+#: the (keeper, target_id, review_id) index in its own order continuing
+#: past the run's saved cursor, so the LIMIT binds the scan itself and
+#: the window moves: a keeper whose history outruns the bound reports
+#: the partners inside this pass's page (fewer than the cap is normal),
+#: and the rest surface as later passes reach them — a fixed prefix
+#: would hide them behind an unchanged first page forever.
+COMPACT_KEEPER_HISTORY_CAP = 256
+#: Chunk rows each firing ref's recall ANN probe fetches before the
+#: distance floor and top-``PRUNE_TOP_K`` pick (gr800411, review
+#: td800465): a ref can hold several ``card_combined`` chunks, so the
+#: probe reads a few times ``PRUNE_TOP_K`` rows to leave ``PRUNE_TOP_K``
+#: distinct neighbours after per-ref dedup — a bounded approximate scan,
+#: never a census.
+_COMPACT_RECALL_PROBE = 32
 _SHA_TOKEN = re.compile(r"\b[0-9a-f]{7,40}\b")
 _HISTORY_WORD = re.compile(r"\b(?:landed|shipped|done)\b", re.IGNORECASE)
 
@@ -2483,43 +2507,95 @@ def _compact_rows(store: Store, ids: list[int]) -> list[_CompactRow]:
     ]
 
 
-def _resolved_proposal_ids(conn: Any) -> set[int]:
-    """Review ids a garden decision row resolves — the set form of the
-    correlated ``NOT EXISTS … note ~ 'resolves'`` the proposal scans
-    used. That shape re-scanned ``reviews`` once per pending row in the
-    window (gr732283); one LIKE-filtered pass plus a Python anti-join is
-    equivalent and bounded."""
-    return {
-        int(resolved)
-        for (resolved,) in conn.execute(
-            "SELECT substring(note from '\"resolves\": (\\d+)') FROM reviews "
-            "WHERE note LIKE '%\"resolves\"%'"
-        ).fetchall()
-        if resolved is not None
-    }
+#: The retirement proposal decision check (gr800411): a decision
+#: appends a ``garden.resolves`` row naming the proposal's review_id; the
+#: proposal's own 'proposed' verdict is never rewritten. The probe is an
+#: index-only dive on reviews_garden_resolves_idx (migration
+#: 0375_reviews_garden_keeper_idx) keyed
+#: on the extracted id — the earlier shapes re-scanned ``reviews`` once
+#: per pending row (gr732283), then once per pending row's *target*;
+#: both grew with history the deadline cannot afford. The LIKE pattern
+#: stays a literal (psycopg ``%%``): a bound parameter cannot be proven
+#: to match the partial index's ``note LIKE`` predicate under a generic
+#: prepared plan, so the planner could fall back to scanning the ledger.
+_UNDECIDED_PROPOSAL_SQL = (
+    "AND NOT EXISTS (SELECT 1 FROM reviews d WHERE d.note LIKE "
+    "'%%\"resolves\"%%' AND substring(d.note from "
+    "'\"resolves\": (\\d+)') = p.review_id::text OFFSET 0)"
+)
 
 
-def _pending_retire_proposals(store: Store, ids: list[int]) -> dict[int, list[int]]:
-    """Undecided garden retire proposals per memory: the compact-first trigger."""
+# The expression matches the partial index and keeps the planner from
+# walking the global review_id index through unrelated proposals.
+_RETIRE_HISTORY_SQL = (
+    "SELECT p.review_id, p.review_id + 0 AS page_id FROM reviews p WHERE p.target_kind = 'ref' "
+    "AND p.target_id = k.tid AND p.verdict = 'proposed' "
+    "AND p.note LIKE '%%\"garden\"%%' "
+    'AND p.note LIKE \'%%"action": "retire"%%\' '
+)
+
+
+def _pending_retire_proposals(
+    store: Store,
+    ids: list[int],
+    *,
+    cursors: dict[str, int] | None = None,
+    next_cursors: dict[str, int] | None = None,
+) -> dict[int, list[int]]:
+    """Page raw retire history on ticks; check all history at the apply gate."""
     if not ids:
         return {}
+    saved = cursors or {}
+    keys = {rid: f"compact:retire:{rid}" for rid in ids}
+    cap = COMPACT_KEEPER_HISTORY_CAP
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT p.target_id, p.review_id FROM reviews p "
-            "WHERE p.target_kind = 'ref' AND p.target_id = ANY(%s) "
-            "AND p.verdict = 'proposed' AND p.note LIKE %s AND p.note LIKE %s",
-            (ids, '%"garden"%', '%"action": "retire"%'),
-        ).fetchall()
-        resolved = _resolved_proposal_ids(conn) if rows else set()
+        if next_cursors is None:
+            rows = conn.execute(
+                "SELECT k.tid, ARRAY(SELECT p.review_id FROM ("
+                + _RETIRE_HISTORY_SQL
+                + ") p WHERE true "
+                + _UNDECIDED_PROPOSAL_SQL
+                + " ORDER BY p.page_id DESC LIMIT %s), 0, NULL "
+                "FROM unnest(%s::bigint[]) AS k(tid)",
+                (cap, ids),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT k.tid, s.pending, s.raw_count, s.last_id "
+                "FROM unnest(%s::bigint[], %s::bigint[]) AS k(tid, before) "
+                "CROSS JOIN LATERAL ("
+                "SELECT array_agg(p.review_id ORDER BY p.review_id DESC) "
+                "FILTER (WHERE true "
+                + _UNDECIDED_PROPOSAL_SQL
+                + ") AS pending, count(*) AS raw_count, min(p.review_id) AS last_id "
+                "FROM ("
+                + _RETIRE_HISTORY_SQL
+                + "AND p.review_id + 0 < k.before ORDER BY page_id DESC LIMIT %s"
+                ") p) s",
+                (ids, [saved.get(keys[rid], 0) or 2**63 - 1 for rid in ids], cap),
+            ).fetchall()
     out: dict[int, list[int]] = {}
-    for target_id, review_id in rows:
-        if int(review_id) in resolved:
+    for target_id, pending, raw_count, last_id in rows:
+        key = keys[target_id]
+        if pending:
+            out[target_id] = sorted(pending)
+            # Keep a discovered trigger visible until the proposals resolve.
             continue
-        out.setdefault(int(target_id), []).append(int(review_id))
+        if next_cursors is not None:
+            if raw_count == cap:
+                next_cursors[key] = last_id
+            elif key in saved:
+                next_cursors[key] = 0
     return out
 
 
-def _compact_related(store: Store, ids: list[int]) -> dict[int, dict[str, list[int]]]:
+def _compact_related(
+    store: Store,
+    ids: list[int],
+    *,
+    cursors: dict[str, int] | None = None,
+    next_cursors: dict[str, int] | None = None,
+) -> dict[int, dict[str, list[int]]]:
     """The live-memory neighbourhood a compaction may move claims into.
 
     Hub parents and their live children, qualifies targets, the remaining
@@ -2528,7 +2604,17 @@ def _compact_related(store: Store, ids: list[int]) -> dict[int, dict[str, list[i
     destination the compaction brief names. Bounded per node; the apply
     door refuses plan edits to refs outside this set, and only live
     memory refs ever enter it (``_checked_compact_plan`` requires the
-    whole set live).
+    whole set live). Both restated legs page their firing ref's index
+    span in index order — ``cursors``/``next_cursors`` carry the
+    ``compact:restated:<ref>:t``/``:r`` keeper position and the
+    ``compact:restated:<ref>:tr`` target position like the ref-window
+    detectors' ``<detector>:<kind>`` keys — so each bounded page is a
+    moving window (gr800411). Both legs get evidence slots when both
+    have matches. Each cursor stops before its first unsurfaced match
+    and wraps only after its history is exhausted. The
+    recall leg is the same bounded approximate ANN probe shape as
+    :func:`_grab_bag_homes`: a probe can miss a valid neighbour, so a
+    short ``recall`` bucket is "none found", never a census.
     """
     related: dict[int, dict[str, list[int]]] = {
         rid: {
@@ -2575,83 +2661,283 @@ def _compact_related(store: Store, ids: list[int]) -> dict[int, dict[str, list[i
             (ids,),
         ).fetchall()
         # Undecided restated_claim proposals pair a restating memory with
-        # the keeper holding its claim — either side is a named match.
-        restated_rows = conn.execute(
-            "SELECT p.target_id, p.note::jsonb #>> '{garden,payload,keeper}', "
-            "p.review_id FROM reviews p WHERE p.verdict = 'proposed' "
-            "AND p.note LIKE %(det)s AND (p.target_id = ANY(%(ids)s) OR "
-            "p.note::jsonb #>> '{garden,payload,keeper}' = ANY(%(keepers)s))",
+        # the keeper holding its claim — either side is a named match,
+        # and both sides page per firing ref under the same raw-row bound
+        # with a per-row resolves-index dive for decided-ness (gr800411,
+        # review td800465) — a decision appends a garden.resolves row; it
+        # never rewrites the proposal's 'proposed' verdict, so decided
+        # history accumulates on either side of the match. The keeper
+        # lives in the note payload, so that side probes
+        # reviews_garden_keeper_idx by the firing refs' handles — a scan
+        # keyed on actor alone re-read every proposal the garden ever
+        # minted. The keeper substring must stay a literal: the index
+        # expression cannot match a bound parameter. The actor, kind,
+        # verdict and detector predicates are literals for the same
+        # reason — under a generic prepared plan a bound parameter
+        # cannot be proven to match the partial index's predicates, so
+        # the planner could fall back to scanning the ledger. Only
+        # emit_proposal writes a garden ``"detector"`` note, so the
+        # actor+detector scope loses no row. The keeper value is the
+        # same regex extraction the index keys on — immune to a non-JSON
+        # note carrying the literal, where a ``::jsonb`` dig would raise.
+        from precis.graph.garden.proposals import GARDEN_ACTOR
+
+        # The keeper side pages the composite reviews_garden_keeper_idx
+        # (migration 0375_reviews_garden_keeper_idx) in the index's own
+        # (target_id, review_id)
+        # order under one raw-row bound per keeper per pass (gr800411,
+        # review td800465). The page is the next
+        # COMPACT_KEEPER_HISTORY_CAP entries past the cursor saved on the
+        # run's meta.garden (``compact:restated:<ref>:t``/``:r``): the
+        # bound is on rows read, not partners qualified, so a keeper
+        # whose eligible partners number under COMPACT_RELATED_CAP still
+        # reads at most HISTORY rows — the partner-LIMIT-only shape it
+        # replaced walked the whole span whenever a keeper's decided
+        # history sat between the scan and its last qualifying partner,
+        # which is the 100%-skip failure the alerts measured. The cursor
+        # turns the bound from a fixed prefix into a moving window: a
+        # plain LIMIT re-read the same first entries every pass and
+        # could hide a pending partner behind an unchanged prefix
+        # forever. A full page resumes at its last entry, a short page
+        # wraps to the keeper's first entry when all matches surfaced.
+        # A pass that cuts matches resumes at the last surfaced match.
+        # Qualification happens inside the page: a per-row dive on
+        # reviews_garden_resolves_idx drops decided proposals (a
+        # decision appends a garden.resolves row; the proposal keeps its
+        # 'proposed' verdict), the GROUP BY yields each surviving
+        # partner once with its last undecided review_id, and one refs
+        # probe per distinct partner drops the retired — each probe
+        # carries OFFSET 0 so the planner keeps it a correlated subplan
+        # instead of a hash semi-join. A partner reports when any of
+        # its proposals inside the current page is undecided — one
+        # whose only undecided rows sit past the page edge reports on
+        # the pass the window reaches them: explicit truncation, never
+        # a census. The partner-level EXISTS re-walk this replaced
+        # could scan a live partner's entire decided span before dying
+        # — decided history now costs only its own page rows. The
+        # literal actor/detector predicates match the partial index's
+        # predicate so they imply index membership and are never
+        # re-evaluated; the keeper substring must stay a literal, the
+        # index expression cannot match a bound parameter. The m join
+        # keeps every keeper in the result even on an empty page — the
+        # cursor must still advance or wrap — so a bare CROSS JOIN
+        # cannot serve.
+        keeper_matches: dict[int, list[tuple[int, int]]] = {rid: [] for rid in ids}
+        keepers = [f"me{i}" for i in ids]
+        saved = cursors or {}
+        page_stats: dict[int, tuple[int, int, Any, Any]] = {}
+        for (
+            ord_,
+            partner,
+            part_r,
+            live_count,
+            last_t,
+            last_r,
+            page_rows,
+        ) in conn.execute(
+            "SELECT k.ord, s.partner, s.part_r, s.live_count, "
+            "s.last_t, s.last_r, s.page_rows FROM unnest("
+            "%(keepers)s::text[], %(ats)s::bigint[], %(ars)s::bigint[]) "
+            "WITH ORDINALITY AS k(keeper, at, ar, ord) "
+            "CROSS JOIN LATERAL ("
+            "WITH pg AS MATERIALIZED ("
+            "SELECT p.target_id, p.review_id FROM reviews p "
+            f"WHERE p.actor = '{GARDEN_ACTOR}' AND p.target_kind = 'ref' "
+            "AND p.verdict = 'proposed' "
+            'AND p.note LIKE \'%%"detector": "restated_claim"%%\' '
+            'AND substring(p.note from \'"keeper": "(me[0-9]+)"\') '
+            "= k.keeper AND (p.target_id, p.review_id) > (k.at, k.ar) "
+            "ORDER BY p.target_id, p.review_id LIMIT %(history)s), "
+            "qual AS (SELECT pg.target_id AS partner, max(pg.review_id) "
+            "AS part_r FROM pg WHERE NOT EXISTS ("
+            "SELECT 1 FROM reviews d WHERE d.note LIKE "
+            "'%%\"resolves\"%%' AND substring(d.note from "
+            "'\"resolves\": (\\d+)') = pg.review_id::text OFFSET 0) "
+            "GROUP BY pg.target_id), live AS ("
+            "SELECT partner, part_r FROM qual WHERE EXISTS ("
+            "SELECT 1 FROM refs l WHERE l.ref_id = qual.partner "
+            "AND l.kind = 'memory' AND l.retired_at IS NULL OFFSET 0)), "
+            "q AS (SELECT partner, part_r, count(*) OVER () AS live_count "
+            "FROM live ORDER BY partner LIMIT %(cap)s), m AS ("
+            "SELECT count(*) AS page_rows, "
+            "(SELECT t.target_id FROM pg t ORDER BY t.target_id DESC, "
+            "t.review_id DESC LIMIT 1) AS last_t, "
+            "(SELECT t.review_id FROM pg t ORDER BY t.target_id DESC, "
+            "t.review_id DESC LIMIT 1) AS last_r FROM pg) "
+            "SELECT q.partner, q.part_r, q.live_count, m.last_t, "
+            "m.last_r, m.page_rows FROM m LEFT JOIN q ON true "
+            ") s ORDER BY k.ord, s.partner",
             {
-                "det": '%"detector": "restated_claim"%',
-                "ids": ids,
-                "keepers": [f"me{i}" for i in ids],
+                "keepers": keepers,
+                "ats": [int(saved.get(f"compact:restated:{i}:t", 0)) for i in ids],
+                "ars": [int(saved.get(f"compact:restated:{i}:r", 0)) for i in ids],
+                "history": COMPACT_KEEPER_HISTORY_CAP,
+                "cap": COMPACT_RELATED_CAP,
             },
-        ).fetchall()
-        if restated_rows:
-            resolved = _resolved_proposal_ids(conn)
-            restated_rows = [
-                (target_id, keeper)
-                for target_id, keeper, review_id in restated_rows
-                if int(review_id) not in resolved
-            ]
-        partners = {int(t) for t, _ in restated_rows}
-        for _t, keeper_raw in restated_rows:
-            parsed = parse_handle(str(keeper_raw or ""))
-            if parsed is not None and not parsed[1]:
-                partners.add(int(parsed[2]))
-        outside = partners - set(ids)  # scanned refs are already known live
-        live_partners = partners & set(ids)
-        if outside:
-            live_partners |= {
-                int(r[0])
-                for r in conn.execute(
-                    "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) "
-                    "AND kind = 'memory' AND retired_at IS NULL",
-                    (sorted(outside),),
-                ).fetchall()
-            }
+        ).fetchall():
+            o = int(ord_)
+            page_stats[o] = (
+                int(page_rows),
+                int(live_count or 0),
+                last_t,
+                last_r,
+            )
+            if partner is None:
+                continue
+            keeper_matches[ids[o - 1]].append((int(partner), int(part_r)))
+        # The target side is the same moving page over the firing ref's
+        # own proposal history: decided restated proposals accumulate on
+        # a busy target exactly the way they do on a busy keeper, so the
+        # flat reviews_target_idx scan it replaces carried the same
+        # 100%-skip risk (gr800411, review td800465). The page reads the
+        # next COMPACT_KEEPER_HISTORY_CAP proposed-verdict restated rows
+        # in review_id order past ``compact:restated:<ref>:tr``, decided
+        # rows die in a resolves-index dive inside the page, a refs dive
+        # drops dead or non-memory keepers (the extracted handle's digits
+        # are the ref id — ``substring(keeper from 3)``), and at most
+        # COMPACT_RELATED_CAP live undecided rows report. The m join
+        # keeps every target in the result even on an empty page, so
+        # the cursor can still advance or wrap.
+        target_matches: dict[int, list[tuple[int, int]]] = {rid: [] for rid in ids}
+        tpage_stats: dict[int, tuple[int, int, Any]] = {}
+        for ord_, rev, keeper_raw, live_count, last_r, page_rows in conn.execute(
+            "SELECT k.ord, s.review_id, s.keeper, s.live_count, s.last_r, "
+            "s.page_rows FROM unnest(%(ids)s::bigint[], %(ats)s::bigint[]) "
+            "WITH ORDINALITY AS k(tid, at, ord) JOIN LATERAL ("
+            "WITH pg AS MATERIALIZED ("
+            "SELECT p.review_id, "
+            'substring(p.note from \'"keeper": "(me[0-9]+)"\') AS keeper '
+            "FROM reviews p WHERE p.target_kind = 'ref' "
+            "AND p.target_id = k.tid AND p.verdict = 'proposed' "
+            'AND p.note LIKE \'%%"detector": "restated_claim"%%\' '
+            "AND p.review_id > k.at ORDER BY p.review_id "
+            "LIMIT %(history)s), "
+            "qual AS (SELECT pg.review_id, pg.keeper FROM pg WHERE NOT EXISTS ("
+            "SELECT 1 FROM reviews d WHERE d.note LIKE "
+            "'%%\"resolves\"%%' AND substring(d.note from "
+            "'\"resolves\": (\\d+)') = pg.review_id::text OFFSET 0)), "
+            "live AS (SELECT qual.review_id, qual.keeper FROM qual "
+            "WHERE EXISTS (SELECT 1 FROM refs l WHERE l.ref_id = "
+            "substring(qual.keeper from 3)::bigint AND l.kind = 'memory' "
+            "AND l.retired_at IS NULL OFFSET 0)), "
+            "q AS (SELECT review_id, keeper, count(*) OVER () AS live_count "
+            "FROM live ORDER BY review_id LIMIT %(cap)s), m AS ("
+            "SELECT count(*) AS page_rows, "
+            "(SELECT r.review_id FROM pg r ORDER BY r.review_id DESC "
+            "LIMIT 1) AS last_r FROM pg) "
+            "SELECT q.review_id, q.keeper, q.live_count, m.last_r, "
+            "m.page_rows FROM m LEFT JOIN q ON true) s ON true "
+            "ORDER BY k.ord, s.review_id",
+            {
+                "ids": ids,
+                "ats": [int(saved.get(f"compact:restated:{i}:tr", 0)) for i in ids],
+                "history": COMPACT_KEEPER_HISTORY_CAP,
+                "cap": COMPACT_RELATED_CAP,
+            },
+        ).fetchall():
+            o = int(ord_)
+            tpage_stats[o] = (int(page_rows), int(live_count or 0), last_r)
+            if rev is None:
+                continue
+            target_matches[ids[o - 1]].append((int(keeper_raw[2:]), int(rev)))
     for src, dst, relation in edge_rows:
         bucket = "qualifies" if str(relation) == "qualifies" else "neighbours"
         related[int(src)][bucket].append(int(dst))
-    for target_id, keeper_raw in restated_rows:
-        parsed = parse_handle(str(keeper_raw or ""))
-        keeper = int(parsed[2]) if parsed is not None and not parsed[1] else None
-        if int(target_id) in related and keeper in live_partners:
-            related[int(target_id)]["restated"].append(keeper)
-        if keeper in related and int(target_id) in live_partners:
-            related[keeper]["restated"].append(int(target_id))
-    # Only live memories can receive claims. Rank their cards directly:
-    # a probe against the global index can scan unrelated kinds and still
-    # return no usable destinations after the memory filter.
+    for o, rid in enumerate(ids, 1):
+        keeper_page = keeper_matches[rid]
+        target_page = target_matches[rid]
+        # Reserve half the slots for target matches when they need them.
+        # The target leg can use any remaining slots after the keeper leg.
+        reserved = min(COMPACT_RELATED_CAP // 2, len({p for p, _ in target_page}))
+        visible = {p for p, _ in keeper_page[: COMPACT_RELATED_CAP - reserved]}
+        for partner, _ in target_page:
+            if len(visible) == COMPACT_RELATED_CAP:
+                break
+            visible.add(partner)
+        related[rid]["restated"] = sorted(visible)
+        if next_cursors is None:
+            continue
+        keeper_rows, keeper_count, last_t, last_r = page_stats[o]
+        target_rows, target_count, target_last = tpage_stats[o]
+        prefix = f"compact:restated:{rid}:"
+        for page, count, raw_count, end, suffixes in (
+            (keeper_page, keeper_count, keeper_rows, (last_t, last_r), ("t", "r")),
+            (target_page, target_count, target_rows, (target_last,), ("tr",)),
+        ):
+            consumed = 0
+            for partner, _ in page:
+                if partner not in visible:
+                    break
+                consumed += 1
+            if consumed < count:
+                position = (
+                    page[consumed - 1][-len(suffixes) :]
+                    if consumed
+                    else tuple(saved.get(prefix + suffix, 0) for suffix in suffixes)
+                )
+            elif raw_count >= COMPACT_KEEPER_HISTORY_CAP:
+                position = end
+            else:
+                position = (0,) * len(suffixes)
+            for suffix, value in zip(suffixes, position, strict=True):
+                key = prefix + suffix
+                if value or key in saved:
+                    next_cursors[key] = int(value)
+    # Only live memories can receive claims. The recall leg is the same
+    # bounded approximate ANN probe as :func:`_grab_bag_homes` — one
+    # LATERAL per firing ref over live memory card vectors, ordered by
+    # distance alone inside the probe (HNSW supplies only that ordering),
+    # then the ``(d, ref_id)`` tie-break and the distance floor on the
+    # probe's rows. The exact materialized scan it replaced read every
+    # live memory card embedding and ranked the whole set per firing ref
+    # (gr800411, review td800465). A probe can miss a valid neighbour —
+    # the bucket is a hint, never a census.
     vecs = _card_vectors(store, ids)
     if vecs:
+        from precis.store._chunks_ops import _ann_route, _prepare_filtered_ann
+
         with store.pool.connection() as conn:
+            # The literal kind predicate lets the planner pick the memory
+            # partial HNSW index; it is sound only once the kind fill is
+            # proven complete, which is exactly _ann_route's "partial" gate.
+            route, _route_kind = _ann_route(conn, "memory", None)
+            _prepare_filtered_ann(conn, _COMPACT_RECALL_PROBE)
             recall_rows = conn.execute(
-                "WITH cards AS MATERIALIZED ("
-                "SELECT r.ref_id, ce.vector FROM refs r "
-                "JOIN chunks c USING (ref_id) "
-                "JOIN chunk_embeddings ce USING (chunk_id) "
-                "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
+                "SELECT q.rid, n.ref_id, n.d FROM unnest("
+                "%(ids)s::bigint[], %(vs)s::text[]) AS q(rid, v) "
+                "JOIN LATERAL ("
+                "SELECT p.ref_id, p.d FROM ("
+                "SELECT r.ref_id, ce.vector <=> q.v::vector AS d FROM refs r "
+                "JOIN chunks c ON c.ref_id = r.ref_id "
+                "AND c.retired_at IS NULL AND c.chunk_kind = 'card_combined' "
+                "JOIN chunk_embeddings ce ON ce.chunk_id = c.chunk_id "
+                "AND ce.status = 'ok' AND ce.vector IS NOT NULL "
+                + ("AND ce.kind = 'memory' " if route == "partial" else "")
+                + "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
                 "WHERE r.kind = 'memory' AND r.retired_at IS NULL "
-                "AND c.chunk_kind = 'card_combined' AND c.retired_at IS NULL "
-                "AND ce.status = 'ok' AND ce.vector IS NOT NULL) "
-                "SELECT q.rid, n.ref_id FROM "
-                "unnest(%(ids)s::bigint[], %(vs)s::text[]) AS q(rid, v) "
-                "CROSS JOIN LATERAL ("
-                "SELECT c.ref_id FROM cards c WHERE c.ref_id <> q.rid "
-                "GROUP BY c.ref_id "
-                "HAVING min(c.vector <=> q.v::vector) <= %(floor)s "
-                "ORDER BY min(c.vector <=> q.v::vector), c.ref_id LIMIT %(k)s) n",
+                "AND r.ref_id <> q.rid "
+                "ORDER BY ce.vector <=> q.v::vector LIMIT %(probe)s) p "
+                "ORDER BY p.d, p.ref_id) n ON true "
+                "ORDER BY q.rid, n.d, n.ref_id",
                 {
                     "ids": list(vecs),
                     "vs": [
                         "[" + ",".join(map(str, vec)) + "]" for vec in vecs.values()
                     ],
-                    "floor": PRUNE_MAX_DISTANCE,
-                    "k": PRUNE_TOP_K,
+                    "probe": _COMPACT_RECALL_PROBE,
                 },
             ).fetchall()
-        for rid, neighbour in recall_rows:
+        found_recall: dict[int, set[int]] = {}
+        for rid, neighbour, dist in recall_rows:
+            d = float(dist)
+            # Positive test on purpose: a zero vector gives a NaN distance,
+            # and ``d > MAX`` is False for NaN, which would let it through.
+            if not d <= PRUNE_MAX_DISTANCE:
+                continue
+            seen = found_recall.setdefault(int(rid), set())
+            if int(neighbour) in seen or len(seen) >= PRUNE_TOP_K:
+                continue
+            seen.add(int(neighbour))
             related[int(rid)]["recall"].append(int(neighbour))
     for rel in related.values():
         for bucket, values in rel.items():
@@ -2778,6 +3064,20 @@ def compact_candidates(
     Read a bounded window, then build neighbourhoods and pin their content
     only for the first firing rows. Resume after the last firing row if
     the candidate cap filled before the end of the window.
+
+    Bounds (gr732283): the triggers are evaluated before any per-ref
+    neighbourhood work. ``_compact_related`` costs an ANN card probe per
+    ref plus a pending-proposal scan — run over the whole ``scan_cap``
+    window it outruns ``DETECTOR_DEADLINE_S`` and the detector is
+    skipped, so it is built only for the rows a trigger fires on (at
+    most ``limit``). ``_open_work_dependants`` checks only expired rows.
+    Retirement evidence pages raw indexed history before checking decisions.
+    The apply gate uses an exhaustive lookup for older pending proposals.
+    Restatement evidence pages the keeper and target indexes, each at
+    most ``COMPACT_KEEPER_HISTORY_CAP`` raw rows per pass. Both legs
+    share ``COMPACT_RELATED_CAP`` slots and retain unsurfaced matches
+    for the next pass. Recall uses a bounded approximate ANN probe per
+    firing ref.
     """
     if limit <= 0 or scan_cap <= 0:
         return []
@@ -2790,7 +3090,13 @@ def compact_candidates(
         size=min(scan_cap, COMPACT_SCAN_CAP),
     )
     rows = _compact_rows(store, window)
-    pending_retire = _pending_retire_proposals(store, [row.ref_id for row in rows])
+    retire_positions: dict[str, int] = {}
+    pending_retire = _pending_retire_proposals(
+        store,
+        [row.ref_id for row in rows],
+        cursors=cursors,
+        next_cursors=retire_positions if next_cursors is not None else None,
+    )
     checked_at = now or datetime.now(UTC)
     expired: dict[int, tuple[datetime, str | None]] = {}
     for row in rows:
@@ -2800,6 +3106,9 @@ def compact_candidates(
     dependants = _open_work_dependants(store, sorted(expired))
     firing: list[tuple[_CompactRow, list[str], dict[str, Any]]] = []
     for row in rows:
+        retire_key = f"compact:retire:{row.ref_id}"
+        if next_cursors is not None and retire_key in retire_positions:
+            next_cursors[retire_key] = retire_positions[retire_key]
         reasons: list[str] = []
         evidence: dict[str, Any] = {}
         if (hit := expired.get(row.ref_id)) is not None:
@@ -2854,7 +3163,12 @@ def compact_candidates(
         if len(firing) >= limit:
             nxt = row.ref_id
             break
-    related = _compact_related(store, [row.ref_id for row, _, _ in firing])
+    related = _compact_related(
+        store,
+        [row.ref_id for row, _, _ in firing],
+        cursors=cursors,
+        next_cursors=next_cursors,
+    )
     shas = _ref_shas(
         store,
         sorted(
@@ -2910,13 +3224,20 @@ GRAB_BAG_SENTENCE_CAP = 32
 GRAB_BAG_MIN_WORDS = 4
 GRAB_BAG_MAX_DISTANCE = 0.5
 GRAB_BAG_EMBED_SECONDS = 10.0
-#: Leave time for the last body's exact home search and supporting pins.
+#: Leave time for the last body's bounded ANN home probes and supporting
+#: pins.
 GRAB_BAG_HOME_RESERVE_SECONDS = 5.0
 #: Bounded bodies scanned per tick — each eligible body costs one embed call.
 GRAB_BAG_SCAN_CAP = 64
 #: A span's home (gr674663) is the nearest other live memory at least this
 #: similar — the cluster leg's same-topic bar, restated as a similarity.
 GRAB_BAG_HOME_MIN_SIMILARITY = 1.0 - GRAB_BAG_MAX_DISTANCE
+#: Rows each span's ANN probe fetches before the ref-id tie-break picks one:
+#: a LIMIT-1 probe already answers "the nearest", the extra rows exist only
+#: so an exact-distance tie across refs can still resolve on the lower
+#: ref_id. A tie reaching past the probe resolves by index order — any
+#: survivor is a valid nearest-owner hint.
+_GRAB_BAG_HOME_PROBE = 4
 _GRAB_BAG_ITEM = re.compile(r"(?:[-*+]|\d+[.)])\s+\S|#{1,6}\s+\S")
 _GRAB_BAG_AND = re.compile(r"\band\b", re.IGNORECASE)
 _GRAB_BAG_TWO = re.compile(r"\btwo\b", re.IGNORECASE)
@@ -2990,29 +3311,53 @@ def _grab_bag_homes(
 
     A home is where the claim's subject already lives (gr674663), so the
     evaluator links it or parents the child on its hub instead of copying
-    the claim under the container. Card and body vectors of every live
-    non-DREAM memory are scanned exactly (no filtered-ANN under-fill); ties
-    break on the lower ref id. ``hub`` is the home's first live ``part-of``
-    memory parent, None for a root.
+    the claim under the container. One LATERAL ANN probe per span over the
+    live card/body vectors of every other live non-DREAM memory — the
+    batched filtered-ANN shape of :func:`_top_k_card_neighbours`, so
+    :func:`_prepare_filtered_ann` fills each probe's LIMIT past the joins
+    (and the memory partial index serves it when built). The probe orders
+    by distance alone — HNSW supplies only that ordering, so a second sort
+    key would have PostgreSQL sort the whole filtered stream per span —
+    and the ``(d, ref_id)`` tie-break runs over the probe's
+    :data:`_GRAB_BAG_HOME_PROBE` rows. An ANN probe can miss a valid home
+    entirely, so an empty ``homes`` entry is "none found", not "none
+    exists": the evaluator treats a miss as inconclusive (gr800411), never
+    as proof the container owns the claim. The exact materialized scan this
+    replaced re-read every corpus vector per span — seconds a span, past
+    ``DETECTOR_DEADLINE_S`` for one firing row. ``hub`` is the home's
+    first live ``part-of`` memory parent, None for a root.
     """
+    from precis.store._chunks_ops import _ann_route, _prepare_filtered_ann
+
+    if not vectors:
+        return []
     with store.pool.connection() as conn:
+        # The literal kind predicate lets the planner pick the memory
+        # partial HNSW index; it is sound only once the kind fill is
+        # proven complete, which is exactly _ann_route's "partial" gate.
+        route, _route_kind = _ann_route(conn, "memory", None)
+        _prepare_filtered_ann(conn, _GRAB_BAG_HOME_PROBE)
         rows = conn.execute(
-            "WITH vecs AS MATERIALIZED (SELECT r.ref_id, ce.vector FROM refs r "
+            "SELECT q.o, n.ref_id, n.d FROM unnest(%(vs)s::text[]) "
+            "WITH ORDINALITY AS q(v, o) CROSS JOIN LATERAL ("
+            "SELECT p.ref_id, p.d FROM ("
+            "SELECT r.ref_id, ce.vector <=> q.v::vector AS d FROM refs r "
             "JOIN chunks c ON c.ref_id = r.ref_id AND c.retired_at IS NULL "
             "AND c.chunk_kind IN ('card_combined', 'memory_body') "
             "JOIN chunk_embeddings ce ON ce.chunk_id = c.chunk_id "
             "AND ce.status = 'ok' AND ce.vector IS NOT NULL "
-            "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
+            + ("AND ce.kind = 'memory' " if route == "partial" else "")
+            + "JOIN embedders em ON em.name = ce.embedder AND em.is_default "
             "WHERE r.kind = 'memory' AND r.retired_at IS NULL "
             "AND r.ref_id <> %(t)s AND NOT EXISTS ("
             "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "WHERE rt.ref_id = r.ref_id AND t.namespace = 'DREAM')) "
-            "SELECT q.o, n.ref_id, n.d FROM unnest(%(vs)s::text[]) "
-            "WITH ORDINALITY AS q(v, o) CROSS JOIN LATERAL ("
-            "SELECT v.ref_id, v.vector <=> q.v::vector AS d FROM vecs v "
-            "ORDER BY d, v.ref_id LIMIT 1) n ORDER BY q.o",
+            "WHERE rt.ref_id = r.ref_id AND t.namespace = 'DREAM') "
+            "ORDER BY ce.vector <=> q.v::vector LIMIT %(probe)s) p "
+            "ORDER BY p.d, p.ref_id LIMIT 1) n "
+            "ORDER BY q.o",
             {
                 "t": target,
+                "probe": _GRAB_BAG_HOME_PROBE,
                 # pgvector text form — one text[] binds the whole batch.
                 "vs": ["[" + ",".join(map(str, vec)) + "]" for vec in vectors],
             },
@@ -3073,7 +3418,9 @@ def grab_bag_candidates(
     the apply door accepts no span outside this evidence. ``homes`` names
     each span's nearest other live memory (:func:`_grab_bag_homes`), so a
     title-leg candidate with spans embeds too: a split proposed without
-    homes would copy claims another memory owns (gr674663).
+    homes would copy claims another memory owns (gr674663). The home read
+    is an approximate bounded scan, so a span with no listed home is not
+    proven container-owned (gr800411).
     """
     if limit <= 0 or scan_cap <= 0:
         return []
@@ -5632,6 +5979,19 @@ def run_detectors(
             or (c.target_kind, c.target_id) not in fresh
         ]
         out.skipped_considered = len(out.candidates) - len(kept)
+        # A compact candidate dropped as freshly-considered already had
+        # its restated pages read — park the page cursors so the re-emit
+        # sees the same evidence once the considered window lapses
+        # (gr800411, review td800465). The window cursor moves on: the
+        # skip is a deliberate evaluation, not a starved budget.
+        for cand in out.candidates:
+            if cand not in kept and cand.detector == "compact":
+                for suffix in ("t", "r", "tr"):
+                    ckey = f"compact:restated:{cand.target_id}:{suffix}"
+                    if ckey in saved:
+                        out.cursors[ckey] = saved[ckey]
+                    else:
+                        out.cursors.pop(ckey, None)
         out.candidates = kept
     return out
 

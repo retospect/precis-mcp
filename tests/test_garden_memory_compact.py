@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import time
 from typing import Any
 
 import pytest
@@ -26,6 +28,8 @@ from precis.graph.garden.proposals import (
     proposal_holds,
     resolve_proposal,
 )
+from precis.graph.garden.proposer import Verdict
+from precis.graph.garden.runner import run_garden_tick
 from precis.store import Store
 from precis.store.revision_context import revision_context
 from precis.store.types import ChunkInsert, Tag
@@ -232,6 +236,93 @@ def test_compact_detector_retire_proposal_trigger(store: Store) -> None:
     assert candidate.evidence["retire_proposals"] == [review_id]
 
 
+def test_compact_decided_check_probes_the_resolves_index(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411 (review td800465): decided-ness rides the resolves
+    anti-join inside the target-scoped read — a decided retire proposal
+    still clears the trigger, and each probe is a
+    reviews_garden_resolves_idx dive keyed on the proposal's own id, so
+    no other ref's reviews enter the scan."""
+    from psycopg import Connection
+
+    firing = _memory(store, "Dated snapshot: the campaign started.\n")
+    store.add_tag(firing, Tag.open("section:threads"), set_by="system")
+    quiet = _memory(store, "A live claim.\n")
+    resolved = _memory(store, "A resolved claim.\n")
+    retire = next(
+        c
+        for c in cand.thread_shape_candidates(store)
+        if c.target_id == firing and c.action == "retire"
+    )
+    pending_id = emit_proposal(store, retire, rationale="stale thread snapshot")
+    assert pending_id is not None
+    decided = emit_proposal(
+        store,
+        cand.GardenCandidate(
+            detector="griped",
+            action="retire",
+            target_kind="ref",
+            target_id=resolved,
+            title=f"me{resolved} retires",
+            evidence={},
+            payload={"base_sha": "x"},
+        ),
+        rationale="retire it",
+    )
+    assert decided is not None
+    assert (
+        resolve_proposal(store, decided, actor="fixture", verdict="rejected")
+        is not None
+    )
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if (
+            isinstance(query, str)
+            and "NOT EXISTS" in query
+            and '"action": "retire"' in query
+        ):
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    found = {c.target_id for c in cand.compact_candidates(store)}
+    assert firing in found
+    assert resolved not in found
+    assert quiet not in found
+    # The pending-retire read is scoped to the firing refs and filters
+    # decided rows inside the probe — the resolved ref's proposal row
+    # still reads 'proposed' on the append-only ledger, but its resolves
+    # row drops it before it can fire.
+    assert issued and all(
+        '"resolves": (\\d+)\') = p.review_id::text' in q for q, _p in issued
+    )
+    # On a representative ledger the anti-join is an index dive keyed on
+    # the proposal id, not a per-target review scan (profiling evidence
+    # review td800465 asked for).
+    _seed_reviews_corpus(store)
+    _seed_busy_target(store, firing)
+    positions: dict[str, int] = {}
+    assert cand._pending_retire_proposals(store, [firing], next_cursors=positions) == {}
+    assert positions[f"compact:retire:{firing}"] > pending_id
+    assert cand._pending_retire_proposals(
+        store, [firing], cursors=positions, next_cursors={}
+    ) == {firing: [pending_id]}
+    sql, params = issued[-2]
+    with store.pool.connection() as conn:
+        plan = "\n".join(
+            str(r[0]) for r in conn.execute("EXPLAIN (ANALYZE, BUFFERS) " + sql, params)
+        )
+    assert "reviews_garden_retire_target_idx" in plan, plan
+    assert f"rows={cand.COMPACT_KEEPER_HISTORY_CAP} loops=1" in plan, plan
+    assert "reviews_garden_resolves_idx" in plan, plan
+    assert "Seq Scan on reviews" not in plan, plan
+    assert _exec_ms(plan) < cand.DETECTOR_DEADLINE_S * 1000
+    assert cand._pending_retire_proposals(store, [firing]) == {firing: [pending_id]}
+
+
 def test_compact_apply_put_retire_then_undo_round_trip(store: Store) -> None:
     hub = _memory(store, "Left: keep watching the campaign\n")
     sibling = _memory(store, "Cache discipline: flush on schema change.\n")
@@ -421,6 +512,7 @@ def test_apply_retire_refuses_undecided_compact(store: Store) -> None:
     )
     review_id = emit_proposal(store, retire, rationale="stale thread snapshot")
     assert review_id is not None
+    _seed_busy_target(store, target)
     with pytest.raises(MergeRefused, match="compaction"):
         doors.apply_retire(
             store, review_id, actor="garden-consumer", model="fixture-reviewer"
@@ -651,7 +743,9 @@ def test_compact_undo_restores_hub_edited_and_retired_into(store: Store) -> None
     assert _body(store, hub) == hub_body
 
 
-def test_compact_related_includes_recall_and_restated(store: Store) -> None:
+def test_compact_related_includes_recall_and_restated(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The brief's move destinations: +recall neighbours, restated matches."""
     keeper = _memory(store, "The keeper holds the claim.\n")
     target = _memory(store, SHELL_BODY, meta={"expires": "2020-01-01T00:00:00+00:00"})
@@ -673,9 +767,718 @@ def test_compact_related_includes_recall_and_restated(store: Store) -> None:
         rationale="sentence match",
     )
     assert rid is not None
+    from psycopg import Connection
+
+    from precis.store._chunks_ops import _prepare_filtered_ann
+
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "AS q(rid, v)" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    # Include retired memories and body chunks to exercise both ANN filters.
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO refs (kind, title, retired_at) "
+            "SELECT CASE WHEN g % 4 = 0 THEN 'paper' ELSE 'memory' END, "
+            "'compact profile ' || g, CASE WHEN g % 4 = 1 THEN now() END "
+            "FROM generate_series(1, 6000) g",
+        )
+        conn.execute(
+            "INSERT INTO chunks (ref_id, ord, chunk_kind, text, meta) "
+            "SELECT ref_id, CASE WHEN ref_id % 4 = 0 THEN 0 ELSE -1 END, "
+            "CASE WHEN ref_id % 4 = 0 THEN 'memory_body' ELSE 'card_combined' END, "
+            "title, '{}'::jsonb FROM refs WHERE title LIKE 'compact profile %'",
+        )
+        conn.execute(
+            "INSERT INTO chunk_embeddings (chunk_id, embedder, vector, status, attempts) "
+            "SELECT c.chunk_id, em.name, "
+            "('[10,' || ((c.ref_id % 700) * 0.002)::text || "
+            "repeat(',0.02', em.dim - 2) || ']')::vector, 'ok', 1 "
+            "FROM chunks c CROSS JOIN embedders em "
+            "WHERE em.is_default AND c.text LIKE 'compact profile %'",
+        )
+        conn.execute("ANALYZE refs; ANALYZE chunks; ANALYZE chunk_embeddings")
     candidate = _compact_candidate(store, target)
     assert neighbour in candidate.evidence["related"]["recall"]
     assert keeper in candidate.evidence["related"]["restated"]
+    ((sql, params),) = issued
+    with store.pool.connection() as conn:
+        _prepare_filtered_ann(conn, cand._COMPACT_RECALL_PROBE)
+        plan = "\n".join(
+            str(row[0])
+            for row in conn.execute("EXPLAIN (ANALYZE, BUFFERS) " + sql, params)
+        )
+    assert "Index Scan using chunk_embeddings_vec_hnsw" in plan, plan
+    assert "Seq Scan on chunk_embeddings" not in plan, plan
+    assert _exec_ms(plan) < cand.DETECTOR_DEADLINE_S * 1000
+
+
+def _zero_card_vector(store: Store, ref_id: int) -> None:
+    """Overwrite a memory's stored card vector with all zeros (cosine -> NaN).
+
+    The mock embedder never yields a zero vector, so go through SQL.
+    ``enable_indexscan = off`` is not needed here: the fixture corpus is tiny,
+    so the planner scans sequentially and returns the zero row.
+    """
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunk_embeddings ce SET vector = "
+            "('[' || array_to_string(array_fill(0, ARRAY[em.dim]), ',') || ']')"
+            "::vector FROM chunks c, embedders em "
+            "WHERE ce.chunk_id = c.chunk_id AND c.ref_id = %s "
+            "AND c.chunk_kind = 'card_combined' AND em.name = ce.embedder",
+            (ref_id,),
+        )
+
+
+def _expired_memory(store: Store) -> int:
+    return _memory(store, SHELL_BODY, meta={"expires": "2020-01-01T00:00:00+00:00"})
+
+
+def test_compact_recall_empty_for_zero_vector_target(store: Store) -> None:
+    """A firing memory whose card vector is all zeros recalls nothing (NaN)."""
+    target = _expired_memory(store)
+    neighbour = _memory(store, "A neighbouring memory body.\n")
+    _card(store, target, "the same card text")
+    _card(store, neighbour, "the same card text")
+    _zero_card_vector(store, target)
+    candidate = _compact_candidate(store, target)
+    assert candidate.evidence["related"]["recall"] == []
+
+
+def test_compact_recall_drops_zero_vector_neighbour(store: Store) -> None:
+    """A zero-vector neighbour (NaN distance) is not recalled; a normal one is."""
+    target = _expired_memory(store)
+    good = _memory(store, "A good neighbouring body.\n")
+    zero = _memory(store, "A zero-vector neighbouring body.\n")
+    _card(store, target, "the same card text")
+    _card(store, good, "the same card text")
+    _card(store, zero, "the same card text")
+    _zero_card_vector(store, zero)
+    recall = _compact_candidate(store, target).evidence["related"]["recall"]
+    assert good in recall
+    assert zero not in recall
+
+
+def test_compact_related_restated_keeper_side(store: Store) -> None:
+    """The keeper half of a restated_claim match — the proposal targets
+    another memory but names this ref as its keeper — still lands in
+    related.restated. gr800411 moved that lookup off the corpus-wide OR
+    scan onto a keeper-keyed index probe scoped to the firing refs."""
+    keeper = _memory(
+        store,
+        "The keeper holds the claim.\n",
+        meta={"expires": "2020-01-01T00:00:00+00:00"},
+    )
+    restating = _memory(store, "A memory restating the keeper's claim.\n")
+    rid = emit_proposal(
+        store,
+        cand.GardenCandidate(
+            detector="restated_claim",
+            action="rewrite",
+            target_kind="ref",
+            target_id=restating,
+            other_id=keeper,
+            title=f"me{restating} restates a claim in me{keeper}",
+            evidence={"hub": "me0", "matches": []},
+            payload={"base_sha": "x", "keeper": f"me{keeper}", "ops": []},
+        ),
+        rationale="sentence match",
+    )
+    assert rid is not None
+    candidate = _compact_candidate(store, keeper)
+    assert restating in candidate.evidence["related"]["restated"]
+
+
+def _seed_busy_target(store: Store, target: int) -> None:
+    """Unrelated target reviews and newer, resolved retirement proposals."""
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', %s, 'graph-garden', 'sha', "
+            "'proposed', 'unrelated proposal' FROM generate_series(1, 20000)",
+            (target,),
+        )
+        conn.execute(
+            "WITH proposals AS ("
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', %s, 'graph-garden', 'sha', "
+            '\'proposed\', \'{"garden": {"action": "retire"}}\' '
+            " FROM generate_series(1, %s) RETURNING review_id) "
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', %s, 'garden-consumer', 'sha', "
+            "'rejected', '{\"garden\": {\"resolves\": ' || review_id || '}}' "
+            "FROM proposals",
+            (target, cand.COMPACT_KEEPER_HISTORY_CAP + 1, target),
+        )
+        conn.execute("ANALYZE reviews")
+
+
+def _seed_reviews_corpus(store: Store) -> None:
+    """A prod-shaped ``reviews`` ledger for plan evidence (gr800411):
+    tens of thousands of unrelated rows, decided garden history (the
+    'proposed' verdict survives a decision — it appends a resolves row),
+    and keeper-bearing proposals naming other refs."""
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', g, 'other-agent', 'sha', 'approved', "
+            "'unrelated review ' || g FROM generate_series(1, 30000) g"
+        )
+        conn.execute(
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', 900000 + g, 'graph-garden', 'sha', "
+            '\'proposed\', \'{"garden":{"v":1,"key":"k\' || g || \'",'
+            '"detector":"dup_pair"}}\' FROM generate_series(1, 3000) g'
+        )
+        conn.execute(
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', 950000 + g, 'graph-garden', 'sha', "
+            '\'proposed\', \'{"garden":{"v":1,"detector":"restated_claim",'
+            '"payload":{"keeper":"me\' || (800000 + g) || \'"}}}\' '
+            "FROM generate_series(1, 1500) g"
+        )
+        conn.execute("ANALYZE reviews")
+
+
+def _exec_ms(analyzed_plan: str) -> float:
+    match = re.search(r"Execution Time: ([0-9.]+) ms", analyzed_plan)
+    assert match is not None
+    return float(match.group(1))
+
+
+def test_compact_related_keeper_lookup_scoped_to_firing_refs(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411: the keeper half of the restated match probes
+    reviews_garden_keeper_idx by the firing refs' handles — the
+    actor-scoped read it replaced re-read every 'proposed' garden row,
+    decided ones included (decisions append rows; they never rewrite
+    the proposal's verdict)."""
+    from psycopg import Connection
+
+    keeper = _memory(
+        store,
+        "The keeper holds the claim.\n",
+        meta={"expires": "2020-01-01T00:00:00+00:00"},
+    )
+    restating = _memory(store, "A memory restating the keeper's claim.\n")
+    bystander = _memory(store, "A memory another proposal keeps.\n")
+    restating2 = _memory(store, "A memory restating the bystander's claim.\n")
+
+    def emit_restated(target: int, keep: int) -> None:
+        rid = emit_proposal(
+            store,
+            cand.GardenCandidate(
+                detector="restated_claim",
+                action="rewrite",
+                target_kind="ref",
+                target_id=target,
+                other_id=keep,
+                title=f"me{target} restates a claim in me{keep}",
+                evidence={"hub": "me0", "matches": []},
+                payload={"base_sha": "x", "keeper": f"me{keep}", "ops": []},
+            ),
+            rationale="sentence match",
+        )
+        assert rid is not None
+
+    emit_restated(restating, keeper)
+    emit_restated(restating2, bystander)
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "CROSS JOIN LATERAL" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    candidate = _compact_candidate(store, keeper)
+    assert restating in candidate.evidence["related"]["restated"]
+    assert restating2 not in candidate.evidence["related"]["restated"]
+    assert issued and all(
+        p is not None and p["keepers"] == [f"me{keeper}"] for _q, p in issued
+    )
+    # The lookup is CHOSEN by the keeper index under normal planner
+    # settings once the ledger carries a representative mix — the
+    # profiling evidence gr800411 asked for (review td800465).
+    _seed_reviews_corpus(store)
+    sql, params = issued[0]
+    with store.pool.connection() as conn:
+        plan = "\n".join(
+            str(r[0]) for r in conn.execute("EXPLAIN " + sql, params).fetchall()
+        )
+        analyzed = "\n".join(
+            str(r[0])
+            for r in conn.execute("EXPLAIN (ANALYZE) " + sql, params).fetchall()
+        )
+    assert "reviews_garden_keeper_idx" in plan, plan
+    assert "Seq Scan on reviews" not in plan, plan
+    assert _exec_ms(analyzed) < cand.DETECTOR_DEADLINE_S * 1000
+    # Detector level: the whole compact pass over the seeded ledger stays
+    # inside the deadline the 100%-skip alerts measured it missing — and
+    # the firing candidate comes back, not just an empty pass.
+    start = time.monotonic()
+    got = {c.target_id for c in cand.compact_candidates(store)}
+    assert time.monotonic() - start < cand.DETECTOR_DEADLINE_S
+    assert keeper in got
+
+
+def test_compact_related_keeper_history_capped_at_live_undecided(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411 (review td800465): the busy keeper — the firing keeper's
+    own decided history sits in the keeper-index span. The lateral read
+    pages the composite (keeper, target_id, review_id) index in its own
+    order and the LIMIT stops it at COMPACT_KEEPER_HISTORY_CAP raw rows
+    regardless of how many partners qualify — decided rows die per page
+    row in the resolves-index subplan, duplicate proposals cost no extra
+    fetches, and the 400-row history tail past the page is never read.
+    The partner LIMIT still caps reported partners at
+    COMPACT_RELATED_CAP."""
+    from psycopg import Connection
+
+    keeper = _memory(
+        store,
+        "The keeper holds the claim.\n",
+        meta={"expires": "2020-01-01T00:00:00+00:00"},
+    )
+    # Decided-only partners come first so their ids sit at the bottom of
+    # the keeper's target order — the scan must read and reject them
+    # inside the plan. A live non-memory ref with an undecided proposal
+    # exercises the liveness half of the partner filter.
+    decided_partners = [
+        _memory(store, f"A decided restating memory ({i}).\n") for i in range(8)
+    ]
+    task = store.insert_ref(kind="todo", slug=None, title="Follow up", meta={})
+    partners = [
+        _memory(store, f"A memory restating the keeper's claim ({i}).\n")
+        for i in range(cand.COMPACT_RELATED_CAP + 6)
+    ]
+
+    def emit_restated(target: int, keep: int, *, key: str | None = None) -> int:
+        rid = emit_proposal(
+            store,
+            cand.GardenCandidate(
+                detector="restated_claim",
+                action="rewrite",
+                target_kind="ref",
+                target_id=target,
+                other_id=keep,
+                title=f"me{target} restates a claim in me{keep}",
+                evidence={"hub": "me0", "matches": []},
+                payload={"base_sha": "x", "keeper": f"me{keep}", "ops": []},
+            ),
+            rationale="sentence match",
+            key=key,
+        )
+        assert rid is not None
+        return rid
+
+    for target in decided_partners:
+        rid = emit_restated(target, keeper)
+        assert (
+            resolve_proposal(store, rid, actor="fixture", verdict="rejected")
+            is not None
+        )
+    emit_restated(int(task.id), keeper, key="task-restated")
+    for target in partners:
+        emit_restated(target, keeper)
+    # Repeated proposals for the same partner (review td800465): two more
+    # undecided rows under fresh keys, plus a decided duplicate on
+    # partners[10] — the partner still qualifies once via its undecided
+    # row, and each partner may only ever be returned once.
+    for i in range(2):
+        emit_restated(partners[3], keeper, key=f"restated-dup-{i}")
+    dup_decided = emit_restated(partners[10], keeper, key="restated-dec-dup")
+    assert (
+        resolve_proposal(store, dup_decided, actor="fixture", verdict="rejected")
+        is not None
+    )
+    # Bulk decided history naming the firing keeper on long-gone targets —
+    # the ledger profile a long-lived keeper accumulates. These ids sit
+    # past the partner cutoff, so a bounded scan never reaches them.
+    # Each proposal carries its resolves row on the same target.
+    with store.pool.connection() as conn:
+        conn.execute(
+            "WITH props AS (INSERT INTO reviews (target_kind, target_id, "
+            "actor, content_sha, verdict, note) SELECT 'ref', 700000 + g, "
+            "'graph-garden', 'sha', 'proposed', "
+            '\'{"garden":{"v":1,"key":"kh\' || g || \'",'
+            '"detector": "restated_claim","payload": {"keeper": "me\' || %s '
+            "|| '\"}}}' FROM generate_series(1, %s) g "
+            "RETURNING review_id, target_id) "
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', p.target_id, 'garden-consumer', "
+            "'sha', 'rejected', "
+            '\'{"garden":{"v":1,"resolves": \' || p.review_id || \'}}\' '
+            "FROM props p",
+            (keeper, 400),
+        )
+        conn.execute("ANALYZE reviews")
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "CROSS JOIN LATERAL" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    candidate = _compact_candidate(store, keeper)
+    restated = candidate.evidence["related"]["restated"]
+    # The CAP smallest live, undecided partners — decided proposals on
+    # live partners and the bulk decided history contribute nothing.
+    assert restated == sorted(partners)[: cand.COMPACT_RELATED_CAP]
+    assert issued
+    sql, params = issued[0]
+    assert params["keepers"] == [f"me{keeper}"]
+    with store.pool.connection() as conn:
+        fetched = conn.execute(sql, params).fetchall()
+    # The fetch itself is bounded — the LIMIT cap, not Python — and each
+    # partner comes back exactly once regardless of duplicate proposals.
+    assert len(fetched) <= cand.COMPACT_RELATED_CAP * len(params["keepers"])
+    assert len({row[1] for row in fetched}) == len(fetched)
+    # On the representative ledger both halves ride their indexes: the
+    # keeper span and a resolves-index dive per candidate row.
+    _seed_reviews_corpus(store)
+    with store.pool.connection() as conn:
+        plan = "\n".join(
+            str(r[0]) for r in conn.execute("EXPLAIN " + sql, params).fetchall()
+        )
+        analyzed = "\n".join(
+            str(r[0])
+            for r in conn.execute("EXPLAIN (ANALYZE) " + sql, params).fetchall()
+        )
+    assert "reviews_garden_keeper_idx" in plan, plan
+    assert "reviews_garden_resolves_idx" in plan, plan
+    assert "Seq Scan on reviews" not in plan, plan
+    assert _exec_ms(analyzed) < cand.DETECTOR_DEADLINE_S * 1000
+    # How many index entries the outer scan actually reads (review
+    # td800465): the inner LIMIT binds the walk at
+    # COMPACT_KEEPER_HISTORY_CAP raw rows — the fixture's keeper span is
+    # hundreds of rows, so the bound bites and the history tail past it
+    # is never reached. The first 42 entries hold the eight decided
+    # partners' rows, the todo proposal, and the 33 proposal rows on the
+    # 30 partners (30 base + two undecided dups on partners[3] + a
+    # decided dup on partners[10]); the remaining entries up to the cap
+    # are bulk-history rows on refs that do not exist.
+    scan = next(
+        line
+        for line in analyzed.splitlines()
+        if "Index Scan using reviews_garden_keeper_idx" in line
+        and "on reviews p" in line
+    )
+    match = re.search(r"actual time=[0-9.]+ rows=(\d+)", scan)
+    assert match is not None, scan
+    assert int(match.group(1)) == cand.COMPACT_KEEPER_HISTORY_CAP
+    # Detector level: the compact pass returns the firing keeper's
+    # candidate inside the deadline over the busy-keeper ledger.
+    start = time.monotonic()
+    got = {c.target_id for c in cand.compact_candidates(store)}
+    assert time.monotonic() - start < cand.DETECTOR_DEADLINE_S
+    assert keeper in got
+
+
+def test_compact_related_keeper_row_bound_with_few_partners(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411 (review td800465, second half): the early-stop hole the
+    partner cap could not close — a keeper whose eligible partners
+    number under COMPACT_RELATED_CAP but whose decided history exceeds
+    COMPACT_KEEPER_HISTORY_CAP raw rows. The probe must read at most the
+    row bound even though every partner inside it qualifies, report all
+    of them (fewer than the cap), and never touch the decided tail."""
+    from psycopg import Connection
+
+    keeper = _memory(
+        store,
+        "The keeper holds the claim.\n",
+        meta={"expires": "2020-01-01T00:00:00+00:00"},
+    )
+    partners = [
+        _memory(store, f"A memory restating the keeper's claim ({i}).\n")
+        for i in range(3)
+    ]
+    for target in partners:
+        rid = emit_proposal(
+            store,
+            cand.GardenCandidate(
+                detector="restated_claim",
+                action="rewrite",
+                target_kind="ref",
+                target_id=target,
+                other_id=keeper,
+                title=f"me{target} restates a claim in me{keeper}",
+                evidence={"hub": "me0", "matches": []},
+                payload={"base_sha": "x", "keeper": f"me{keeper}", "ops": []},
+            ),
+            rationale="sentence match",
+        )
+        assert rid is not None
+    # Decided history several times larger than the row bound, naming
+    # the keeper on long-gone targets — the ledger profile the alert
+    # measured. Each proposal carries its resolves row on the same
+    # target.
+    with store.pool.connection() as conn:
+        conn.execute(
+            "WITH props AS (INSERT INTO reviews (target_kind, target_id, "
+            "actor, content_sha, verdict, note) SELECT 'ref', 700000 + g, "
+            "'graph-garden', 'sha', 'proposed', "
+            '\'{"garden":{"v":1,"key":"kh\' || g || \'",'
+            '"detector": "restated_claim","payload": {"keeper": "me\' || %s '
+            "|| '\"}}}' FROM generate_series(1, %s) g "
+            "RETURNING review_id, target_id) "
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', p.target_id, 'garden-consumer', "
+            "'sha', 'rejected', "
+            '\'{"garden":{"v":1,"resolves": \' || p.review_id || \'}}\' '
+            "FROM props p",
+            (keeper, cand.COMPACT_KEEPER_HISTORY_CAP * 3),
+        )
+        conn.execute("ANALYZE reviews")
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "CROSS JOIN LATERAL" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    candidate = _compact_candidate(store, keeper)
+    # Every eligible partner sits inside the bound, so all report — the
+    # run reports fewer than the cap because the history is capped, not
+    # because partners were cut.
+    assert candidate.evidence["related"]["restated"] == sorted(partners)
+    assert issued
+    sql, params = issued[0]
+    assert params["history"] == cand.COMPACT_KEEPER_HISTORY_CAP
+    _seed_reviews_corpus(store)
+    with store.pool.connection() as conn:
+        analyzed = "\n".join(
+            str(r[0])
+            for r in conn.execute("EXPLAIN (ANALYZE) " + sql, params).fetchall()
+        )
+    scan = next(
+        line
+        for line in analyzed.splitlines()
+        if "Index Scan using reviews_garden_keeper_idx" in line
+        and "on reviews p" in line
+    )
+    match = re.search(r"actual time=[0-9.]+ rows=(\d+)", scan)
+    assert match is not None, scan
+    # The span is ~3x the bound, yet the walk stops at the bound —
+    # measured rows, not the planner's estimate.
+    assert int(match.group(1)) == cand.COMPACT_KEEPER_HISTORY_CAP
+    assert _exec_ms(analyzed) < cand.DETECTOR_DEADLINE_S * 1000
+    # Detector level: the pass returns the firing keeper inside the
+    # deadline over the bounded-history ledger.
+    start = time.monotonic()
+    got = {c.target_id for c in cand.compact_candidates(store)}
+    assert time.monotonic() - start < cand.DETECTOR_DEADLINE_S
+    assert keeper in got
+
+
+def test_compact_related_keeper_pages_past_decided_history(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr800411 (review td800465, pre-land FIX): the two holes a fixed
+    prefix could not close. One live partner carries decided history
+    deeper than the page bound — qualification must cost its page rows
+    only, not a second walk of its whole span (the reviews u probe is
+    gone). And a pending partner whose rows sit beyond the first page
+    must surface on a later pass: the saved cursor resumes mid-span
+    instead of re-reading an unchanged prefix forever."""
+    from psycopg import Connection
+
+    keeper = _memory(
+        store,
+        "The keeper holds the claim.\n",
+        meta={"expires": "2020-01-01T00:00:00+00:00"},
+    )
+    decided = _memory(store, "A live partner on old proposals.\n")
+    pending = _memory(store, "A live partner past the first page.\n")
+    # Index order is (target_id, review_id): decided's lower id puts its
+    # span ahead of pending's row, so a page's worth of decided history
+    # fills the first page before pending's proposal is reached.
+    assert decided < pending
+    with store.pool.connection() as conn:
+        conn.execute(
+            "WITH props AS (INSERT INTO reviews (target_kind, target_id, "
+            "actor, content_sha, verdict, note) SELECT 'ref', %s, "
+            "'graph-garden', 'sha', 'proposed', "
+            '\'{"garden":{"v":1,"key":"kd\' || g || \'",'
+            '"detector": "restated_claim","payload": {"keeper": "me\' || %s '
+            "|| '\"}}}' FROM generate_series(1, %s) g "
+            "RETURNING review_id) "
+            "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
+            "verdict, note) SELECT 'ref', %s, 'garden-consumer', 'sha', "
+            "'rejected', "
+            '\'{"garden":{"v":1,"resolves": \' || p.review_id || \'}}\' '
+            "FROM props p",
+            (decided, keeper, cand.COMPACT_KEEPER_HISTORY_CAP + 10, decided),
+        )
+        conn.execute("ANALYZE reviews")
+    rid = emit_proposal(
+        store,
+        cand.GardenCandidate(
+            detector="restated_claim",
+            action="rewrite",
+            target_kind="ref",
+            target_id=pending,
+            other_id=keeper,
+            title=f"me{pending} restates a claim in me{keeper}",
+            evidence={"hub": "me0", "matches": []},
+            payload={"base_sha": "x", "keeper": f"me{keeper}", "ops": []},
+        ),
+        rationale="sentence match",
+    )
+    assert rid is not None
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "CROSS JOIN LATERAL" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    # Pass 1: the page holds only decided's first CAP rows — every row
+    # decided, so no partner reports — and the cursor still advances to
+    # the page edge instead of re-reading the same prefix next pass.
+    nxt: dict[str, int] = {}
+    related = cand._compact_related(store, [keeper], cursors={}, next_cursors=nxt)
+    assert related[keeper]["restated"] == []
+    assert nxt[f"compact:restated:{keeper}:t"] == decided
+    assert nxt[f"compact:restated:{keeper}:r"] > 0
+    # Pass 2: the window resumes mid-span — decided's ten-row tail is
+    # rejected inside the new page and the pending partner beyond the
+    # first batch finally reports. A short page wraps the cursor.
+    nxt2: dict[str, int] = {}
+    related2 = cand._compact_related(store, [keeper], cursors=nxt, next_cursors=nxt2)
+    assert related2[keeper]["restated"] == [pending]
+    assert nxt2[f"compact:restated:{keeper}:t"] == 0
+    # Plan level: the keeper-index read is the page scan on reviews p —
+    # the per-partner reviews u re-walk is gone, and the resolves dives
+    # run once per page row, bounded by the same row cap.
+    assert issued
+    sql, params = issued[0]
+    _seed_reviews_corpus(store)
+    with store.pool.connection() as conn:
+        analyzed = "\n".join(
+            str(r[0])
+            for r in conn.execute("EXPLAIN (ANALYZE) " + sql, params).fetchall()
+        )
+    assert "on reviews u" not in analyzed, analyzed
+    scan = next(
+        line
+        for line in analyzed.splitlines()
+        if "Index Scan using reviews_garden_keeper_idx" in line
+        and "on reviews p" in line
+    )
+    match = re.search(r"actual time=[0-9.]+ rows=(\d+)", scan)
+    assert match is not None, scan
+    assert int(match.group(1)) == cand.COMPACT_KEEPER_HISTORY_CAP
+    dive = next(
+        line
+        for line in analyzed.splitlines()
+        if "Index Scan using reviews_garden_resolves_idx" in line
+    )
+    loops = re.search(r"loops=(\d+)", dive)
+    assert loops is not None, dive
+    assert int(loops.group(1)) <= cand.COMPACT_KEEPER_HISTORY_CAP
+    assert _exec_ms(analyzed) < cand.DETECTOR_DEADLINE_S * 1000
+
+
+@pytest.mark.parametrize("target_matches", [0, cand.COMPACT_RELATED_CAP])
+def test_compact_tick_reopens_for_a_new_keeper_page(
+    store: Store, monkeypatch: pytest.MonkeyPatch, target_matches: int
+) -> None:
+    """The proposer sees later restated matches even after rejecting page one.
+
+    The digest-scoped rejection re-asks whenever the visible restated
+    page differs and suppresses the re-ask once a page combination
+    repeats. The target side is a bounded page too (gr800411, review
+    td800465), so with ``target_matches`` proposals on the firing ref
+    every pass brings one fresh target-side row — a new digest each
+    tick, each asked once — while an empty target side leaves only the
+    keeper page cycling, so a wrap reaches a recorded digest and the
+    re-ask is skipped."""
+    monkeypatch.setattr(cand, "COMPACT_KEEPER_HISTORY_CAP", 1)
+    older_keepers = [_memory(store, "An older keeper.") for _ in range(target_matches)]
+    target = _memory(
+        store, "The paged keeper.", meta={"expires": "2020-01-01T00:00:00+00:00"}
+    )
+    decided = _memory(store, "A decided partner.")
+    pending = _memory(store, "A pending partner.")
+
+    def restated(restating: int, keeper: int) -> int:
+        review_id = emit_proposal(
+            store,
+            cand.GardenCandidate(
+                detector="restated_claim",
+                action="rewrite",
+                target_kind="ref",
+                target_id=restating,
+                other_id=keeper,
+                payload={"keeper": f"me{keeper}"},
+            ),
+            rationale="sentence match",
+        )
+        assert review_id is not None
+        return review_id
+
+    for keeper in older_keepers:
+        restated(target, keeper)
+    assert resolve_proposal(
+        store, restated(decided, target), actor="fixture", verdict="rejected"
+    )
+    restated(pending, target)
+
+    seen: list[list[int]] = []
+
+    def reject(_store: Store, candidate: cand.GardenCandidate) -> Verdict:
+        assert candidate.detector == "compact" and candidate.target_id == target
+        related = candidate.evidence["related"]["restated"]
+        assert set(map(str, related)) <= candidate.payload["shas"].keys()
+        seen.append(related)
+        return Verdict(accept=False, rationale="Keep the memory.")
+
+    cursors: dict[str, int] = {}
+    outcomes = []
+    for _ in range(4):
+        tick = run_garden_tick(
+            store, passes=("memory",), cursors=cursors, propose=reject
+        )
+        outcomes.append(tick)
+        cursors.update(tick.cursors)
+
+    assert [tick.rejected for tick in outcomes] == (
+        [1, 1, 0, 0] if target_matches == 0 else [1, 1, 1, 1]
+    )
+    assert [tick.skipped_rejected for tick in outcomes] == (
+        [0, 0, 1, 1] if target_matches == 0 else [0, 0, 0, 0]
+    )
+    # One raw target row per pass at the monkeypatched history cap: the
+    # empty case repeats page-one evidence on the wrap (skipped), the
+    # busy target pages a fresh keeper-side row per pass.
+    assert seen == (
+        [older_keepers, older_keepers[: cand.COMPACT_RELATED_CAP - 1] + [pending]]
+        if target_matches == 0
+        else [
+            [older_keepers[0]],
+            [older_keepers[1], pending],
+            [older_keepers[2]],
+            [older_keepers[3]],
+        ]
+    )
 
 
 def test_compact_related_bounded_to_firing_rows(
@@ -691,9 +1494,9 @@ def test_compact_related_bounded_to_firing_rows(
     real_related = cand._compact_related
     real_dependants = cand._open_work_dependants
 
-    def spy_related(store: Store, ids: list[int]) -> Any:
+    def spy_related(store: Store, ids: list[int], **kw: Any) -> Any:
         calls["related"] = list(ids)
-        return real_related(store, ids)
+        return real_related(store, ids, **kw)
 
     def spy_dependants(store: Store, ids: list[int]) -> Any:
         calls["dependants"] = list(ids)
@@ -726,6 +1529,60 @@ def test_compact_resumes_inside_window_when_candidate_cap_fills(
     assert cursors == {"compact:memory": first}
     found = cand.compact_candidates(store, cursors=cursors)
     assert [candidate.target_id for candidate in found] == [second]
+
+
+def test_compact_starved_budget_parks_the_page(store: Store) -> None:
+    """gr800411 (review td800465): a compact candidate the proposal
+    budget cannot reach must not lose the page its detector consumed —
+    the restated cursors park at their incoming positions and the memory
+    window rewinds, so the next tick retries the same evidence instead
+    of walking a fresh page past unseen partners every starved tick."""
+    firing = _memory(
+        store,
+        "A memory owing compaction.\n",
+        meta={"expires": "2020-01-01T00:00:00+00:00"},
+    )
+    restating = _memory(store, "A memory restating the firing claim.\n")
+    rid = emit_proposal(
+        store,
+        cand.GardenCandidate(
+            detector="restated_claim",
+            action="rewrite",
+            target_kind="ref",
+            target_id=restating,
+            other_id=firing,
+            payload={"keeper": f"me{firing}"},
+        ),
+        rationale="sentence match",
+    )
+    assert rid is not None
+
+    def never(_store: Store, _c: cand.GardenCandidate) -> Verdict:
+        raise AssertionError("the starved budget must not reach the proposer")
+
+    tick = run_garden_tick(
+        store, passes=("memory",), max_proposals=0, propose=never, cursors={}
+    )
+    assert tick.candidates == 1
+    assert tick.proposals == 0
+    # The window rewinds to just before the starved candidate so the next
+    # tick re-emits it, and both restated pages park at their incoming
+    # (empty) positions — the page rows are retried, not passed unseen.
+    assert tick.cursors["compact:memory"] == firing - 1
+    for suffix in ("t", "r", "tr"):
+        assert f"compact:restated:{firing}:{suffix}" not in tick.cursors
+    # An incoming page position is restored verbatim, not zeroed: the
+    # keeper page read past restating+1 finds nothing, wraps, and the
+    # park puts the saved position back.
+    tick2 = run_garden_tick(
+        store,
+        passes=("memory",),
+        max_proposals=0,
+        propose=never,
+        cursors={f"compact:restated:{firing}:t": restating + 1},
+    )
+    assert tick2.cursors[f"compact:restated:{firing}:t"] == restating + 1
+    assert tick2.cursors["compact:memory"] == firing - 1
 
 
 @pytest.mark.parametrize("origin", ["generated", "human"])
@@ -782,3 +1639,100 @@ def test_compact_consumer_approves_but_never_applies(
         and (item := json.loads(note).get("garden", {})).get("resolves") == review_id
     ]
     assert decision["why"] == "human ruling by reto: read the plan"
+
+
+def test_compact_both_restatement_pages_keep_unsurfaced_matches(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from psycopg import Connection
+
+    monkeypatch.setattr(cand, "COMPACT_RELATED_CAP", 2)
+    target = _memory(store, "The firing memory.")
+    keepers = [_memory(store, "A keeper.") for _ in range(3)]
+    restating = [_memory(store, "A restating memory.") for _ in range(3)]
+    _seed_busy_target(store, target)
+    for source, keeper in [(target, k) for k in keepers] + [
+        (r, target) for r in restating
+    ]:
+        assert emit_proposal(
+            store,
+            cand.GardenCandidate(
+                detector="restated_claim",
+                action="rewrite",
+                target_kind="ref",
+                target_id=source,
+                other_id=keeper,
+                payload={"keeper": f"me{keeper}"},
+            ),
+            rationale="sentence match",
+        )
+    _seed_reviews_corpus(store)
+    issued: list[tuple[str, Any]] = []
+    real_execute = Connection.execute
+
+    def spy(self: Connection, query: Any, params: Any = None, **kw: Any) -> Any:
+        if isinstance(query, str) and "p.review_id > k.at" in query:
+            issued.append((query, params))
+        return real_execute(self, query, params, **kw)
+
+    monkeypatch.setattr(Connection, "execute", spy)
+    cursors: dict[str, int] = {}
+    for keeper, restater in zip(keepers, restating, strict=True):
+        nxt: dict[str, int] = {}
+        related = cand._compact_related(
+            store, [target], cursors=cursors, next_cursors=nxt
+        )
+        assert related[target]["restated"] == [keeper, restater]
+        cursors = nxt
+    assert not any(cursors.values())
+    query, params = issued[0]
+    with store.pool.connection() as conn:
+        plan = "\n".join(
+            str(r[0])
+            for r in conn.execute("EXPLAIN (ANALYZE, BUFFERS) " + query, params)
+        )
+    assert "reviews_garden_restated_target_idx" in plan, plan
+    assert "Seq Scan on reviews" not in plan, plan
+    assert _exec_ms(plan) < cand.DETECTOR_DEADLINE_S * 1000
+
+
+def test_compact_proposer_error_retries_page_after_later_window(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cand, "COMPACT_CANDIDATE_CAP", 1)
+    first, later = [
+        _memory(
+            store, "An expired memory.", meta={"expires": "2020-01-01T00:00:00+00:00"}
+        )
+        for _ in range(2)
+    ]
+    keeper = _memory(store, "A keeper.")
+    assert emit_proposal(
+        store,
+        cand.GardenCandidate(
+            detector="restated_claim",
+            action="rewrite",
+            target_kind="ref",
+            target_id=first,
+            other_id=keeper,
+            payload={"keeper": f"me{keeper}"},
+        ),
+        rationale="sentence match",
+    )
+    attempts: list[tuple[int, list[int]]] = []
+
+    def propose(_store: Store, candidate: cand.GardenCandidate) -> Verdict:
+        attempts.append(
+            (candidate.target_id, candidate.evidence["related"]["restated"])
+        )
+        if candidate.target_id == first:
+            raise RuntimeError("persistent proposer failure")
+        return Verdict(accept=False, rationale="Keep the memory.")
+
+    cursors: dict[str, int] = {}
+    for _ in range(4):
+        tick = run_garden_tick(
+            store, passes=("memory",), cursors=cursors, propose=propose
+        )
+        cursors.update(tick.cursors)
+    assert attempts == [(first, [keeper]), (later, []), (first, [keeper])]

@@ -82,6 +82,13 @@ PROMPT_VERSION = "garden-propose.v2"
 #: unchanged rejections merely because another detector was introduced.
 MEMORY_PROMPT_VERSION = memory_policy_version()
 COMPACT_PROMPT_VERSION = f"{MEMORY_PROMPT_VERSION}.compact.v2"
+#: grab_bag's split prompt carries its own version like compact's: the
+#: gr800411 homes reword (a span with no listed home is inconclusive,
+#: not container-owned) must re-ask rejections the flat memory version
+#: recorded under the old "no home ⇒ the container owns it" rule, and a
+#: later grab_bag-only wording change must not re-ask every memory
+#: detector's decided questions.
+GRAB_BAG_PROMPT_VERSION = f"{MEMORY_PROMPT_VERSION}.grab_bag.v1"
 MEMORY_ACTIONS = {
     "anchor_rot": ("rewrite",),
     "compact": ("compact",),
@@ -283,16 +290,19 @@ a fact reference, a ruling rulings), "spans": [[start,end]…] naming only
 evidence.sentences spans — a span joins at most one child — plus
 optional "links": [{"target": <handle>, "relation": …}] to the subsystem
 refs the claim is about and "qualifies": [<thread handle>…].
-evidence.homes names, per span, the nearest other live memory, its
-similarity and its hub: a hint where that claim's subject already lives,
-to check against the home's excerpt, never proof. Condense, do not only
-atomize. A span whose home already states the claim joins no child: the
-home owns it, so name the home's handle in a related child's "links" or
-in keep_body and copy no values. A span whose subject belongs with its
-home but is not stated there becomes a child carrying "hub": <the home's
-hub handle>, part-of that hub instead of the container's. A span without
-a home is the container's own claim and stays a child under the payload
-hub. Reject when a span's ownership is unclear. parent_fate:
+evidence.homes names, per span, the nearest other live memory the bounded
+approximate scan found, its similarity and its hub: a hint where that
+claim's subject already lives, to check against the home's excerpt, never
+proof — a span with no listed home may still have an owner the scan
+missed. Condense, do not only atomize. A span whose home already states
+the claim joins no child: the home owns it, so name the home's handle in
+a related child's "links" or in keep_body and copy no values. A span
+whose subject belongs with its home but is not stated there becomes a
+child carrying "hub": <the home's hub handle>, part-of that hub instead
+of the container's. A span without a home stays a child under the
+payload hub only when the claim is the container's own on the evidence —
+a missing home is inconclusive, not ownership. Reject when a span's
+ownership is unclear. parent_fate:
 "retire" (default; history sentences drop, the tombstone carries
 meta.split_into and redirects to the hub) or "keep" with keep_body, a
 ≤3-line summary — only when other nodes reference the parent as a whole.

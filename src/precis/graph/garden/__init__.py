@@ -75,26 +75,25 @@ trust acts retain the original model string.
    >=4 digits. Shorter or uppercase handles require citation, complete
    link or selector syntax, excluding GPIO pins (gr761704).
    Preserve consolidation logs, successorless closure records (gr775677),
-   and dated checks made before retirement (gr786816). Questions and
-   conditionals remain eligible. The memory pass also adds
-   ``grab_bag`` (one memory carrying many independent
-   claims — a split candidate), ``thread_shape`` (a thread ``Left:``
-   missing or done, or a Left-line sha confirmed on ``origin/prod``),
-   ``anchor_rot`` (a cited file/symbol, path, section or sha anchor no
-   longer resolving on committed ``main``), ``compact`` (expired,
-   half-history or retire-pending, plus cold alone on decaying shapes
-   — owes a per-sentence keep/move/drop plan;
-   :func:`precis.graph.garden.apply.apply_compact`) and ``griped``
-   (open ``project:memory`` complaints, newest first; it mints only for
-   memories a ``fix: me<N> (<reason>)`` line names, never for a handle in
-   prose — gr682861). The opt-in
-   ``memory-review`` pass adds proposal-only checks for review debt,
-   restated claims, title shape, undated absence and notation. It also
-   includes ``source_drift`` and ``entity_claim_stale``. The opt-in
-   ``memory-change`` pass selects just these two for the cadence
-   (gr732277). The one-off ``host-facts`` pass flags undated or unanchored
-   census-machine state claims. Detector thresholds, caps, sha/key pins and
-   evidence shapes: :mod:`precis.graph.garden.candidates`.
+   and dated checks preceding retirement (gr786816). Questions and
+   conditionals remain eligible. Other memory detectors:
+   ``grab_bag`` (split independent claims; missing approximate
+   ``evidence.homes`` hints leave ownership inconclusive, gr800411),
+   ``thread_shape`` (missing/done ``Left:`` or sha on ``origin/prod``),
+   ``anchor_rot`` (broken file, symbol, section or sha on committed main),
+   ``compact`` (expired, half-history, retire-pending or cold-decaying;
+   requires a per-sentence keep/move/drop plan). Restatement pages
+   share evidence slots, retry proposer errors on rotation and key
+   rejections by visible matches. Pending plans block across pages.
+   Retirement scans page raw rows to bound decision probes; apply
+   still checks all history. Jobs retain active cursors for live memories. ``griped`` handles open ``project:memory`` complaints
+   newest first and requires a ``fix: me<N> (<reason>)`` line (gr682861).
+   Opt-in ``memory-review`` checks review debt, restated claims, title
+   shape, undated absence, notation, ``source_drift`` and
+   ``entity_claim_stale``. ``memory-change`` selects the last two for
+   cadence (gr732277). One-off ``host-facts`` flags undated or unanchored
+   census-machine claims. See :mod:`precis.graph.garden.candidates`
+   for thresholds, caps, pins and evidence.
 2. Proposer (:mod:`precis.graph.garden.proposer`) — one routed LLM call
    per candidate returns structured ``accept``/rationale. Memory detectors'
    body candidates receive fisheye+1hop and verbatim
