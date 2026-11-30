@@ -13,6 +13,11 @@ the ``job_footprint_summary`` p95/p50 spread.
 
 from __future__ import annotations
 
+import platform
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from precis.store._resource_slots_ops import insert_slot_hold
@@ -111,6 +116,94 @@ def test_parse_container_mem_mb():
     assert hb._parse_container_mem_mb("512KiB / 8GiB") == 0.5
     assert hb._parse_container_mem_mb("2TiB / 8GiB") == 2 * 1024 * 1024
     assert hb._parse_container_mem_mb("oops") is None
+
+
+def test_top_mem_mb_parses_top_units() -> None:
+    assert hb._top_mem_mb("611M") == 611.0
+    assert hb._top_mem_mb("48G") == 49152.0
+    assert hb._top_mem_mb("48G+") == 49152.0
+    assert hb._top_mem_mb("611M-") == 611.0
+    assert hb._top_mem_mb("95M+") == 95.0
+    assert hb._top_mem_mb("1.5G") == 1536.0
+    assert hb._top_mem_mb("8192K") == 8.0
+    assert hb._top_mem_mb("0B") == 0.0
+    assert hb._top_mem_mb("2T") == 2 * 1024 * 1024
+    assert hb._top_mem_mb("garbage") is None
+    assert hb._top_mem_mb("") is None
+
+
+def test_darwin_footprint_parses_top_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    top_out = "PID    MEM\n  101    48G+\n  202*   95M\nbad    xx\n"
+    monkeypatch.setattr(hb.subprocess, "run", _fake_census_probe(top_stdout=top_out))
+    assert hb._darwin_physical_footprint_mb() == {101: 49152.0, 202: 95.0}
+    monkeypatch.setattr(
+        hb.subprocess,
+        "run",
+        _fake_census_probe(top_rc=1),
+    )
+    assert hb._darwin_physical_footprint_mb() is None
+
+
+_PS_CENSUS_OUT = (
+    "  101   101     1 90177536  2.0 10:00 VirtualMachine\n"
+    "  202   202     1   102400  0.5 05:00 python3.11\n"
+)
+
+
+def _fake_census_probe(
+    *, top_rc: int | None = None, top_stdout: str = ""
+) -> Callable[..., SimpleNamespace]:
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        if argv[0] == "ps":
+            return SimpleNamespace(returncode=0, stdout=_PS_CENSUS_OUT)
+        assert argv == ["top", "-l", "1", "-stats", "pid,mem"]
+        assert top_rc is not None or top_stdout, "unexpected top probe"
+        return SimpleNamespace(returncode=top_rc or 0, stdout=top_stdout)
+
+    return run
+
+
+def _collect_rows_by_pid() -> dict[int, dict[str, Any]]:
+    rows = hb._collect_process_rows()
+    assert rows is not None
+    return {r["pid"]: r for r in rows}
+
+
+def test_collect_process_rows_darwin_uses_physical_footprint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr816606: ``ps`` rss counts compressed pages uncompressed, so a
+    compressed-memory VM reads ~1.8x its real hold; the census row must
+    carry ``top``'s physical footprint instead."""
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    top_out = "PID    MEM\n  101    48G\n  202    95M\n"
+    monkeypatch.setattr(hb.subprocess, "run", _fake_census_probe(top_stdout=top_out))
+    rows = _collect_rows_by_pid()
+    assert rows[101]["rss_mb"] == 49152.0  # ps rss said 88064 MiB
+    assert rows[202]["rss_mb"] == 95.0
+
+
+@pytest.mark.parametrize(("top_rc", "top_stdout"), [(1, ""), (0, "PID    MEM\n")])
+def test_collect_process_rows_darwin_keeps_rss_without_footprint(
+    monkeypatch: pytest.MonkeyPatch, top_rc: int, top_stdout: str
+) -> None:
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        hb.subprocess, "run", _fake_census_probe(top_rc=top_rc, top_stdout=top_stdout)
+    )
+    rows = _collect_rows_by_pid()
+    assert rows[101]["rss_mb"] == 88064.0
+    assert rows[202]["rss_mb"] == 100.0
+
+
+def test_collect_process_rows_linux_uses_ps_rss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(hb.subprocess, "run", _fake_census_probe())
+    rows = _collect_rows_by_pid()
+    assert rows[101]["rss_mb"] == 88064.0
+    assert rows[202]["rss_mb"] == 100.0
 
 
 # ── process-group folding ─────────────────────────────────────────────

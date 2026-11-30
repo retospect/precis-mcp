@@ -78,6 +78,8 @@ PROBES: dict[str, str] = {
     "git": "version-control plumbing; seconds, no compute footprint",
     "gh": "GitHub API client; network-bound, no host load",
     "ps": "process-table read",
+    "top": "process-table read; one-sample per-pid physical footprint "
+    "(Darwin census, gr816606)",
     "lsof": "open-file read (lock holders, process cwd)",
     "kill": "signal delivery",
     "sysctl": "kernel parameter read",

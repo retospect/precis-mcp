@@ -89,7 +89,7 @@ Worker-health detectors (daemon liveness, not the todo graph) — all
   true positives on its first pass (gr452084); the count is still logged.
 * **unadmitted-load** (``warn``) — a fresh ``host_heartbeat`` census
   reports a process group or container over the load threshold
-  (512 MiB RSS or 50% CPU) with no
+  (512 MiB memory or 50% CPU) with no
   admitted holder (no live ``resource_slot_holds`` local pid, no running
   job's ``compute_handle``/``meta.container``/container ``--name``, not
   an init-managed service) for two
@@ -2100,7 +2100,9 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
     consecutive-``beats`` counter. Fire per host on any entry persisting
     two beats (a transient compile is one beat; the gr601479-class
     unadmitted gate/container is two). Entries carry
-    ``{key, comm, rss_mb, cpu, beats}``; the ``gate`` key prefix marks a
+    ``{key, comm, rss_mb, cpu, beats}``. For processes, ``rss_mb`` is the
+    physical footprint from ``top`` on Darwin when available, and ``ps``
+    RSS otherwise. The ``gate`` key prefix marks a
     gate that ran unadmitted under the S5 outage fallback (no such
     writers yet — the arm is forward-looking).
     """
@@ -2132,7 +2134,7 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
             persistent, key=lambda e: float(e.get("rss_mb") or 0), reverse=True
         )[:5]
         shown = "; ".join(
-            f"{e.get('comm')} rss={e.get('rss_mb')}MB cpu={e.get('cpu')}%" for e in top
+            f"{e.get('comm')} mem={e.get('rss_mb')}MB cpu={e.get('cpu')}%" for e in top
         )
         out.append(
             Symptom(
@@ -2159,9 +2161,9 @@ def _detect_footprint_drift(store: Store) -> list[Symptom]:
     Two arms:
 
     * **per-host drift** — the census's ``meta.footprint_drift`` rows:
-      a holder's measured group RSS past ``admitted mem_mb`` × the
-      heartbeat's drift margin. Feeds the predictor (S2): under-sized
-      footprints are what admission must learn from.
+      a holder's measured group memory past ``admitted mem_mb`` × the
+      heartbeat's drift margin. Each process contributes physical
+      footprint on Darwin when available, and ``ps`` RSS otherwise.
     * **per-job-type spread** — ``job_footprint_summary`` keys whose
       ``rss_p95 / rss_p50 > 4``: the features minted at submit miss the
       size driver for that ``job_type``, so no footprint request can be
@@ -2200,7 +2202,7 @@ def _detect_footprint_drift(store: Store) -> list[Symptom]:
                 title=f"{host}: measured usage over admitted footprint",
                 detail=(
                     f"{host}: {shown}. Admitted memory undersized against "
-                    "measured RSS — feed to the footprint predictor "
+                    "measured memory — feed to the footprint predictor "
                     "(gr647996 S2)."
                 ),
             )

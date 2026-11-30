@@ -441,6 +441,11 @@ def collect_top_cpu(n: int = 3) -> list[dict[str, Any]]:
 # over the admitted mem_mb by more than ``_DRIFT_MARGIN``) feeds the
 # predictor (S2).
 #
+# On Darwin the process half's memory figure is ``top``'s physical
+# footprint, not ``ps`` rss: rss counts compressed pages at their
+# uncompressed size and reads a compressed-memory VM at ~1.8x the memory
+# it really holds (gr816606 — a 48 GiB VM printed 88 GiB).
+#
 # ``ppid == 1`` alone never declares a daemon: an orphaned workload
 # reparents to init exactly the same way, and a leaderless group (leader
 # reaped, members surviving) has no parentage to judge at all — both
@@ -553,8 +558,33 @@ def _parse_container_mem_limit_mb(text: str) -> float | None:
     return _docker_size_mb(parts[1])
 
 
+_TOP_MEM_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGTPEB]i?B?)[+-]?\s*$")
+
+
+def _top_mem_mb(text: str) -> float | None:
+    """Convert one ``top`` MEM field to MiB, ignoring its change marker."""
+    m = _TOP_MEM_RE.match(text)
+    if m is None:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).upper()
+    if unit.startswith("K"):
+        return val / 1024.0
+    if unit.startswith("M"):
+        return val
+    if unit.startswith("G"):
+        return val * 1024.0
+    if unit.startswith("T"):
+        return val * 1024.0 * 1024.0
+    if unit.startswith("P"):
+        return val * 1024.0 * 1024.0 * 1024.0
+    if unit.startswith("E"):
+        return val * 1024.0 * 1024.0 * 1024.0 * 1024.0
+    return val / (1024.0 * 1024.0)  # B — bytes
+
+
 #: Shared kwargs for the census probes. Every ``subprocess.run`` keeps a
-#: literal ``ps``/``docker``/``podman`` argv head — these are the
+#: literal ``ps``/``top``/``docker``/``podman`` argv head — these are the
 #: read-only probes the launch-admission ratchet exempts by head+verb,
 #: so no indirection may hide the argv (``tests/test_launch_admission_
 #: ratchet.py`` counts an unresolvable argv as a launch site).
@@ -567,15 +597,57 @@ _PROBE_KW: dict[str, Any] = {
 }
 
 
+def _darwin_physical_footprint_mb() -> dict[int, float] | None:
+    """Darwin pid → physical footprint MiB from one ``top -l 1`` sample.
+
+    ``ps rss`` counts compressed pages at their uncompressed size, so a
+    VM process whose guest memory macOS compresses reads near twice the
+    memory it really holds (gr816606: a 48 GiB VM printed 88 GiB rss).
+    ``top``'s MEM is the host physical footprint — the number ``top``,
+    ``footprint`` and ``vmmap --summary`` agree on — so the census
+    prefers it to rss on Darwin. ``None`` when the probe fails; the
+    caller keeps ``ps`` rss rather than flagging from no figure.
+    """
+    try:
+        res = subprocess.run(
+            ["top", "-l", "1", "-stats", "pid,mem"],
+            timeout=5,
+            **_PROBE_KW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    out: dict[int, float] = {}
+    for line in res.stdout.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) < 2:
+            continue
+        try:
+            # Darwin top can append an architecture marker to the PID.
+            pid = int(fields[0].removesuffix("*").removesuffix("-"))
+        except ValueError:
+            continue  # header and summary rows
+        mb = _top_mem_mb(fields[1])
+        if mb is not None:
+            out[pid] = mb
+    return out
+
+
 def _collect_process_rows() -> list[dict[str, Any]] | None:
     """``ps`` census rows ``{pid, pgid, ppid, rss_mb, cpu, age_s, comm}``.
 
     ``etimes`` is GNU-only; macOS's BSD ``ps`` takes ``etime`` (the
     ``[[dd-]hh:]mm:ss`` form) instead — both normalise to seconds here.
-    ``None`` when ``ps`` failed (the census then writes nothing rather
-    than flagging from a partial table).
+    On Darwin the rss column is replaced per pid by ``top``'s physical
+    footprint (:func:`_darwin_physical_footprint_mb`): ``ps`` rss counts
+    compressed pages uncompressed and overstates compressed-memory
+    processes (VMs) ~1.8x (gr816606). ``None`` when ``ps`` failed (the
+    census then writes nothing rather than flagging from a partial
+    table).
     """
-    age_col = "etimes" if platform.system() == "Linux" else "etime"
+    system = platform.system()
+    age_col = "etimes" if system == "Linux" else "etime"
     try:
         res = subprocess.run(
             ["ps", "-Ao", f"pid=,pgid=,ppid=,rss=,pcpu=,{age_col}=,comm="],
@@ -615,14 +687,21 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
                 "comm": comm,
             }
         )
+    if system == "Darwin":
+        footprint = _darwin_physical_footprint_mb()
+        if footprint:
+            for row in rows:
+                mem_mb = footprint.get(row["pid"])
+                if mem_mb is not None:
+                    row["rss_mb"] = mem_mb
     return rows
 
 
 def _process_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fold census rows into over-threshold process groups.
 
-    A group counts when its summed RSS exceeds :data:`CENSUS_RSS_MB`, or
-    its summed CPU exceeds :data:`CENSUS_CPU_PCT` sustained past
+    A group counts when its summed memory exceeds :data:`CENSUS_RSS_MB`,
+    or its summed CPU exceeds :data:`CENSUS_CPU_PCT` sustained past
     :data:`CENSUS_CPU_MIN_AGE_S`. ``leader_pid``/``leader_ppid`` name the
     surviving leader (the member whose pid is the pgid) and its parentage;
     ``members`` maps each pid to its ppid. A group with no surviving
@@ -1170,7 +1249,7 @@ def _admission_census(
         if g["pids"] & admitted["hold_pids"]:
             holder_mem = admitted["holder_mem"]
             # Drift: summed mem_mb held by any holder whose pid sits in
-            # this group vs the group's measured RSS.
+            # this group vs the group's measured memory.
             admitted_mb = sum(
                 holder_mem.get(h, 0)
                 for h in holder_mem

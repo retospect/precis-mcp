@@ -55,13 +55,11 @@ Pass-dead tracks unpinned scheduler outcomes fleet-wide across lease winners.
 
 Profiles + service registry
 ---------------------------
-``--profile system`` (every node), ``agent`` (OAuth + MCP-config gateway for
-``job_claude_inproc`` and ``quota_check``) or ``all`` (union, one daemon/host).
-See ``deploy/README.md``. Profiles own passes. ``registry.py`` registers one
-frozen :class:`~precis.workers.registry.ServiceSpec` per service.
-``cli/worker.py`` derives profiles via ``service_names_for_profile()`` and
-``/env`` reads ``AgentIntrospect`` rows. ``tests/test_worker_registry.py``
-AST-checks CLI wiring against the registry.
+``--profile`` selects ``system`` (every node), ``agent`` (OAuth/MCP gateway
+for ``job_claude_inproc`` and ``quota_check``) or ``all`` (union).
+``registry.py`` owns each frozen :class:`~precis.workers.registry.ServiceSpec`.
+``cli/worker.py`` uses ``service_names_for_profile()``; ``/env`` reads
+``AgentIntrospect``. See ``deploy/README.md``.
 
 Run control — ``service_config`` is live, env is deploy-time only
 -----------------------------------------------------------------
@@ -76,9 +74,10 @@ seeds remain for ``axis:<id>``/``topic:<slug>``. Same table controls in-pass
 ``concurrency`` (hard-capped for ``classify``) and expiring reserve mode,
 checked inside heavy-executor claims.
 
-Admission (gr647996): :func:`.admission.admit` atomically reserves footprints
-over ``resource_slots``. :mod:`.heartbeat` reconciles running load; inherited
-cgroups cannot establish service identity.
+:func:`.admission.admit` atomically reserves ``resource_slots`` (gr647996).
+:mod:`.heartbeat` reconciles load using Darwin physical footprint from
+``top``, since fallback ``ps`` RSS overstates compressed VM memory.
+Inherited cgroups cannot establish service identity.
 
 Scheduler cadences
 ------------------
