@@ -17,7 +17,7 @@ the loop.
 `failure_class` (gr593138) splits untrusted barrier stamps:
 mechanical requeues under caps, science routes to the agent.
 `compute` preserves engine staleness ahead of seed shortfalls in barrier
-assurance because a rerun must replace the stale evidence.
+assurance: a rerun must replace the stale evidence.
 
 Package-level invariants (detail lives on the named module):
 
@@ -80,14 +80,14 @@ Package-level invariants (detail lives on the named module):
   persist.
 - **The dossier can't bloat or lose its trail.** The pinned ledger is a
   nested attempt tree mutated only via explicit ops
-  (``dossier.add_attempt``/``mark_attempt`` — exact-text addressed,
+  (``dossier.add_attempt``/``mark_attempt``: exact-text addressed,
   whitespace-normalized against node forgery); ``add_attempt`` **upserts**
   (whole-ledger near-dup Jaccard match advances the existing node's status,
-  never appends a twin or regresses; a conflicting element signature —
-  ``dossier._elements_conflict``, Rh vs Ru — vetoes the match, since the
+  never appends a twin or regresses; a conflicting element signature
+  (``dossier._elements_conflict``, Rh vs Ru) vetoes the match, since the
   ≥4-char token floor makes two-letter dopant symbols invisible to Jaccard;
-  ``dedup_ledger`` / ``precis quest dossier-dedup`` retrofits old ledgers). The narrative is stored one
-  paragraph per unpinned chunk (retire + re-insert wholesale each rewrite,
+  ``dedup_ledger``/``precis quest dossier-dedup`` retrofits old ledgers). The narrative is stored one
+  paragraph per unpinned chunk (retire/re-insert wholesale each rewrite,
   so per-thought embeddings recompute), and the rewrite passes
   ``narrative_budget.narrative_growth_gate`` (growth beyond 15%+50 words
   needs same-tick progress evidence; ~2500-word ceiling tripwire; one
@@ -99,7 +99,7 @@ Package-level invariants (detail lives on the named module):
   The pre-LLM ``rulings.mint_measurement_rulings`` pass scans these tests:
   a trusted measurement matching an experiment entry's pre-registered
   ``[st…]`` structure mints a templated **measurement-ruling finding** (no
-  LLM authorship, no STATUS tag — internal only, never nanopub evidence)
+  LLM authorship, no STATUS tag: internal only, never nanopub evidence)
   plus a ``tests`` edge (measuring pathway → hypothesis, migration 0142);
   the next tick interprets it via support/counter/settle.
 - **Tick entry points.** :mod:`precis.quest.loop` reconciles active quests
@@ -112,7 +112,7 @@ Package-level invariants (detail lives on the named module):
   (gr626691). Thresholds, the peek knob, what links ``serves`` and the
   logbook line: :mod:`precis.quest.search`.
 - **Human-set knobs the LLM may not tune**: ``meta.rubric_composite``,
-  ``meta.fidelity_levels`` (screening→neb→verify) — seed time only.
+  ``meta.fidelity_levels`` (screening→neb→verify), seed time only.
   ``meta.operating_conditions`` and ``meta.environment_space`` use the
   quest handler's validated meta-edit door. Tick payloads have no generic
   meta-patch action, so they cannot change these bounds or goals.
@@ -135,7 +135,7 @@ Package-level invariants (detail lives on the named module):
   the resting-state validity map (``view='pourbaix'`` on quest + structure,
   ``/pourbaix/<handle>``): one map per footing, never blended; the bulk
   verdict is a labelled uncertain overlay, never merged (slice-2 rulings).
-  It lives in core — not ``precis_pathway`` — because core handlers serve
+  It lives in core, not ``precis_pathway``: core handlers serve
   the view and the plugin-import boundary forbids the import
   (``tests/test_plugin_import_boundary.py``).
 - **Window/Shapley measures stamp wherever the anchors exist.**
@@ -155,13 +155,13 @@ Package-level invariants (detail lives on the named module):
 - **Engine deploys re-score.** The autocatpath content key folds an
   engine-version token, so new results never dedupe onto stale jobs;
   ``compute.redispatch_candidates``/``reset_compute`` are the CLIs.
-  Evidence minted on an older token demotes to a *named* blocker —
+  Evidence minted on an older token demotes to a *named* blocker,
   ``engine:stale``/``engine:unknown`` (an unstamped trusted edge) in
-  ``barrier_seed_blocker``/``barrier_blocked_by``, never a silent flip —
+  ``barrier_seed_blocker``/``barrier_blocked_by``, never a silent flip,
   and self-heals: the harvest re-queues a stale-trusted
   struct_neb edge on the current engine (daily-capped,
   ``StructureHandler.enqueue_stale_neb_rerun``), while an
-  autocatpath pathway re-measures through the restale lane —
+  autocatpath pathway re-measures through the restale lane,
   for opted-in frontier and top provisional candidates.
   ``fidelity_restale_cap=0`` holds automatic restale, promotion, repair,
   wrongful-kill reconciliation and tick reruns (gr543908). Operators can
@@ -179,7 +179,7 @@ Package-level invariants (detail lives on the named module):
   stay ``hypothesis`` leads until the in-flight one's sims land.
 - **Barrier restamps are audited atomically.** ``restamp_barrier_trust``
   (gr592669) shares one connection for provenance reads, patches and logbook writes.
-- **Bad energies are part of the score** (catpath >= 0.6.0 scorecard):
+- **Bad energies are part of the score** (catpath>=0.6.0 scorecard):
   ``selectivity_margin``/``poison_margin`` (max), ``trap_margin``
   (diagnostic) ride the barrier's trust gate; the default rubric ranks on
   barrier/energy/selectivity_margin/poison_margin, so
