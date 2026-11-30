@@ -87,6 +87,20 @@ this workflow and never a reflex refresh. The repo-dev periodic pass
   fisheye header — the audit's per-claim coverage, or
   `grounding: not audited`.
 
+## Rewrite references after retirement
+
+The `memory_retirement` pass checks public memory titles, hooks and bodies
+after a ref retires. One todo tagged `origin:memory-retirement` lists the
+matching memories, the retirement reason, known successors and the lexical
+query to replay. The first pass also queues earlier retirements with
+matching mentions.
+
+Replay the query at pickup, verify the live successor and use anchored edits
+to preserve the previous wording in history. If the ref has no successor,
+remove its handle while preserving the claim. Check the context of a split
+or linked successor map before choosing a replacement. Ask before changing
+a human-origin memory.
+
 ## Which detectors run
 
 The memory passes are opt-in: a `graph_garden` job must name the pass —

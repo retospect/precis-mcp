@@ -1800,6 +1800,15 @@ def build_ref_passes(
 
         ref_passes.append(_paper_reconcile_pass)
 
+    if _register("memory_retirement"):
+        from precis.workers.memory_retirement import run_memory_retirement_pass
+        from precis.workers.runner import BatchResult as _BatchResult
+
+        def _memory_retirement_pass(batch_size: int) -> _BatchResult:
+            return run_memory_retirement_pass(store, limit=batch_size)
+
+        ref_passes.append(_memory_retirement_pass)
+
     # survey_extract requeue (gr632959) — drains the
     # meta.survey_requeue_pending flag the ingest-side markup_refetch
     # body REPLACE stamps (precis.ingest can't mint jobs itself), so a

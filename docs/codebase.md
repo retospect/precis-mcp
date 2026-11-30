@@ -568,6 +568,10 @@ Most work lands at one of these. Each has a convention that bites:
   handles source validation and rendering. The shared turn assembles owning
   draft context for the web drawer and the `diagram_propose` job.
 - **Mutate chunk text** → DELETE + INSERT, never UPDATE (cascade).
+- **Retire a ref** → the database queues the handle in the retirement
+  transaction. `src/precis/workers/memory_retirement.py::run_memory_retirement_pass`
+  backfills prior retirements and files a memory rewrite todo with the
+  successor context and lexical query to replay at pickup.
 - **Qualify a proposed claim** → `put(kind='finding', mode='directed_mint')`
   previews qualification and placement against a live evidence chunk.
   See `src/precis/taproot/directed.py::directed_mint`.

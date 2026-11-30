@@ -30,6 +30,9 @@ Concept retirement locks the concept then its cards in ID order; a
 ``represents`` writer rechecks both endpoints after waiting so it cannot
 re-home a card behind the cascade.
 
+Retirement queues memory-reference cleanup transactionally. The worker
+scans memory after commit to keep the retirement write path short.
+
 Grouped ref counts deduplicate facet membership before numeric aggregation.
 Missing or non-numeric JSON reduces the sample size only.
 

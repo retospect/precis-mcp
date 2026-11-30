@@ -512,6 +512,16 @@ SERVICES: tuple[ServiceSpec, ...] = (
         doc_skill="precis-overview",
     ),
     ServiceSpec(
+        name="memory_retirement",
+        label="Retired memory references",
+        category="discovery",
+        kind=ServiceKind.PASS,
+        default_profiles=_SYS,
+        ref_pass=True,
+        one_line="File memory rewrite todos for retired handles.",
+        doc_skill="precis-gardener-memory-help",
+    ),
+    ServiceSpec(
         name="survey_requeue",
         label="survey_extract requeue",
         category="acquisition",
