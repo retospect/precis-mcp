@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
 from precis.dispatch import Hub
+from precis.handlers import paper
 from precis.handlers.paper import PaperHandler
 from precis.ingest import crossref
 from precis.ingest import crossref_citation as cc
 from precis.response import Response
+from precis.store import Store
 
 
 def _item(
@@ -72,8 +76,52 @@ def test_empty_result() -> None:
     assert cc.resolve_citation("garbage", fetch=lambda _c, _m: []) == []
 
 
-def _handler(monkeypatch: pytest.MonkeyPatch) -> tuple[PaperHandler, dict[str, Any]]:
-    h = PaperHandler(hub=cast(Hub, SimpleNamespace(store=object(), embedder=None)))
+class _FakeStore:
+    def __init__(self, refs: list[Any] | None = None) -> None:
+        self.locator_calls: list[tuple[str, str]] = []
+        self.refs = refs or []
+        self.connection = object()
+        self.add_link = Mock()
+        self.pin_stub_for_fetch = Mock(return_value=False)
+
+    def find_papers_by_locator(self, *, volume: str, page: str) -> list[Any]:
+        self.locator_calls.append((volume, page))
+        return self.refs
+
+    def tx(self) -> nullcontext[object]:
+        return nullcontext(self.connection)
+
+    def fetch_refs_by_ids(
+        self, ids: list[int], *, include_deleted: bool
+    ) -> dict[int, object]:
+        return {99: object()} if 99 in ids and not include_deleted else {}
+
+
+def _fake_ref(
+    rid: int,
+    *,
+    title: str = "A title",
+    journal: str = "Physical Review B",
+    year: int | None = 1993,
+    pdf: bool = True,
+) -> Any:
+    return SimpleNamespace(
+        id=rid,
+        kind="paper",
+        slug=None,
+        title=title,
+        meta={"journal": journal} if journal else {},
+        year=year,
+        pdf_sha256="deadbeef" if pdf else None,
+    )
+
+
+def _handler(
+    monkeypatch: pytest.MonkeyPatch, store: Any | None = None
+) -> tuple[PaperHandler, dict[str, Any]]:
+    h = PaperHandler(
+        hub=cast(Hub, SimpleNamespace(store=store or _FakeStore(), embedder=None))
+    )
     cap: dict[str, Any] = {}
 
     def fake_acquire(**kw: object) -> Response:
@@ -84,12 +132,19 @@ def _handler(monkeypatch: pytest.MonkeyPatch) -> tuple[PaperHandler, dict[str, A
     return h, cap
 
 
+def _crossref_items(items: list[dict[str, Any]]) -> Any:
+    """Monkeypatch ``cc.resolve_citation`` onto an injected-fetch closure."""
+    real = cc.resolve_citation
+
+    def _resolve(c: str, m: str = "") -> list[dict[str, Any]]:
+        return real(c, m, fetch=lambda _c, _m: items)
+
+    return _resolve
+
+
 def test_put_citation_stubs_single_hit(monkeypatch: pytest.MonkeyPatch) -> None:
     items = [_item("10.1103/PhysRevB.47.558", "47", "558", 1993)]
-    real = cc.resolve_citation
-    monkeypatch.setattr(
-        cc, "resolve_citation", lambda c, m="": real(c, m, fetch=lambda _c, _m: items)
-    )
+    monkeypatch.setattr(cc, "resolve_citation", _crossref_items(items))
     h, cap = _handler(monkeypatch)
     h.put(citation="Phys. Rev. B 47, 558 (1993)")
     assert cap["identifier"] == "doi:10.1103/physrevb.47.558"
@@ -99,15 +154,141 @@ def test_put_citation_weak_returns_candidates_no_mint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     items = [_item("10.1/x", "12", "1", 2001)]
-    real = cc.resolve_citation
-    monkeypatch.setattr(
-        cc, "resolve_citation", lambda c, m="": real(c, m, fetch=lambda _c, _m: items)
-    )
+    monkeypatch.setattr(cc, "resolve_citation", _crossref_items(items))
     h, cap = _handler(monkeypatch)
     resp = h.put(citation="Phys. Rev. B 47, 558 (1993)")
     assert cap == {}
     assert "doi:10.1/x" in resp.body
     assert "conf=" in resp.body
+
+
+def test_journal_matches() -> None:
+    # Author-polluted parse ("Batatia et al., J. Chem. Phys.") still
+    # resolves to the held venue; acronyms match too.
+    assert cc.journal_matches(
+        "Batatia et al., J. Chem. Phys.", "Journal of Chemical Physics"
+    )
+    assert cc.journal_matches("JCP", "Journal of Chemical Physics")
+    assert cc.journal_matches("Phys. Rev. B", "Physical Review B")
+    assert not cc.journal_matches("Phys. Rev. B", "Physical Review A")
+    assert not cc.journal_matches("Phys. Rev. B", "Atmospheric Chemistry and Physics")
+    # No venue text on either side is no counter-evidence.
+    assert cc.journal_matches("", "Nature")
+    assert cc.journal_matches("Nature", "")
+
+
+def test_put_citation_held_hit_short_circuits(monkeypatch: pytest.MonkeyPatch) -> None:
+    # gr799897: the MACE-MP-0 report — the locator names a held paper,
+    # so Crossref is never asked and nothing is minted.
+    ref = _fake_ref(
+        5619,
+        title="A foundation model for atomistic materials chemistry",
+        journal="Journal of Chemical Physics",
+        year=2025,
+    )
+    store = _FakeStore([_fake_ref(1, journal="Physical Review B", year=2025), ref])
+
+    def _boom(c: str, m: str = "") -> list[dict[str, Any]]:
+        raise AssertionError("Crossref must not run on a held-corpus hit")
+
+    monkeypatch.setattr(cc, "resolve_citation", _boom)
+    h = PaperHandler(hub=cast(Hub, SimpleNamespace(store=store, embedder=None)))
+    resp = h.put(args={"citation": "Batatia et al., J. Chem. Phys. 163, 184110 (2025)"})
+    assert store.locator_calls == [("163", "184110")]
+    assert "pa5619" in resp.body
+    assert "nothing minted" in resp.body
+    assert "held" in resp.body
+
+
+def test_put_citation_pending_hit_reuses_acquire_effects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _FakeStore([_fake_ref(1, pdf=False)])
+    store.pin_stub_for_fetch.return_value = True
+    tag_ops = Mock()
+    monkeypatch.setattr(paper, "apply_tag_ops", tag_ops)
+    monkeypatch.setattr(cc, "resolve_citation", Mock(side_effect=AssertionError))
+    h = PaperHandler(hub=cast(Hub, SimpleNamespace(store=store, embedder=None)))
+    resp = h.put(
+        args={
+            "citation": "Phys. Rev. B 47, 558 (1993)",
+            "context_ref_id": 99,
+            "reason": "cited in the source",
+        },
+        tags=["test"],
+    )
+    assert resp.ref_id == 1
+    assert "pinned to front of fetch queue" in resp.body
+    store.pin_stub_for_fetch.assert_called_once_with(
+        1, conn=store.connection, restamp_min_hours=None
+    )
+    store.add_link.assert_called_once_with(
+        src_ref_id=99,
+        dst_ref_id=1,
+        relation="related-to",
+        set_by="agent",
+        meta={"acquire_reason": "cited in the source"},
+        conn=store.connection,
+    )
+    tag_ops.assert_called_once_with(store, "paper", 1, tags=["test"], untags=None)
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [
+        [_fake_ref(1, journal="Physical Review A")],
+        [_fake_ref(1, year=1994)],
+        [_fake_ref(1), _fake_ref(2)],
+        [_fake_ref(1), *[_fake_ref(i, year=1994) for i in range(2, 11)], _fake_ref(11)],
+    ],
+    ids=["series-mismatch", "year-mismatch", "ambiguous", "late-competitor"],
+)
+def test_put_citation_incompatible_or_ambiguous_locator_falls_to_crossref(
+    monkeypatch: pytest.MonkeyPatch,
+    refs: list[Any],
+) -> None:
+    items = [_item("10.1103/PhysRevB.47.558", "47", "558", 1993)]
+    monkeypatch.setattr(cc, "resolve_citation", _crossref_items(items))
+    h, cap = _handler(monkeypatch, store=_FakeStore(refs))
+    h.put(citation="Phys. Rev. B 47, 558 (1993)")
+    assert cap["identifier"] == "doi:10.1103/physrevb.47.558"
+
+
+@pytest.mark.parametrize("count", [0, 5])
+def test_put_citation_returns_no_match_without_positive_scores(
+    monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    # gr799897: five conf=0.00 candidates are noise — "no match" plus
+    # the held-corpus / semanticscholar rungs, never "Pick one".
+    items = [
+        _item(f"10.1/zero{i}", "1", f"{i + 1}", 1901, jt="Atmos. Chem. Phys.")
+        for i in range(count)
+    ]
+    monkeypatch.setattr(cc, "resolve_citation", _crossref_items(items))
+    h, cap = _handler(monkeypatch)
+    resp = h.put(citation="Batatia et al., J. Chem. Phys. 163, 184110 (2025)")
+    assert cap == {}
+    assert ("No match" if count else "No Crossref match") in resp.body
+    assert "Pick one" not in resp.body
+    assert "doi:10.1/zero0" not in resp.body
+    assert "semanticscholar" in resp.body
+    assert "search(kind='paper'" in resp.body
+
+
+def test_store_locator_returns_all_live_rows(store: Store) -> None:
+    expected = {
+        store.insert_ref(
+            kind="paper",
+            slug=f"citation-locator-{i}",
+            title=f"Locator test article {i}",
+            provider="manual",
+            meta={"volume": "4988", "pages": pages},
+        ).id
+        for i, pages in enumerate(["E184110", "e184110–184111"] * 6)
+    }
+    hits = store.find_papers_by_locator(volume="4988", page="e184110")
+    assert {ref.id for ref in hits} == expected
+    assert not store.find_papers_by_locator(volume="4988", page="e184111")
 
 
 _WILEY_CITATION = "Adv. Energy Mater. 14, 2302550 (2024)"

@@ -1319,10 +1319,11 @@ class PaperHandler(Handler):
         ``precis-paper-dump/1`` export, sent one slice per call in
         window order — see :meth:`_restore`.
 
-        ``citation=`` tries an exact Crossref DOI lookup for known Wiley
-        eLocators, then falls back to ``query.bibliographic``. One
-        full-confidence hit is stubbed by its DOI. Weaker or tied hits
-        return scored candidates.
+        ``citation=`` checks the corpus for a unique compatible locator.
+        On a miss, Crossref tries an exact DOI for known Wiley eLocators
+        and falls back to ``query.bibliographic``. One full-confidence
+        hit is stubbed by DOI. Weak or tied hits return scored candidates
+        when at least one has positive confidence.
 
         This is a thin adapter over :meth:`acquire` — it folds the
         ``doi=`` / ``arxiv=`` conveniences into the canonical
@@ -1679,6 +1680,15 @@ class PaperHandler(Handler):
         ):
             from precis.ingest import crossref_citation as _cc
 
+            held = self._citation_held_hit(citation.strip())
+            if held is not None:
+                return self.acquire(
+                    context_ref_id=context_ref_id,
+                    reason=reason,
+                    tags=tags,
+                    authors=authors,
+                    _existing=held,
+                )
             cands = _cc.resolve_citation(
                 citation.strip(),
                 settings.get_str("contact.crossref_mailto") or "",
@@ -1709,6 +1719,24 @@ class PaperHandler(Handler):
             verify=verify,
             tags=tags,
         )
+
+    def _citation_held_hit(self, citation: str) -> Ref | None:
+        """Return the unique live locator hit compatible with the citation."""
+        from precis.ingest import crossref_citation as _cc
+
+        parsed = _cc.parse_citation(citation)
+        volume, page = parsed.get("volume"), parsed.get("page")
+        if not volume or not page:
+            return None
+        year = int(parsed["year"]) if "year" in parsed else None
+        journal = parsed["journal"]
+        matches = [
+            ref
+            for ref in self.store.find_papers_by_locator(volume=volume, page=page)
+            if (year is None or ref.year is None or year == ref.year)
+            and _cc.journal_matches(journal, str((ref.meta or {}).get("journal") or ""))
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _queue_doi_ingest_batch(self, raw_dois: list[Any]) -> Response:
         """``put(kind='paper', doi=[...])`` — the bulk-request door (gr772778).
@@ -2373,6 +2401,7 @@ class PaperHandler(Handler):
         verify: bool = True,
         tags: list[str] | None = None,
         explicit: bool = True,
+        _existing: Ref | None = None,
         **_kw: Any,
     ) -> Response:
         """Queue a missing paper for fetch — the shared stub-mint impl.
@@ -2428,7 +2457,7 @@ class PaperHandler(Handler):
         new_authors = _stub_authors(authors)
         has_identifier = bool(identifier and identifier.strip())
         has_title = bool(title and title.strip())
-        if not has_identifier and not has_title:
+        if _existing is None and not has_identifier and not has_title:
             raise BadInput(
                 "acquire requires identifier= (doi/arxiv/s2/pubmed/pmcid) or title=",
                 next="acquire(identifier='doi:10.1/x', reason='cited 5x in cluster')",
@@ -2461,6 +2490,26 @@ class PaperHandler(Handler):
                     f"acquire: context_ref_id={ctx_id} is not a live ref",
                     next="omit context_ref_id or pass a live ref id",
                 )
+
+        if _existing is not None:
+            with self.store.tx() as conn:
+                pinned = self._apply_paper_request(
+                    _existing.id, ctx_id, reason, explicit=explicit, conn=conn
+                )
+            if tags:
+                apply_tag_ops(self.store, "paper", _existing.id, tags=tags, untags=None)
+            body = (
+                f"acquire: already tracked paper id=pa{_existing.id} (nothing minted)"
+            )
+            if new_authors is not None:
+                body += " " + _existing_paper_authors_hint(_existing.id, new_authors)
+            if pinned:
+                body += " (pinned to front of fetch queue)"
+            if ctx_id is not None:
+                body += f" ← linked from ref {ctx_id}"
+            return Response(
+                body=body + _render_tracked_paper(_existing), ref_id=_existing.id
+            )
 
         # Best-effort S2 enrichment → a meaningful stub. Failure is fine.
         # ``year`` arrives as a caller hint (e.g. from put(kind='paper',
@@ -2850,29 +2899,8 @@ class PaperHandler(Handler):
                         authors_source="human",
                         conn=conn,
                     )
-            if ctx_id is not None:
-                self.store.add_link(
-                    src_ref_id=ctx_id,
-                    dst_ref_id=ref_id,
-                    relation="related-to",
-                    set_by="agent",
-                    meta={"acquire_reason": reason} if reason else None,
-                    conn=conn,
-                )
-            # An explicit acquire means "fetch this NOW" — pin it to the
-            # head of the fetch_oa queue (fresh mint AND re-request of a
-            # still-pending stub alike; the re-stamp also lifts a stub out
-            # of fetch backoff for one immediate retry). Auto-discovered
-            # stubs instead earn their prio via stub_rank. No-op on a
-            # collapse hit onto an already-held paper.
-            # ``explicit=False`` (auto-discovery callers — quest lit-fetch)
-            # keeps the 24 h re-stamp guard so a periodic re-request can't
-            # re-arm the bypass on a stub that was just tried (gr453859);
-            # an explicit ask always re-stamps (gr510430).
-            pinned = self.store.pin_stub_for_fetch(
-                ref_id,
-                conn=conn,
-                restamp_min_hours=(None if explicit else ACQUIRE_RESTAMP_MIN_HOURS),
+            pinned = self._apply_paper_request(
+                ref_id, ctx_id, reason, explicit=explicit, conn=conn
             )
 
         if tags:
@@ -2886,11 +2914,7 @@ class PaperHandler(Handler):
             if created:
                 parts.append(f"(stored {len(new_authors)} supplied authors)")
             else:
-                parts.append(
-                    "(supplied authors not applied to the existing paper; "
-                    f"edit(kind='paper', id='pa{ref_id}', authors={new_authors!r}) "
-                    "to change its byline)"
-                )
+                parts.append(_existing_paper_authors_hint(ref_id, new_authors))
         if resolver_err is not None:
             # Say what failed and what clears the flag (gr489237): the
             # fetch runs either way, and S2 enrichment or a landed PDF
@@ -2925,16 +2949,44 @@ class PaperHandler(Handler):
         if not created:
             existing = self.store.fetch_refs_by_ids([ref_id]).get(ref_id)
             if existing is not None:
-                held = getattr(existing, "pdf_sha256", None) is not None
-                title = title_md((existing.title or "").split("\n", 1)[0].strip())
-                where = "held" if held else "stub (awaiting fetch)"
-                line = f"\n→ {where}: {_pa(existing)}"
-                if title and title.lower() != "paper":
-                    line += f" — {title[:120]}"
-                line += f"\n  get(id='{_pa(existing)}') to read it"
-                body += line
+                body += _render_tracked_paper(existing)
 
         return Response(body=body, ref_id=ref_id)
+
+    def _apply_paper_request(
+        self,
+        ref_id: int,
+        ctx_id: int | None,
+        reason: str | None,
+        *,
+        explicit: bool,
+        conn: Any,
+    ) -> bool:
+        """Record provenance and give pending paper requests a fetch retry."""
+        if ctx_id is not None:
+            self.store.add_link(
+                src_ref_id=ctx_id,
+                dst_ref_id=ref_id,
+                relation="related-to",
+                set_by="agent",
+                meta={"acquire_reason": reason} if reason else None,
+                conn=conn,
+            )
+        # An explicit acquire means "fetch this NOW" — pin it to the
+        # head of the fetch_oa queue (fresh mint AND re-request of a
+        # still-pending stub alike; the re-stamp also lifts a stub out
+        # of fetch backoff for one immediate retry). Auto-discovered
+        # stubs instead earn their prio via stub_rank. No-op on a
+        # collapse hit onto an already-held paper.
+        # ``explicit=False`` (auto-discovery callers — quest lit-fetch)
+        # keeps the 24 h re-stamp guard so a periodic re-request can't
+        # re-arm the bypass on a stub that was just tried (gr453859);
+        # an explicit ask always re-stamps (gr510430).
+        return self.store.pin_stub_for_fetch(
+            ref_id,
+            conn=conn,
+            restamp_min_hours=(None if explicit else ACQUIRE_RESTAMP_MIN_HOURS),
+        )
 
     def _fold_stub_into_held_twin(
         self,
@@ -13938,13 +13990,54 @@ def _is_journal_template_heading(title: str) -> bool:
     return False
 
 
+def _existing_paper_authors_hint(ref_id: int, authors: list[dict[str, Any]]) -> str:
+    return (
+        "(supplied authors not applied to the existing paper; "
+        f"edit(kind='paper', id='pa{ref_id}', authors={authors!r}) "
+        "to change its byline)"
+    )
+
+
+def _render_tracked_paper(ref: Ref) -> str:
+    held = getattr(ref, "pdf_sha256", None) is not None
+    where = "held" if held else "stub (awaiting fetch)"
+    handle = _pa(ref)
+    title = title_md((ref.title or "").split("\n", 1)[0].strip())
+    line = f"\n→ {where}: {handle}"
+    if title and title.lower() != "paper":
+        line += f" — {title[:120]}"
+    return line + f"\n  get(id='{handle}') to read it"
+
+
 def _render_citation_candidates(citation: str, cands: list[dict[str, Any]]) -> str:
     """Candidate list for a citation string that did not resolve to exactly
-    one full-confidence DOI. Nothing was minted."""
-    if not cands:
-        return (
-            f"No Crossref match for citation {citation!r}; nothing minted. "
-            "Try the title: search(kind='semanticscholar', q='<title>')."
+    one full-confidence DOI. Nothing was minted.
+
+    Zero-confidence candidates are noise, not picks (gr799897): when
+    every Crossref hit matched none of the parsed locator the answer is
+    "no match" plus the rungs that can still find the paper — the held
+    corpus by title, then Semantic Scholar for the DOI — never a
+    "Pick one" list of unrelated records.
+    """
+    if all(c["confidence"] <= 0.0 for c in cands):
+        if cands:
+            summary = (
+                f"No match for citation {citation!r}; nothing minted. "
+                f"All {len(cands)} Crossref candidates scored conf=0.00."
+            )
+        else:
+            summary = f"No Crossref match for citation {citation!r}; nothing minted."
+        return summary + render_next_section(
+            [
+                (
+                    "search(kind='paper', args={'title': '<title>'})",
+                    "the paper may already be held",
+                ),
+                (
+                    "search(kind='semanticscholar', q='<title>')",
+                    "find the DOI, then put(kind='paper', doi='<doi>')",
+                ),
+            ]
         )
     lines = [
         f"No single confident match for citation {citation!r}; nothing "

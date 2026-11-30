@@ -147,6 +147,47 @@ def _wiley_item(
     return None
 
 
+#: Connector words that carry no venue signal for the held-corpus
+#: disambiguator (:func:`journal_matches`).
+_JOURNAL_STOP = frozenset(
+    {"of", "the", "and", "in", "on", "de", "der", "la", "le", "for", "und"}
+)
+
+
+def journal_matches(cited_journal: str, held_journal: str) -> bool:
+    """Compare the venue at the end of a citation's optional author prefix.
+
+    Match the held title or its acronym. Keep a trailing one-letter
+    series exact, so Phys. Rev. B and Physical Review A differ.
+    Missing metadata supplies no counterevidence.
+    """
+    if not cited_journal.strip() or not held_journal.strip():
+        return True
+    cited, held = (
+        [
+            word
+            for word in re.findall(r"[a-z]+", title.lower())
+            if word not in _JOURNAL_STOP
+        ]
+        for title in (cited_journal, held_journal)
+    )
+    if not cited or not held:
+        return False
+
+    acronym = "".join(word[0] for word in held)
+    if len(acronym) >= 3 and cited[-1] == acronym:
+        return True
+    if len(cited) < len(held):
+        return False
+    cited = cited[-len(held) :]
+    if cited[-1] != held[-1] and min(len(cited[-1]), len(held[-1])) == 1:
+        return False
+    return all(
+        left.startswith(right) or right.startswith(left)
+        for left, right in zip(cited, held, strict=True)
+    )
+
+
 def _fetch_items(citation: str, mailto: str) -> list[dict[str, Any]]:
     """``query.bibliographic`` lookup via ``safe_get``; ``[]`` on any failure."""
     from precis.utils.http import http_client, request_with_deadline

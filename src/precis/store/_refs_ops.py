@@ -5424,6 +5424,23 @@ class RefsMixin:
             rows = conn.execute(sql, params).fetchall()
         return [int(r[0]) for r in rows]
 
+    def find_papers_by_locator(self, *, volume: str, page: str) -> list[Ref]:
+        """Return all live, visible papers sharing a volume and first page.
+
+        The page may be a first page or an article number. Journal and year
+        compatibility are checked by the caller across the full result set.
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"SELECT {_REFS_COLS_ALIASED} FROM refs r "
+                "WHERE r.retired_at IS NULL AND r.kind = 'paper' "
+                "AND r.meta->>'volume' = %s "
+                "AND lower(trim(split_part(replace(r.meta->>'pages', '–', '-'), '-', 1)))"
+                " = lower(%s) AND " + secret_fence("r", path="citation_locator"),
+                (volume, page),
+            ).fetchall()
+        return [_row_to_ref(row) for row in rows]
+
     def count_refs_lexical(
         self,
         *,

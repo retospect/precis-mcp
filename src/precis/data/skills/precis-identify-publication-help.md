@@ -92,14 +92,14 @@ bar.
    get(kind="web", id="https://doi.org/<candidate DOI>")
    ```
 
+   A unique compatible citation locator returns a tracked paper. Otherwise,
    Crossref first checks the derived DOI for article numbers in recognized
    Wiley journals. Other citations and failed DOI checks go to
-   `query.bibliographic`. A weak or split match returns `conf=` candidates
-   and mints **nothing** —
-   that is the candidate-discovery door; a lone full-confidence hit
-   mints the stub on the spot, so run `put(citation=)` only where a
-   mint is acceptable (the citation itself is the evidence, or a
-   near-verified item). An empty "No Crossref match" cannot be told
+   `query.bibliographic`. A weak or split match with a positive score returns
+   `conf=` candidates and mints **nothing**. A lone full-confidence hit can
+   mint a stub, so use `put(citation=)` where a mint is acceptable. An
+   all-zero result directs you to title search in the corpus or Semantic
+   Scholar. An empty "No Crossref match" cannot be told
    from a Crossref outage — check the `crossref-list` provider row
    (table below) before scoring it searched. For a bare DOI, the
    `doi.org` landing page (redirects revalidated hop by hop) and the

@@ -109,14 +109,19 @@ side — use it when you want the paper ingested, not just looked up.
 put(kind="paper", citation="Phys. Rev. B 47, 558 (1993)")
 ```
 
+The corpus is checked first for a unique compatible journal, volume, first
+page or article number, and year. A match returns the tracked paper.
+
 For recognized Wiley journals with an article number, Crossref first checks
 the DOI derived from that number. A verified match is stubbed by its DOI.
 Other citations and failed DOI checks use Crossref's bibliographic query.
 A single full match on year, volume, first page or article number, and
 journal is stubbed by its DOI. When the citation includes a page or article
 number, issue front matter such as mastheads scores lower. Weaker or tied
-matches return candidates with a `conf=` score. Pick one and
-`put(kind="paper", doi="<its DOI>")`.
+matches with a positive score return candidates with a `conf=` score.
+Verify a candidate before using `put(kind="paper", doi="<its DOI>")`.
+For a no-match result, including an all-zero score list, search the corpus
+by title or look up the title with Semantic Scholar.
 Starting from something thinner — a conference title, byline or abstract
 fragment — the identification ladder lives in
 [[precis-identify-publication-help]].
