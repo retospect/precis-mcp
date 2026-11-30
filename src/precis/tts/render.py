@@ -407,7 +407,9 @@ def _reclaim_abandoned_scopes(
                         continue
                     shutil.rmtree(stale, ignore_errors=True)
             except Exception:
-                continue  # one bad dir must not sink the rest of the sweep
+                # One bad dir must not sink the rest of the sweep.
+                log.debug("tts: abandoned scope %s skipped", stale.name, exc_info=True)
+                continue
     except Exception:
         log.debug("tts: abandoned-scope sweep failed", exc_info=True)
 

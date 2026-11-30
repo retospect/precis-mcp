@@ -181,6 +181,8 @@ def _deadlined(
         except TimeoutError:
             outcome.append(timeout_msg)
         except Exception as exc:
+            # The probe reports any failure of the call as its outcome.
+            log.debug("mcp liveness: probe call failed", exc_info=True)
             elapsed = time.monotonic() - started
             outcome.append(f"{type(exc).__name__}: {exc} after {elapsed:.1f}s")
         else:

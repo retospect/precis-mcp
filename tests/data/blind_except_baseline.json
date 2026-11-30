@@ -357,7 +357,6 @@
     "src/precis/llm_eval/harness.py::run_axis::Exception": 1,
     "src/precis/llm_eval/pinned.py::pinned_dispatch._call::Exception": 1,
     "src/precis/llm_eval/regression.py::rung_dispatch.dispatch::Exception": 1,
-    "src/precis/mcp_liveness.py::probe._run::Exception": 1,
     "src/precis/mcp_modalities.py::_read_resource::Exception": 1,
     "src/precis/mcp_modalities.py::register_skill_prompts::Exception": 1,
     "src/precis/mermaid/mermaid.py::_engine::Exception": 1,
