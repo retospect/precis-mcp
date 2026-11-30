@@ -38,12 +38,23 @@ and a one-line state (`awaiting fetch`, `no OA version available`,
 appended once the `stub_rank` pass has scored it (1=hottest..10=coldest —
 relevant-first, the same ladder spelling the todo/quest reads render:
 `prio 3 (high)`, off-ladder numbers bare; unranked stubs carry no `prio`
-suffix and sort last).
-Ties fall back to oldest-request-first. `q=` narrows by metadata match
+suffix and sort last). A prio the ranker did not set says who did —
+`prio 1 (urgent)  · set by acquire` marks an explicit request the ranker
+leaves untouched, so an `off`-labeled stub up front reads as pinned, not
+mis-ranked. Within each priority step, higher stored score percentiles
+come first, followed by stubs without a score. Ties use oldest request
+first. `q=` narrows by metadata match
 (stub title / cite_key / identifier — stubs have no body to search);
+`args={'exhausted': True}` narrows to the fetch-exhausted ones — still
+retrying after a publisher 403 or cooled as no-OA, the stubs only a human can still get; with `page_size=50` the
+top of that list is the hand-fetch queue, in prio/score order;
 `args={'since'}`/`args={'until'}` bound when the stub was requested;
 `args={'uncited': <draft>}` / `args={'cited': <draft>}` /
 `args={'hubbed': …}` filter by cite facets as on a plain search.
+
+```python
+search(kind="paper", view="stubs", args={"exhausted": True}, page_size=50)
+```
 
 ```python
 search(kind="paper", view="stubs", q="nitrate reduction",

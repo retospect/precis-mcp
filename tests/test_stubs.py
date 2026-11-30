@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import Tag
@@ -538,6 +540,133 @@ def test_stub_backlog_prio_outranks_chase_queue_tiebreak(store: Store) -> None:
     assert order == [tried_hot, never_cold]
 
 
+# ── store engine: exhausted filter + pct ordering (gr763209) ─────────
+
+
+def test_stub_backlog_exhausted_lists_failed_and_cooled_stubs(store: Store) -> None:
+    # Fetch-exhausted = cooled no-OA bucket OR the latest pass's most
+    # actionable outcome a real provider failure (the retrying-on-403
+    # class). Never-tried, still-pending no-OA, deferral-class and
+    # downloaded stubs all stay out.
+    cooled = _stub(store, cite_key="ex_cooled1970", doi="10.1/excooled")
+    _passes(store, cooled, "no_oa_version", [100, 50, 3])
+    blocked = _stub(store, cite_key="ex_blocked2023", doi="10.1/exblocked")
+    _fetch_event(
+        store,
+        blocked,
+        "fetch_failed",
+        hours_ago=1,
+        source="fetcher:s2",
+        payload=(
+            '{"url": "https://www.mdpi.com/2227-9040/11/9/486/pdf", '
+            "\"error\": \"Client error '403 Forbidden' for url 'x'\"}"
+        ),
+    )
+    api_err = _stub(store, cite_key="ex_apierr2023", doi="10.1/exapierr")
+    _fetch_event(store, api_err, "api_error", hours_ago=2, payload='{"status": 403}')
+    # Transient / generic failures are not hand-fetch material.
+    transient = _stub(store, cite_key="ex_5xx2023", doi="10.1/ex5xx")
+    _fetch_event(store, transient, "api_error", hours_ago=2, payload='{"status": 503}')
+    generic = _stub(store, cite_key="ex_generic2023", doi="10.1/exgeneric")
+    _fetch_event(
+        store,
+        generic,
+        "fetch_failed",
+        hours_ago=2,
+        payload='{"error": "connection reset"}',
+    )
+    never = _stub(store, cite_key="ex_never2024", doi="10.1/exnever")
+    pending_oa = _stub(store, cite_key="ex_pending2020", doi="10.1/expending")
+    _passes(store, pending_oa, "no_oa_version", [50, 3])  # 2 passes: not cooled
+    deferred = _stub(store, cite_key="ex_deferred2024", doi="10.1/exdeferred")
+    _fetch_event(store, deferred, "rate_limited", hours_ago=1)
+    downloaded = _stub(store, cite_key="ex_got2024", doi="10.1/exgot")
+    _fetch_event(store, downloaded, "fetch_ok", hours_ago=1)
+
+    rows = store.stub_backlog(exhausted=True)
+    assert {r["ref_id"] for r in rows} == {cooled, blocked, api_err}
+    # The plain backlog still lists everything.
+    assert len(store.stub_backlog()) == 9
+
+
+def test_stub_backlog_orders_within_prio_step_by_rank_pct(store: Store) -> None:
+    # Inside one prio step the stored score percentile beats request age;
+    # stubs with no pct sort after the scored ones (date tiebreak there).
+    cold_score = _stub(store, cite_key="pct_cold2024", doi="10.1/pctcold")
+    hot_score = _stub(store, cite_key="pct_hot2024", doi="10.1/pcthot")
+    unscored = _stub(store, cite_key="pct_none2024", doi="10.1/pctnone")
+    hotter = _stub(store, cite_key="pct_prio1_2024", doi="10.1/pctprio1")
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE refs SET prio = 5, meta = '{\"stub_rank_pct\": 0.2}'::jsonb "
+            "WHERE ref_id = %s",
+            (cold_score,),
+        )
+        conn.execute(
+            "UPDATE refs SET prio = 5, meta = '{\"stub_rank_pct\": 0.9}'::jsonb "
+            "WHERE ref_id = %s",
+            (hot_score,),
+        )
+        conn.execute("UPDATE refs SET prio = 5 WHERE ref_id = %s", (unscored,))
+        conn.execute("UPDATE refs SET prio = 1 WHERE ref_id = %s", (hotter,))
+        conn.commit()
+
+    # hot_score is the YOUNGER request but scores higher — it must lead.
+    order = [r["ref_id"] for r in store.stub_backlog()]
+    assert order == [hotter, hot_score, cold_score, unscored]
+
+
+def test_chase_queue_order_ignores_rank_pct(store: Store) -> None:
+    # sort='last-tried' keeps never-tried-first inside one prio step even
+    # when a tried stub carries a higher stored score.
+    tried = _stub(store, cite_key="cq_tried2024", doi="10.1/cqtried")
+    never = _stub(store, cite_key="cq_never2024", doi="10.1/cqnever")
+    _fetch_event(store, tried, "fetch_failed", hours_ago=30)
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE refs SET prio = 5, meta = '{\"stub_rank_pct\": 0.9}'::jsonb "
+            "WHERE ref_id = %s",
+            (tried,),
+        )
+        conn.execute("UPDATE refs SET prio = 5 WHERE ref_id = %s", (never,))
+        conn.commit()
+    order = [
+        r["ref_id"] for r in store.stub_backlog(id_kinds=("doi",), sort="last-tried")
+    ]
+    assert order == [never, tried]
+
+
+def test_stub_backlog_row_carries_prio_by(store: Store) -> None:
+    rid = _stub(store, cite_key="by_acq2024", doi="10.1/byacq")
+    assert store.stub_backlog()[0]["prio_by"] == ""
+    assert store.stub_backlog()[0]["rank_pct"] is None
+    with store.pool.connection() as conn:
+        conn.execute(
+            'UPDATE refs SET prio = 1, meta = \'{"prio_by": "acquire"}\'::jsonb '
+            "WHERE ref_id = %s",
+            (rid,),
+        )
+        conn.commit()
+    row = store.stub_backlog()[0]
+    assert row["prio_by"] == "acquire"
+    assert row["prio"] == 1
+
+
+def test_stub_backlog_bad_rank_pct_meta_is_ignored(store: Store) -> None:
+    # refs.meta is free-form — a non-numeric stub_rank_pct must not 500
+    # the backlog query (regex-guarded cast).
+    rid = _stub(store, cite_key="pct_bad2024", doi="10.1/pctbad")
+    with store.pool.connection() as conn:
+        conn.execute(
+            'UPDATE refs SET meta = \'{"stub_rank_pct": "not-a-number"}\'::jsonb '
+            "WHERE ref_id = %s",
+            (rid,),
+        )
+        conn.commit()
+    row = store.stub_backlog()[0]
+    assert row["rank_pct"] is None
+
+
 # ── store engine: datasheet stubs (gr520099) ─────────────────────────
 
 
@@ -570,8 +699,6 @@ def test_stub_backlog_kind_datasheet_excludes_filled_and_papers(store: Store) ->
 
 def test_stub_predicate_rejects_a_bad_kind(store: Store) -> None:
     # kind is spliced into SQL — anything but a lowercase slug is refused.
-    import pytest
-
     with pytest.raises(ValueError, match="invalid kind"):
         store.stub_backlog(kind="paper' OR '1'='1")
 
@@ -868,6 +995,92 @@ def test_view_stubs_include_exclude_ref_ids(runtime_with_store: PrecisRuntime) -
         "search", {"view": "stubs", "include_ref_ids": []}
     )
     assert "no stub papers match those filters" in out
+
+
+# ── dispatch: exhausted filter + prio setter attribution (gr763209) ────
+
+
+def test_view_stubs_exhausted_filter(
+    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr763209: ``args={'exhausted': True}`` lists only the fetch-exhausted
+    stubs — provider-failure retries and the cooled no-OA bucket — for
+    hand-fetching."""
+    from precis.tools import core
+
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
+    store = runtime_with_store.hub.store
+    assert store is not None
+    cooled = _stub(store, cite_key="vx_cooled1970", doi="10.1/vxcooled")
+    _passes(store, cooled, "no_oa_version", [100, 50, 3])
+    blocked = _stub(store, cite_key="vx_blocked2023", doi="10.1/vxblocked")
+    _fetch_event(
+        store,
+        blocked,
+        "fetch_failed",
+        hours_ago=1,
+        payload="{\"error\": \"Client error '403 Forbidden' for url 'x'\"}",
+    )
+    never = _stub(store, cite_key="vx_never2024", doi="10.1/vxnever")
+
+    out = core.search(kind="paper", view="stubs", args={"exhausted": True})
+    assert isinstance(out, str)
+    assert "state=fetch-exhausted" in out
+    assert _pa(cooled) in out
+    assert _pa(blocked) in out
+    assert _pa(never) not in out
+
+    # An exhausted slice that filters to nothing names the filters.
+    out = core.search(
+        kind="paper", view="stubs", args={"exhausted": True}, q="zz-no-such-topic-zz"
+    )
+    assert isinstance(out, str)
+    assert "no stub papers match those filters" in out
+
+    out = core.search(kind="paper", view="stubs", args={"exhausted": False})
+    assert isinstance(out, str)
+    assert _pa(never) in out
+    assert "state=fetch-exhausted" not in out
+
+
+def test_view_stubs_exhausted_datasheet_refused(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """The exhausted filter is paper-only: datasheet stubs have no fetch
+    state for it to select on."""
+    store = runtime_with_store.hub.store
+    assert store is not None
+    _ds_stub(store, cite_key="vx_ds2024", title="VXDS")
+    out = runtime_with_store.dispatch(
+        "search", {"kind": "datasheet", "view": "stubs", "exhausted": True}
+    )
+    assert "[error:BadInput]" in out
+    assert "paper-only" in out
+
+
+def test_view_stubs_names_a_prio_the_ranker_did_not_set(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr763209: a pinned prio says who set it, so an ``off``-labeled stub
+    at prio 1 reads as pinned by an explicit request, not mis-ranked."""
+    store = runtime_with_store.hub.store
+    assert store is not None
+    rid = _stub(store, cite_key="vx_acq2024", doi="10.1/vxacq")
+    _set_prio(store, rid, 1)
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
+            (
+                '{"prio_by": "acquire", "llm_label": "off", '
+                '"llm_reason": "Irrelevant to Pd catalysis"}',
+                rid,
+            ),
+        )
+        conn.commit()
+
+    out = runtime_with_store.dispatch("search", {"view": "stubs"})
+    assert "prio 1 (urgent)  · set by acquire  · off" in out
+    assert "Irrelevant to Pd catalysis" in out
 
 
 # ── dispatch: search(view='chase-queue') ─────────────────────────────

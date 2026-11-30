@@ -350,23 +350,30 @@ class TestClampPrio:
 
 class TestShouldWritePrio:
     def test_writes_when_prio_is_null(self) -> None:
-        assert _should_write_prio(None, None, 5) is True
+        assert _should_write_prio(None, None, None, 5, 0.5) is True
 
     def test_never_clobbers_a_human_or_quest_set_prio(self) -> None:
-        assert _should_write_prio(2, "user", 9) is False
-        assert _should_write_prio(2, "quest", 9) is False
-        assert _should_write_prio(2, None, 9) is False
+        assert _should_write_prio(2, "user", 0.5, 9, 0.1) is False
+        assert _should_write_prio(2, "quest", 0.5, 9, 0.1) is False
+        assert _should_write_prio(2, None, 0.5, 9, 0.1) is False
 
     def test_writes_when_value_changed_on_a_row_it_owns(self) -> None:
-        assert _should_write_prio(5, "stub_rank", 3) is True
+        assert _should_write_prio(5, "stub_rank", 0.5, 3, 0.5) is True
 
     def test_writes_first_time_it_stamps_prio_by_even_if_value_matches(self) -> None:
         # prio was NULL before -> current_prio_by is also None; the write
         # still needs to happen once to stamp meta.prio_by='stub_rank'.
-        assert _should_write_prio(None, None, 5) is True
+        assert _should_write_prio(None, None, None, 5, 0.5) is True
 
     def test_no_write_when_unchanged_and_already_owned(self) -> None:
-        assert _should_write_prio(5, "stub_rank", 5) is False
+        assert _should_write_prio(5, "stub_rank", 0.5, 5, 0.5) is False
+
+    def test_writes_when_only_the_score_percentile_moved(self) -> None:
+        # gr763209: the rounded prio may stay put while meta.stub_rank_pct
+        # drifts — the backlog's within-step order reads the pct, so a
+        # stale stamp is a silent ordering freeze and must be refreshed.
+        assert _should_write_prio(5, "stub_rank", 0.5, 5, 0.6) is True
+        assert _should_write_prio(5, "stub_rank", 0.5, 5, 0.5) is False
 
 
 # ── _merge_enrich_meta ───────────────────────────────────────────────
@@ -508,6 +515,161 @@ class TestRunRankNoAnchorNoOp:
         written, percentiles = stub_rank._run_rank(_FAKE_STORE)
         assert written == 0
         assert percentiles == {}
+
+
+# ── _run_rank writes (real DB): prio + stub_rank_pct, never-clobber ────
+
+
+def _vec1024(first: float = 1.0) -> str:
+    """A 1024-dim pgvector literal — first component set, rest zero."""
+    return "[" + ",".join([str(first), *("0.0",) * 1023]) + "]"
+
+
+def _embed_stub(store: Store, ref_id: int, *, first: float = 1.0) -> None:
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO ref_embeddings (ref_id, embedder, embedding) "
+            "VALUES (%s, 'bge-m3', %s::vector)",
+            (ref_id, _vec1024(first)),
+        )
+
+
+def _stub_meta(store: Store, ref_id: int) -> dict[str, Any]:
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT prio, meta FROM refs WHERE ref_id = %s", (ref_id,)
+        ).fetchone()
+    assert row is not None
+    return {"prio": row[0], "meta": row[1]}
+
+
+def _anchor_toward_first() -> list[tuple[list[float], float]]:
+    """One fixed anchor on the ``first=1.0`` embedding axis."""
+    return [([1.0, *([0.0] * 1023)], 1.0)]
+
+
+class TestRunRankWritesPrioAndPct:
+    """gr763209: step (c) stamps ``meta.stub_rank_pct`` (the rounded
+    percentile the backlog's within-step order reads) alongside the prio,
+    and leaves human/acquire-owned rows untouched."""
+
+    def test_writes_prio_and_pct_for_scored_stubs(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.workers import stub_rank
+
+        hot = _band_stub(store, cite_key="rk_hot", doi="10.1/rkhot", title="Hot")
+        cold = _band_stub(store, cite_key="rk_cold", doi="10.1/rkcold", title="Cold")
+        _embed_stub(store, hot, first=1.0)
+        _embed_stub(store, cold, first=0.0)
+        # One fixed anchor pointing straight at the hot stub: hot scores
+        # 1.0 (percentile 1.0), cold 0.0 (percentile 0.0).
+        monkeypatch.setattr(
+            stub_rank, "_load_anchors", lambda store: _anchor_toward_first()
+        )
+
+        written, _ = stub_rank._run_rank(store)
+        assert written == 2
+
+        hot_row = _stub_meta(store, hot)
+        assert hot_row["prio"] == 1
+        assert hot_row["meta"]["prio_by"] == "stub_rank"
+        assert hot_row["meta"]["stub_rank_pct"] == 1.0
+
+        cold_row = _stub_meta(store, cold)
+        assert cold_row["prio"] == 9
+        assert cold_row["meta"]["stub_rank_pct"] == 0.0
+
+    def test_off_label_cools_two_steps_without_explicit_signal(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # gr763209: the flag readers must stay aligned with the SELECT
+        # columns — an `off`-labelled stub with no explicit signal sinks
+        # two steps (1 -> 3), it does not sit at prio 1.
+        from precis.workers import stub_rank
+
+        off = _band_stub(store, cite_key="rk_off", doi="10.1/rkoff", title="Off")
+        _embed_stub(store, off, first=1.0)
+        with store.pool.connection() as conn:
+            conn.execute(
+                'UPDATE refs SET meta = meta || \'{"llm_label": "off"}\'::jsonb '
+                "WHERE ref_id = %s",
+                (off,),
+            )
+        monkeypatch.setattr(
+            stub_rank, "_load_anchors", lambda store: _anchor_toward_first()
+        )
+        stub_rank._run_rank(store)
+        assert _stub_meta(store, off)["prio"] == 3
+
+    def test_rank_writes_are_batched(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.workers import stub_rank
+
+        ids = []
+        for i in range(3):
+            rid = _band_stub(
+                store, cite_key=f"rk_b{i}", doi=f"10.1/rkb{i}", title=f"B{i}"
+            )
+            _embed_stub(store, rid, first=1.0 - i * 0.1)
+            ids.append(rid)
+        monkeypatch.setattr(stub_rank, "_RANK_WRITE_BATCH", 2)
+        monkeypatch.setattr(
+            stub_rank, "_load_anchors", lambda store: _anchor_toward_first()
+        )
+        written, _ = stub_rank._run_rank(store)
+        assert written == 3
+        for rid in ids:
+            assert "stub_rank_pct" in _stub_meta(store, rid)["meta"]
+
+    def test_second_identical_pass_writes_nothing(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.workers import stub_rank
+
+        rid = _band_stub(store, cite_key="rk_idem", doi="10.1/rkidem", title="Idem")
+        _embed_stub(store, rid)
+        monkeypatch.setattr(
+            stub_rank, "_load_anchors", lambda store: _anchor_toward_first()
+        )
+
+        written, _ = stub_rank._run_rank(store)
+        assert written == 1
+        # jsonb normalizes 1.0 -> 1 on readback; the change check must not
+        # treat the round-trip as a drift and rewrite the row every pass.
+        written_again, _ = stub_rank._run_rank(store)
+        assert written_again == 0
+
+    def test_acquire_pinned_stub_is_not_rewritten(
+        self, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.workers import stub_rank
+
+        pinned = _band_stub(
+            store, cite_key="rk_pinned", doi="10.1/rkpinned", title="Pinned"
+        )
+        _embed_stub(store, pinned)
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE refs SET prio = 1, meta = meta || "
+                '\'{"prio_by": "acquire"}\'::jsonb WHERE ref_id = %s',
+                (pinned,),
+            )
+        # Orthogonal anchor: the ranker would score this stub 0, but the
+        # acquire pin must survive untouched regardless.
+        monkeypatch.setattr(
+            stub_rank,
+            "_load_anchors",
+            lambda store: [([0.0, 1.0, *([0.0] * 1022)], 1.0)],
+        )
+
+        written, _ = stub_rank._run_rank(store)
+        assert written == 0
+        row = _stub_meta(store, pinned)
+        assert row["prio"] == 1
+        assert row["meta"]["prio_by"] == "acquire"
+        assert "stub_rank_pct" not in row["meta"]
 
 
 # ── mint-time s2_meta skips the enrich stage end-to-end (real DB) ──────

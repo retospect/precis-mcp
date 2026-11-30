@@ -211,6 +211,9 @@ def _dist_source_root() -> Path | None:
         distribution = importlib.metadata.distribution("precis-mcp")
         raw = distribution.read_text("direct_url.json")
     except Exception:
+        log.debug(
+            "skill_audit: precis-mcp distribution metadata unreadable", exc_info=True
+        )
         return None
     if not raw:
         return None

@@ -219,7 +219,9 @@ _STUBS_CONSUMED: frozenset[str] = frozenset({"view", "n", "page_size"})
 #: metadata match, not a search); ``since=`` / ``until=`` bound
 #: ``refs.created_at``; the ref-id channels carry the dispatcher's
 #: ``uncited=`` / ``cited=`` / ``hubbed=`` resolutions (the facets
-#: themselves are popped before this view runs). ``view='chase-queue'``
+#: themselves are popped before this view runs); ``exhausted`` (gr763209)
+#: restricts to the fetch-exhausted stubs — retrying on a provider
+#: failure or cooled no-OA, the hand-fetch list. ``view='chase-queue'``
 #: keeps the narrow base — a tighter slice is not a filtered browse.
 _STUBS_VIEW_CONSUMED: frozenset[str] = _STUBS_CONSUMED | {
     "q",
@@ -227,6 +229,7 @@ _STUBS_VIEW_CONSUMED: frozenset[str] = _STUBS_CONSUMED | {
     "until",
     "include_ref_ids",
     "exclude_ref_ids",
+    "exhausted",
 }
 
 #: ``page=1`` is the verb wrapper's always-present default — the value
@@ -620,11 +623,17 @@ def _stub_state_line(row: dict[str, Any]) -> str:
 
     ``row['prio']`` is ``None`` for an unranked stub (the ``stub_rank``
     pass hasn't scored it yet, or the whole pass is disabled) — omit the
-    suffix entirely rather than rendering a noisy ``prio None``. Likewise
-    ``row['llm_label']`` is empty for a stub outside the uncertain band
-    (or the LLM step is disabled/hasn't reached it yet). The stub's prio
-    is the same ``refs.prio`` ladder the todo/quest reads render, so it
-    gets the same ``N (name)`` spelling (gr592664).
+    suffix entirely rather than rendering a noisy ``prio None``. When a
+    prio IS present but ``row['prio_by']`` names another writer than the
+    ranker (``'acquire'`` for an explicit request, or any future human
+    stamp), the row appends `` · set by <who>`` — the ranker leaves such
+    rows untouched, so without the attribution an ``off``-labeled stub
+    sitting at ``prio 1`` looks like a ranking bug when a dream/human
+    pinned it there (gr763209). ``row['llm_label']`` is empty for a stub
+    outside the uncertain band (or the LLM step is disabled/hasn't
+    reached it yet). The stub's prio is the same ``refs.prio`` ladder the
+    todo/quest reads render, so it gets the same ``N (name)`` spelling
+    (gr592664).
     """
     # Lazy — the handler import stays off the runtime/worker import path.
     from precis.handlers._prio_tag import prio_display
@@ -633,6 +642,10 @@ def _stub_state_line(row: dict[str, Any]) -> str:
     line = (
         row["state"] if prio is None else f"{row['state']}  prio {prio_display(prio)}"
     )
+    if prio is not None:
+        set_by = (row.get("prio_by") or "").strip()
+        if set_by and set_by != "stub_rank":
+            line = f"{line}  · set by {set_by}"
     label = row.get("llm_label")
     if label:
         line = f"{line}  · {label}"
@@ -661,13 +674,31 @@ class SearchMixin(RuntimeShape):
         ``since=`` / ``until=`` bound ``refs.created_at``, and the
         ``uncited=`` / ``cited=`` / ``hubbed=`` facets apply through the
         include/exclude ref-id channel like on every other search
-        shape. ``n=`` / ``page_size=``
+        shape. ``args={'exhausted': True}`` (gr763209) restricts to the
+        fetch-exhausted stubs for hand-fetching. These are stubs retrying
+        after a publisher 403 or cooled after finding no open-access copy.
+        Within one prio step the rows order by the ranker's stored
+        score, and a prio set by anything other than the ranker says so
+        (``prio 1 (urgent)  · set by acquire``). ``n=`` / ``page_size=``
         cap the row count;
         ``prio``-ranked first (1=hottest, unranked last), oldest request
         the tiebreak. Read-only — surfacing the backlog does not touch
         salience or the fetch pipeline.
         """
         from precis.utils.next_block import render_next_section
+
+        extras = args.get("__extras__")
+        if isinstance(extras, dict) and "exhausted" in extras:
+            remaining = dict(extras)
+            value = remaining.pop("exhausted")
+            if value is not None and args.get("exhausted") is not None:
+                raise BadInput(
+                    "exhausted was passed twice",
+                    next="search(kind='paper', view='stubs', args={'exhausted': True})",
+                )
+            args = {**args, "__extras__": remaining}
+            if value is not None:
+                args["exhausted"] = value
 
         refuse_unapplied_args(
             args,
@@ -683,6 +714,13 @@ class SearchMixin(RuntimeShape):
         q = str(args.get("q") or "").strip() or None
         since = self._parse_search_date(args.get("since"), "since")
         until = self._parse_search_date(args.get("until"), "until")
+        exhausted = args.get("exhausted")
+        if exhausted is not None and not isinstance(exhausted, bool):
+            raise BadInput(
+                "args['exhausted'] must be a boolean",
+                next="search(kind='paper', view='stubs', args={'exhausted': True})",
+            )
+        exhausted = bool(exhausted)
         stub_filters: dict[str, Any] = {
             "q": q,
             "since": since,
@@ -693,6 +731,15 @@ class SearchMixin(RuntimeShape):
 
         normalized = str(kind or "").strip().lower()
         if normalized == "datasheet":
+            if exhausted:
+                raise BadInput(
+                    "args={'exhausted': True} is paper-only — datasheet "
+                    "stubs have no fetch state (their fill is a manual "
+                    "named drop)",
+                    next=(
+                        "search(kind='paper', view='stubs', args={'exhausted': True})"
+                    ),
+                )
             return self._datasheet_stubs(args, store=store, stub_filters=stub_filters)
         if normalized != "paper" and normalized not in _CROSS_KIND_ALIASES:
             raise BadInput(
@@ -705,11 +752,12 @@ class SearchMixin(RuntimeShape):
         if n < 1:
             raise BadInput("n must be >= 1", next="search(view='stubs', page_size=25)")
 
-        rows = store.stub_backlog(limit=n, **stub_filters)
+        rows = store.stub_backlog(limit=n, exhausted=exhausted, **stub_filters)
         filtered = (
             q is not None
             or since is not None
             or until is not None
+            or exhausted
             or (
                 stub_filters["include_ref_ids"] is not None
                 or bool(stub_filters["exclude_ref_ids"])
@@ -738,6 +786,8 @@ class SearchMixin(RuntimeShape):
             qualifiers.append(f"since {since.date().isoformat()}")
         if until is not None:
             qualifiers.append(f"until {until.date().isoformat()}")
+        if exhausted:
+            qualifiers.append("state=fetch-exhausted")
         qual = f" matching {', '.join(qualifiers)}" if qualifiers else ""
         lines = [f"papers we still need to get{qual} ({len(rows)} shown):", ""]
         for r in rows:
@@ -773,6 +823,12 @@ class SearchMixin(RuntimeShape):
                     # (PaperHandler.acquire) anyway.
                     "search(kind='paper', tags=['DREAM:acquire'])",
                     "just the papers a dream wanted",
+                ),
+                (
+                    # gr763209: the hand-fetch slice — provider-blocked
+                    # retries + cooled no-OA, in prio/score order.
+                    "search(kind='paper', view='stubs', args={'exhausted': True})",
+                    "just the ones auto-fetch can't get (hand-fetch list)",
                 ),
                 (
                     "get(kind='skill', id='precis-stubs-help')",

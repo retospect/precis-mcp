@@ -27,7 +27,10 @@ Four steps per run:
    own mean early-chunk vector, weight decaying by
    :func:`_half_life_days` half-life since open). Percentile → CANON prio
    (1=hottest..10=coldest); tag clamps then adjust (explicit-acquisition
-   floors at 3; obscure-discovery-poor-score sinks to 9). A ref already
+   floors at 3; obscure-discovery-poor-score sinks to 9). The percentile
+   is also stamped ``meta.stub_rank_pct`` (rounded to 3 decimals) so the
+   ``stub_backlog`` / ``search(view='stubs')`` surfaces can order inside
+   one coarse prio step by the underlying score (gr763209). A ref already
    prioritised by a human/quest (``prio IS NOT NULL AND
    meta.prio_by != 'stub_rank'``) is untouched; no anchors → logged no-op.
 4. **LLM band** (:func:`_run_llm_band`) — the uncertain
@@ -587,37 +590,46 @@ def compute_stub_prios(
 
 
 def _should_write_prio(
-    current_prio: int | None, current_prio_by: str | None, new_prio: int
+    current_prio: int | None,
+    current_prio_by: str | None,
+    current_pct: float | None,
+    new_prio: int,
+    new_pct: float,
 ) -> bool:
     """Whether :func:`_run_rank` should write ``new_prio`` for a ref.
 
     Never clobbers a human/quest-set prio: a non-NULL ``prio`` whose
     ``meta.prio_by`` isn't ``'stub_rank'`` is off-limits entirely. Among
-    the rows this pass owns, only an actual change (a different prio
-    value, or the first time this pass has stamped ``prio_by``) is worth
-    a write — a no-op re-write every pass would still be correct but is
-    pure UPDATE churn on rows whose ranking hasn't moved.
+    the rows this pass owns, a write is worth it when the rounded prio
+    changed, when this pass hasn't stamped ``prio_by`` yet, or when the
+    stored ``meta.stub_rank_pct`` no longer matches the freshly computed
+    percentile — the pct is the finer within-step order the backlog
+    renders by (gr763209), so letting it go stale would silently freeze
+    that ordering at an old score distribution.
     """
     if current_prio is not None and current_prio_by != "stub_rank":
         return False
-    return current_prio != new_prio or current_prio_by != "stub_rank"
+    if current_prio != new_prio or current_prio_by != "stub_rank":
+        return True
+    return current_pct != new_pct
 
 
 def _load_rank_candidates(
     store: Store,
 ) -> tuple[
     dict[int, list[float]],
-    dict[int, tuple[int | None, str | None]],
+    dict[int, tuple[int | None, str | None, float | None]],
     dict[int, dict[str, Any]],
 ]:
     """Pending stubs that carry a :data:`_EMBEDDER_NAME` vector, plus the
     bits :func:`_should_write_prio` / :func:`_prio_from_percentile` need
     per ref (including the step (d) LLM label, when one has been
-    stamped)."""
+    stamped, and the stored ``stub_rank_pct`` for the change check)."""
     with store.pool.connection() as conn:
         rows = conn.execute(
             f"""
             SELECT r.ref_id, re.embedding::text, r.prio, r.meta->>'prio_by',
+                   r.meta->>'stub_rank_pct',
                    EXISTS (
                      SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'DREAM'
@@ -648,17 +660,21 @@ def _load_rank_candidates(
         ).fetchall()
 
     stub_vectors: dict[int, list[float]] = {}
-    current: dict[int, tuple[int | None, str | None]] = {}
+    current: dict[int, tuple[int | None, str | None, float | None]] = {}
     flags: dict[int, dict[str, Any]] = {}
     for row in rows:
         ref_id = int(row[0])
         stub_vectors[ref_id] = _parse_vec(row[1])
-        current[ref_id] = (row[2], row[3])
+        try:
+            current_pct = float(row[4]) if row[4] is not None else None
+        except ValueError:
+            current_pct = None  # free-form meta — a bad stamp isn't fatal
+        current[ref_id] = (row[2], row[3], current_pct)
         flags[ref_id] = {
-            "dream_acquire": bool(row[4]),
-            "requested_by_quest": bool(row[5]),
-            "discovered_via_cite": bool(row[6]),
-            "llm_label": row[7],
+            "dream_acquire": bool(row[5]),
+            "requested_by_quest": bool(row[6]),
+            "discovered_via_cite": bool(row[7]),
+            "llm_label": row[8],
         }
     return stub_vectors, current, flags
 
@@ -739,10 +755,17 @@ def _load_anchors(store: Store) -> list[tuple[list[float], float]]:
     return anchors
 
 
+#: Rows per rank-write UPDATE (3 params each; well under the 65,535 cap).
+_RANK_WRITE_BATCH = 5000
+
+
 def _run_rank(store: Store) -> tuple[int, dict[int, float]]:
     """Step (c). Returns ``(written_count, percentiles)`` — the latter is
     reused by :func:`_run_llm_band` (step (d)) so the cosine pass runs
-    once per tick, not twice."""
+    once per tick, not twice. Every written row also stamps
+    ``meta.stub_rank_pct`` — the rounded percentile the backlog sorts
+    inside one prio step by (gr763209).
+    """
     stub_vectors, current, flags = _load_rank_candidates(store)
     if not stub_vectors:
         return 0, {}
@@ -760,33 +783,48 @@ def _run_rank(store: Store) -> tuple[int, dict[int, float]]:
         ref_id: _prio_from_percentile(p, flags.get(ref_id, {}))
         for ref_id, p in percentiles.items()
     }
+    # Rounded so the stored stamp only changes (and only rewrites the
+    # row) when the ordering value actually moved at display precision.
+    new_pcts = {ref_id: round(p, 3) for ref_id, p in percentiles.items()}
     updates = [
-        (ref_id, new_prio)
-        for ref_id, new_prio in new_prios.items()
-        if _should_write_prio(current[ref_id][0], current[ref_id][1], new_prio)
+        (ref_id, new_prios[ref_id], new_pcts[ref_id])
+        for ref_id in new_prios
+        if _should_write_prio(
+            current[ref_id][0],
+            current[ref_id][1],
+            current[ref_id][2],
+            new_prios[ref_id],
+            new_pcts[ref_id],
+        )
     ]
     if not updates:
         return 0, percentiles
 
-    values_sql = ", ".join(["(%s, %s)"] * len(updates))
-    params: list[Any] = [v for pair in updates for v in pair]
     with store.pool.connection() as conn:
-        conn.execute(
-            f"""
-            UPDATE refs r
-               SET prio = v.prio,
-                   meta = r.meta || jsonb_build_object('prio_by', 'stub_rank'),
-                   updated_at = now()
-              FROM (VALUES {values_sql}) AS v(ref_id, prio)
-             WHERE r.ref_id = v.ref_id
-               -- never-clobber guard re-checked atomically at write time:
-               -- a prio set by a human/quest between our snapshot read and
-               -- this UPDATE must survive, so the filter in
-               -- _should_write_prio alone (stale snapshot) is not enough.
-               AND (r.prio IS NULL OR r.meta->>'prio_by' = 'stub_rank')
-            """,
-            params,
-        )
+        # Bounded batches: three bind parameters per row, and one
+        # statement over a full backfill would pass PostgreSQL's
+        # 65,535-parameter limit.
+        for start in range(0, len(updates), _RANK_WRITE_BATCH):
+            batch = updates[start : start + _RANK_WRITE_BATCH]
+            values_sql = ", ".join(["(%s, %s, %s)"] * len(batch))
+            params: list[Any] = [v for triple in batch for v in triple]
+            conn.execute(
+                f"""
+                UPDATE refs r
+                   SET prio = v.prio,
+                       meta = r.meta || jsonb_build_object(
+                                  'prio_by', 'stub_rank',
+                                  'stub_rank_pct', v.pct),
+                       updated_at = now()
+                  FROM (VALUES {values_sql}) AS v(ref_id, prio, pct)
+                 WHERE r.ref_id = v.ref_id
+                   -- never-clobber guard re-checked atomically at write
+                   -- time: a prio set by a human/quest between our
+                   -- snapshot read and this UPDATE must survive.
+                   AND (r.prio IS NULL OR r.meta->>'prio_by' = 'stub_rank')
+                """,
+                params,
+            )
     return len(updates), percentiles
 
 

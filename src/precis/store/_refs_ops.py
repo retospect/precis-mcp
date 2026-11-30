@@ -1575,6 +1575,7 @@ class RefsMixin:
         id_kinds: tuple[str, ...] = ("doi", "arxiv", "s2"),
         sort: Literal["oldest-request", "last-tried"] = "oldest-request",
         no_oa: bool = False,
+        exhausted: bool = False,
         q: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
@@ -1623,6 +1624,14 @@ class RefsMixin:
         ``'oldest-request'`` (default: ``created_at ASC, ref_id ASC``) or
         ``'last-tried'`` (latest fetcher-attempt ASC NULLS FIRST, then
         ``ref_id`` — powers the DOI-only never-tried chase queue).
+        Inside one prio step, stubs stamped with the ranker's
+        ``meta.stub_rank_pct`` order by that score descending
+        (``NULL`` last) before the date tiebreak — the prio buckets are
+        coarse (eighths of the score range), so the stored percentile is
+        the finer order the hand-fetch lists need (gr763209). Stubs the
+        ranker never scored (or that a human/acquire pin keeps out of
+        its hands) carry no pct and keep the date tiebreak among
+        themselves.
 
         In both modes, stubs marked unreachable via **both**
         ``OPEN:cant-get-uol``+``OPEN:cant-get-scholar``, or flagged
@@ -1637,7 +1646,15 @@ class RefsMixin:
         pending. ``no_oa=True`` restricts to that bucket
         (:func:`no_oa_bucket_sql`: at least ``NO_OA_MIN_PASSES`` passes,
         every fetcher event ``no_oa_version``); the buy-list shape of it
-        is :meth:`manual_retrieval_list` (gr453859).
+        is :meth:`manual_retrieval_list` (gr453859). ``exhausted=True``
+        (gr763209) restricts to the fetch-exhausted stubs — the ones only
+        a human can still get: the cooled no-OA bucket above, OR a stub
+        whose latest pass's most actionable outcome was a real provider
+        403 (``fetch_failed``/``api_error`` whose recorded reason is a
+        publisher 403 — transient 5xx and generic download failures
+        don't count; the deferral-class events ``rate_limited`` /
+        ``circuit_open`` / ``provider_wait`` are our own refusals, not
+        provider answers, so they don't count, matching ``attempts``).
 
         The remaining kwargs are the ``search(view='stubs')`` filters
         (gr608580): ``q`` narrows by *metadata* match — a stub has no
@@ -1660,8 +1677,14 @@ class RefsMixin:
         # `prio` (stub_rank pass; 1=hottest..10=coldest, NULL=unranked)
         # outranks the sort-specific tiebreak — every unranked stub sorts
         # to the bottom of the prio order together, where the existing
-        # tiebreak still applies among them.
-        order_sql = f"s.prio ASC NULLS LAST, {tiebreak_sql}"
+        # tiebreak still applies among them. Inside one prio step the
+        # ranker's stored percentile is the finer order (gr763209):
+        # unscored/pinned stubs (no pct) keep the date tiebreak, after
+        # the scored ones.
+        # The chase queue (sort='last-tried') keeps its never-tried-first
+        # tiebreak: a scored retry must not jump a never-tried stub.
+        pct_sql = "s.rank_pct DESC NULLS LAST, " if sort == "oldest-request" else ""
+        order_sql = f"s.prio ASC NULLS LAST, {pct_sql}{tiebreak_sql}"
         # The view='stubs' filters (gr608580) — each an extra AND in the
         # outer WHERE, params appended in clause order.
         filter_sql: list[str] = []
@@ -1719,6 +1742,15 @@ class RefsMixin:
                        r.prio AS prio,
                        r.meta->>'llm_label' AS llm_label,
                        r.meta->>'llm_reason' AS llm_reason,
+                       r.meta->>'prio_by' AS prio_by,
+                       -- The ranker's stored score percentile (gr763209) —
+                       -- free-form meta, so the cast is regex-guarded
+                       -- rather than trusting every writer's shape.
+                       CASE
+                         WHEN r.meta->>'stub_rank_pct'
+                              ~ '^(0([.][0-9]{{1,16}})?|1([.]0{{1,16}})?)$'
+                         THEN (r.meta->>'stub_rank_pct')::float8
+                       END AS rank_pct,
                        r.title,
                        r.meta->>'part_lcsc' AS part_lcsc
                   FROM refs r
@@ -1807,7 +1839,7 @@ class RefsMixin:
                    s.created_at, s.requested_by,
                    COALESCE(fs.attempts, 0) AS attempts,
                    le.payload, s.prio, s.llm_label, s.llm_reason,
-                   s.title, s.part_lcsc
+                   s.title, s.part_lcsc, s.prio_by, s.rank_pct
               FROM stubs s
               LEFT JOIN latest_event le ON le.ref_id = s.ref_id
               LEFT JOIN fetch_stats fs ON fs.ref_id = s.ref_id
@@ -1818,7 +1850,11 @@ class RefsMixin:
                      OR (le.ts < now() - INTERVAL '24 hours' AND le.event <> 'fetch_ok'))
                     AND NOT {no_oa_bucket_sql("s")}
                 ELSE TRUE END
-               AND (NOT %s::bool OR {no_oa_bucket_sql("s")}){filters_sql}
+               AND (NOT %s::bool OR {no_oa_bucket_sql("s")})
+               AND (NOT %s::bool OR ({no_oa_bucket_sql("s")}
+                     OR (le.event IN ('fetch_failed', 'api_error')
+                         AND (strpos(le.payload->>'error', '''403 ') > 0
+                              OR le.payload->>'status' = '403')))){filters_sql}
              -- Deprioritized stubs (FALSE < TRUE, so ASC) last, then
              -- the requested sort within each bucket.
              ORDER BY (dp.ref_id IS NOT NULL) ASC, {order_sql}
@@ -1827,7 +1863,7 @@ class RefsMixin:
         out: list[dict[str, Any]] = []
         with self.pool.connection() as conn:
             rows = conn.execute(
-                sql, (awaiting, no_oa, *filter_params, limit, offset)
+                sql, (awaiting, no_oa, exhausted, *filter_params, limit, offset)
             ).fetchall()
         for row in rows:
             out.append(
@@ -1847,6 +1883,8 @@ class RefsMixin:
                     "llm_reason": row[12] or "",
                     "title": row[13] or "",
                     "part_lcsc": row[14] or "",
+                    "prio_by": row[15] or "",
+                    "rank_pct": float(row[16]) if row[16] is not None else None,
                 }
             )
         return out
