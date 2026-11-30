@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon, box
 
+from precis.pcb.clearance import FAB_QUANTUM_MM
 from precis.pcb.topoplace.copper_index import ANY_NET, Body, CopperIndex
 
 
@@ -59,16 +60,27 @@ def test_segment_query_sees_a_pad_its_endpoints_clear() -> None:
 
 
 def _brute(
-    bodies: list[Body], xy: np.ndarray, r: float, c: float, net: int
+    bodies: list[Body],
+    xy: np.ndarray,
+    r: float,
+    c: float,
+    net: int,
+    own_clearance: float | None = None,
 ) -> list[bool]:
     out = []
     for x, y in xy:
         p = Point(float(x), float(y))
         hit = False
         for b in bodies:
+            clearance = c
             if b.net != ANY_NET and b.net == net:
-                continue
-            if p.distance(b.geom) < r + b.r + max(c, b.clearance):
+                if own_clearance is None:
+                    continue
+                clearance = own_clearance
+            if (
+                p.distance(b.geom)
+                < r + b.r + max(clearance, b.clearance) + FAB_QUANTUM_MM
+            ):
                 hit = True
                 break
         out.append(hit)
@@ -106,3 +118,63 @@ def test_index_matches_a_brute_force_distance_loop() -> None:
         for net in (-2, 0, 3):
             got = idx.blocked_points(xy, r, c, net=net).tolist()
             assert got == _brute(bodies, xy, r, c, net), (r, c, net)
+
+
+def test_bucketed_broad_phase_matches_brute_force_with_a_wide_body() -> None:
+    """One wide-clearance keepout among many narrow pads: the coarse
+    reach classes' broad phase answers as a brute-force
+    ``shapely.distance`` oracle, own-net clearance included."""
+    rng = np.random.default_rng(23)
+    bodies = [
+        Body(box(8, 8, 12, 12), clearance=3.0),
+        Body(Point(25, 0), net=1),
+    ]
+    for _ in range(80):
+        x, y = rng.uniform(0, 20, 2)
+        w, h = rng.uniform(0.1, 0.8, 2)
+        bodies.append(Body(box(x, y, x + w, y + h), clearance=0.05))
+    for k in range(30):
+        bodies.append(
+            Body(
+                LineString(rng.uniform(0, 20, (3, 2))),
+                r=float(rng.uniform(0.05, 0.2)),
+                net=k % 4,
+                clearance=float(rng.uniform(0.05, 0.25)),
+            )
+        )
+    idx = CopperIndex(bodies)
+    assert 1 < len(idx._buckets) <= 3
+    xy = rng.uniform(-1, 21, (500, 2))
+    for r, c in ((0.3, 0.1), (0.15, 0.2)):
+        for net, own_clearance in ((-2, None), (1, None), (1, 0.4)):
+            got = idx.blocked_points(
+                xy, r, c, net=net, own_clearance=own_clearance
+            ).tolist()
+            assert got == _brute(bodies, xy, r, c, net, own_clearance)
+            assert idx.blocked(Point(10, 10), r, c, net=net)
+
+    # Isolate a same-net pad to exercise the broad phase and both sides of
+    # the fabrication reserve. Its own clearance exceeds the foreign rule.
+    near_own = np.asarray(
+        [[25 + 0.6 + factor * FAB_QUANTUM_MM, 0] for factor in (0.5, 1.5)]
+    )
+    assert _brute(bodies, near_own, 0.2, 0.1, 1, 0.4) == [True, False]
+    assert idx.blocked_points(
+        near_own, 0.2, 0.1, net=1, own_clearance=0.4
+    ).tolist() == [True, False]
+    assert idx.blocked_points(near_own, 0.2, 0.1, net=1).tolist() == [False, False]
+
+
+def test_uniform_reaches_keep_the_single_tree() -> None:
+    """No significant reach gap: the one all-bodies tree is the only
+    broad phase — no per-bucket query overhead."""
+    idx = CopperIndex(
+        [Body(box(x, 0, x + 0.5, 0.5), clearance=0.05 + x * 0.01) for x in range(10)]
+    )
+    assert not idx._buckets
+    assert idx.blocked_points(
+        np.asarray([[0.2, 0.4], [5.0, 5.0]]), 0.2, 0.1
+    ).tolist() == [
+        True,
+        False,
+    ]

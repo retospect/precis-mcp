@@ -16,8 +16,12 @@ pad on both outer layers in Python (``_pad_clear`` → ``_world_to_local``,
 80 M calls; 311 of the 393 s two taz-leaf routes spent, 475 s on the
 doubled leaf). An STRtree over the cores answers a whole candidate batch
 in one GEOS call: a ``dwithin`` broad phase at the largest reach, then
-exact distances for the survivors. Vias placed while siting runs live
-beside the tree as a small array.
+exact distances for the survivors. Bodies whose reach (``r +
+clearance``) sits a wide gap from the rest get their own tree — at most
+three coarse reach classes — so one wide body does not inflate every
+narrow query's broad phase. A single class uses the all-body tree directly
+because its candidate indices already address the body arrays. Vias placed
+while siting runs live beside the tree as a small array.
 
 Slice 1 feeds the TopoDesign's pin rects in world space — the shapes the
 siting walk has always used. Building the pads from the DRC's own source
@@ -37,6 +41,18 @@ from shapely.geometry.base import BaseGeometry
 
 from precis.pcb.clearance import FAB_QUANTUM_MM
 
+#: Broad-phase reach classes: bodies are bucketed by ``r + clearance``
+#: into at most this many trees — the sorted distinct reaches split at
+#: their largest significant gaps — so one wide body (a pour keepout, a
+#: big pad) does not inflate every narrow query's ``dwithin`` radius.
+#: A finer grid (0.1 mm steps) cost more in per-bucket ``tree.query``
+#: overhead than the tighter broad phase saved (gr821631); two or three
+#: coarse classes — narrow, wide, pour keepout — keep the saving.
+_MAX_REACH_BUCKETS = 3
+#: A reach gap worth a second tree: below it the inflated ``dwithin``
+#: radius prices fewer false candidates than another ``tree.query``
+#: call costs.
+_REACH_SPLIT_MM = 0.5
 #: Net of a body that blocks every query (pads, zones, the board edge,
 #: placed vias).
 ANY_NET = -1
@@ -64,7 +80,28 @@ class CopperIndex:
         self._net = np.asarray([b.net for b in bodies], dtype=np.int64)
         self._c = np.asarray([b.clearance for b in bodies], dtype=np.float64)
         self._tree = STRtree(self._geoms) if len(bodies) else None
-        self._reach = float(np.max(self._r + self._c)) if len(bodies) else 0.0
+        # Bodies bucketed by reach (r + c): at most _MAX_REACH_BUCKETS
+        # coarse classes split at the largest significant reach gaps, so
+        # one wide body (a pour keepout, a big pad) does not inflate the
+        # broad-phase radius of every narrow one. Entries are (global
+        # indices, tree, the class's max reach). No entries means the
+        # all-body tree can be queried directly.
+        reach = self._r + self._c
+        self._reach = float(reach.max()) if len(reach) else 0.0
+        self._buckets: list[tuple[np.ndarray, STRtree, float]] = []
+        if len(reach) > 1 and self._reach - float(reach.min()) > _REACH_SPLIT_MM:
+            vals = np.unique(reach)
+            gaps = np.diff(vals)
+            wide = np.flatnonzero(gaps > _REACH_SPLIT_MM)
+            n_cuts = min(len(wide), _MAX_REACH_BUCKETS - 1)
+            if n_cuts:
+                cuts = np.sort(wide[np.argsort(gaps[wide], kind="stable")[-n_cuts:]])
+                bno = np.searchsorted(vals[cuts], reach)
+                for k in range(n_cuts + 1):
+                    ix = np.flatnonzero(bno == k)
+                    self._buckets.append(
+                        (ix, STRtree(self._geoms[ix]), float(reach[ix].max()))
+                    )
         # bumped by add_disc: callers caching verdicts keyed on the
         # index's identity must key on its state instead
         self._version = 0
@@ -100,11 +137,17 @@ class CopperIndex:
         out = np.zeros(len(q), dtype=bool)
         if self._tree is None or not len(q):
             return out
-        qi, ti = self._tree.query(
-            q,
-            predicate="dwithin",
-            distance=r + clearance + self._reach + FAB_QUANTUM_MM,
+        query_clearance = (
+            clearance if own_clearance is None else max(clearance, own_clearance)
         )
+        if self._buckets:
+            qi, ti = self._bucket_candidates(q, r, query_clearance)
+        else:
+            qi, ti = self._tree.query(
+                q,
+                predicate="dwithin",
+                distance=r + query_clearance + self._reach + FAB_QUANTUM_MM,
+            )
         if not len(qi):
             return out
         if own_clearance is None:
@@ -120,6 +163,27 @@ class CopperIndex:
         d = shapely.distance(q[qi], self._geoms[ti])
         out[qi[d < lim]] = True
         return out
+
+    def _bucket_candidates(
+        self, q: np.ndarray, r: float, clearance: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        qs: list[np.ndarray] = []
+        ts: list[np.ndarray] = []
+        for ix, tree, reach in self._buckets:
+            qb, tb = tree.query(
+                q,
+                predicate="dwithin",
+                distance=r + clearance + reach + FAB_QUANTUM_MM,
+            )
+            if len(qb):
+                qs.append(qb)
+                ts.append(ix[tb])
+        if not qs:
+            empty = np.empty(0, dtype=np.intp)
+            return empty, empty
+        if len(qs) == 1:
+            return qs[0], ts[0]
+        return np.concatenate(qs), np.concatenate(ts)
 
     def _live_discs(self, net: int) -> np.ndarray:
         return (self._disc_net == ANY_NET) | (self._disc_net != net)
