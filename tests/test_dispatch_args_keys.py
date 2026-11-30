@@ -1081,6 +1081,60 @@ def test_unknown_args_key_no_comment_hint_off_comment_door(
     assert "to comment:" not in out, out
 
 
+@pytest.mark.parametrize(
+    ("value", "rendered"),
+    # the tag string is repr'd so an apostrophe value stays a parseable
+    # argument: ``won't-do`` would break a single-quoted rendering.
+    [("done", "'STATUS:done'"), ("won't-do", '"STATUS:won\'t-do"')],
+)
+def test_edit_status_args_key_points_at_tag_door(
+    runtime_with_store: PrecisRuntime, value: str, rendered: str
+) -> None:
+    """gr813838: ``edit(args={'status': …})`` on a todo names the working
+    ``tag(add=['STATUS:…'])`` call, with the caller's id and value — not
+    just the rejected keys and edit's kwargs. Todo's handle resolver
+    normalises ``td351821`` to the bare ref id before the gate."""
+    out = runtime_with_store.dispatch(
+        "edit",
+        {
+            "kind": "todo",
+            "id": "td351821",
+            "__extras__": {"status": value, "reason": "swept"},
+        },
+    )
+    assert "[error:BadInput]" in out, out
+    assert (
+        f"to change status: tag(kind='todo', id='351821', add=[{rendered}])" in out
+    ), out
+
+
+def test_edit_status_rejected_value_names_door_without_call(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """A value todo's tag handler rejects gets the door, no runnable call."""
+    out = runtime_with_store.dispatch(
+        "edit",
+        {"kind": "todo", "id": "td351821", "__extras__": {"status": "finished"}},
+    )
+    assert "[error:BadInput]" in out, out
+    assert "is a STATUS: tag" in out, out
+    assert "add=['STATUS:finished']" not in out, out
+
+
+@pytest.mark.parametrize("kind", ["memory", "quest", "finding"])
+def test_edit_status_args_key_no_tag_hint_off_todo(
+    runtime_with_store: PrecisRuntime, kind: str
+) -> None:
+    """The tag-door hint is todo-only (quest's lifecycle edges and
+    finding's worker-owned ``established`` are guarded in their own
+    ``tag()``); every other kind keeps the plain keys refusal."""
+    out = runtime_with_store.dispatch(
+        "edit", {"kind": kind, "id": 1, "__extras__": {"status": "done"}}
+    )
+    assert "[error:BadInput]" in out, out
+    assert "to change status:" not in out, out
+
+
 def test_args_keys_derive_from_args_spec() -> None:
     """Every ``ARGS_KEYS`` is built from the class's ``ARGS`` specs; none is
     a hand-written frozenset that can drift from them."""

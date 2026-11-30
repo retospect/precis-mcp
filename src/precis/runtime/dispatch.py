@@ -116,6 +116,7 @@ from precis.store.revision_context import (
     process_actor,
     revision_context,
 )
+from precis.store.types import _KIND_STATUS_VALUES
 from precis.utils import handle_registry, search_trace
 from precis.utils.canon import CanonState
 from precis.utils.canon import bind as canon_bind
@@ -257,6 +258,38 @@ def _search_paging_alias_next(alias: str, value: Any) -> str:
         "returns a bounded top-N set: page_size= sizes it (max 100), "
         "refine q= for more; pass it top-level, not inside args="
     )
+
+
+def _edit_status_tag_next(
+    kind: str, args: dict[str, Any], extras: dict[str, Any]
+) -> str:
+    """``next=`` for a ``status`` key passed to ``edit(kind='todo')``.
+
+    Todo status is a ``STATUS:`` tag
+    (:data:`precis.store.types._KIND_STATUS_VALUES`), so the working
+    call is ``tag(add=…)``, not an edit kwarg — name it with the
+    caller's own id and value (gr813838: the bare keys refusal listed
+    edit kwargs and skill pointers, never the door, and cost a skill
+    search to recover). Todo-only: quest's lifecycle edges and
+    finding's worker-owned ``established`` are guarded inside their own
+    ``tag()`` handlers, so a generic hint there would name calls that
+    refuse. The tag string is rendered with ``repr`` so an apostrophe
+    value (``won't-do``) stays a parseable argument.
+    """
+    value = extras.get("status")
+    if not isinstance(value, str) or value not in _KIND_STATUS_VALUES.get(
+        kind, frozenset()
+    ):
+        # A value todo's tag handler would refuse: name the door,
+        # not a call that fails the same way.
+        return (
+            f"status on {kind} is a STATUS: tag — change it with "
+            f"tag(kind={kind!r}, add=['STATUS:<value>'])"
+        )
+    rid = args.get("id")
+    id_part = repr(rid) if isinstance(rid, (str, int)) else "N"
+    tag = repr(f"STATUS:{value}")
+    return f"to change status: tag(kind={kind!r}, id={id_part}, add=[{tag}])"
 
 
 #: ``tools/core.py::edit``'s own non-``None`` default for ``mode=``
@@ -5124,6 +5157,15 @@ class DispatchMixin(RuntimeShape):
                             else None
                         )
                     )
+                    # gr813838: a status key on edit(kind='todo') is the
+                    # tag door, not an edit kwarg — name the working
+                    # call, not just the rejected keys. Todo-only: see
+                    # _edit_status_tag_next.
+                    status_hint = (
+                        _edit_status_tag_next(kind, args, extras)
+                        if verb == "edit" and "status" in unknown and kind == "todo"
+                        else None
+                    )
                     job_hints = []
                     if kind == "job" and verb == "search":
                         if {"executor", "state"}.intersection(unknown):
@@ -5140,7 +5182,8 @@ class DispatchMixin(RuntimeShape):
                         f"its args= keys are listed below",
                         options=accepted_kwargs,
                         next=(
-                            job_hints + [h for h in (corrected, shape_hint) if h]
+                            job_hints
+                            + [h for h in (corrected, shape_hint, status_hint) if h]
                             or None
                         ),
                     )
