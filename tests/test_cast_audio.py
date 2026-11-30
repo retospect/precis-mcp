@@ -225,6 +225,62 @@ class TestNarrateTail:
         after = store.get_ref(kind="draft", id=ref.id)
         assert "audio_episode_id" not in (after.meta or {})
 
+    def test_reading_episode_splits_news_and_brief_minutes(
+        self, store: Any, monkeypatch: Any, caplog: Any
+    ) -> None:
+        """The drift log compares the BRIEF's minutes against the brief-only
+        target: the combined episode's rendered duration is apportioned by
+        word share first — the news lead-in is not part of the 20-minute
+        brief contract (gr690199 A1 review)."""
+        import logging
+
+        captured: dict[str, Any] = {}
+
+        def fake_render_episode(segments: Any, out: Any, **kw: Any) -> dict[str, Any]:
+            captured["segments"] = list(segments)
+            return {"segments": len(captured["segments"]), "duration_s": 1200.0}
+
+        def fake_publish(podcast_dir: Any, audio_path: Any, **kw: Any) -> Any:
+            return SimpleNamespace(id=kw["episode_id"], bytes=1, mime="audio/mp4")
+
+        from precis import audio_feed
+
+        monkeypatch.setattr(cast_audio, "render_episode", fake_render_episode)
+        monkeypatch.setattr(audio_feed, "publish_episode", fake_publish)
+
+        ref = _make_cast_draft(store, cast="reading")
+        date_tag = str((ref.meta or {}).get("date"))
+        news = store.insert_ref(
+            kind="news",
+            slug=f"briefing-{date_tag}",
+            title="Morning wire",
+            meta={"briefing": True},
+        )
+        store.drafts.add_chunks(
+            ref_id=news.id,
+            chunk_kind="paragraph",
+            text="word " * 400,  # the wire dominates the combined episode
+            split=True,
+            kind="news",
+        )
+
+        with caplog.at_level(logging.INFO, logger=cast_audio.log.name):
+            r = cast_audio.narrate_cast_ref(
+                store, ref, image=None, synth=object(), podcast_dir="/tmp/pods"
+            )
+
+        assert r["published"] is True
+        # The lead-in actually fired (news segments ahead of the brief).
+        assert len(captured["segments"]) > 2
+        msg = next(
+            rec.getMessage()
+            for rec in caplog.records
+            if "published" in rec.getMessage() and "morning_brief_" in rec.getMessage()
+        )
+        assert "news ~" in msg
+        assert "+ brief ~" in msg
+        assert f"brief target {CAST_PROFILES['reading'].target_minutes}" in msg
+
     def test_render_episode_gets_no_scalar_pause_kw(
         self, store: Any, monkeypatch: Any
     ) -> None:

@@ -122,7 +122,7 @@ def test_first_lit_run_reports_counts_and_deletes_nothing(store: Store) -> None:
     assert result.report_only is True
     assert result.claimed == 2
     assert result.ok == 0 and result.failed == 0
-    assert result.extra["counts"] == {"news": 2}
+    assert result.extra["counts"] == {"news": 2, "cast_draft": 0}
     assert not _is_retired(store, a)
     assert not _is_retired(store, b)
 
@@ -132,7 +132,7 @@ def test_first_lit_run_reports_counts_and_deletes_nothing(store: Store) -> None:
         ).fetchone()
     assert row is not None
     doc = json.loads(row[0])
-    assert doc["counts"] == {"news": 2}
+    assert doc["counts"] == {"news": 2, "cast_draft": 0}
 
 
 def test_second_run_retires_unused_news_with_the_reason(store: Store) -> None:
@@ -458,7 +458,101 @@ def test_first_fire_persists_counts_through_scheduler(
             ("retention-test", SERVICE_NAME),
         ).fetchone()
     assert row is not None
-    assert row[0]["counts"] == {"news": 1}
+    assert row[0]["counts"] == {"news": 1, "cast_draft": 0}
     assert row[0]["first_run"] is True
     assert row[0]["report_only"] is True
     assert not _is_retired(store, unused)
+
+
+# ── gr690199 A4: 14-day cast-draft retention ──────────────────────────────
+
+
+def _cast_draft(store: Store, *, days: int = 30, meta: dict | None = None) -> int:
+    """A draft ref carrying ``meta.cast`` backdated past the 14-day horizon
+    by default (raw insert — the draft kind's slug rules don't matter for a
+    retention probe)."""
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "INSERT INTO refs (kind, set_by, title, meta) "
+            "VALUES ('draft', 'system', %s, %s) RETURNING ref_id",
+            ("cast-reading-2026-07-01", json.dumps(meta or {"cast": "reading"})),
+        ).fetchone()
+        conn.commit()
+    assert row is not None
+    ref_id = int(row[0])
+    _backdate(store, ref_id, days)
+    return ref_id
+
+
+def test_first_lit_run_counts_cast_drafts_too(store: Store) -> None:
+    """The report-only first fire's per-kind counts include cast_draft."""
+    _light(store)
+    _cast_draft(store)
+
+    result = run_retention_pass(store)
+
+    assert result.report_only is True
+    assert result.extra["counts"]["cast_draft"] == 1
+    assert result.extra["counts"]["news"] == 0
+
+
+def test_armed_pass_retires_aged_cast_drafts(store: Store) -> None:
+    _light(store)
+    _arm_report_done(store)
+    stale = _cast_draft(store)
+
+    result = run_retention_pass(store)
+
+    assert (result.claimed, result.ok, result.failed) == (1, 1, 0)
+    assert _is_retired(store, stale)
+    with store.pool.connection() as conn:
+        row = conn.execute("SELECT meta FROM refs WHERE ref_id=%s", (stale,)).fetchone()
+    assert row is not None
+    meta = row[0]
+    assert meta[META_RETENTION]["reason"] == retention.CAST_DRAFT_RETIRE_REASON
+
+
+def test_fresh_cast_draft_survives(store: Store) -> None:
+    _light(store)
+    _arm_report_done(store)
+    fresh = _cast_draft(store, days=retention.CAST_DRAFT_DAYS - 5)
+
+    result = run_retention_pass(store)
+
+    assert result.claimed == 0
+    assert not _is_retired(store, fresh)
+
+
+def test_aged_draft_without_cast_meta_survives(store: Store) -> None:
+    """Only ``meta ? 'cast'`` drafts age out — an authored draft is kept."""
+    _light(store)
+    _arm_report_done(store)
+    authored = _cast_draft(store, meta={"author": "me"})
+
+    result = run_retention_pass(store)
+
+    assert result.claimed == 0
+    assert not _is_retired(store, authored)
+
+
+def test_cast_draft_retires_despite_links_and_views(store: Store) -> None:
+    """Unlike news, a cast draft needs no unread/unlinked gate — it is
+    ephemeral by construction (the mp3 lives on the podcast feed)."""
+    _light(store)
+    _arm_report_done(store)
+    stale = _cast_draft(store)
+    other = _news(store, "anchor")
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO links (src_ref_id, dst_ref_id, relation, set_by) "
+            "VALUES (%s, %s, 'related-to', 'system')",
+            (other, stale),
+        )
+        conn.execute("UPDATE refs SET last_viewed_at=now() WHERE ref_id=%s", (stale,))
+        conn.commit()
+
+    result = run_retention_pass(store)
+
+    assert result.ok == 1
+    assert _is_retired(store, stale)
+    assert not _is_retired(store, other)

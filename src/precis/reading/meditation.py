@@ -439,8 +439,14 @@ def build_meditation(
         title=f"Evening meditation — {date_tag}",
         meta={"cohort": cohort},
     )
+    # ``no_index`` on every chunk (gr690199 A4): a daily cast is an
+    # ephemeral listen-once artifact — keep it out of the search indexes.
     store.drafts.add_chunks(
-        ref_id=ref.id, chunk_kind="paragraph", text=script, split=True
+        ref_id=ref.id,
+        chunk_kind="paragraph",
+        text=script,
+        split=True,
+        meta={"no_index": "true"},
     )
     # Link the draft back to the concepts it walked — the meditation names them
     # but reads no handle aloud, so these edges are the way to reopen a concept

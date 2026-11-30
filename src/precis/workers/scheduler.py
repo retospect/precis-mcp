@@ -1027,7 +1027,10 @@ def _run_retention(store: Store, batch_size: int) -> BatchResult:
     """One retention tick (gr690338's first policy slice), fired from the
     daily host-agnostic ``retention`` cadence — soft-delete never-used news
     (90d, no read receipt, no link, no citation), reason
-    ``retention:news-unused-90d``. Dark-gated inside the pass: no
+    ``retention:news-unused-90d``; and, since gr690199 A4, daily cast
+    drafts (``meta.cast`` older than 14d retire on age alone — the episode
+    lives on the podcast feed), reason ``retention:cast-draft-14d``.
+    Dark-gated inside the pass: no
     ``retention`` service_config row (prio > 0) → all-zeros no-op, so the
     cadence's lease advances harmlessly while dark (the ``dream_consolidate``
     shape). The first lit fire is report-only — it writes the per-kind
@@ -2005,8 +2008,10 @@ CADENCES: tuple[Cadence, ...] = (
     # `service=` gate would leave the lease unclaimed while dark, which
     # health_digest's cadence-staleness check reads as "stopped firing").
     # The first lit fire reports the per-kind counts and stops; acting
-    # starts on the fires after. Resolved alerts (>90d) join behind a
-    # config flag in a later slice, once news has run clean for one cycle.
+    # starts on the fires after. gr690199 A4 added the second candidate:
+    # meta.cast drafts older than 14d — reason 'retention:cast-draft-14d'.
+    # Resolved alerts (>90d) join behind a config flag in a later slice,
+    # once news has run clean for one cycle.
     # spends=False: pure local SQL, no LLM.
     Cadence(
         name="retention",

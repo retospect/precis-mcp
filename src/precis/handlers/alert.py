@@ -303,7 +303,7 @@ class AlertHandler(NumericRefHandler):
 
     def _render_health(self) -> Response:
         """``/health``: the agent-facing per-subsystem panel."""
-        from precis.workers.health_digest import health_panel
+        from precis.workers.health_digest import health_briefing, health_panel
 
         panel = health_panel(self.store)
         age = panel["snapshot_age_hours"]
@@ -329,6 +329,9 @@ class AlertHandler(NumericRefHandler):
             out += [f"- al{a['ref_id']} {a['title']}" for a in crit]
             if sev.get("critical", 0) > len(crit):
                 out.append("- more: get(kind='alert', id='/open')")
+        for section, lines in health_briefing(self.store, panel=panel).items():
+            if lines:
+                out += ["", f"## {section}", *(f"- {line}" for line in lines)]
         checks = panel["checks"]
         for status, title in (("stale", "stale"), ("unknown", "unknown"), ("ok", "ok")):
             rows = [c for c in checks if c.get("status") == status]

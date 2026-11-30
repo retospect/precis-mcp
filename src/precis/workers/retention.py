@@ -22,10 +22,16 @@ first slice of that policy, run as a recurring worker cadence:
   transaction per ref isolates failures. The row and its vectors stay
   recoverable via ``restore_ref``.
 
-Deferred by the same ruling: the second candidate (resolved alerts older
-than 90 days) lands behind a config flag in a later slice, once the news
-slice has run clean for one cycle — :data:`COUNTS_KINDS` carries the
-per-kind shape so that addition is a small step. The pass should also
+The second candidate landed with gr690199 A4: **daily cast drafts** —
+``kind='draft'`` rows stamped ``meta.cast`` (morning brief + nidra) older
+than :data:`CAST_DRAFT_DAYS`. A cast is an ephemeral listen-once artifact
+(the published mp3 lives on the podcast feed, not in the row), so the row
+soft-retires on age alone — no read/link gate the way news has.
+
+Deferred by the same ruling: the resolved-alerts candidate lands behind a
+config flag in a later slice, once the news slice has run clean for one
+cycle — :data:`COUNTS_KINDS` carries the per-kind shape so that addition
+is a small step. The pass should also
 pull its first-run state from the unified worker stash once td730698
 lands; until then the ``app_settings`` marker is the state.
 
@@ -59,8 +65,12 @@ SERVICE_NAME = "retention"
 #: A news ref older than this is retention-eligible.
 NEWS_UNUSED_DAYS = 90
 
+#: A daily cast draft older than this is retention-eligible (gr690199 A4).
+CAST_DRAFT_DAYS = 14
+
 #: The reason stamped on refs this pass retires (the ruling's literal).
 NEWS_RETIRE_REASON = "retention:news-unused-90d"
+CAST_DRAFT_RETIRE_REASON = "retention:cast-draft-14d"
 
 #: ``app_settings`` key whose presence arms acting fires — written by the
 #: first lit fire with the counts it would have acted on.
@@ -75,7 +85,7 @@ MAX_CANDIDATES_PER_FIRE = 2000
 
 #: The kinds the policy currently acts on (the alert candidate joins in a
 #: later slice, per the ruling) — the per-kind counts dict uses these keys.
-COUNTS_KINDS = ("news",)
+COUNTS_KINDS = ("news", "cast_draft")
 
 # Shared by selection and the locked check immediately before retirement.
 _NEWS_UNUSED_SQL = """
@@ -109,6 +119,23 @@ SELECT c.text
  WHERE c.retired_at IS NULL
    AND c.tsv @@ to_tsquery('english', %(query)s)
    AND c.text ~ %(pattern)s
+"""
+
+#: A daily cast draft ages out on ``created_at`` alone — the episode lives
+#: on the podcast feed, so the row needs no read/link safety gate.
+_CAST_DRAFT_SQL = """
+       r.kind = 'draft'
+   AND r.retired_at IS NULL
+   AND r.meta ? 'cast'
+   AND r.created_at < now() - make_interval(days => %(days)s)
+"""
+
+_CAST_CANDIDATES_SQL = f"""
+SELECT r.ref_id
+  FROM refs r
+ WHERE r.ref_id > %(after)s AND ({_CAST_DRAFT_SQL})
+ ORDER BY r.ref_id
+ LIMIT %(lim)s
 """
 
 _HANDLE = r"[a-z]{2}[0-9]+"
@@ -172,6 +199,61 @@ def _cited_news_ids(conn: Connection, ref_ids: list[int]) -> set[int]:
     }
 
 
+def _cast_draft_candidates(store: Store) -> list[int]:
+    """Page through aged-out cast drafts, oldest first."""
+    targets: list[int] = []
+    after = 0
+    with store.pool.connection() as conn:
+        while len(targets) < MAX_CANDIDATES_PER_FIRE:
+            rows = conn.execute(
+                _CAST_CANDIDATES_SQL,
+                {
+                    "days": CAST_DRAFT_DAYS,
+                    "lim": MAX_CANDIDATES_PER_FIRE,
+                    "after": after,
+                },
+            ).fetchall()
+            if not rows:
+                break
+            page = [int(row[0]) for row in rows]
+            targets.extend(page)
+            after = page[-1]
+            if len(page) < MAX_CANDIDATES_PER_FIRE:
+                break
+    return targets[:MAX_CANDIDATES_PER_FIRE]
+
+
+def _retire_cast_draft(store: Store, ref_id: int) -> bool:
+    """Lock the cast draft, then recheck age against a fresh snapshot."""
+    with store.tx() as conn:
+        locked = conn.execute(
+            "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
+            (ref_id,),
+        ).fetchone()
+        if locked is None:
+            return False
+        retired = conn.execute(
+            f"""
+            UPDATE refs r
+               SET retired_at = now(), updated_at = now(),
+                   meta = r.meta || jsonb_build_object(
+                       %(meta_key)s::text, jsonb_build_object(
+                           'reason', %(reason)s::text, 'at', %(at)s::text
+                       )
+                   )
+             WHERE r.ref_id = %(ref_id)s AND ({_CAST_DRAFT_SQL})
+            """,
+            {
+                "ref_id": ref_id,
+                "days": CAST_DRAFT_DAYS,
+                "meta_key": META_RETENTION,
+                "reason": CAST_DRAFT_RETIRE_REASON,
+                "at": datetime.now(UTC).isoformat(),
+            },
+        ).rowcount
+    return retired == 1
+
+
 def _first_report_done(store: Store) -> bool:
     from precis.budget import settings as app_settings
 
@@ -228,7 +310,7 @@ def _retire_one(store: Store, ref_id: int) -> bool:
 
 def run_retention_pass(store: Store) -> BatchResult:
     """One retention tick: report the counts on the first lit fire, retire
-    eligible news on the ones after.
+    eligible refs on the ones after.
 
     ``claimed`` = targets considered this fire; in report-only mode it is
     set with ``report_only=True`` so the loop does not hot-spin
@@ -238,20 +320,23 @@ def run_retention_pass(store: Store) -> BatchResult:
         log.info("retention: dark — no live service_config row with prio > 0; no-op")
         return BatchResult(handler="retention", claimed=0, ok=0, failed=0)
 
-    targets = _news_retention_candidates(store)
-    counts = {kind: (len(targets) if kind == "news" else 0) for kind in COUNTS_KINDS}
+    news_targets = _news_retention_candidates(store)
+    cast_targets = _cast_draft_candidates(store)
+    targets = {"news": news_targets, "cast_draft": cast_targets}
+    counts = {kind: len(targets.get(kind, [])) for kind in COUNTS_KINDS}
+    claimed = sum(counts.values())
 
     if not _first_report_done(store):
         _write_first_report(store, counts)
         log.warning(
-            "retention: first run — report only, would soft-delete %d news ref(s) "
+            "retention: first run — report only, would soft-delete %d ref(s) "
             "(%s); acting on subsequent fires",
-            len(targets),
+            claimed,
             ", ".join(f"{k}={v}" for k, v in counts.items()),
         )
         return BatchResult(
             handler="retention",
-            claimed=len(targets),
+            claimed=claimed,
             ok=0,
             failed=0,
             report_only=True,
@@ -260,7 +345,7 @@ def run_retention_pass(store: Store) -> BatchResult:
 
     retired = 0
     failed = 0
-    for ref_id in targets:
+    for ref_id in news_targets:
         try:
             if not _retire_one(store, ref_id):
                 continue
@@ -269,9 +354,22 @@ def run_retention_pass(store: Store) -> BatchResult:
         except Exception:
             log.exception("retention: retire failed for news ref #%d", ref_id)
             failed += 1
+    for ref_id in cast_targets:
+        try:
+            if not _retire_cast_draft(store, ref_id):
+                continue
+            retired += 1
+            log.info(
+                "retention: retired cast draft #%d (%s)",
+                ref_id,
+                CAST_DRAFT_RETIRE_REASON,
+            )
+        except Exception:
+            log.exception("retention: retire failed for cast draft #%d", ref_id)
+            failed += 1
     return BatchResult(
         handler="retention",
-        claimed=len(targets),
+        claimed=claimed,
         ok=retired,
         failed=failed,
         extra={"counts": counts},
@@ -279,6 +377,8 @@ def run_retention_pass(store: Store) -> BatchResult:
 
 
 __all__ = [
+    "CAST_DRAFT_DAYS",
+    "CAST_DRAFT_RETIRE_REASON",
     "COUNTS_KINDS",
     "FIRST_REPORT_KEY",
     "META_RETENTION",

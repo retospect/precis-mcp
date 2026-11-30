@@ -20,8 +20,10 @@ kinds: [draft]
 narrates to audio the same way it exports to docx/pdf — a host-side pass
 reads the draft's chunks and publishes an episode to the podcast feed; the
 narration layer never writes back to the draft. `speakable()` strips
-handles/citations/math/markdown for the ear; math is currently spoken as
-"equation" (LaTeX→speech is a future notation).
+handles/citations/markdown for the ear; math speaks through `math_speech`
+(`brief` default — a pure-Python heuristic; `full` verbose; `skip` the old
+"equation" cue), with a per-equation author override via a pronunciation-
+lexicon entry keyed by the raw TeX.
 
 ## The voice score — who says each part
 

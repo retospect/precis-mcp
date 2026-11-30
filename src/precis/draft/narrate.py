@@ -65,6 +65,11 @@ _DEFAULT_CJK_LANG = "ja"
 # whitespace collapse in speakable() below cleans up the space a removed
 # handle leaves behind.
 _REF = re.compile(r"\[\[[^\]]+\]\]|\[(?:[a-z]{2}\d+[a-z0-9~]*|§[^\]]+)\]")
+#: An author-escaped ``\$`` is a literal dollar (the lint's advice for money),
+#: never a math delimiter — the draft exporters stash it before math matching,
+#: and so does :func:`speakable` (a private-use placeholder, restored last).
+_ESCAPED_DOLLAR = re.compile(r"\\\$")
+_DOLLAR_PLACEHOLDER = "\ue000"
 _DISPLAY_MATH = re.compile(r"\$\$.+?\$\$", re.DOTALL)
 _INLINE_MATH = re.compile(r"\$[^$]+\$")
 _CODE = re.compile(r"`([^`]+)`")
@@ -111,6 +116,476 @@ _TRAILING_CLOSERS = "'\"”’)]"
 # the only drop condition.
 _HAS_VOICE = re.compile(r"[^\W_]")
 
+# ── math → speech (gr690199 C) ───────────────────────────────────────────
+#
+# ``math_speech`` modes: ``skip`` keeps the original behavior (a display
+# equation becomes the "equation" cue, inline math drops), ``brief`` (the
+# default) speaks each expression through a compact pure-Python heuristic,
+# ``full`` speaks the structure verbosely (parenthesised groups said aloud,
+# every caret "to the power of"). The accessibility grade — MathSpeak /
+# ClearSpeak via the Speech Rule Engine over MathML — is deferred until a
+# math-heavy draft is actually cast; a per-equation author override rides the
+# pronunciation-lexicon pattern (``meta.pronunciation`` / the personal
+# lexicon): key the entry by the raw TeX, and the override wins over the
+# heuristic (see ``_math_override``).
+_MATH_SPEECH_MODES = frozenset({"skip", "brief", "full"})
+
+
+def _math_speech_mode(value: Any) -> str:
+    mode = str(value or "brief").strip().lower()
+    return mode if mode in _MATH_SPEECH_MODES else "brief"
+
+
+_GREEK = {
+    "alpha": "alpha",
+    "beta": "beta",
+    "gamma": "gamma",
+    "delta": "delta",
+    "epsilon": "epsilon",
+    "varepsilon": "epsilon",
+    "zeta": "zeta",
+    "eta": "eta",
+    "theta": "theta",
+    "vartheta": "theta",
+    "iota": "iota",
+    "kappa": "kappa",
+    "lambda": "lambda",
+    "mu": "mu",
+    "nu": "nu",
+    "xi": "xi",
+    "pi": "pi",
+    "varpi": "pi",
+    "rho": "rho",
+    "varrho": "rho",
+    "sigma": "sigma",
+    "varsigma": "sigma",
+    "tau": "tau",
+    "upsilon": "upsilon",
+    "phi": "phi",
+    "varphi": "phi",
+    "chi": "chi",
+    "psi": "psi",
+    "omega": "omega",
+    "Gamma": "capital gamma",
+    "Delta": "capital delta",
+    "Theta": "capital theta",
+    "Lambda": "capital lambda",
+    "Xi": "capital xi",
+    "Pi": "capital pi",
+    "Sigma": "capital sigma",
+    "Upsilon": "capital upsilon",
+    "Phi": "capital phi",
+    "Psi": "capital psi",
+    "Omega": "capital omega",
+}
+
+#: Named LaTeX macros → spoken words. Substituted longest-name-first so
+#: ``\supseteq`` beats ``\supset`` beats ``\sup`` and ``\sinh`` beats
+#: ``\sin``. Structural commands (``\frac``, ``\sqrt``) are handled before
+#: this table ever runs.
+_MACRO_WORDS = {
+    # functions
+    "arccos": "arc cosine",
+    "arcsin": "arc sine",
+    "arctan": "arc tangent",
+    "cosh": "hyperbolic cosine",
+    "sinh": "hyperbolic sine",
+    "tanh": "hyperbolic tangent",
+    "cos": "cosine",
+    "csc": "cosecant",
+    "cot": "cotangent",
+    "sec": "secant",
+    "sin": "sine",
+    "tan": "tangent",
+    "log": "log",
+    "ln": "natural log",
+    "exp": "exponential",
+    "lim": "the limit of",
+    "max": "maximum",
+    "min": "minimum",
+    "sup": "supremum",
+    "inf": "infimum",
+    "arg": "argument",
+    "det": "determinant",
+    "dim": "dimension",
+    "ker": "kernel",
+    "deg": "degree",
+    "gcd": "the greatest common divisor",
+    "mod": "mod",
+    # big operators (the limit-carrying ones — \sum_{a}^{b} — are matched
+    # with their limits by _BIGOP_LIM before this table runs)
+    "bmod": "mod",
+    # relations
+    "subseteq": "a subset of or equal to",
+    "supseteq": "a superset of or equal to",
+    "nsubseteq": "not a subset of",
+    "subset": "a subset of",
+    "supset": "a superset of",
+    "notin": "not in",
+    "in": "in",
+    "ni": "contains",
+    "cup": "union",
+    "cap": "intersection",
+    "setminus": "minus",
+    "emptyset": "the empty set",
+    "varnothing": "the empty set",
+    "leq": "less than or equal to",
+    "le": "less than or equal to",
+    "geq": "greater than or equal to",
+    "ge": "greater than or equal to",
+    "neq": "not equal to",
+    "ne": "not equal to",
+    "nless": "not less than",
+    "ngtr": "not greater than",
+    "approx": "approximately equal to",
+    "simeq": "approximately equal to",
+    "sim": "similar to",
+    "cong": "congruent to",
+    "equiv": "equivalent to",
+    "propto": "proportional to",
+    "ll": "much less than",
+    "gg": "much greater than",
+    "perp": "perpendicular to",
+    "parallel": "parallel to",
+    "mid": "divides",
+    "nmid": "does not divide",
+    # arrows & logic
+    "longrightarrow": "to",
+    "rightarrow": "to",
+    "to": "to",
+    "leftarrow": "from",
+    "mapsto": "maps to",
+    "Longrightarrow": "implies",
+    "Rightarrow": "implies",
+    "implies": "implies",
+    "impliedby": "is implied by",
+    "Longleftrightarrow": "if and only if",
+    "Leftrightarrow": "if and only if",
+    "leftrightarrow": "if and only if",
+    "iff": "if and only if",
+    "Leftarrow": "is implied by",
+    "forall": "for all",
+    "exists": "there exists",
+    "nexists": "there does not exist",
+    "lnot": "not",
+    "neg": "not",
+    "land": "and",
+    "lor": "or",
+    "wedge": "and",
+    "vee": "or",
+    # misc
+    "partial": "partial",
+    "nabla": "nabla",
+    "infty": "infinity",
+    "pm": "plus or minus",
+    "mp": "minus or plus",
+    "times": "times",
+    "cdot": "times",
+    "div": "divided by",
+    "circ": "composed with",
+    "oplus": "direct sum",
+    "otimes": "tensor product",
+    "angle": "angle",
+    "triangle": "triangle",
+    "degree": "degrees",
+    "ldots": "and so on",
+    "cdots": "and so on",
+    "vdots": "and so on",
+    "ddots": "and so on",
+    "dots": "and so on",
+    "prime": "prime",
+    "hbar": "h bar",
+    "ell": "l",
+    "aleph": "aleph",
+    "Re": "the real part of",
+    "Im": "the imaginary part of",
+    "top": "top",
+    "bot": "bottom",
+    "vdash": "proves",
+    "models": "models",
+}
+
+#: Bare-symbol → spoken words (unicode operators + ASCII), applied after
+#: macro expansion. Multi-char order inside a plain loop doesn't matter —
+#: none is a prefix of another except ``=`` vs ``<=`` (rare raw; LaTeX
+#: writes ``\leq``).
+_MATH_SYMBOL_WORDS = (
+    ("±", " plus or minus "),
+    ("∓", " minus or plus "),
+    ("≤", " less than or equal to "),
+    ("≥", " greater than or equal to "),
+    ("≠", " not equal to "),
+    ("≈", " approximately equal to "),
+    ("≡", " equivalent to "),
+    ("∝", " proportional to "),
+    ("∞", " infinity "),
+    ("∂", " partial "),
+    ("∇", " nabla "),
+    ("∉", " not in "),
+    ("∈", " in "),
+    ("⊆", " a subset of or equal to "),
+    ("⊂", " a subset of "),
+    ("⊃", " a superset of "),
+    ("∪", " union "),
+    ("∩", " intersection "),
+    ("∅", " the empty set "),
+    ("∀", " for all "),
+    ("∃", " there exists "),
+    ("⇒", " implies "),
+    ("⇔", " if and only if "),
+    ("↔", " if and only if "),
+    ("↦", " maps to "),
+    ("→", " to "),
+    ("×", " times "),
+    ("÷", " divided by "),
+    ("·", " times "),
+    ("−", " minus "),
+    ("°", " degrees "),
+    ("″", " double prime "),
+    ("′", " prime "),
+    ("…", " and so on "),
+    ("√", " the square root of "),
+    ("∫", " the integral of "),
+    ("∑", " the sum of "),
+    ("∏", " the product of "),
+    ("⊥", " perpendicular to "),
+    ("∥", " parallel to "),
+    ("∠", " angle "),
+    ("=", " equals "),
+    ("<", " less than "),
+    (">", " greater than "),
+    ("+", " plus "),
+    ("-", " minus "),
+    ("*", " times "),
+    ("/", " over "),
+    ("%", " percent "),
+    ("'", " prime "),
+    ("|", " "),
+    ("&", " "),
+    ("~", " "),
+)
+
+_FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_BINOM = re.compile(r"\\binom\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_SQRT_OPT = re.compile(r"\\sqrt\s*\[([^\]]*)\]\s*\{([^{}]*)\}")
+_SQRT = re.compile(r"\\sqrt\s*\{([^{}]*)\}")
+_SQRT_BARE = re.compile(r"\\sqrt\s*([A-Za-z0-9])")
+_ACCENT = re.compile(
+    r"\\(vec|overrightarrow|overleftarrow|hat|bar|overline|tilde|dot|ddot"
+    r"|widehat|widetilde)\s*\{([^{}]*)\}"
+)
+_ACCENT_BARE = re.compile(r"\\(vec|hat|bar|tilde|dot|ddot)\s+([A-Za-z0-9])")
+_ACCENT_POSTFIX = {
+    "hat": "hat",
+    "widehat": "hat",
+    "bar": "bar",
+    "overline": "bar",
+    "tilde": "tilde",
+    "widetilde": "tilde",
+    "dot": "dot",
+    "ddot": "double dot",
+}
+_ACCENT_PREFIX = {
+    "vec": "vector",
+    "overrightarrow": "vector",
+    "overleftarrow": "vector",
+}
+_UNWRAP = re.compile(
+    r"\\(?:text|mathrm|mathbf|mathit|mathsf|mathcal|mathfrak|mathscr|mathbb"
+    r"|operatorname|boldsymbol|boxed|underline|mathrm)\s*\{([^{}]*)\}"
+)
+_GROUPING_CMD = re.compile(
+    r"\\(?:biggl|biggr|bigg|Biggl|Biggr|Bigg|bigl|bigr|Bigl|Bigr|big|Big"
+    r"|left|right|middle|displaystyle|limits|nolimits|mathstrut|vphantom"
+    r"|hphantom|phantom)(?![A-Za-z])"
+)
+_SPACING_CMD = re.compile(r"\\[,;:!> ]")
+_BEGIN_END = re.compile(r"\\(?:begin|end)\s*\{[^}]*\}")
+#: ``\sum`` / ``\int`` etc. WITH their ``_``/``^`` limits, matched before the
+#: generic macro pass so the bounds land in the right spoken position:
+#: ``\sum_{i=1}^{n}`` → "the sum from i equals 1 to n of". The limit arg is a
+#: brace group or a bare token (possibly a macro, e.g. ``^\infty`` — the
+#: macro pass expands it inside the substituted text).
+_BIGOP_WORDS = {
+    "sum": "the sum",
+    "prod": "the product",
+    "bigcup": "the union",
+    "bigcap": "the intersection",
+    "bigoplus": "the direct sum",
+    "bigotimes": "the tensor product",
+    "int": "the integral",
+    "iint": "the double integral",
+    "iiint": "the triple integral",
+    "oint": "the contour integral",
+}
+_BIGOP_LIM = re.compile(
+    r"\\(iiint|iint|oint|int|bigoplus|bigotimes|bigcup|bigcap|sum|prod)"
+    r"(?![A-Za-z])"
+    r"(?:\s*_\s*(\{[^{}]*\}|\\?[A-Za-z0-9]+))?"
+    r"(?:\s*\^\s*(\{[^{}]*\}|\\?[A-Za-z0-9]+))?"
+)
+_SUP_BRACE = re.compile(r"\^\s*\{([^{}]*)\}")
+_SUP_BARE = re.compile(r"\^\s*([A-Za-z0-9]+)")
+_SUB_BRACE = re.compile(r"_\s*\{([^{}]*)\}")
+_SUB_BARE = re.compile(r"_\s*([A-Za-z0-9]+)")
+_BRACES = re.compile(r"[{}]")
+_ORDINAL = {
+    "2": "square",
+    "3": "cube",
+    "4": "fourth",
+    "5": "fifth",
+    "6": "sixth",
+    "7": "seventh",
+    "8": "eighth",
+    "9": "ninth",
+}
+
+
+def _speak_math(expr: str, mode: str) -> str:
+    """Speak one math expression (the ``$…$`` contents) — the v1 pure-Python
+    heuristic. Wrappers and accents unfold inside the same fixpoint loop as
+    the structural commands (``\\frac`` innermost-out so nesting works) —
+    stripping an operand's inner braces is what lets ``\\frac{\\hat{x}}{y}``
+    match the brace-free fraction grammar at all — then named macros and
+    greek, then ``^``/``_``, then bare symbols. Anything unrecognised is
+    left as the word it names (``\\foo`` → "foo") rather than the letter
+    "backslash"."""
+    t = expr.strip()
+    full = mode == "full"
+
+    def _frac(m: re.Match[str]) -> str:
+        if full:
+            return (
+                f" the fraction with numerator {m.group(1)} "
+                f"and denominator {m.group(2)} "
+            )
+        return f" {m.group(1)} over {m.group(2)} "
+
+    def _bigop(m: re.Match[str]) -> str:
+        op = _BIGOP_WORDS[m.group(1)]
+        lo = m.group(2) and m.group(2).strip("{}").strip()
+        hi = m.group(3) and m.group(3).strip("{}").strip()
+        if lo and hi:
+            return f" {op} from {lo} to {hi} of "
+        if lo:
+            return f" {op} over {lo} of "
+        if hi:
+            return f" {op} to {hi} of "
+        return f" {op} of "
+
+    def _accent(m: re.Match[str]) -> str:
+        name, inner = m.group(1), m.group(2)
+        if name in _ACCENT_PREFIX:
+            return f" {_ACCENT_PREFIX[name]} {inner} "
+        return f" {inner} {_ACCENT_POSTFIX[name]} "
+
+    prev = None
+    while prev != t:
+        prev = t
+        # Unwrap \mathrm{…} etc. and unfold accents first — both strip an
+        # operand's inner braces, so a formatted or accented operand
+        # (\frac{1}{\mathrm{RT}}, \frac{\hat{x}}{y}) still matches the
+        # brace-free _FRAC grammar and the bigop limits.
+        t = _UNWRAP.sub(r"\1", t)
+        t = _ACCENT.sub(_accent, t)
+        t = _ACCENT_BARE.sub(_accent, t)
+        t = _BIGOP_LIM.sub(_bigop, t)
+        if not full:
+            t = re.sub(r"\^\s*\{2\}", " squared ", t)
+            t = re.sub(r"\^\s*\{3\}", " cubed ", t)
+        t = _SUP_BRACE.sub(r" to the power of \1 ", t)
+        t = _SUB_BRACE.sub(r" sub \1 ", t)
+        t = _FRAC.sub(_frac, t)
+        t = _BINOM.sub(r" \1 choose \2 ", t)
+        t = _SQRT_OPT.sub(
+            lambda m: (
+                f" the {_ORDINAL.get(m.group(1).strip(), m.group(1).strip() + 'th')} root of {m.group(2)} "
+            ),
+            t,
+        )
+        t = _SQRT.sub(r" the square root of \1 ", t)
+    t = _SQRT_BARE.sub(r" the square root of \1 ", t)
+    t = _UNWRAP.sub(r" \1 ", t)
+    # Residual accents — e.g. a bare-token bigop limit (_\hat) a braced
+    # operand could not carry through the loop.
+    t = _ACCENT.sub(_accent, t)
+    t = _ACCENT_BARE.sub(_accent, t)
+
+    t = _GROUPING_CMD.sub(" ", t)
+    t = _SPACING_CMD.sub(" ", t)
+    t = _BEGIN_END.sub(" ", t)
+    for name in sorted(_MACRO_WORDS, key=len, reverse=True):
+        t = re.sub(rf"\\{name}(?![A-Za-z])", f" {_MACRO_WORDS[name]} ", t)
+    t = re.sub(
+        r"\\([a-zA-Z]+)",
+        lambda m: (
+            f" {_GREEK[m.group(1)]} " if m.group(1) in _GREEK else f" {m.group(1)} "
+        ),
+        t,
+    )
+    if not full:
+        t = re.sub(r"\^\s*\{2\}|\^2(?![\w}])", " squared ", t)
+        t = re.sub(r"\^\s*\{3\}|\^3(?![\w}])", " cubed ", t)
+    t = _SUP_BRACE.sub(r" to the power of \1 ", t)
+    t = _SUP_BARE.sub(r" to the power of \1 ", t)
+    t = _SUB_BRACE.sub(r" sub \1 ", t)
+    t = _SUB_BARE.sub(r" sub \1 ", t)
+    for sym, word in _MATH_SYMBOL_WORDS:
+        t = t.replace(sym, word)
+    t = _BACKSLASH.sub(" ", t)
+    if full:
+        t = t.replace("(", " open parenthesis ").replace(")", " close parenthesis ")
+        t = t.replace("[", " open bracket ").replace("]", " close bracket ")
+    else:
+        t = re.sub(r"[()\[\]]", " ", t)
+    t = _BRACES.sub(" ", t)
+    return _WS.sub(" ", t).strip()
+
+
+def _math_override(inner: str, lexicon: dict[str, str] | None) -> str | None:
+    """The per-equation author override for ``inner`` (a ``$…$`` span's raw
+    contents), or ``None``.
+
+    The pronunciation-lexicon pattern applied per equation: the lexicon is
+    keyed by the **original TeX** — ``{"e^{-E/RT}": "e to the minus E over
+    R T"}`` in the personal lexicon file or the draft's ``meta.pronunciation``
+    — so an author names the expression as written and the override wins over
+    the heuristic. Keys compare whitespace-INSENSITIVELY on both sides (all
+    spaces dropped: TeX spaces are layout, not content, and a wrapped source
+    line may space an expression differently from the prose it sits in).
+    This lookup MUST run before TeX conversion: after ``_speak_math`` the
+    expression is words, and no lexicon key could ever match it.
+    """
+    if not lexicon:
+        return None
+    norm = "".join(inner.split())
+    if not norm:
+        return None
+    for key, spoken in lexicon.items():
+        if "".join(str(key).split()) == norm:
+            return str(spoken)
+    return None
+
+
+def _speak_math_spans(t: str, mode: str, lexicon: dict[str, str] | None = None) -> str:
+    """Replace ``$$…$$`` / ``$…$`` spans with their spoken form — the author's
+    lexicon override when one names the raw expression, else the heuristic."""
+
+    def _display(m: re.Match[str]) -> str:
+        inner = m.group(0)[2:-2]
+        if override := _math_override(inner, lexicon):
+            return f" equation, {override}, "
+        return f" equation, {_speak_math(inner, mode)}, "
+
+    def _inline(m: re.Match[str]) -> str:
+        inner = m.group(0)[1:-1]
+        if override := _math_override(inner, lexicon):
+            return f" {override} "
+        return f" {_speak_math(inner, mode)} "
+
+    t = _DISPLAY_MATH.sub(_display, t)
+    return _INLINE_MATH.sub(_inline, t)
+
 
 @dataclass(frozen=True, slots=True)
 class NarrationSegment:
@@ -129,38 +604,52 @@ class NarrationSegment:
     gap_after: float | None = None
 
 
-def speakable(text: str) -> str:
+def speakable(
+    text: str, *, math_speech: str = "brief", lexicon: dict[str, str] | None = None
+) -> str:
     """Strip draft markup so the ear gets clean prose.
 
     Handles/citations vanish; a ``[text](target)`` display link keeps only
     its anchor (the reading brief's cluster links ride that form — the page
-    shows the link, the ear hears the thread name); display math becomes a
-    spoken "equation" cue; inline math + emphasis markers are unwrapped;
-    whitespace collapses.
+    shows the link, the ear hears the thread name); math renders per
+    ``math_speech`` (``skip`` → a display "equation" cue + inline math
+    dropped, ``brief`` → the compact heuristic, ``full`` → the verbose
+    heuristic), with a per-equation author override winning whenever
+    ``lexicon`` names the raw TeX (see :func:`_math_override`); emphasis
+    markers are unwrapped; whitespace collapses.
     """
-    t = _MD_LINK.sub(r"\1", text)
+    t = _ESCAPED_DOLLAR.sub(_DOLLAR_PLACEHOLDER, text)
+    t = _MD_LINK.sub(r"\1", t)
     t = _REF.sub("", t)
-    t = _DISPLAY_MATH.sub(" equation, ", t)
-    t = _INLINE_MATH.sub("", t)
+    mode = _math_speech_mode(math_speech)
+    if mode == "skip":
+        t = _DISPLAY_MATH.sub(" equation, ", t)
+        t = _INLINE_MATH.sub("", t)
+    else:
+        t = _speak_math_spans(t, mode, lexicon)
     t = _CODE.sub(r"\1", t)
     t = _BOLD.sub(r"\1", t)
     t = _ITALIC.sub(r"\1", t)
     t = _SUBSUP.sub("", t)
     t = _BACKSLASH.sub(" ", t)
     t = _CARET.sub("", t)
+    t = t.replace(_DOLLAR_PLACEHOLDER, "$")
     return _WS.sub(" ", t).strip()
 
 
-def speakable_markdown(text: str) -> str:
+def speakable_markdown(
+    text: str, *, math_speech: str = "brief", lexicon: dict[str, str] | None = None
+) -> str:
     """Clean a *markdown* block for the ear: resolve links to their anchor text,
     drop bare URLs, strip heading/list markers, then run the draft
-    :func:`speakable` cleanup (emphasis / code / handles / math). The prose path
+    :func:`speakable` cleanup (emphasis / code / handles / math — rendered per
+    ``math_speech``, per-equation lexicon overrides honoured). The prose path
     for non-draft producers — the news briefing is markdown, not draft chunks."""
     t = _MD_LINK.sub(r"\1", text)
     t = _BARE_URL.sub("", t)
     t = _HEADING.sub("", t)
     t = _BULLET.sub("", t)
-    return speakable(t)
+    return speakable(t, math_speech=math_speech, lexicon=lexicon)
 
 
 def close_sentence(text: str) -> str:
@@ -373,6 +862,7 @@ def markdown_segments(
     cjk_voice: str | None = None,
     cjk_lang: str | None = None,
     kana_voice: str | None = None,
+    math_speech: str = "brief",
     episode_date: date | None = None,
     store: Any = None,
 ) -> list[NarrationSegment]:
@@ -393,7 +883,13 @@ def markdown_segments(
     render through this."""
     segments: list[NarrationSegment] = []
     blocks = [
-        (kind, apply_lexicon(speakable_markdown(block), lexicon))
+        (
+            kind,
+            apply_lexicon(
+                speakable_markdown(block, math_speech=math_speech, lexicon=lexicon),
+                lexicon,
+            ),
+        )
         for kind, block in markdown_blocks(text)
     ]
     cached = _cached_chemistry(store, "\n".join(block for _, block in blocks))
@@ -487,6 +983,7 @@ def render_narration(
     default_voice: str,
     default_lang: str,
     lexicon: dict[str, str] | None = None,
+    math_speech: str | None = None,
     episode_date: date | None = None,
 ) -> list[NarrationSegment]:
     """Walk a draft in reading order → the voice score.
@@ -495,20 +992,33 @@ def render_narration(
     skipped chunks and chunks with nothing speakable (no letter/digit left
     after stripping — e.g. a ``---`` horizontal-rule chunk) drop out. A
     draft-level default can be threaded via the ``default_*`` args (e.g. from
-    doc-class defaults or the draft's own meta).
+    doc-class defaults or the draft's own meta); ``math_speech`` resolves the
+    same way (per-chunk ``meta.math_speech`` > the draft's
+    ``ref.meta.math_speech`` > the call default > ``brief``).
     """
+    ref_mode = (getattr(ref, "meta", None) or {}).get("math_speech")
     segments: list[NarrationSegment] = []
-    chunks = [
-        (c, apply_lexicon(speakable(c.text or ""), lexicon))
-        for c in store.drafts.reading_order(ref.id)
-        if c.chunk_kind not in _SKIP_KINDS
-    ]
+    chunks = []
+    for c in store.drafts.reading_order(ref.id):
+        if c.chunk_kind in _SKIP_KINDS:
+            continue
+        meta = c.meta or {}
+        mode = _math_speech_mode(meta.get("math_speech") or ref_mode or math_speech)
+        chunks.append(
+            (
+                c,
+                apply_lexicon(
+                    speakable(c.text or "", math_speech=mode, lexicon=lexicon),
+                    lexicon,
+                ),
+            )
+        )
     cached = _cached_chemistry(store, "\n".join(block for _, block in chunks))
     for c, block in chunks:
+        meta = c.meta or {}
         spoken = speak_chemistry(block, cached=cached)
         if not _HAS_VOICE.search(spoken):
             continue
-        meta = c.meta or {}
         for seg_text, seg_voice, seg_lang in split_by_script(
             spoken,
             base_voice=str(meta.get("voice") or default_voice),

@@ -92,6 +92,20 @@ budgets) are the test; `ps`, `/readyz` polling and log tails are
 corroboration at most. Never report a subsystem down without its
 failure id's state.
 
+Between the header and the check rows, `/health` renders the composed
+amber briefing (`health_digest.health_briefing`) as sections — the same
+lines the morning brief's cluster-status lane narrates:
+
+- `## attention` — warn-severity checks gone non-ok (live re-probes count;
+  a degraded live row is the freshest amber)
+- `## utilisation` — executors idle beside queued work (live probe; the
+  snapshot's `lanes_idle_beside_queue` row stands in when it can't run)
+- `## flow` — amber backlog / throughput / drain / queue checks
+- `## waits` — todos parked on a dependency past the long-wait line
+
+A section absent means nothing amber there; the green and info-severity
+rows never appear in these sections (they stay in the check lists below).
+
 ## Reading (agent side)
 
 ```

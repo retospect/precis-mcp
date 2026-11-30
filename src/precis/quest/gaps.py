@@ -523,6 +523,7 @@ def quest_momentum(
     *,
     servers: list[Ref] | None = None,
     entries: list[ChunkRow] | None = None,
+    window_days: int = MOMENTUM_WINDOW_DAYS,
 ) -> Momentum:
     """Are deeds + knowledge flowing in? A mechanical read, no % done.
 
@@ -532,7 +533,7 @@ def quest_momentum(
     redundant ``list_chunks_for_ref`` / ``_live_servers`` query per call.
     """
     live = _live_servers(store, quest_id) if servers is None else servers
-    since = datetime.now(UTC) - timedelta(days=MOMENTUM_WINDOW_DAYS)
+    since = datetime.now(UTC) - timedelta(days=window_days)
 
     # Recent logbook entries on the quest itself.
     def _aware(dt: datetime) -> datetime:
@@ -570,9 +571,8 @@ def quest_momentum(
     if server_ids:
         with store.pool.connection() as conn:
             row = conn.execute(
-                "SELECT count(*) FROM ref_events "
-                f"WHERE ref_id = ANY(%s) AND ts > now() - interval '{MOMENTUM_WINDOW_DAYS} days'",
-                (server_ids,),
+                "SELECT count(*) FROM ref_events WHERE ref_id = ANY(%s) AND ts >= %s",
+                (server_ids, since),
             ).fetchone()
         recent_server_events = int(row[0]) if row else 0
 

@@ -20,6 +20,11 @@ layers land):
   recently (``chunks.last_seen`` past the ingest default), named so they can
   pick the thread back up; distinct from the "acquired overnight" system-
   activity lane above.
+- **Cluster status** (LIVE) — the machine's own health: the composed
+  health read's amber lines (warn-severity, non-ok checks — including the
+  live-re-probed rows), never the green and never the open alerts (the
+  system-activity lane already names those). Silent until a snapshot
+  exists.
 - **Quest** (LIVE) — per **active** quest: its momentum + latest deed; the brief's
   closing "on to the quests" report. When nothing is active, a *decaying* nudge
   about the dormant strivings takes its place (doubling cadence, so it fades
@@ -45,6 +50,16 @@ aloud while the page carries in-text citations back to the paper.
 
 See me690334 (§The briefing, Slice 5) and
 ``quest-layer`` (git-only).
+
+**Length calibration** (gr690199 A1). The old single ~3000-word compose
+ask landed the brief at ~13 minutes against a 20-minute target: one
+completion drifts short no matter what the contract says. So a budget
+past :data:`~precis.reading.cast_common.SINGLE_CALL_WORD_CEILING`
+composes per-lane **sections** — the same segmented-budget pattern the
+nidra walk uses to hit its 45-minute mark — with the budget split across
+the live lanes proportional to their material, a floor per lane, and ONE
+re-prompt for any section that lands under 80% of its budget. Estimated
+minutes are logged per compose and per render so drift stays visible.
 """
 
 from __future__ import annotations
@@ -59,6 +74,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.reading.cast_common import (
     CAST_PROFILES,
+    SINGLE_CALL_WORD_CEILING,
     CastProfile,
     CitedRef,
     compose_max_tokens,
@@ -129,6 +145,12 @@ def _alert_is_fresh(alert: dict[str, Any], cutoff: datetime) -> bool:
 # render; the composed draft is then linked back to them. Finding citations also
 # link their own paragraphs; narration strips the stored citation markers.
 
+#: The whole-brief opening instruction (the ``{opening}`` slot).
+_WHOLE_OPENING = (
+    "Open by orienting to the day in a sentence or two, then get straight "
+    "into the material."
+)
+
 _MORNING_CONTRACT = (
     "You are composing a spoken MORNING BRIEFING — a roughly {minutes}-minute "
     "situational-awareness cast for one person, read aloud in a calm, crisp, "
@@ -138,8 +160,7 @@ _MORNING_CONTRACT = (
     "system did overnight, what they are reading, and what they should recall "
     "today. You are given labelled lanes of raw material below. Weave the "
     "non-empty ones into a substantive, well-organised brief of several "
-    "paragraphs. Open by orienting to the day in a sentence or two, then get "
-    "straight into the material.\n\n"
+    "paragraphs. {opening}\n\n"
     "GO DEEP, NOT WIDE — this person is a working scientist, so treat them as "
     "one and give real substance rather than a breezy tour:\n"
     "- PAPERS: introduce each one before you dig in — give the listener a handle "
@@ -180,16 +201,22 @@ _MORNING_CONTRACT = (
     "make. Do not merely restate the card.\n"
     "- ACTIVITY AND ATTENTION: be concrete about what moved overnight and what "
     "now needs a decision from the person.\n"
+    "- CLUSTER STATUS: the machine's own health, amber lines only — say plainly "
+    "what is degraded and what it means for the person; never narrate what is "
+    "green.\n"
     "- QUESTS: CLOSE the brief here — 'on to the quests'. If active quests are "
-    "given, report each honestly: whether work is flowing toward it (its "
-    "momentum), the latest deed or that it has gone quiet. Report, don't "
+    "given, write exactly ONE paragraph per active quest (every one given, "
+    "none skipped), each covering in order its momentum, newest finding and "
+    "open need; report each honestly: whether work is flowing toward it (its "
+    "momentum), the latest deed or that it has gone quiet, the newest finding "
+    "it produced, and any open need it is waiting on. Report, don't "
     "cheerlead; a stalled quest is named as stalled. If instead you are handed "
     "a DORMANT STRIVINGS nudge (nothing active), deliver it as ONE short, "
     "low-key prompt to revive or rest one — a single sentence or two, not a "
     "full report.\n\n"
     "Structure the brief roughly as: a brief orientation, then the papers, "
     "then what you have been reading, then what moved and what needs you, "
-    "then recall, and finish on the quests.\n\n"
+    "then the cluster's health, then recall, and finish on the quests.\n\n"
     "TONE: grounded, specific, and technical-but-plain. NOT inspirational, "
     "vague, or 'newagey' — no affirmations, no motivational filler. Trust the "
     "material to carry the brief.\n\n"
@@ -210,6 +237,9 @@ _PAPER_DEPTH_CAP = 6
 _PAPER_ABSTRACT_CHARS = 700
 #: How many active quests the closing "on to the quests" report covers.
 _QUEST_DEPTH_CAP = 5
+#: Read ceiling for active quests — far above any real count, so the
+#: lane covers every active quest (one paragraph each) rather than five.
+_ACTIVE_QUEST_LIMIT = 100
 #: How far back the "reading" lane looks for a human-opened paper (7 days —
 #: wider than the overnight window, since "picked it back up mid-week" is
 #: still worth reconnecting).
@@ -919,11 +949,11 @@ def _quest_report(store: Store, quest: Any, *, status: str) -> str:
     lines = [f"  * [{status}] {statement}"]
 
     try:
-        m = quest_momentum(store, int(quest.id))
+        m = quest_momentum(store, int(quest.id), window_days=7)
         lines.append(
-            f"    momentum: {m.label} — {m.recent_entries} log entries, "
+            f"    momentum this past week: {m.label} — {m.recent_entries} deeds, "
             f"{m.recent_server_events} server events, "
-            f"{m.open_todo_servers} open task(s) this past week"
+            f"{m.open_todo_servers} currently open task(s)"
         )
     except Exception:  # pragma: no cover - momentum read is best-effort
         log.debug("reading brief: quest momentum unavailable", exc_info=True)
@@ -954,6 +984,38 @@ def _quest_report(store: Store, quest: Any, *, status: str) -> str:
             lines.append("    (no logbook entries yet — quiet so far)")
     except Exception:  # pragma: no cover - logbook read is best-effort
         log.debug("reading brief: quest logbook unavailable", exc_info=True)
+
+    # Newest finding the quest's serves-graph carries — cited by handle so the
+    # composer can point the sentence at it (gr690199 A2).
+    try:
+        from precis.quest.gaps import _live_servers
+
+        findings = [
+            r
+            for r in _live_servers(store, int(quest.id))
+            if getattr(r, "kind", None) == "finding"
+        ]
+        if findings:
+            epoch = datetime.min.replace(tzinfo=UTC)
+            newest = max(findings, key=lambda r: r.created_at or epoch)
+            title = (getattr(newest, "title", "") or "").strip()
+            if title:
+                handle = handle_registry.try_format("finding", int(newest.id))
+                head = f"[{handle}] " if handle else ""
+                lines.append(f"    newest finding: {head}{title}")
+    except Exception:  # pragma: no cover - serves-graph read is best-effort
+        log.debug("reading brief: quest newest-finding unavailable", exc_info=True)
+
+    # Any open need the quest is waiting on (a declared tool gap whose gripe
+    # is still live — the ask the human can actually unblock).
+    try:
+        from precis.quest.needs import open_tool_gripes
+
+        needs = [key for _gid, key in open_tool_gripes(store, int(quest.id)) if key]
+        if needs:
+            lines.append("    open need: " + "; ".join(needs[:3]))
+    except Exception:  # pragma: no cover - needs read is best-effort
+        log.debug("reading brief: quest open-need read unavailable", exc_info=True)
 
     return "\n".join(lines)
 
@@ -1057,7 +1119,7 @@ def _lane_quest(
     """
     try:
         active = store.list_refs(
-            kind="quest", tags=["STATUS:active"], limit=_LANE_ITEM_CAP
+            kind="quest", tags=["STATUS:active"], limit=_ACTIVE_QUEST_LIMIT
         )
     except Exception:  # pragma: no cover - quest kind may be unregistered
         log.debug("reading brief: quest lane unavailable", exc_info=True)
@@ -1066,7 +1128,7 @@ def _lane_quest(
     if active:
         # The human is engaged — reset the decay so a future dormancy nudges fresh.
         _clear_nudge_cursor(store)
-        reported = active[:_QUEST_DEPTH_CAP]
+        reported = active  # every active quest gets its paragraph
         blocks = [
             r for q in reported if (r := _quest_report(store, q, status="active"))
         ]
@@ -1089,6 +1151,29 @@ def _lane_quest(
     return _dormant_nudge(store, dormant, now=now, sources=sources)
 
 
+def _lane_cluster_status(store: Store) -> str:
+    """Narrate only the shared health briefing's amber lines."""
+    from precis.workers.health_digest import health_briefing
+
+    try:
+        sections = health_briefing(store, cap=_LANE_ITEM_CAP)
+    except Exception:
+        log.debug("reading brief: cluster-status lane unavailable", exc_info=True)
+        return ""
+    blocks = [
+        f"  {title}:\n" + "\n".join(f"    * {ln}" for ln in lines[:_LANE_ITEM_CAP])
+        for title, lines in sections.items()
+        if lines
+    ]
+    if not blocks:
+        return ""
+    return (
+        "CLUSTER STATUS (the machine's own health briefing — attention, "
+        "utilisation, flow, waits; amber lines only, do not narrate what is "
+        "green):\n" + "\n".join(blocks)
+    )
+
+
 def _gather_lanes(
     store: Store, *, date_tag: str, cutoff: datetime, now: datetime
 ) -> tuple[dict[str, str], list[CitedRef]]:
@@ -1105,6 +1190,7 @@ def _gather_lanes(
             lambda: _lane_system_activity(store, cutoff=cutoff, now=now, sources=src),
             src,
         ),
+        "cluster": _safe_lane("cluster", lambda: _lane_cluster_status(store)),
         "reading": _safe_lane(
             "reading", lambda: _lane_reading(store, now=now, sources=src), src
         ),
@@ -1124,15 +1210,330 @@ def _gather_lanes(
     return lanes, deduped
 
 
+#: Every live lane keeps at least this many words of the budget — a thin
+#: lane still narrates a real section rather than a fragment.
+_LANE_MIN_WORDS = 150
+#: A lane section under this fraction of its budget earns ONE re-prompt —
+#: the model under-writes an open-ended ask, so the floor is enforced with
+#: a "go deeper" retry rather than trusted to the word-count line alone.
+_LANE_FLOOR_FRACTION = 0.8
+#: A section over this fraction of its budget is tightened once, then
+#: trimmed at a sentence boundary — with the per-lane floor this bounds the
+#: whole brief inside the 17–23 minute window of a 20-minute target.
+_LANE_CEIL_FRACTION = 1.1
+#: The assembled brief under this fraction of the total budget gets a
+#: second deepen pass over its thinnest sections (the per-lane 80% floor
+#: alone can leave the aggregate at 80%, ~16 min of a 20-min target).
+_TOTAL_FLOOR_FRACTION = 0.9
+
+#: Display label per lane for the segmented compose's "write only this
+#: section" instruction (unknown lanes fall back to their key).
+_LANE_LABELS = {
+    "system": "system activity overnight",
+    "cluster": "cluster status",
+    "reading": "reading — where the person left off",
+    "recall": "recall today",
+    "quest": "quests",
+}
+
+
+def _word_count(text: str) -> int:
+    """Whitespace-token count — the spoken-length proxy the budget uses."""
+    return len(text.split())
+
+
+def _lane_budgets(lanes: dict[str, str], total_words: int) -> dict[str, int]:
+    """Split the word budget across the non-empty lanes, ∝ material size.
+
+    Reserve each floor inside the budget, then distribute the remainder
+    by material size. Cumulative rounding preserves the exact total.
+    """
+    live = {k: len(v) for k, v in lanes.items() if v.strip()}
+    if not live:
+        return {}
+    floor = min(_LANE_MIN_WORDS, total_words // len(live))
+    remaining = total_words - floor * len(live)
+    total_chars = sum(live.values())
+    budgets = {}
+    cumulative = allocated = 0
+    for key, weight in live.items():
+        cumulative += weight
+        share = round(remaining * cumulative / total_chars)
+        budgets[key] = floor + share - allocated
+        allocated = share
+    return budgets
+
+
+def _section_system(
+    preamble: str, *, profile: CastProfile, label: str, budget: int, first: bool
+) -> str:
+    """The system prompt for ONE lane section — consistent with its user ask.
+
+    The whole-episode contract is formatted with the SECTION's word budget
+    (never the episode's) and its opening slot set per position, then a
+    closing directive scopes the call to this one section, overriding the
+    whole-brief structure outline.
+    """
+    opening = (
+        "This section OPENS the brief: orient to the day in a sentence or "
+        "two, then get straight into the material."
+        if first
+        else "This is a middle section of the brief: no greeting and no "
+        "re-orientation — go straight into the material."
+    )
+    contract = _MORNING_CONTRACT.format(
+        minutes=profile.target_minutes, words=budget, opening=opening
+    )
+    scope = (
+        f"\n\nSECTION MODE: you are writing ONLY the {label} section of the "
+        f"brief, about {budget} words — that figure is for THIS section "
+        "alone (the brief's other sections are written separately). Ignore "
+        "the whole-brief structure outline above; do not cover other lanes "
+        "and do not wrap up the brief unless this is the quests section."
+    )
+    body = contract + scope
+    return f"{preamble}\n\n{body}".strip() if preamble else body
+
+
+def _render_lane_section(
+    llm: Any,
+    *,
+    system: str,
+    date_tag: str,
+    key: str,
+    material: str,
+    budget: int,
+    first: bool,
+) -> str:
+    """One lane's section of the brief — composed to its own word budget.
+
+    Returns the section text (``""`` when the model gives nothing). A
+    section under 80% of its budget earns exactly one re-prompt asking for
+    the full length; the longer of the two drafts wins.
+    """
+    label = _LANE_LABELS.get(key, key)
+    lead = (
+        "This section opens the brief — orient to the day in a sentence or "
+        "two, then get straight into the material."
+        if first
+        else "This is one middle section of the same brief — go straight "
+        "into the material (no greeting, no re-orientation)."
+    )
+
+    def _call(user: str) -> str:
+        out = _complete_with_retry(
+            llm,
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        )
+        return (getattr(out, "text", "") or "").strip()
+
+    user = (
+        f"Today is {date_tag}. Write ONLY the {label} section of the "
+        f"morning brief now, roughly {budget} words (do not go shorter). "
+        f"{lead}\n\nLane material:\n\n{material}"
+    )
+    text = _call(user)
+    words = _word_count(text)
+    floor = int(_LANE_FLOOR_FRACTION * budget)
+    if words < floor:
+        # Re-prompt on ANY under-floor section — including an empty
+        # completion (the model returning nothing at all is the extreme
+        # under-write; skipping it would let a dead completion through
+        # while a thin-but-nonempty one gets its retry).
+        retry = _call(
+            f"Your {label} section ran about {words} words against a "
+            f"roughly {budget}-word budget — too thin. Write it again, "
+            f"fuller: go deeper into the material, cover more of what it "
+            f"gives you, roughly {budget} words (do not go shorter). "
+            f"{lead}\n\nLane material:\n\n{material}"
+        )
+        if _word_count(retry) > words:
+            text, words = retry, _word_count(retry)
+        else:
+            log.info(
+                "reading brief: %s section re-prompt did not lengthen "
+                "(%d words vs budget %d) — keeping the first draft",
+                key,
+                words,
+                budget,
+            )
+    ceiling = int(_LANE_CEIL_FRACTION * budget)
+    if words > ceiling:
+        tight = _call(
+            f"Your {label} section ran about {words} words against a "
+            f"roughly {budget}-word budget — too long. Tighten it to "
+            f"about {budget} words, keeping the strongest material. "
+            f"{lead}\n\nLane material:\n\n{material}"
+        )
+        if 0 < _word_count(tight) < words:
+            text = tight
+        text = _trim_to_words(text, ceiling)
+        words = _word_count(text)
+    log.info("reading brief: %s section → %d words (budget %d)", key, words, budget)
+    return text
+
+
+def _trim_to_words(text: str, limit: int) -> str:
+    """Cut ``text`` at the last sentence end within ``limit`` words."""
+    if _word_count(text) <= limit:
+        return text
+    tokens = re.split(r"(\s+)", text)
+    out: list[str] = []
+    count = 0
+    for tok in tokens:
+        if tok.strip():
+            count += 1
+            if count > limit:
+                break
+        out.append(tok)
+    cut = "".join(out).rstrip()
+    ends = [m.end() for m in re.finditer(r"[.!?][\"')\]]*(?=\s|$)", cut)]
+    if ends and ends[-1] > len(cut) // 2:
+        cut = cut[: ends[-1]]
+    return cut
+
+
+def _compose_segmented(
+    llm: Any,
+    lanes: dict[str, str],
+    *,
+    date_tag: str,
+    profile: CastProfile,
+    budget: int,
+) -> str:
+    """Section-by-section compose → the spoken script (plain paragraphs).
+
+    The length-calibration path (gr690199 A1): a budget past the
+    single-completion ceiling is split across the live lanes proportional
+    to their material — the nidra walk's per-segment budget, which is what
+    lets a long cast actually reach its target minutes. Lane order is the
+    lanes dict's insertion order, so the first live lane opens the brief.
+    """
+    preamble = voice_skill_preamble()
+    budgets = _lane_budgets(lanes, budget)
+    live = [k for k in lanes if k in budgets]
+    parts: list[str] = []
+    kept: list[tuple[str, int]] = []  # (key, index in parts)
+    systems: dict[str, str] = {}
+    for i, key in enumerate(live):
+        systems[key] = _section_system(
+            preamble,
+            profile=profile,
+            label=_LANE_LABELS.get(key, key),
+            budget=budgets[key],
+            first=(i == 0),
+        )
+        section = _render_lane_section(
+            llm,
+            system=systems[key],
+            date_tag=date_tag,
+            key=key,
+            material=lanes[key],
+            budget=budgets[key],
+            first=(i == 0),
+        )
+        if section:
+            kept.append((key, len(parts)))
+            parts.append(section)
+    _deepen_thin_sections(
+        llm,
+        parts,
+        kept,
+        lanes=lanes,
+        systems=systems,
+        budgets=budgets,
+        total=budget,
+        date_tag=date_tag,
+    )
+    script = "\n\n".join(parts).strip()
+    words = _word_count(script)
+    log.info(
+        "reading brief: composed %d section(s), %d words ≈ %.1f min at "
+        "%d wpm (target %d min)",
+        len(parts),
+        words,
+        words / profile.wpm,
+        profile.wpm,
+        profile.target_minutes,
+    )
+    return script
+
+
+def _deepen_thin_sections(
+    llm: Any,
+    parts: list[str],
+    kept: list[tuple[str, int]],
+    *,
+    lanes: dict[str, str],
+    systems: dict[str, str],
+    budgets: dict[str, int],
+    total: int,
+    date_tag: str,
+) -> None:
+    """Aggregate floor: when the assembled brief is under
+    ``_TOTAL_FLOOR_FRACTION`` of the budget, rewrite the sections furthest
+    under their own budget (one call each, longer draft wins, never past
+    the lane ceiling) until the total clears the floor or none are left."""
+    need = int(_TOTAL_FLOOR_FRACTION * total)
+    order = sorted(
+        kept,
+        key=lambda kv: _word_count(parts[kv[1]]) - budgets[kv[0]],
+    )
+    for key, idx in order:
+        have = sum(_word_count(p) for p in parts)
+        if have >= need:
+            return
+        budget = budgets[key]
+        cur = _word_count(parts[idx])
+        if cur >= budget:
+            continue
+        label = _LANE_LABELS.get(key, key)
+        out = _complete_with_retry(
+            llm,
+            [
+                {"role": "system", "content": systems[key]},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Today is {date_tag}. The {label} section of the "
+                        f"brief ran {cur} words against a {budget}-word "
+                        "budget and the whole brief is running short. "
+                        f"Rewrite it fuller, about {budget} words (do not "
+                        "go shorter), going deeper into the material.\n\n"
+                        f"Lane material:\n\n{lanes[key]}"
+                    ),
+                },
+            ],
+        )
+        text = (getattr(out, "text", "") or "").strip()
+        text = _trim_to_words(text, int(_LANE_CEIL_FRACTION * budget))
+        if _word_count(text) > cur:
+            parts[idx] = text
+
+
 def _compose(
     llm: Any, lanes: dict[str, str], *, date_tag: str, profile: CastProfile
 ) -> str:
-    """One LLM call → the spoken morning-brief script (plain paragraphs)."""
+    """Compose the spoken morning-brief script (plain paragraphs).
+
+    One call when the budget fits a single completion; the per-lane
+    segmented compose (:func:`_compose_segmented`) past it — the path the
+    default 20-minute profile always takes (3000 words > 2500).
+    """
     from precis.reading.cast_common import word_budget
+
+    budget = word_budget(profile)
+    if budget > SINGLE_CALL_WORD_CEILING:
+        return _compose_segmented(
+            llm, lanes, date_tag=date_tag, profile=profile, budget=budget
+        )
 
     body = "\n\n".join(v for v in lanes.values() if v)
     contract = _MORNING_CONTRACT.format(
-        minutes=profile.target_minutes, words=word_budget(profile)
+        minutes=profile.target_minutes, words=budget, opening=_WHOLE_OPENING
     )
     preamble = voice_skill_preamble()
     system = f"{preamble}\n\n{contract}".strip() if preamble else contract
@@ -1218,8 +1619,15 @@ def build_reading_briefing(
     ref, _created = create_cast_draft(
         store, profile=profile, date_tag=date_tag, meta={"cite_render": "rail"}
     )
+    # ``no_index`` on every chunk (gr690199 A4): a daily cast is an
+    # ephemeral listen-once artifact — its prose must not lodge in the
+    # embedding/keyword indexes a search would keep resurfacing.
     chunks = store.drafts.add_chunks(
-        ref_id=ref.id, chunk_kind="paragraph", text=script, split=True
+        ref_id=ref.id,
+        chunk_kind="paragraph",
+        text=script,
+        split=True,
+        meta={"no_index": "true"},
     )
     n_cites = _link_finding_cites(store, int(ref.id), chunks, lanes, date_tag=date_tag)
     # Retain document-level source navigation alongside paragraph citations.

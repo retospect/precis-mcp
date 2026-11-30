@@ -7,7 +7,8 @@ sibling to :mod:`precis.workers.briefing_audio`. The cast *producers*
 standalone dated ``draft`` marked ``meta.cast``. This pass — TTS-host-only
 — finds the newest cast draft with no audio yet and renders it to speech via
 :func:`precis.tts.render.render_episode` (container-first ``podman/docker run
-precis-tts``), honouring the draft's per-chunk + draft-level voice through
+precis-tts``, detached by default so a worker restart adopts — never kills —
+the in-flight render), honouring the draft's per-chunk + draft-level voice through
 :func:`precis.draft.narrate.render_narration`, then publishes onto the shared
 podcast feed.
 
@@ -50,10 +51,14 @@ _MAX_AGE_HOURS = 48
 #: image / dead synth can't spin a container every worker tick.
 #:
 #: The backoff is **exponential from a short first step** (2, 4, 8, 16, 32, then
-#: this ceiling), not a flat hour, because the failure this actually sees in prod
-#: is not a broken render — it's a *killed* one. The container runs inside the
-#: worker's own systemd cgroup, so any worker restart (a deploy, a jetsam cull, a
-#: manual bounce) SIGTERMs it mid-render and ``docker run`` exits 143. A flat
+#: this ceiling), not a flat hour, because the failure this historically saw
+#: in prod was not a broken render — it was a *killed* one. The render now
+#: detaches by default (gr690199 B): the Docker daemon owns the container, or
+#: a ``systemd-run --scope`` unit outside ``precis-worker.service``'s cgroup
+#: owns it, so a worker restart adopts the still-running render instead of
+#: SIGTERMs it. The kill remains possible on the non-detached fallback
+#: (``PRECIS_TTS_DETACH=0``, or no detach backend — the container then still
+#: rides the worker's cgroup and a restart exits it 143). A flat
 #: 60-minute penalty then charged that seconds-long restart the entire morning
 #: episode: 2026-08-06 composed 14:35 UTC, was killed at 14:44, and didn't
 #: publish until 16:32 — which is the "brief comes out at 17:00" symptom. Two
@@ -148,7 +153,8 @@ def _stamp_failure(
     chooses the next backoff step (see :func:`_latest_unnarrated_cast`).
 
     ``killed=True`` marks a render that was **signal-killed** mid-flight (a worker
-    restart SIGTERMed the container → exit 143), not a broken draft. The short
+    restart SIGTERMed the non-detached container → exit 143 — the detached
+    render survives its worker), not a broken draft. The short
     first backoff step already makes one kill cheap, but *counting* it would let a
     rocky deploy window (several restarts in a row) escalate a healthy draft's
     cooldown toward the full hour. So a kill stamps ``audio_failed_at`` (keeping
@@ -313,6 +319,11 @@ def narrate_cast_ref(
         lexicon=lexicon,
         episode_date=episode_date,
     )
+    # Word counts of the two halves, so the rendered duration can be split
+    # for the drift log: the profile's target is the BRIEF's length, but a
+    # reading episode also carries the news lead-in — logging the combined
+    # minutes against the brief-only target would mask brief-side drift.
+    brief_word_n = sum(len(str(s.text).split()) for s in segments)
     if cast == "reading" and profile is not None:
         # Combined morning episode: the full news wire (same voice), then the
         # personal brief — one episode, no separate news audio (Workstream B).
@@ -353,10 +364,11 @@ def narrate_cast_ref(
                 **render_kw,
             )
         except Exception as exc:  # a bad image / dead synth mustn't crash the tick
-            # A signal-killed render (worker restart SIGTERMs the container mid-
-            # flight → exit 143) is collateral, not a broken draft: stamp the
-            # short reselect cooldown but don't advance the backoff exponent, so a
-            # rocky deploy window can't push a healthy cast to the hourly ceiling.
+            # A signal-killed render (worker restart SIGTERMs the non-detached
+            # container mid-flight → exit 143) is collateral, not a broken
+            # draft: stamp the short reselect cooldown but don't advance the
+            # backoff exponent, so a rocky deploy window can't push a healthy
+            # cast to the hourly ceiling.
             killed = (
                 isinstance(exc, ContainerRenderError)
                 and exc.returncode in SIGNAL_KILL_RETURNCODES
@@ -373,12 +385,29 @@ def narrate_cast_ref(
 
         seg_n = int(result.get("segments", len(segments)))
         dur = float(result.get("duration_s", 0.0))
+        total_word_n = sum(len(str(s.text).split()) for s in segments)
+        news_word_n = max(total_word_n - brief_word_n, 0)
+        if news_word_n and total_word_n:
+            # Apportion the rendered duration by word share — the container
+            # reports one duration for the stitched episode, and the drift
+            # signal needs the brief half against the brief-only target.
+            brief_min = dur / 60 * brief_word_n / total_word_n
+            news_min = dur / 60 - brief_min
+            duration_note = (
+                f"news ~{news_min:.1f} min + brief ~{brief_min:.1f} min "
+                f"(brief target {profile.target_minutes if profile else '?'})"
+            )
+        else:
+            duration_note = (
+                f"{dur / 60:.1f} min vs target "
+                f"{profile.target_minutes if profile else '?'}"
+            )
         if not do_publish:
             log.info(
-                "cast_audio: dry render %s (%d seg, %.0fs) — not published",
+                "cast_audio: dry render %s (%d seg, %s) — not published",
                 episode_id,
                 seg_n,
-                dur,
+                duration_note,
             )
             return {
                 "published": False,
@@ -402,11 +431,13 @@ def narrate_cast_ref(
 
     # Stamp the idempotency marker only after a successful publish.
     store.update_ref(ref.id, meta_patch={"audio_episode_id": episode_id})
+    # Rendered minutes vs the profile target — the length-calibration drift
+    # signal (gr690199 A1); the compose side logs estimated minutes too.
     log.info(
-        "cast_audio: published %s (%d seg, %.0fs) → ref %s",
+        "cast_audio: published %s (%d seg, %s) → ref %s",
         episode_id,
         seg_n,
-        dur,
+        duration_note,
         ref.id,
     )
     return {

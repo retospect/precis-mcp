@@ -761,3 +761,486 @@ class TestDoctorReportLine:
         line = _doctor_report_line(report)
         assert len(line) <= 241  # cap + ellipsis
         assert line.endswith("…")
+
+
+# ── gr690199: length calibration, cluster lane, quest depth, hygiene ──────
+
+
+class _SequenceClient:
+    """An LLM fake that returns a different text per call (and cycles the
+    last one) — the under-80% re-prompt needs distinguishable responses."""
+
+    def __init__(self, *texts: str) -> None:
+        self._texts = texts or ("",)
+        self.calls: list[Any] = []
+
+    def complete(self, messages: list[dict[str, str]]) -> Any:
+        self.calls.append(messages)
+        text = self._texts[min(len(self.calls) - 1, len(self._texts) - 1)]
+        return SimpleNamespace(text=text, total_tokens=5)
+
+
+class _DriftingClient:
+    """An LLM fake that behaves like the real model the calibration fixes:
+    the first draft of a lane lands at ~65% of the word ask (the observed
+    13-min-vs-20 drift), the re-prompt at ~95% — so the ±15% assertion
+    exercises the floor + re-prompt mechanism instead of a fake that
+    obeys the budget by construction."""
+
+    def __init__(self) -> None:
+        self.calls: list[Any] = []
+
+    def complete(self, messages: list[dict[str, str]]) -> Any:
+        self.calls.append(messages)
+        import re
+
+        m = re.search(r"roughly (\d+) words", messages[-1]["content"])
+        n = int(m.group(1)) if m else 100
+        frac = 0.95 if "ran about" in messages[-1]["content"] else 0.65
+        return SimpleNamespace(text=" ".join(["word"] * int(n * frac)), total_tokens=5)
+
+
+class _FracClient:
+    """Answers every ask at a fixed fraction of its last stated word count
+    (``first`` for the opening ask, ``later`` for any retry/tighten/deepen)."""
+
+    def __init__(self, first: float, later: float) -> None:
+        self.first, self.later = first, later
+        self.calls: list[Any] = []
+
+    def complete(self, messages: list[dict[str, str]]) -> Any:
+        import re
+
+        self.calls.append(messages)
+        content = messages[-1]["content"]
+        n = int(re.findall(r"(?:roughly|about) (\d+)[ -]word", content)[-1])
+        frac = (
+            self.first
+            if content.startswith("Today is") and "Write ONLY" in content
+            else self.later
+        )
+        return SimpleNamespace(text=" ".join(["word"] * int(n * frac)), total_tokens=5)
+
+
+class TestAggregateBounds:
+    """Review fix: the whole brief stays inside 17–23 min (0.85–1.15 of
+    budget) even when every lane lands just over its own 80% floor or
+    the model overshoots."""
+
+    _LANES = {
+        "system": "system material " * 20,
+        "reading": "reading material " * 120,
+        "recall": "recall " * 120,
+    }
+
+    def test_stubbornly_short_lanes_are_deepened_to_the_floor(self) -> None:
+        from precis.reading.briefing_cast import _compose, _word_count
+        from precis.reading.cast_common import CAST_PROFILES, word_budget
+
+        profile = CAST_PROFILES["reading"]
+        # 80% passes each lane's own floor (no per-lane retry) → 2400 total.
+        client = _FracClient(0.8, 1.0)
+        script = _compose(client, self._LANES, date_tag="d", profile=profile)
+        assert _word_count(script) >= 0.85 * word_budget(profile)
+        initial = [call[0]["content"] for call in client.calls[: len(self._LANES)]]
+        retries = client.calls[len(self._LANES) :]
+        assert retries
+        assert any("middle section" in call[0]["content"] for call in retries)
+        for call in retries:
+            assert call[0]["role"] == "system"
+            assert call[0]["content"] in initial
+
+    def test_overlong_lanes_are_capped(self) -> None:
+        from precis.reading.briefing_cast import _compose, _word_count
+        from precis.reading.cast_common import CAST_PROFILES, word_budget
+
+        profile = CAST_PROFILES["reading"]
+        client = _FracClient(1.5, 1.5)  # never tightens
+        script = _compose(client, self._LANES, date_tag="d", profile=profile)
+        assert _word_count(script) <= 1.15 * word_budget(profile)
+
+
+class TestSegmentedCompose:
+    """gr690199 A1 — the brief's word budget is split across lanes
+    proportionally, thin lanes re-prompt once, rendered minutes are logged."""
+
+    def test_lane_budgets_split_proportionally_and_skip_dead_lanes(self) -> None:
+        from precis.reading.briefing_cast import _lane_budgets
+
+        lanes = {"a": "x" * 3000, "b": "y" * 1000, "c": "   "}
+        budgets = _lane_budgets(lanes, 3000)
+        assert "c" not in budgets  # empty lanes get no budget
+        assert budgets["a"] == 2175  # floor plus 3/4 of the remainder
+        assert budgets["b"] == 825
+
+    def test_lane_budgets_floor_a_thin_lane(self) -> None:
+        from precis.reading.briefing_cast import _LANE_MIN_WORDS, _lane_budgets
+
+        lanes = {"fat": "x" * 9900, **{f"thin-{i}": "y" for i in range(4)}}
+        budgets = _lane_budgets(lanes, 3000)
+        assert min(budgets.values()) == _LANE_MIN_WORDS
+        assert sum(budgets.values()) == 3000
+
+    def test_underfilled_section_reprompts_once_and_keeps_the_longer(self) -> None:
+        from precis.reading.briefing_cast import _render_lane_section
+
+        client = _SequenceClient("too thin", " ".join(["full"] * 900))
+        out = _render_lane_section(
+            client,
+            system="s",
+            date_tag="2026-07-21",
+            key="reading",
+            material="material",
+            budget=1000,
+            first=True,
+        )
+        # 2 words < 80% of 1000 → exactly one re-prompt; the fuller draft wins.
+        assert len(client.calls) == 2
+        assert out.split() == ["full"] * 900
+        # The retry names the shortfall.
+        assert "too thin" in client.calls[1][1]["content"]
+
+    def test_filled_section_never_reprompts(self) -> None:
+        from precis.reading.briefing_cast import _render_lane_section
+
+        client = _SequenceClient(" ".join(["ok"] * 850))
+        out = _render_lane_section(
+            client,
+            system="s",
+            date_tag="d",
+            key="recall",
+            material="m",
+            budget=1000,
+            first=False,
+        )
+        assert len(client.calls) == 1  # 850 ≥ 80% of 1000 → no retry
+        assert out.split() == ["ok"] * 850
+
+    def test_empty_completion_reprompts(self) -> None:
+        """An EMPTY first completion is the extreme under-write — it must
+        earn the same one re-prompt as a thin one (gr690199 A1 review)."""
+        from precis.reading.briefing_cast import _render_lane_section
+
+        client = _SequenceClient("", " ".join(["full"] * 900))
+        out = _render_lane_section(
+            client,
+            system="s",
+            date_tag="d",
+            key="quest",
+            material="m",
+            budget=1000,
+            first=False,
+        )
+        assert len(client.calls) == 2
+        assert out.split() == ["full"] * 900
+
+    def test_segmented_compose_hits_the_minute_target(self) -> None:
+        """Measure the synthesized fixture's duration from its PCM frames."""
+        import io
+        import shutil
+        import subprocess
+        import wave
+
+        import pytest
+
+        from precis.draft.narrate import speakable
+
+        engine = shutil.which("espeak-ng")
+        if engine is None:
+            pytest.skip("eSpeak NG is required to render the speech fixture")
+        from precis.reading.briefing_cast import _compose
+        from precis.reading.cast_common import CAST_PROFILES
+
+        profile = CAST_PROFILES["reading"]  # 20 min at 150 wpm → 3000 words
+        lanes = {
+            "system": "system material " * 100,  # 2000 chars
+            "reading": "reading material " * 68,  # ~1150 chars
+            "recall": "recall " * 120,  # ~840 chars
+        }
+        client = _DriftingClient()
+        script = _compose(client, lanes, date_tag="d", profile=profile)
+
+        # One write + one floor re-prompt per live lane.
+        assert len(client.calls) == 2 * len(lanes)
+        # eSpeak's setting of 115 gives this fixture approximately 150
+        # spoken words per minute. A first-pass-only script still falls short.
+        pcm = subprocess.run(
+            [engine, "-s", "115", "--stdin", "--stdout"],
+            input=speakable(script).encode("utf-8"),
+            capture_output=True,
+            check=True,
+        ).stdout
+        with wave.open(io.BytesIO(pcm), mode="rb") as audio:
+            audio_bytes = audio.readframes(audio.getnframes())
+            frames = len(audio_bytes) // (audio.getsampwidth() * audio.getnchannels())
+            rendered_minutes = frames / audio.getframerate() / 60
+        assert 17.0 <= rendered_minutes <= 23.0, rendered_minutes
+
+    def test_small_budget_stays_a_single_call(self) -> None:
+        import dataclasses
+
+        from precis.reading.briefing_cast import _compose
+        from precis.reading.cast_common import CAST_PROFILES
+
+        profile = dataclasses.replace(CAST_PROFILES["reading"], target_minutes=2)
+        lanes = {"a": "lane a", "b": "lane b"}
+        client = _FakeClient("one call")
+        script = _compose(client, lanes, date_tag="d", profile=profile)
+        assert len(client.calls) == 1  # under the single-call ceiling
+        assert script == "one call"
+
+
+class TestClusterStatusLane:
+    """gr690199 A3 — narrate the composed health read's amber lines (the
+    non-ok, warn-severity checks) and nothing else: never the green rows,
+    never info-severity hygiene, never open alerts (the system-activity
+    lane names those), and NOT filtered on the ``live`` flag — a degraded
+    live-re-probed row is the freshest news this lane carries."""
+
+    def _panel(self) -> dict[str, Any]:
+        return {
+            # A snapshot exists (the digest has run) — the lane reads the
+            # composed briefing, not raw probes on a fresh install.
+            "snapshot_age_hours": 0.5,
+            "checks": [
+                {
+                    "name": "check-amber-one",
+                    "status": "stale",
+                    "severity": "warn",
+                    "detail": "last run 3h ago",
+                    "live": False,
+                },
+                {
+                    "name": "check-green",
+                    "status": "ok",
+                    "severity": "warn",
+                    "detail": "fine",
+                    "live": False,
+                },
+                {
+                    "name": "check-info-only",
+                    "status": "stale",
+                    "severity": "info",
+                    "detail": "hygiene",
+                    "live": False,
+                },
+                {
+                    "name": "check-live-degraded",
+                    "status": "stale",
+                    "severity": "warn",
+                    "detail": "live re-probe just went stale",
+                    "live": True,
+                },
+            ],
+            "open_critical": [{"ref_id": 1, "title": "alert-critical-down"}],
+        }
+
+    def test_amber_lines_only_and_live_degraded_counts(
+        self, store: Any, monkeypatch: Any
+    ) -> None:
+        import precis.workers.health_digest as hd
+        from precis.reading.briefing_cast import _lane_cluster_status
+
+        monkeypatch.setattr(hd, "health_panel", lambda s, **kw: self._panel())
+        out = _lane_cluster_status(store)
+        assert "check-amber-one" in out
+        assert "last run 3h ago" in out
+        # A degraded LIVE row is narrated (health_panel overlays live re-probes
+        # on the snapshot; filtering `live` would drop the freshest amber).
+        assert "check-live-degraded" in out
+        # Green rows, info-severity rows, and open critical alerts stay out —
+        # the alerts are the system-activity lane's feed, not this lane's.
+        assert "check-green" not in out
+        assert "check-info-only" not in out
+        assert "alert-critical-down" not in out
+        assert "CRITICAL" not in out
+        assert "amber" in out.lower()  # the lane is labelled amber-only
+
+    def test_idle_signal_appears_only_in_utilisation(
+        self, store: Any, monkeypatch: Any
+    ) -> None:
+        import precis.workers.health_digest as hd
+        from precis.reading.briefing_cast import _lane_cluster_status
+
+        panel = self._panel()
+        panel["checks"].append(
+            {
+                "name": "lanes_idle_beside_queue",
+                "status": "stale",
+                "severity": "warn",
+                "detail": "snapshot idle lanes",
+            }
+        )
+        monkeypatch.setattr(hd, "health_panel", lambda store: panel)
+        monkeypatch.setattr(
+            hd, "_cluster_utilisation_lines", lambda store, cap: ["live idle lanes"]
+        )
+        assert hd.health_briefing(store, panel=panel)["utilisation"] == [
+            "live idle lanes"
+        ]
+        out = _lane_cluster_status(store)
+        assert out.count("live idle lanes") == 1
+        assert "snapshot idle lanes" not in out
+
+    def test_all_green_is_silent(self, store: Any, monkeypatch: Any) -> None:
+        import precis.workers.health_digest as hd
+        from precis.reading.briefing_cast import _lane_cluster_status
+
+        monkeypatch.setattr(
+            hd,
+            "health_panel",
+            lambda s, **kw: {
+                "snapshot_age_hours": 0.5,
+                "checks": [
+                    {
+                        "name": "c",
+                        "status": "ok",
+                        "severity": "warn",
+                        "detail": "",
+                        "live": False,
+                    }
+                ],
+                "open_critical": [],
+            },
+        )
+        assert _lane_cluster_status(store) == ""
+
+    def test_no_snapshot_or_panel_failure_is_silent(
+        self, store: Any, monkeypatch: Any
+    ) -> None:
+        import precis.workers.health_digest as hd
+        from precis.reading.briefing_cast import _lane_cluster_status
+
+        def _boom(s: Any, **kw: Any) -> dict[str, Any]:
+            raise RuntimeError("no snapshot table")
+
+        monkeypatch.setattr(hd, "health_panel", _boom)
+        assert _lane_cluster_status(store) == ""
+
+    def test_no_snapshot_means_no_composed_briefing(
+        self, store: Any, monkeypatch: Any
+    ) -> None:
+        """A fresh install (no eval snapshot) shows only raw live probes —
+        there is no composed briefing yet, so the lane stays silent rather
+        than narrate raw probe rows as the digest's amber lines."""
+        import precis.workers.health_digest as hd
+        from precis.reading.briefing_cast import _lane_cluster_status
+
+        panel = self._panel()
+        panel["snapshot_age_hours"] = None
+        monkeypatch.setattr(hd, "health_panel", lambda s, **kw: panel)
+        assert _lane_cluster_status(store) == ""
+
+
+class TestQuestReportDepth:
+    """gr690199 A2 — an active quest's paragraph reports the newest finding
+    and the open need, alongside the existing momentum/latest deed."""
+
+    def test_momentum_counts_deeds_from_the_past_seven_days(self, store: Any) -> None:
+        from precis.quest.gaps import quest_momentum
+        from precis.quest.logbook import LOG_KIND
+        from precis.reading.briefing_cast import _quest_report
+
+        quest = store.insert_ref(kind="quest", slug=None, title="Track catalyst tests")
+        with store.pool.connection() as conn:
+            for order, days in enumerate((6, 8)):
+                conn.execute(
+                    "INSERT INTO chunks "
+                    "(ref_id, set_by, ord, chunk_kind, text, meta, created_at) "
+                    "VALUES (%s, 'system', %s, %s, 'A result', "
+                    "'{\"entry_type\": \"result\"}'::jsonb, now() - %s * interval '1 day')",
+                    (quest.id, order, LOG_KIND, days),
+                )
+            conn.commit()
+
+        assert quest_momentum(store, quest.id).recent_entries == 2
+        out = _quest_report(store, quest, status="active")
+        assert "momentum this past week" in out
+        assert "1 deed" in out
+        assert "2 deeds" not in out
+
+    def test_newest_finding_and_open_need(self, store: Any) -> None:
+        from precis.reading.briefing_cast import _quest_report
+        from tests._refs import insert_gripe
+        from tests.workers._helpers import seed_chunk
+
+        quest = store.insert_ref(
+            kind="quest", slug=None, title="Hunt ammonia catalysts"
+        )
+        old_finding = store.insert_ref(
+            kind="finding", slug=None, title="Cu138 older result"
+        )
+        new_finding = store.insert_ref(
+            kind="finding", slug=None, title="Pd single-atom rule"
+        )
+        for f in (old_finding, new_finding):
+            store.add_link(src_ref_id=f.id, dst_ref_id=quest.id, relation="serves")
+        # Make the newest finding unambiguously the newest.
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE refs SET created_at = now() - interval '3 days' "
+                "WHERE ref_id = %s",
+                (old_finding.id,),
+            )
+            conn.commit()
+
+        gripe = insert_gripe(store, "needs a tool")  # ref + STATUS tag, one tx
+        seed_chunk(
+            store,
+            ref_id=gripe.id,
+            ord=0,
+            chunk_kind="gripe_body",
+            text=f"quest-need: qu{quest.id} vector-math-tool\nmore detail",
+        )
+        store.add_link(src_ref_id=gripe.id, dst_ref_id=quest.id, relation="blocks")
+
+        out = _quest_report(store, quest, status="active")
+
+        assert "newest finding" in out
+        assert "Pd single-atom rule" in out
+        assert "Cu138 older result" not in out  # only the newest
+        assert "open need" in out
+        assert "vector-math-tool" in out
+
+
+class TestCastChunkHygiene:
+    """gr690199 A4 — every daily-cast paragraph is stamped ``no_index`` so
+    the ephemeral script stays out of the search indexes."""
+
+    def test_composed_brief_chunks_carry_no_index(self, store: Any) -> None:
+        date_tag = f"2026-07-{uuid.uuid4().hex[:2]}"
+        store.insert_ref(
+            kind="paper",
+            slug=f"paper-{uuid.uuid4().hex[:8]}",
+            title="Pd catalysis",
+            meta={"abstract": "catalyst abstract"},
+        )
+        client = _FakeClient("Morning.\n\nA paper landed.\n\nGo gently.")
+        draft_id = build_reading_briefing(store, client=client, date_tag=date_tag)
+        assert draft_id is not None
+        assert not store.chunks.search_chunks_lexical(q="gently", scope_ref_id=draft_id)
+        with store.pool.connection() as conn:
+            metas = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT meta FROM chunks WHERE ref_id=%s", (draft_id,)
+                ).fetchall()
+            ]
+        assert metas
+        assert all((m or {}).get("no_index") == "true" for m in metas)
+
+
+def test_section_system_prompt_matches_the_section_ask() -> None:
+    """Every lane call's system prompt carries ITS section budget and role —
+    not the whole-episode 3000-word ask or the 'open the brief' line."""
+    from precis.reading.briefing_cast import _section_system
+    from precis.reading.cast_common import CAST_PROFILES
+
+    profile = CAST_PROFILES["reading"]
+    mid = _section_system("", profile=profile, label="recall", budget=640, first=False)
+    assert "about 640 words" in mid
+    assert "3000 words" not in mid
+    assert "middle section" in mid and "Open by orienting" not in mid
+    assert "SECTION MODE" in mid
+    first = _section_system("", profile=profile, label="x", budget=500, first=True)
+    assert "OPENS the brief" in first

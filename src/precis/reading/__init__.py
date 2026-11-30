@@ -1,5 +1,8 @@
 """Reading-prep loop — the adaptive concept-graph study system.
 
+The morning audio brief reserves minimum lane lengths inside its total
+budget and retries underfilled sections once to counter short completions.
+
 Design-of-record me690334 (ships dark, in progress).
 The spine is the ``concept`` graph: a node is a term with a continuous
 mastery field + an embeddable ``card_combined`` definition (a concept *is a

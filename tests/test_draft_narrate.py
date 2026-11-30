@@ -557,3 +557,189 @@ def test_render_narration_uses_compound_cache_and_lexicon() -> None:
         lexicon={"H2O": "water"},
     )
     assert segments[0].text == "Try aspirin and acetone in water."
+
+
+# ── gr690199 C: math_speech {skip, brief, full} ───────────────────────────
+
+
+class TestMathSpeech:
+    def test_brief_speaks_inline_math(self) -> None:
+        from precis.draft.narrate import speakable
+
+        out = speakable("Rate $x^2$ doubles and $e^{-E/RT}$ shrinks.")
+        assert "x squared" in out
+        assert "to the power of minus E over RT" in out
+        assert "$" not in out
+
+    def test_brief_speaks_display_math_with_equation_cue(self) -> None:
+        from precis.draft.narrate import speakable
+
+        out = speakable("The law: $$\\frac{a}{b} = \\sqrt{n}$$ holds.")
+        assert "equation" in out
+        assert "a over b" in out
+        assert "square root of n" in out
+
+    def test_skip_keeps_the_old_cue_and_drops_inline(self) -> None:
+        from precis.draft.narrate import speakable
+
+        out = speakable("Rate $$k = A e^{-x}$$ and inline $x^2$.", math_speech="skip")
+        assert "equation" in out
+        assert "squared" not in out  # inline math dropped, as before
+        assert "equals" not in out  # display content not spoken
+
+    def test_full_speaks_structure_verbosely(self) -> None:
+        from precis.draft.narrate import speakable
+
+        out = speakable("See $\\frac{a}{b}$ and $(x+1)^n$.", math_speech="full")
+        assert "the fraction with numerator a and denominator b" in out
+        assert "open parenthesis" in out
+        assert "to the power of n" in out  # full: caret never idiomized
+
+    def test_operators_greek_and_accents(self) -> None:
+        from precis.draft.narrate import _speak_math
+
+        out = _speak_math(
+            r"\alpha + \beta \leq \gamma_1 \Rightarrow \vec{v} \cdot \hat{n}",
+            "brief",
+        )
+        assert "alpha plus beta" in out
+        assert "less than or equal to" in out
+        assert "gamma sub 1" in out
+        assert "implies" in out
+        assert "vector v" in out
+        assert "n hat" in out
+        assert "\\" not in out and "$" not in out
+
+    def test_big_operators_carry_their_limits(self) -> None:
+        from precis.draft.narrate import _speak_math
+
+        out = _speak_math(r"\sum_{i=1}^{n} i", "brief")
+        assert "the sum from i equals 1 to n of" in out
+        out = _speak_math(r"\int_0^\infty f", "brief")
+        assert "the integral from 0 to infinity of" in out
+
+    def test_render_narration_honours_chunk_meta_override(self, store: Any) -> None:
+        """A per-chunk ``meta.math_speech='skip'`` beats the draft default —
+        the author-override lane (v1 rides the meta pattern)."""
+        import precis.draft.narrate as narrate
+
+        ref = store.insert_ref(
+            kind="draft", slug="math-speech-skip", title="math draft"
+        )
+        store.drafts.add_chunks(
+            ref_id=ref.id,
+            chunk_kind="paragraph",
+            text="Inline $x^2$ here.",
+            split=False,
+            meta={"math_speech": "skip"},
+        )
+        segs = narrate.render_narration(
+            store, ref, default_voice="v", default_lang="en-us"
+        )
+        assert segs
+        assert "squared" not in segs[0].text  # the override skipped the math
+
+    def test_render_narration_brief_by_default(self, store: Any) -> None:
+        import precis.draft.narrate as narrate
+
+        ref = store.insert_ref(
+            kind="draft", slug="math-speech-brief", title="math draft"
+        )
+        store.drafts.add_chunks(
+            ref_id=ref.id,
+            chunk_kind="paragraph",
+            text="Inline $x^2$ here.",
+            split=False,
+        )
+        segs = narrate.render_narration(
+            store, ref, default_voice="v", default_lang="en-us"
+        )
+        assert "squared" in segs[0].text  # brief is the default mode
+
+    def test_lexicon_override_wins_per_equation(self, store: Any) -> None:
+        """The pronunciation-lexicon pattern, per equation: a lexicon entry
+        keyed by the RAW TeX names the expression as the author wrote it,
+        and the override beats the heuristic for BOTH inline and display
+        spans (gr690199 C review: the lexicon ran after TeX conversion and
+        could never match the original)."""
+        import precis.draft.narrate as narrate
+
+        lexicon = {
+            "e^{-E/RT}": "the Arrhenius factor",
+            "\\frac{a}{b} = c": "the ratio of a to b, namely c",
+        }
+        ref = store.insert_ref(kind="draft", slug="math-lexicon", title="math draft")
+        store.drafts.add_chunks(
+            ref_id=ref.id,
+            chunk_kind="paragraph",
+            text="Rate $e^{-E/RT}$ doubles. The law $$\\frac{a}{b} = c$$ holds.",
+            split=False,
+        )
+        segs = narrate.render_narration(
+            store,
+            ref,
+            default_voice="v",
+            default_lang="en-us",
+            lexicon=lexicon,
+        )
+        text = segs[0].text
+        assert "the Arrhenius factor" in text
+        assert "the ratio of a to b, namely c" in text
+        assert "to the power of" not in text  # heuristic never ran for these
+        assert "$" not in text
+
+    def test_lexicon_override_normalizes_whitespace(self) -> None:
+        """The key matches the expression whitespace-normalized — a wrapped
+        source line may space it differently from the lexicon entry."""
+        from precis.draft.narrate import speakable
+
+        out = speakable(
+            "Rate $e^{ -E/RT }$ doubles.",
+            lexicon={"e^{-E/RT}": "the Arrhenius factor"},
+        )
+        assert "the Arrhenius factor" in out
+        assert "to the power of" not in out
+
+
+def test_escaped_dollars_are_prose_not_math() -> None:
+    """``\\$5 ... \\$10`` is money (the exporters' escape), never a math span."""
+    from precis.draft.narrate import speakable
+
+    for mode in ("skip", "brief", "full"):
+        out = speakable(r"It rose from \$5 to \$10 overall.", math_speech=mode)
+        assert out == "It rose from $5 to $10 overall.", (mode, out)
+    # Real math beside escaped money still speaks.
+    mixed = speakable(r"Costs \$5 and $x^2$ grows.", math_speech="brief")
+    assert "$5" in mixed and "$x" not in mixed
+
+
+def test_math_speech_fraction_with_braced_exponent() -> None:
+    from precis.draft.narrate import speakable
+
+    expression = r"$\frac{x^{2}}{y}$"
+    assert speakable(expression, math_speech="brief") == "x squared over y"
+    assert speakable(expression, math_speech="full") == (
+        "the fraction with numerator x to the power of 2 and denominator y"
+    )
+
+
+def test_frac_over_formatted_operand_keeps_the_division() -> None:
+    from precis.draft.narrate import speakable
+
+    for mode in ("brief", "full"):
+        out = speakable(r"Rate $\frac{1}{\mathrm{RT}}$ falls.", math_speech=mode)
+        assert "frac " not in out and "\\" not in out
+        assert "RT" in out
+        assert "over" in out or "denominator" in out
+
+
+def test_frac_over_accented_operand_keeps_the_division() -> None:
+    """``\\frac{\\hat{x}}{y}`` — the accent's braces must unfold before the
+    fraction grammar runs, else the whole command degrades to the spoken
+    token "frac" and the division is lost in BOTH modes."""
+    from precis.draft.narrate import speakable
+
+    brief = speakable(r"Rate $\frac{\hat{x}}{y}$ holds.", math_speech="brief")
+    assert brief == "Rate x hat over y holds."
+    full = speakable(r"Rate $\frac{\hat{x}}{y}$ holds.", math_speech="full")
+    assert "the fraction with numerator x hat and denominator y" in full

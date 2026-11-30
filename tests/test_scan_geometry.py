@@ -50,6 +50,17 @@ def _job(store: Store) -> int:
     return int(ref.id)
 
 
+def test_lexical_search_finds_explicit_scan_geometry_summaries(store: Store) -> None:
+    job = _job(store)
+    scan_geometry.store_geometries(store, job, _records())
+
+    hits = store.chunks.search_chunks_lexical(
+        q="geometry final", scope_ref_id=job, chunk_kinds=[scan_geometry.KIND]
+    )
+
+    assert len(hits) == 2
+
+
 def test_store_writes_a_final_per_point_and_frames_per_failed_point(
     store: Store,
 ) -> None:

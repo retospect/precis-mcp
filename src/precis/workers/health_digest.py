@@ -3489,6 +3489,81 @@ _PANEL_CRITICAL_CAP = 10
 _EVAL_GATED_FRESHNESS = frozenset({"chunks_classified"})
 
 
+_FLOW_CHECK_HINTS = ("backlog", "completing", "throughput", "flow", "drain", "queue")
+
+
+def _cluster_utilisation_lines(store: Store, cap: int) -> list[str] | None:
+    """Amber utilisation: executors idle beside queued work (live probe)."""
+    try:
+        from precis import health_checks
+
+        with store.pool.connection() as conn:
+            lanes = health_checks.idle_lanes(conn)
+    except Exception:  # pragma: no cover - utilisation read is best-effort
+        log.debug("health briefing: utilisation unavailable", exc_info=True)
+        return None
+    out = []
+    for lane in lanes[:cap]:
+        if lane.all_paused:
+            out.append(
+                f"{lane.executor}: {lane.queued} queued behind a paused "
+                f"parent, oldest {lane.oldest_queued_minutes}m"
+            )
+        else:
+            out.append(
+                f"{lane.executor}: idle with {lane.queued} queued, oldest "
+                f"{lane.oldest_queued_minutes}m, no claim in the last hour"
+            )
+    return out
+
+
+def _cluster_wait_lines(store: Store, cap: int) -> list[str]:
+    """Amber waits: todos parked on a dependency past the long-wait line."""
+    try:
+        from precis.workers.nursery import _detect_long_waits
+
+        symptoms = _detect_long_waits(store)
+    except Exception:  # pragma: no cover - waits read is best-effort
+        log.debug("health briefing: waits unavailable", exc_info=True)
+        return []
+    return [f"{(sym.detail or sym.title).split(';')[0]}" for sym in symptoms[:cap]]
+
+
+def health_briefing(
+    store: Store, *, panel: dict[str, Any] | None = None, cap: int = 8
+) -> dict[str, list[str]]:
+    """Compose the amber operator briefing shared by /health and the cast."""
+    if panel is None:
+        panel = health_panel(store)
+    if panel.get("snapshot_age_hours") is None:
+        return {}
+
+    attention: list[str] = []
+    flow: list[str] = []
+    snapshot_utilisation: list[str] = []
+    for c in panel.get("checks") or []:
+        if c.get("status") in (None, "ok") or c.get("severity") != "warn":
+            continue
+        name = str(c.get("name") or "check").strip()
+        detail = " ".join(str(c.get("detail") or "").split())
+        line = name + (f" — {detail}" if detail else "")
+        if name == "lanes_idle_beside_queue":
+            snapshot_utilisation.append(line)
+        elif any(hint in name.lower() for hint in _FLOW_CHECK_HINTS):
+            flow.append(line)
+        else:
+            attention.append(line)
+
+    utilisation = _cluster_utilisation_lines(store, cap)
+
+    return {
+        "attention": attention[:cap],
+        "utilisation": snapshot_utilisation if utilisation is None else utilisation,
+        "flow": flow[:cap],
+        "waits": _cluster_wait_lines(store, cap),
+    }
+
+
 def health_panel(store: Store, conn: Any | None = None) -> dict[str, Any]:
     """The per-subsystem health read — agent (``id='/health'``) and web
     (``/status`` Health sub-tab) render literally this object.

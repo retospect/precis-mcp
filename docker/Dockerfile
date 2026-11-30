@@ -309,6 +309,9 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 
 # Dev system tools. (Debian bookworm's postgresql-client is major 15 —
 # kept here for the client lib ecosystem: psql, libreadline, etc.)
+# espeak-ng renders the speech fixture the cast-length test measures —
+# tests/test_briefing_cast.py::test_segmented_compose_hits_the_minute_target
+# asserts the composed brief within ±15% of its minute target (gr690199 A1).
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -318,7 +321,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         postgresql-client \
         graphviz \
         plantuml \
-        default-jre-headless
+        default-jre-headless \
+        espeak-ng
 
 # TeX toolchain (gr53208): the ship gate must compile the shipped draft
 # preamble — two prod PDF-export breaks were preamble-only errors invisible

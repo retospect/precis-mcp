@@ -89,6 +89,32 @@ class TestBuild:
         assert n_paras >= 2  # script split into paragraphs on blank lines
         assert client.calls  # the model was consulted
 
+    def test_composed_meditation_chunks_carry_no_index(self, store: Any) -> None:
+        import uuid
+
+        from precis.reading.promote import create_concept
+
+        u = uuid.uuid4().hex[:8]
+        co = f"med-{u}"
+        create_concept(store, name=f"aa-{u}", definition="idea a", cohort=co)
+        create_concept(store, name=f"bb-{u}", definition="idea b", cohort=co)
+        client = _FakeClient("Settle in.\n\nPicture a quiet lantern.\n\nDrift.")
+
+        draft_id = build_meditation(
+            store, client=client, name=f"evening-{u}", cohort=co
+        )
+
+        assert draft_id is not None
+        with store.pool.connection() as conn:
+            chunks = conn.execute(
+                "SELECT text, meta FROM chunks WHERE ref_id=%s", (draft_id,)
+            ).fetchall()
+        assert any("lantern" in body for body, _ in chunks)
+        assert all((meta or {}).get("no_index") == "true" for _, meta in chunks)
+        assert not store.chunks.search_chunks_lexical(
+            q="lantern", scope_ref_id=draft_id
+        )
+
     def test_walked_concepts_are_linked_from_the_draft(self, store: Any) -> None:
         import uuid
 

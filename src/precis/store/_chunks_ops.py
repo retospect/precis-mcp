@@ -59,6 +59,13 @@ from precis.store.core import StoreCore
 #: matches in large chunks do not crowd out focused lexical evidence.
 LEX_RANK_NORMALIZATION = 1
 
+# Cast scripts opt out of retrieval independently of other no_index chunks.
+_CAST_SEARCH_EXCLUSION = (
+    "NOT (r.kind = 'draft' AND COALESCE(r.meta ? 'cast', false) "
+    "AND (c.meta->>'no_index') IS NOT DISTINCT FROM 'true')"
+)
+
+
 #: Whitelist mapping a background actor's name to its per-actor rotation
 #: column on ``chunks``. The column name is interpolated into selection /
 #: touch SQL (it can't be a bind param), so it MUST come from this dict
@@ -1369,6 +1376,7 @@ class ChunkStore:
             _ord_card_clause(card_kinds),
             *_chunk_scope_clauses(chunk_kinds, None),
             "c.tsv @@ qq.qq",
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [lexical_q(q)]
@@ -1508,6 +1516,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             pred,
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = list(pred_params)
@@ -1574,6 +1583,7 @@ class ChunkStore:
             "r.year IS NULL",
             "c.ord >= 0",
             "c.tsv @@ qq.qq",
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [q]
@@ -1725,6 +1735,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             "c.tsv @@ qq.qq",
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [q]
@@ -1914,6 +1925,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             pred,
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = list(pred_params)
@@ -2012,6 +2024,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             "c.text ILIKE %s ESCAPE '\\'",
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [pattern]
@@ -2113,6 +2126,7 @@ class ChunkStore:
             _ord_card_clause(card_kinds),
             "ce.vector IS NOT NULL",
             "ce.status = 'ok'",
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         where_params: list[Any] = []
@@ -2331,6 +2345,7 @@ class ChunkStore:
             "r.retired_at IS NULL",
             "c.retired_at IS NULL",  # ghost-chunk guard (gripe 49153)
             _ord_card_clause(card_kinds),
+            _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = []
