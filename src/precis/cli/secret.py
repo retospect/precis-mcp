@@ -87,6 +87,9 @@ def run(args: argparse.Namespace) -> None:
             print(f"secret: deleted {args.name}")
         elif cmd == "import":
             _import(args, store, vault)
+    except vault.SecretFormatError as exc:
+        print(f"secret: {exc}", file=sys.stderr)
+        sys.exit(2)
     finally:
         store.close()
 

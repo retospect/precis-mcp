@@ -145,8 +145,9 @@ differs.
   `postgresql://…` DSNs; libpq resolves the password from `~/.pgpass` (the
   `pgpass` role). Documented in-template exceptions: env vars a third-party
   tool reads directly as a raw password (not a libpq DSN). Agentic daemons
-  resolve `CLAUDE_CODE_OAUTH_TOKEN` env → vault → `~/.secrets/pw/` — no
-  per-user token files (redeploy purges the known service-account paths).
+  resolve the Claude Code subscription OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`)
+  env → vault → `~/.secrets/pw/`. For the credential sources and prefixes,
+  see [credential rotation](../docs/runbooks/rotate-agent-rw-credential.md#claude_code_oauth_token).
 - **Bounce discipline.** Roles use the idempotent `launchctl load -w`
   (no-op when loaded); a real reload-with-new-env fires only via each
   role's `notify` handler through the shared `tasks/reload_launchd.yml`.

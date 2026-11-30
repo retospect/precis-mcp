@@ -28,9 +28,9 @@ to ``precis_ingress`` for the ``user/<id>/`` it passes as ``p_user_id``. The
 secrets TCB is therefore every package imported into a DSN-holding process:
 keep those processes to hash-pinned, audited deps, and push heavy/untrusted
 code out-of-process (:func:`adopt_process_store` scrubs the DSN from env so
-spawned subprocesses never inherit it). This module holds **no policy** —
-it is transport plus ergonomics (a boot-bound store, a version-checked
-reveal cache, and a legible resolution order).
+spawned subprocesses never inherit it). This module handles transport and
+resolution. On writes it also checks the two Claude credential formats
+before sending a value to the vault.
 
 Resolution order for :func:`get_secret` (env-override-wins is the migration
 safety net — a call site can move onto ``get_secret`` with zero behaviour
@@ -804,11 +804,64 @@ def client_identity() -> tuple[str, str, int, int, str]:
     return _client_identity()
 
 
+ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY"
+CLAUDE_CODE_OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+ANTHROPIC_API_KEY_LABEL = "Anthropic API key"
+CLAUDE_CODE_OAUTH_TOKEN_LABEL = "Claude Code subscription OAuth token"
+ANTHROPIC_API_KEY_PREFIX = "sk-ant-api"
+CLAUDE_CODE_OAUTH_TOKEN_PREFIX = "sk-ant-oat"
+
+_CLAUDE_CREDENTIALS = {
+    ANTHROPIC_API_KEY: (ANTHROPIC_API_KEY_LABEL, ANTHROPIC_API_KEY_PREFIX),
+    CLAUDE_CODE_OAUTH_TOKEN: (
+        CLAUDE_CODE_OAUTH_TOKEN_LABEL,
+        CLAUDE_CODE_OAUTH_TOKEN_PREFIX,
+    ),
+}
+
+
+class SecretFormatError(ValueError):
+    """A credential format mismatch whose message is safe to show to a user."""
+
+
+def claude_credential_error(name: str, value: str) -> str | None:
+    """Describe a format mismatch using only public names and prefixes."""
+    expected = _CLAUDE_CREDENTIALS.get(name)
+    if expected is None:
+        return None
+    label, prefix = expected
+    if (
+        value.startswith(prefix)
+        and len(value) > len(prefix)
+        and not any(char.isspace() for char in value)
+    ):
+        return None
+    supplied = next(
+        (
+            other_label
+            for other_label, other_prefix in _CLAUDE_CREDENTIALS.values()
+            if other_prefix != prefix and value.startswith(other_prefix)
+        ),
+        "unrecognized or malformed credential",
+    )
+    return f"{name} expects {label} ({prefix}…). Received: {supplied}."
+
+
 # ── write side (CLI + web editor) ─────────────────────────────────────────
+
+
+def _validated_secret(name: str, value: str) -> str:
+    if name in _CLAUDE_CREDENTIALS:
+        value = value.strip()
+        error = claude_credential_error(name, value)
+        if error:
+            raise SecretFormatError(error)
+    return value
 
 
 def set_secret(name: str, value: str, *, store: Store) -> None:
     """Encrypt-and-store ``value`` under ``name``; invalidate the cache."""
+    value = _validated_secret(name, value)
     with store.pool.connection() as conn:
         conn.execute("SELECT vault.set_secret(%s, %s)", (name, value))
         conn.commit()
@@ -839,6 +892,7 @@ def set_secret_if_absent(name: str, value: str, *, store: Store) -> str | None:
     raced the pair, or the vault itself is unreachable. Either way the
     caller retries or fails, but must never use its minted value.
     """
+    value = _validated_secret(name, value)
     with store.pool.connection() as conn:
         conn.execute(
             "SELECT vault.set_secret_if_absent(%s, %s)", (name, value)

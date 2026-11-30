@@ -701,11 +701,11 @@ ALERT_RULES: tuple[AlertRule, ...] = (
     AlertRule(
         "quota_check:auth",
         "{host}:claude-oauth",
-        "The Claude OAuth credential on a host is expired or unreadable.",
+        "The Claude Code subscription OAuth token on a host is expired or unreadable.",
         "critical",
         "quota_check",
-        triage="The vault token CLAUDE_CODE_OAUTH_TOKEN is expired or "
-        "revoked: mint a new one with `claude setup-token` on a machine "
+        triage="Check CLAUDE_CODE_OAUTH_TOKEN for a Claude Code subscription OAuth token "
+        "(sk-ant-oat…). Mint a fresh token with `claude setup-token` on a machine "
         "that is logged in and store it with `precis secret set "
         "CLAUDE_CODE_OAUTH_TOKEN`; do not log in on the worker host. "
         "Agent ticks there are failing until then.",
@@ -968,7 +968,9 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "warn",
         "lane_health",
         triage="Re-login or repair the lane's credential on its host "
-        "(the alert detail names the parked reason); a green probe "
+        "(the alert detail names the parked reason). For claude-sub, check "
+        "CLAUDE_CODE_OAUTH_TOKEN for a Claude Code subscription OAuth token "
+        "from `claude setup-token`. A green probe "
         "unparks the lane and resolves this — `enabled` stays human.",
     ),
     AlertRule(

@@ -905,7 +905,8 @@ def _launch_build(
             store,
             ref_id,
             "sandbox_run: CLAUDE_CODE_OAUTH_TOKEN is not set in the daemon "
-            "env — the container can't authenticate Claude",
+            "env. Supply a Claude Code subscription OAuth token from "
+            "`claude setup-token`.",
         )
         return
     # podman passes the token by KEY only (value inherited from the

@@ -38,7 +38,7 @@ short note instead of listed row-by-row.
 from __future__ import annotations
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from starlette.responses import Response
 
 from precis import secret_status
@@ -59,6 +59,10 @@ def _short_label(detail: str) -> str:
         return "rate limited"
     if "partner secret missing" in low:
         return "partner missing"
+    if " expects " in low and ". received:" in low:
+        return "wrong format"
+    if "oauth token rejected" in low:
+        return "token rejected"
     if "rejected" in low:
         return "key rejected"
     if "not an email" in low:
@@ -207,7 +211,10 @@ async def set_secret(
     """Store/replace one secret. Blank value ⇒ no-op (write-only guard)."""
     name = name.strip()
     if name and value:
-        vault.set_secret(name, value, store=get_store(request))
+        try:
+            vault.set_secret(name, value, store=get_store(request))
+        except vault.SecretFormatError as exc:
+            return PlainTextResponse(str(exc), status_code=400)
     return RedirectResponse("/secrets", status_code=303)
 
 

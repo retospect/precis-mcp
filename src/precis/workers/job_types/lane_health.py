@@ -22,13 +22,15 @@ the ``_main`` entry prints one ``probe: adapter=<a> outcome=<o>
 key=<k>`` line per adapter — and ``poll`` applies the outcomes through
 :func:`run_lane_health_pass`. The ``claude_p`` line adds
 ``token=present|absent`` and the token's class (``oauth-setup`` for an
-``sk-ant-oat`` setup token, else ``other`` — the log never carries the
-value or more than the 7-char vendor prefix), the CLI's raw
+``sk-ant-oat`` setup token, ``anthropic-api-key`` for a swapped API key,
+or ``other``). A swapped API key leaves the lane unprobed and skips the CLI.
+The log carries the class label without the credential value. After a CLI
+run the line also includes the raw
 ``read=outcome:key``, and a ``result:`` line with its ``result``
 wording verbatim (gr601062): an ``auth`` read on an absent token is a
 host/vault miss, not the lane's verdict, so it applies
-``unprobed``/``vault-miss`` and the summary attributes ``auth (token
-absent)`` vs ``auth (token rejected)``. Host affinity is the registry
+``unprobed``/``vault-miss`` and the summary names the subscription OAuth
+token as absent or rejected. Host affinity is the registry
 ``placement`` row (``repo_checkout``, ``claude_bin``, ``git`` —
 ``claude_bin`` anchors the job to a host that can exercise the claude
 ping; a slice itself needs only the ``builder`` floor since gr676054),
@@ -134,8 +136,8 @@ class _ProbeReading:
     claude ping, the attribution extras the child's log line and the job
     summary carry — ``token`` (``present``|``absent`` in the env the CLI
     was handed), ``token_class`` (``oauth-setup`` for an ``sk-ant-oat``
-    setup token, ``other``, ``-`` when absent — never the value or more
-    than the 7-char vendor prefix), ``read`` (the CLI's raw
+    setup token, ``anthropic-api-key`` for a swapped key, ``other``, or
+    ``-`` when absent), ``read`` (the CLI's raw
     ``outcome:key`` before the vault-miss rewrite) and ``result`` (its
     ``result`` wording verbatim, whitespace-collapsed — no secret)."""
 
@@ -147,9 +149,6 @@ class _ProbeReading:
     result: str | None = None
 
 
-#: The ``claude setup-token`` vendor prefix an ``oauth-setup`` class
-#: names — the log carries the class label, never the prefix itself.
-_OAUTH_SETUP_PREFIX = "sk-ant-oat"
 _OAUTH_SETUP_CLASS = "oauth-setup"
 
 #: The ``result:`` line's cap — the auth verdict's phrases are far
@@ -197,6 +196,7 @@ def _probe_claude_p(env: dict[str, str] | None = None) -> _ProbeReading:
     ``auth:not-logged-in``'s park. ``env`` defaults to
     :func:`_claude_ping_env`; the ``secret_status`` probe group passes
     the token it resolved so /secrets runs the same ping."""
+    from precis.secrets import ANTHROPIC_API_KEY_PREFIX, CLAUDE_CODE_OAUTH_TOKEN_PREFIX
     from precis.utils import claude_oauth
     from precis.workers.job_types._slice_adapters import (
         claude_bin,
@@ -205,10 +205,17 @@ def _probe_claude_p(env: dict[str, str] | None = None) -> _ProbeReading:
 
     env = _claude_ping_env() if env is None else env
     token = env.get(claude_oauth.ENV_VAR) or ""
+    if token.startswith(ANTHROPIC_API_KEY_PREFIX):
+        return _ProbeReading(
+            "unprobed",
+            "api-key-in-oauth-slot",
+            token="present",
+            token_class="anthropic-api-key",
+        )
     token_state = "present" if token else "absent"
     token_class = (
         _OAUTH_SETUP_CLASS
-        if token.startswith(_OAUTH_SETUP_PREFIX)
+        if token.startswith(CLAUDE_CODE_OAUTH_TOKEN_PREFIX)
         else ("other" if token else "-")
     )
     argv = [
@@ -661,18 +668,29 @@ def _probe_lines(log_text: str) -> dict[str, _ProbeReading]:
 
 def _summary_outcome(outcome: str, reading: _ProbeReading | None) -> str:
     """The job-summary token for one lane: a ``claude_p`` pass whose CLI
-    read ``auth`` is attributed — ``auth (token absent)`` when the env
+    read ``auth`` is attributed to the subscription OAuth token when the env
     handed the ping no token (applied as ``unprobed``/``vault-miss``) or
-    ``auth (token rejected)`` when it reached the CLI and failed — so
+    rejected when it reached the CLI and failed — so
     one read of the card says which side to fix (gr601062)."""
     if reading is None:
         return outcome
+    from precis.secrets import (
+        ANTHROPIC_API_KEY_LABEL,
+        CLAUDE_CODE_OAUTH_TOKEN,
+        CLAUDE_CODE_OAUTH_TOKEN_LABEL,
+    )
+
+    if reading.key == "api-key-in-oauth-slot":
+        return (
+            f"{outcome} ({CLAUDE_CODE_OAUTH_TOKEN} expects "
+            f"{CLAUDE_CODE_OAUTH_TOKEN_LABEL}, received {ANTHROPIC_API_KEY_LABEL})"
+        )
     raw = (reading.read or "").partition(":")[0] or reading.outcome
     if raw != "auth":
         return outcome
     if reading.token == "absent":
-        return "auth (token absent)"
-    return "auth (token rejected)"
+        return f"auth ({CLAUDE_CODE_OAUTH_TOKEN_LABEL} absent)"
+    return f"auth ({CLAUDE_CODE_OAUTH_TOKEN_LABEL} rejected)"
 
 
 def poll(ctx: Any, handle: Any) -> bool:

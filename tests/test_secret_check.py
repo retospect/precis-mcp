@@ -94,7 +94,13 @@ def _patch_real_probes(
         "is_available",
         lambda n, store=None: n != "ACATOME_CROSSREF_MAILTO",
     )
-    monkeypatch.setattr(secret_status, "get_secret", lambda n, store=None: _SENTINEL)
+    monkeypatch.setattr(
+        secret_status,
+        "get_secret",
+        lambda n, store=None: (
+            f"sk-ant-api03-{_SENTINEL}" if n == "ANTHROPIC_API_KEY" else _SENTINEL
+        ),
+    )
     monkeypatch.setattr(secret_status, "list_secrets", lambda *, store: [])
 
 
@@ -581,6 +587,24 @@ def test_present_and_file_refuse_traversal(
 # ── gr601062: the claude_oauth probe group runs the lane's own ping ────
 
 
+@pytest.mark.asyncio
+async def test_anthropic_probe_refuses_subscription_token() -> None:
+    async def unexpected_request(request: httpx.Request) -> httpx.Response:
+        pytest.fail("the API probe must not send a subscription OAuth token")
+
+    token = "sk-ant-oat" + "01-synthetic-sentinel"
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(unexpected_request)
+    ) as client:
+        result = await secret_status._probe_anthropic(
+            client, {"ANTHROPIC_API_KEY": token}
+        )
+    assert result.state == "bad"
+    assert "ANTHROPIC_API_KEY expects Anthropic API key" in result.detail
+    assert "Received: Claude Code subscription OAuth token" in result.detail
+    assert token not in result.detail
+
+
 def test_claude_oauth_probe_group_registered() -> None:
     """gr601062: /secrets verifies the OAuth token by the same
     ``claude -p`` ping the lane probe runs — ok/rejected, not bare
@@ -622,15 +646,24 @@ def test_claude_oauth_probe_runs_the_lane_ping(
         async with httpx.AsyncClient() as client:
             return await secret_status._probe_claude_oauth(client, values)
 
-    rejected = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": _SENTINEL}))
+    wrong = "sk-ant-api" + "03-synthetic-sentinel"
+    mismatch = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": wrong}))
+    assert mismatch.state == "bad"
+    assert "Received: Anthropic API key" in mismatch.detail
+    assert wrong not in mismatch.detail
+    assert envs == []
+
+    token = "sk-ant-oat" + f"01-{_SENTINEL}"
+    rejected = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": token}))
     assert rejected.state == "bad"
     assert "rejected" in rejected.detail
-    assert envs[0]["CLAUDE_CODE_OAUTH_TOKEN"] == _SENTINEL
+    assert "Claude Code subscription OAuth token" in rejected.detail
+    assert envs[0]["CLAUDE_CODE_OAUTH_TOKEN"] == token
     assert _SENTINEL not in rejected.detail
 
-    ok = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": "t"}))
+    ok = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": token}))
     assert ok.state == "ok"
 
-    unjudgeable = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": "t"}))
+    unjudgeable = asyncio.run(call({"CLAUDE_CODE_OAUTH_TOKEN": token}))
     assert unjudgeable.state == "unknown"
     assert "cli-missing" in unjudgeable.detail

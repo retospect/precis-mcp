@@ -1106,9 +1106,9 @@ def _build_agent_result(res: Any, *, duration_s: float) -> AgentResult:
     ):
         raise ClaudeAgentError(
             "claude -p (agent) returned but is not logged in. "
-            "The vault token CLAUDE_CODE_OAUTH_TOKEN is missing or "
-            "revoked in the vault — mint a new one with `claude "
-            "setup-token` on a machine that is logged in and store it "
+            "Check the Claude Code subscription OAuth token "
+            "(CLAUDE_CODE_OAUTH_TOKEN). To replace it, run `claude "
+            "setup-token` on a machine that is logged in and store the token "
             "with `precis secret set CLAUDE_CODE_OAUTH_TOKEN`.",
             stdout=res.stdout,
             stderr=res.stderr,

@@ -147,6 +147,15 @@ Because step 5 is last, this rotation has no outage — do it whenever.
 
 ## `CLAUDE_CODE_OAUTH_TOKEN`
 
+Use the vault key that matches the credential's source and billing.
+
+| Vault key | Credential | Where to get it |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Anthropic API key, usage-billed (`sk-ant-api…`) | Anthropic Console |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code subscription OAuth token, long-lived (`sk-ant-oat…`) | `claude setup-token` |
+
+The web secrets editor and `precis secret set` check the format before saving.
+
 **One store, one edit.** Since 2026-08-07 `ensure_oauth_token` (both mirrors,
 `utils/claude_oauth.py` + `asa_bot/oauth.py`) resolves env → vault →
 `~/.secrets/pw/CLAUDE_CODE_OAUTH_TOKEN`. The per-user `~/.claude_oauth_token`
@@ -155,7 +164,7 @@ every deploy. Before that change this rotation was unreliable in a way that
 gave no signal: the file was read *first*, so a rotated vault value was
 silently ignored on every host that still had a stale copy.
 
-1. Mint a fresh long-lived token: `claude setup-token` as yourself.
+1. Run `claude setup-token` as yourself to mint a fresh Claude Code subscription OAuth token.
 2. `precis secret set CLAUDE_CODE_OAUTH_TOKEN` against prod on the owner DSN
    (or the web secrets editor) — an `agent_rw` DSN is refused (0307). No deploy needed — daemons pick it up within the 60s
    `secrets._CACHE_TTL_SECONDS`.

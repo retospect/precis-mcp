@@ -501,10 +501,8 @@ def validate_submit(
     if not _secrets.get_secret("CLAUDE_CODE_OAUTH_TOKEN"):
         return (
             "sandbox_run: CLAUDE_CODE_OAUTH_TOKEN is not set in the daemon "
-            "env. The container authenticates Claude via a dedicated "
-            "long-lived OAuth token (Max) inherited through --env; without "
-            "it the run can't authenticate. Set it on the sandbox host's "
-            "worker daemon."
+            "env. Supply a Claude Code subscription OAuth token from "
+            "`claude setup-token` on the sandbox host's worker daemon."
         )
     return None
 

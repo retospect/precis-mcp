@@ -242,6 +242,31 @@ def test_probe_claude_p_classifies_a_logged_out_ping(
     assert r.result == "Not logged in · Please run /login"
 
 
+def test_claude_probe_refuses_api_key_in_oauth_slot(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    value = "sk-ant-api" + "03-synthetic-sentinel"
+
+    def fail_run(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("the subscription probe must not launch with an API key")
+
+    monkeypatch.setattr(
+        lane_health, "_claude_ping_env", lambda: {"CLAUDE_CODE_OAUTH_TOKEN": value}
+    )
+    monkeypatch.setattr(lane_health.subprocess, "run", fail_run)
+    assert lane_health._main(["probe", "claude_p"]) == 0
+    stdout = capsys.readouterr().out
+    assert value not in stdout
+    reading = lane_health._probe_lines(stdout)["claude_p"]
+    assert (reading.outcome, reading.key) == ("unprobed", "api-key-in-oauth-slot")
+    summary = lane_health._summary_outcome(reading.outcome, reading)
+    assert (
+        "CLAUDE_CODE_OAUTH_TOKEN expects Claude Code subscription OAuth token"
+        in summary
+    )
+    assert "received Anthropic API key" in summary
+
+
 def test_probe_claude_p_timeout_is_unprobed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -983,8 +1008,7 @@ def test_probe_child_log_line_present_ok(
 def test_poll_summary_attributes_an_auth_read_to_the_plumbing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The job card's read of a vault-miss pass: ``auth (token absent)`` —
-    the applied ``unprobed`` parks nothing."""
+    """The job card names the missing OAuth token while the lane stays unprobed."""
     use_lanes(monkeypatch, seed_lane("claude-sub"))
     calls = _capture(monkeypatch, {})
     log_path = tmp_path / "j.log"
@@ -1005,7 +1029,7 @@ def test_poll_summary_attributes_an_auth_read_to_the_plumbing(
     assert lane_health.poll(ctx, handle) is True
     assert ctx.status == "succeeded"
     [summary] = [t for k, t in ctx.chunks if k == "job_summary"]
-    assert "claude-sub auth (token absent)" in summary
+    assert "claude-sub auth (Claude Code subscription OAuth token absent)" in summary
     assert calls["health"] == [("claude-sub", "unprobed")]
     assert calls["park"] == calls["unpark"] == []
 
@@ -1014,7 +1038,7 @@ def test_poll_summary_attributes_an_auth_read_to_the_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The token reached the CLI and was refused: the summary reads
-    ``auth (token rejected)`` and the lane parks on the auth key."""
+    that the subscription OAuth token was rejected and the lane parks on the auth key."""
     use_lanes(monkeypatch, seed_lane("claude-sub"))
     calls = _capture(monkeypatch, {})
     log_path = tmp_path / "j.log"
@@ -1035,5 +1059,5 @@ def test_poll_summary_attributes_an_auth_read_to_the_token(
     assert lane_health.poll(ctx, handle) is True
     assert ctx.status == "succeeded"
     [summary] = [t for k, t in ctx.chunks if k == "job_summary"]
-    assert "claude-sub auth (token rejected)" in summary
+    assert "claude-sub auth (Claude Code subscription OAuth token rejected)" in summary
     assert calls["park"] == [("claude-sub", "auth:not-logged-in")]

@@ -11,7 +11,7 @@ by app-boot import.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -45,6 +45,8 @@ def test_secrets_page_renders_masked_inventory(
     assert "data-secret-entry-count" in r.text
     assert "Entered: 0 chars · 0 lines" in r.text
     assert "not the saved value or its validity" in r.text
+    assert "Anthropic API key for usage-billed API calls" in r.text
+    assert "Claude Code subscription OAuth token for headless" in r.text
 
 
 def test_secrets_set_writes_and_redirects(
@@ -79,6 +81,53 @@ def test_secrets_set_blank_value_is_noop(
     )
     assert r.status_code == 303
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix", "expected", "supplied"),
+    [
+        (
+            "ANTHROPIC_API_KEY",
+            "sk-ant-oat",
+            "Anthropic API key",
+            "Claude Code subscription OAuth token",
+        ),
+        (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "sk-ant-api",
+            "Claude Code subscription OAuth token",
+            "Anthropic API key",
+        ),
+        (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "arbitrary",
+            "Claude Code subscription OAuth token",
+            "unrecognized or malformed credential",
+        ),
+    ],
+)
+def test_secrets_set_rejects_wrong_claude_credential(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    prefix: str,
+    expected: str,
+    supplied: str,
+) -> None:
+    from precis_web.routes import secrets
+
+    class UnwritableStore:
+        @property
+        def pool(self) -> NoReturn:
+            pytest.fail("invalid credentials must be rejected before opening the vault")
+
+    monkeypatch.setattr(secrets, "get_store", lambda request: UnwritableStore())
+    value = f"{prefix}-synthetic-sentinel"
+    r = client.post("/secrets/set", data={"name": name, "value": value})
+    assert r.status_code == 400
+    assert f"{name} expects {expected}" in r.text
+    assert f"Received: {supplied}" in r.text
+    assert value not in r.text
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])

@@ -59,6 +59,13 @@ from typing import TYPE_CHECKING
 import httpx
 
 from precis.secrets import (
+    ANTHROPIC_API_KEY,
+    ANTHROPIC_API_KEY_LABEL,
+    ANTHROPIC_API_KEY_PREFIX,
+    CLAUDE_CODE_OAUTH_TOKEN,
+    CLAUDE_CODE_OAUTH_TOKEN_LABEL,
+    CLAUDE_CODE_OAUTH_TOKEN_PREFIX,
+    claude_credential_error,
     get_secret,
     is_available,
     is_infra_secret,
@@ -115,19 +122,20 @@ KNOWN_SECRETS: tuple[SecretSpec, ...] = (
         probe_group=None,
     ),
     SecretSpec(
-        name="ANTHROPIC_API_KEY",
-        purpose="Anthropic API key for the cloud rungs of the LLM ladder.",
+        name=ANTHROPIC_API_KEY,
+        purpose=f"{ANTHROPIC_API_KEY_LABEL} for usage-billed API calls.",
         get_url="https://console.anthropic.com/settings/keys",
-        get_blurb="Create a key in the Anthropic console and paste it here.",
+        get_blurb=f"Create a key in the Anthropic Console and paste it here "
+        f"({ANTHROPIC_API_KEY_PREFIX}…).",
         cost="paid — usage-billed",
         probe_group="anthropic",
     ),
     SecretSpec(
-        name="CLAUDE_CODE_OAUTH_TOKEN",
-        purpose="Auth for daemon-spawned `claude -p` agent runs.",
+        name=CLAUDE_CODE_OAUTH_TOKEN,
+        purpose=f"{CLAUDE_CODE_OAUTH_TOKEN_LABEL} for headless `claude -p` runs.",
         get_url="https://code.claude.com/docs/en/cli-reference",
-        get_blurb="Run `claude setup-token` on any machine you're already "
-        "logged into, and paste the token it prints here.",
+        get_blurb=f"Run `claude setup-token` where you're signed in to Claude Code "
+        f"and paste the long-lived token it prints ({CLAUDE_CODE_OAUTH_TOKEN_PREFIX}…).",
         cost="included with a Claude subscription",
         probe_group="claude_oauth",
     ),
@@ -644,14 +652,22 @@ def _quiet_probe_logs() -> Iterator[None]:
 async def _probe_anthropic(
     client: httpx.AsyncClient, values: dict[str, str]
 ) -> CheckResult:
+    value = values[ANTHROPIC_API_KEY]
+    if error := claude_credential_error(ANTHROPIC_API_KEY, value):
+        return CheckResult("bad", error)
     r = await client.get(
         "https://api.anthropic.com/v1/models",
         headers={
-            "x-api-key": values["ANTHROPIC_API_KEY"],
+            "x-api-key": value,
             "anthropic-version": "2023-06-01",
         },
     )
-    return _classify_status(r.status_code)
+    result = _classify_status(r.status_code)
+    if result.state == "bad":
+        return CheckResult(
+            "bad", f"HTTP {r.status_code} — {ANTHROPIC_API_KEY_LABEL} rejected"
+        )
+    return result
 
 
 async def _probe_perplexity(
@@ -861,14 +877,20 @@ async def _probe_claude_oauth(
     from precis.utils import claude_oauth
     from precis.workers.job_types import lane_health
 
+    value = values[CLAUDE_CODE_OAUTH_TOKEN]
+    if error := claude_credential_error(CLAUDE_CODE_OAUTH_TOKEN, value):
+        return CheckResult("bad", error)
     env = lane_health._claude_ping_env()
-    env[claude_oauth.ENV_VAR] = values["CLAUDE_CODE_OAUTH_TOKEN"]
+    env[claude_oauth.ENV_VAR] = value
     reading = await asyncio.to_thread(lane_health._probe_claude_p, env)
     if reading.outcome == "ok":
         return CheckResult("ok", "verified")
     raw, _sep, raw_key = (reading.read or "").partition(":")
     if raw == "auth":
-        return CheckResult("bad", f"token rejected ({raw_key or reading.key})")
+        return CheckResult(
+            "bad",
+            f"{CLAUDE_CODE_OAUTH_TOKEN_LABEL} rejected ({raw_key or reading.key})",
+        )
     return CheckResult(
         "unknown", f"{reading.key or reading.outcome} — could not verify"
     )

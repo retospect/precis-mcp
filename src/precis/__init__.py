@@ -59,7 +59,10 @@ plugins and bridges sharing the repo:
   personal connections reach their allowlisted help through tools.
 - *Storage.* ``store/`` (psycopg3 pool, forward-only ``Migrator``, composed
   sub-stores) over ``migrations/``; ``settings.py`` / ``secrets.py`` are the
-  DB-resident config and vault layers.
+  DB-resident config and vault layers. Claude credential writes check the
+  format before storing so the CLI and web editor both catch swapped
+  credentials. Vault keys match the upstream environment names so existing
+  rows, bootstrap files and child process configuration keep working.
 - *The factory.* ``ingest/`` (PDF to refs + chunks, embeddings left NULL),
   ``workers/`` (derived-queue passes, schedule cadences, job executors; fill
   embeddings, cards, classification), ``jobs/``, ``backfill/``, ``quest/`` (the

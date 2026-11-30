@@ -11,7 +11,7 @@ Cause (2026-07-13Z): the subprocess inherited env but set no
 `CLAUDE_CODE_OAUTH_TOKEN`, so `claude` fell back to the interactive keychain
 credential `/Users/hermes/.claude/.credentials.json`, which is **short-lived <!-- home-path: allow — the real path on the named host -->
 (~1 day)** and had expired (`claude: Not logged in · Please run /login`). The
-long-lived token (from `claude setup-token`, ~1 year) was fine — asa just
+Claude Code subscription OAuth token (from `claude setup-token`, ~1 year) was fine — asa just
 wasn't wired to it.
 
 Fix: `src/asa_bot/oauth.py::ensure_oauth_token(env)` fills
