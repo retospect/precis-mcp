@@ -26,6 +26,9 @@ lives in ``_patent_xml.py``.
 Errors:
     OpsClientMissing — ``epo_ops`` cannot be imported; its own class so
                      callers tell it apart by type, not message text.
+    OpsLocalStorageError — the local middleware cache or throttle
+                     history is unavailable (unwritable Precis cache
+                     dir); a local fault, not an OPS one (gr814614).
     OpsAuthError   — bad/expired credentials.
     OpsHttpError   — any other non-2xx, with status + body preview.
     OpsQuotaError  — fair-use quota exceeded (X-Throttling-Control).
@@ -42,8 +45,14 @@ OPS; unit tests use a ``FakeOpsClient`` from this module.
 
 from __future__ import annotations
 
+import dbm
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+import requests
+
+from precis.config import cache_root
 
 # ---------------------------------------------------------------------------
 # Errors
@@ -56,6 +65,10 @@ class OpsError(Exception):
 
 class OpsClientMissing(OpsError):
     """``python-epo-ops-client`` cannot be imported (broken venv)."""
+
+
+class OpsLocalStorageError(OpsError):
+    """The local middleware cache or throttle history is unavailable."""
 
 
 class OpsAuthError(OpsError):
@@ -77,6 +90,13 @@ class OpsHttpError(OpsError):
 
 class OpsNotFound(OpsError):
     """OPS returned 404 — the patent doesn't exist (or isn't published)."""
+
+
+#: Exceptions the middlewares' local storage raises when the Precis
+#: cache dir is unwritable: dogpile's ``cache.dbm`` (``dbm.error`` is a
+#: tuple of every backend's error class, all OSError-flavoured) and the
+#: throttler's SQLite history.
+_LOCAL_STORAGE_EXC = dbm.error + (sqlite3.Error,)
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +172,9 @@ class OpsClient:
             return self._inner
         try:
             import epo_ops
+            from dogpile.cache import make_region
+            from epo_ops.middlewares.cache.dogpile.dogpile import DEFAULT_TIMEOUT
+            from epo_ops.middlewares.throttle.storages import SQLite
         except ImportError as e:
             raise OpsClientMissing(
                 "python-epo-ops-client is not installed (core dep — broken "
@@ -159,15 +182,29 @@ class OpsClient:
                 "precis-mcp`"
             ) from e
 
-        self._inner = epo_ops.Client(
-            key=self._key,
-            secret=self._secret,
-            accept_type="xml",
-            middlewares=[
-                epo_ops.middlewares.Dogpile(),
-                epo_ops.middlewares.Throttler(),
-            ],
-        )
+        try:
+            root = cache_root("patent-ops")
+            root.mkdir(parents=True, exist_ok=True)
+            region = make_region().configure(
+                "dogpile.cache.dbm",
+                expiration_time=DEFAULT_TIMEOUT,
+                arguments={"filename": str(root / "cache.dbm")},
+            )
+            self._inner = epo_ops.Client(
+                key=self._key,
+                secret=self._secret,
+                accept_type="xml",
+                middlewares=[
+                    epo_ops.middlewares.Dogpile(region=region),
+                    epo_ops.middlewares.Throttler(
+                        history_storage=SQLite(
+                            db_path=str(root / "throttle_history.db")
+                        )
+                    ),
+                ],
+            )
+        except _LOCAL_STORAGE_EXC as e:
+            raise OpsLocalStorageError("local patent OPS cache is unavailable") from e
         return self._inner
 
     # -- public methods -------------------------------------------------
@@ -268,6 +305,22 @@ class OpsClient:
         and (sometimes) attaches the HTTP status. We sniff for
         common failure modes by string content + response code.
         """
+        if isinstance(exc, sqlite3.Error):
+            return OpsLocalStorageError(
+                "local patent OPS throttle history is unavailable"
+            )
+        # The dogpile backend re-opens ``cache.dbm`` (and its lock
+        # files) on every get/set, so a cache that loses access after
+        # init raises OSError/dbm.error *inside* the OPS call — the
+        # same read-only-local-file failure the constructor guards
+        # against (gr814614). ``requests`` exceptions are OSError
+        # subclasses too, but they're upstream failures and the HTTP
+        # branches below own them.
+        if isinstance(exc, dbm.error) and not isinstance(
+            exc, requests.RequestException
+        ):
+            return OpsLocalStorageError("local patent OPS cache is unavailable")
+
         # ``requests.HTTPError`` carries the code on ``.response``,
         # not ``.status_code`` — without the fallback every real
         # upstream HTTP failure classified by body-text sniffing
@@ -373,6 +426,7 @@ __all__ = [
     "OpsClientProto",
     "OpsError",
     "OpsHttpError",
+    "OpsLocalStorageError",
     "OpsNotFound",
     "OpsQuotaError",
     "OpsSearchResponse",

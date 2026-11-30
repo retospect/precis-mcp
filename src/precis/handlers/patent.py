@@ -43,6 +43,7 @@ from precis.patent.ops import (
     OpsClientProto,
     OpsError,
     OpsHttpError,
+    OpsLocalStorageError,
     OpsQuotaError,
 )
 from precis.patent.slug import looks_like_docdb, parse_docdb_id
@@ -94,6 +95,9 @@ _LIST_PAGE_LIMIT = 50
 
 # Default page size for the OPS remote leg.
 _DEFAULT_REMOTE_PAGE = 20
+_OPS_STORAGE_NEXT = (
+    "ask the operator to restore write access to the patent-ops cache and retry"
+)
 
 
 def _remote_error_label(exc: OpsError) -> str:
@@ -108,6 +112,8 @@ def _remote_error_label(exc: OpsError) -> str:
     """
     if isinstance(exc, OpsClientMissing):
         cause = "client not installed"
+    elif isinstance(exc, OpsLocalStorageError):
+        cause = "local cache unavailable"
     elif isinstance(exc, OpsAuthError):
         cause = "auth"
     elif isinstance(exc, OpsQuotaError):
@@ -300,12 +306,21 @@ class PatentHandler(Handler):
                     embedder=self.embedder,
                     raw_root=self.raw_root,
                 )
-            except NotFound:
-                raise
+            except OpsLocalStorageError as e:
+                log.warning("patent OPS local storage failed", exc_info=True)
+                raise Upstream(
+                    str(e),
+                    next=_OPS_STORAGE_NEXT,
+                ) from e
             except OpsError as e:
-                raise NotFound(
-                    f"could not fetch patent {slug!r} from OPS: {e}",
-                    next="check EPO OPS credentials and quota",
+                next_step = (
+                    "check EPO OPS credentials and quota"
+                    if isinstance(e, (OpsAuthError, OpsQuotaError))
+                    else f"get(kind='patent', id={slug!r})"
+                )
+                raise Upstream(
+                    f"could not fetch patent {slug!r} from OPS ({type(e).__name__})",
+                    next=next_step,
                 ) from e
             ref = self.store.get_ref(kind="patent", id=result.slug)
             if ref is None:
@@ -450,6 +465,8 @@ class PatentHandler(Handler):
                     # search, so it must not render as an ordinary
                     # zero-result response (gr340056).
                     if reach == "remote":
+                        if isinstance(e, OpsLocalStorageError):
+                            raise Upstream(str(e), next=_OPS_STORAGE_NEXT) from e
                         raise Upstream(
                             f"remote OPS search failed ({type(e).__name__}): {e}",
                             next=("retry shortly, or check EPO OPS credentials/quota"),

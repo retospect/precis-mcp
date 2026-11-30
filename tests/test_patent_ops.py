@@ -13,7 +13,10 @@ No network: a stub inner client stands in for ``epo_ops.Client``.
 
 from __future__ import annotations
 
+import dbm
+import sqlite3
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,6 +29,7 @@ from precis.patent.ops import (
     OpsClientMissing,
     OpsError,
     OpsHttpError,
+    OpsLocalStorageError,
     OpsNotFound,
     OpsQuotaError,
 )
@@ -59,6 +63,55 @@ def _http_error(status: int) -> requests.HTTPError:
     response = requests.Response()
     response.status_code = status
     return requests.HTTPError(f"{status} Client Error", response=response)
+
+
+def test_readonly_throttle_history_is_local_storage_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    ops = OpsClient(key="k", secret="s")
+    client = ops._client()
+    history = client.middlewares[1].history
+    root = tmp_path / "precis" / "patent-ops"
+    assert Path(history.db_path) == root / "throttle_history.db"
+    assert history.delay_for("retrieval") == 0
+    history.db.execute("PRAGMA query_only = ON")
+
+    def published_data(**_kwargs: Any) -> None:
+        history.delay_for("retrieval")
+
+    monkeypatch.setattr(client, "published_data", published_data)
+    try:
+        with pytest.raises(
+            OpsLocalStorageError, match="local patent OPS throttle history"
+        ):
+            ops.biblio("us7480842b1")
+    finally:
+        history.db.close()
+
+
+def test_readonly_response_cache_is_local_storage_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dogpile ``cache.dbm`` failure at request time is local too.
+
+    The backend re-opens the dbm file on every get/set, so a cache
+    that loses access after ``_client()`` init raises
+    OSError/``dbm.error`` *inside* the OPS call — it must map to
+    ``OpsLocalStorageError``, not generic ``OpsError`` (gr814614).
+    """
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    ops = OpsClient(key="k", secret="s")
+    client = ops._client()
+    region = client.middlewares[0].region
+    region.backend.filename = str(tmp_path / "gone" / "cache.dbm")
+
+    def published_data(**_kwargs: Any) -> None:
+        region.get("epo-ops-k")
+
+    monkeypatch.setattr(client, "published_data", published_data)
+    with pytest.raises(OpsLocalStorageError, match="local patent OPS cache"):
+        ops.biblio("us7480842b1")
 
 
 class TestSearchZeroHit404:
@@ -115,6 +168,21 @@ class TestWrapExc:
         err = OpsClient._wrap_exc(_http_error(403))
         assert isinstance(err, OpsHttpError)
         assert err.status == 403
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            PermissionError("cache.dbm is read-only"),
+            dbm.error[0]("cache.dbm is read-only"),
+            sqlite3.OperationalError("attempt to write a readonly database"),
+        ],
+    )
+    def test_local_storage_errors_map(self, exc: Exception) -> None:
+        # The same read-only-local-file faults the ``_client()`` init
+        # guards against can surface at request time — the dogpile
+        # backend re-opens ``cache.dbm`` on every get/set (gr814614).
+        err = OpsClient._wrap_exc(exc)
+        assert isinstance(err, OpsLocalStorageError)
 
     def test_untyped_exception_is_ops_error(self) -> None:
         assert isinstance(OpsClient._wrap_exc(Exception("boom")), OpsError)

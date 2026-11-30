@@ -23,6 +23,7 @@ from precis.patent.ops import (
     OpsClientMissing,
     OpsError,
     OpsHttpError,
+    OpsLocalStorageError,
     OpsQuotaError,
 )
 from precis.store import Store, Tag
@@ -208,6 +209,35 @@ class TestGetIngestFlow:
         )
         with pytest.raises(NotFound, match="not found at OPS"):
             h.get(id="ep9999999z9")
+
+    @pytest.mark.parametrize(
+        ("failure", "hint"),
+        [
+            (
+                OpsLocalStorageError("local throttle history is unavailable"),
+                "restore write access",
+            ),
+            (
+                OpsHttpError(503, "opaque response"),
+                "get(kind='patent', id='us7480842b1')",
+            ),
+        ],
+    )
+    def test_get_fetch_failure_is_upstream(
+        self, store: Store, raw_root: Path, failure: OpsError, hint: str
+    ) -> None:
+        slug = "us7480842b1"
+        handler = PatentHandler(
+            hub=Hub(store=store, embedder=MockEmbedder(dim=store.embedding_dim())),
+            ops=FakeOpsClient(raises={("biblio", slug): failure}),
+            raw_root=raw_root,
+        )
+        with pytest.raises(Upstream) as exc:
+            handler.get(id=slug)
+        assert hint in str(exc.value.next)
+        assert "credentials" not in str(exc.value.next)
+        assert "opaque response" not in str(exc.value)
+        assert store.get_ref(kind="patent", id=slug) is None
 
 
 # ---------------------------------------------------------------------------
