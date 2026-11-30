@@ -76,8 +76,11 @@ search(kind="gripe", args={"project": "precis"})
 File each pain point with the exact command, expected result, and actual
 result; no diagnosis or proposed fix is needed. Dogfooding reports add
 `tags=['dogfood', 'topic:<area>']`. A read-only agent reports `FRICTION`
-with those details to its coordinator, who files it. A title is optional: `title=` is accepted and
-becomes the first line of the body (the title is just the first line). The system tags it
+with those details to its coordinator, who files it. If the brief forbids
+filing, report a missing affordance as `MISSING AFFORDANCE: <what you needed>;
+used <detour>`. The caller files it. Follow your handoff contract: keep any
+required opening verdict first and any required final `tests:` marker last.
+A title is optional: `title=` becomes the body's first line. The system tags it
 `STATUS:open` automatically (a `friction`-tagged filing is held instead — see
 "Show me the held friction filings").
 
@@ -106,8 +109,7 @@ their own too — a tick's `needs` lands as a `quest:<id>` +
 sighting becomes a comment automatically.
 
 Well-formed-but-useless results are friction too — empty labels,
-placeholder text, an unhelpful default view. Record the exact command,
-expected result, and actual result.
+placeholder text, an unhelpful default view.
 
 <!-- write -->
 Misled by a skill? Every skill ends with a ready-made line: add

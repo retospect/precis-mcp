@@ -21,6 +21,7 @@ from precis.plans import lanes as L
 from precis.plans import release as R
 from precis.plans import route as _route
 from precis.plans import templates as T
+from precis.plans.todo_chain import REPORT_BOUNDARY
 from precis.store import Store
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.workers import job_types as job_types_pkg
@@ -8117,6 +8118,82 @@ def test_parse_verdict_marker_edge_cases() -> None:
     )
 
 
+def test_parse_verdict_drops_affordance_report_lines() -> None:
+    """gr677004/td770686: ``MISSING AFFORDANCE:`` report lines stay in
+    the posted handoff but are no verdict evidence — the parsed rest
+    excludes them, and a detour's glued ``review: FIX — …`` prose never
+    turns a LAND into a FIX."""
+    pushed = "2" * 40
+    assert pd.parse_verdict(
+        f"review: LAND — verified head {pushed}\n\n"
+        "MISSING AFFORDANCE: MCP diff read; used the tick's landed: line"
+    ) == ("LAND", f"verified head {pushed}")
+    # A glued LAND token plus a report line whose detour quotes a FIX
+    # token: without the drop the fallback's FIX-with-findings wins.
+    assert pd.parse_verdict(
+        "handoff: read the diff, it is clean."
+        f"review: LAND — verified head {pushed}\n"
+        "MISSING AFFORDANCE: a second opinion; used: review: FIX — phantom"
+    ) == ("LAND", f"verified head {pushed}")
+
+
+@pytest.mark.parametrize("word", ["FIX", "REVERT"])
+@pytest.mark.parametrize("separator", ["—", "–", "-", ": —"])
+def test_parse_verdict_requires_a_reason_after_a_report_boundary(
+    word: str, separator: str
+) -> None:
+    assert (
+        pd.parse_verdict(f"review: {word}\n{_AFFORDANCE_REPORT}\n{separator}") is None
+    )
+
+
+def test_verdict_heads_drop_affordance_report_lines() -> None:
+    """gr677004/td770686: a report line's ``verified head <sha>`` detour
+    is never a judged head — only the verdict's own scan remains."""
+    h1, h2 = "1" * 40, "2" * 40
+    raw = (
+        f"review: LAND — verified head {h1}\n"
+        f"MISSING AFFORDANCE: MCP diff read; used a separately verified head {h2}"
+    )
+    assert pd._verdict_heads(raw) == [h1]
+
+
+_AFFORDANCE_REPORT = "MISSING AFFORDANCE: MCP diff read; used the tick's notes"
+
+
+@pytest.mark.parametrize("prefix", ["", "handoff: "])
+@pytest.mark.parametrize(
+    ("first", "last", "expected"),
+    [
+        ("review: REVERT —", "(read-only, tests not run)", None),
+        ("review: FIX —", "(read-only, tests not run)", None),
+        ("review: FIX — a", "b", ("FIX", "a\nb")),
+        (
+            f"review: LAND — verified head {'2' * 40}",
+            "(read-only, tests not run)",
+            ("LAND", f"verified head {'2' * 40}"),
+        ),
+        ("review:", f"LAND — verified head {'2' * 40}", None),
+        ("Read the diff.review: FIX — a", "b", ("FIX", "a\nb")),
+    ],
+)
+def test_parse_verdict_masks_reports_and_cleans_the_rest(
+    prefix: str, first: str, last: str, expected: tuple[str, str] | None
+) -> None:
+    result = pd.parse_verdict(f"{prefix}{first}\n{_AFFORDANCE_REPORT}\n{last}")
+    if result is not None:
+        assert all(REPORT_BOUNDARY not in field for field in result)
+    assert result == expected
+
+
+def test_parse_verdict_allows_whitespace_before_verdict_word() -> None:
+    pushed = "2" * 40
+    assert pd.parse_verdict(f"review:\nLAND — verified head {pushed}") == (
+        "LAND",
+        f"verified head {pushed}",
+    )
+
+
 # Verbatim glued tails of the hand-off comments the td573503/td573504
 # reviewer jobs posted (jo573513 and jo573551 on td573503, jo573561 and
 # jo573574 on td573504) — the exact texts the parser missed (gr573564).
@@ -8465,6 +8542,90 @@ def test_preland_review_land_on_a_stale_head_holds_the_land(
     assert any("td730820" in n for n in res.notes)
     # The rejected verdict is not re-read: a second pass makes no note.
     assert not any("td730820" in n for n in pd.run_pass(store).notes)
+
+
+def test_preland_review_land_report_line_never_corroborates_a_stale_head(
+    store: Store,
+) -> None:
+    """gr677004/td770686: a ``MISSING AFFORDANCE:`` report line stays in
+    the posted handoff but is no verdict evidence — a LAND whose verdict
+    names a stale head does not mint the held land even when a report
+    line's detour names the pushed tip as a "verified head"."""
+    h1, h2 = "1" * 40, "2" * 40
+    verdict = (
+        f"review: LAND — verified head {h1}\n\n"
+        "The diff read clean.\n\n"
+        "MISSING AFFORDANCE: MCP read of the pushed diff; used a "
+        f"separately verified head {h2}"
+    )
+    mint = _reviewed_pending(store, verdict, head=h2)
+    build, review = mint.ids["build"], mint.ids["review"]
+    res = pd.run_pass(store)
+    assert res.reviews == 0
+    assert not any(
+        m.get("job_type") == "land_slice" for _jid, m in _jobs_under(store, build)
+    )
+    assert isinstance(_meta(store, build).get("pending_land"), dict)
+    assert _status(store, review) == "open"
+    assert _meta(store, review)["review"]["verdict"] is None
+    assert any("td730820" in n for n in res.notes)
+    # The report stays in the posted handoff — only the parsing skips it.
+    assert any(
+        "MISSING AFFORDANCE:" in str(c.text) for c in pd._comments(store, review)
+    )
+
+
+def test_preland_review_report_line_never_manufactures_a_land(
+    store: Store,
+) -> None:
+    """td770686 review: a report line between ``review:`` and the verdict
+    word is a boundary, not a gap — read as deleted, the comment becomes
+    ``review: LAND — verified head <pushed tip>`` and mints the held
+    land from text that is no verdict at all. The comment stays a
+    malformed verdict: the hold stands and the reviewer re-runs."""
+    h2 = "2" * 40
+    verdict = (
+        "review:\n"
+        "MISSING AFFORDANCE: MCP read of the pushed diff; used the tick's notes\n"
+        f"LAND — verified head {h2}"
+    )
+    mint = _reviewed_pending(store, verdict, head=h2)
+    build, review = mint.ids["build"], mint.ids["review"]
+    res = pd.run_pass(store)
+    assert res.reviews == 0
+    assert not any(
+        m.get("job_type") == "land_slice" for _jid, m in _jobs_under(store, build)
+    )
+    assert isinstance(_meta(store, build).get("pending_land"), dict)
+    assert _status(store, review) == "open"
+    assert _meta(store, review)["review"]["verdict"] is None
+    assert any("malformed verdict" in n for n in res.notes)
+    # The report stays in the posted handoff — only the parsing skips it.
+    assert any(
+        "MISSING AFFORDANCE:" in str(c.text) for c in pd._comments(store, review)
+    )
+
+
+def test_preland_review_report_line_never_supplies_a_revert_reason(
+    store: Store,
+) -> None:
+    verdict = f"review: REVERT —\n{_AFFORDANCE_REPORT}\n(read-only, tests not run)"
+    mint = _reviewed_pending(store, verdict)
+    build, review = mint.ids["build"], mint.ids["review"]
+    pending_land = _meta(store, build)["pending_land"]
+    build_status = _status(store, build)
+    jobs = _jobs_under(store, build)
+
+    res = pd.run_pass(store)
+
+    assert res.reviews == 0
+    assert _status(store, review) == "open"
+    assert _meta(store, review)["review"]["verdict"] is None
+    assert any("malformed verdict" in n for n in res.notes)
+    assert _status(store, build) == build_status
+    assert _meta(store, build)["pending_land"] == pending_land
+    assert _jobs_under(store, build) == jobs
+    assert _children(store, mint.root_id) == [build, review]
 
 
 def test_preland_review_land_a_character_short_still_mints(
@@ -11973,6 +12134,23 @@ def test_review_line_comment_beats_a_glued_handoff_token(store: Store) -> None:
     (fix,) = [c for c in _children(store, mint.root_id) if c not in (build, review)]
     ref = store.get_ref(kind="todo", id=fix)
     assert ref is not None and ref.title == f"Fix review findings for td{build}"
+
+
+def test_review_selection_skips_a_prefixed_affordance_report(store: Store) -> None:
+    older = "handoff: checked the squash diff.review: LAND"
+    mint = _reviewed(store, older)
+    review = mint.ids["review"]
+    _todo_comment(
+        store,
+        review,
+        "handoff: MISSING AFFORDANCE: review history; used a note.review: FIX — aside",
+    )
+
+    res = pd.run_pass(store)
+
+    assert res.reviews == 1
+    assert _status(store, review) == "done"
+    assert _meta(store, review)["review"]["verdict"] == "LAND"
 
 
 def test_review_glued_revert_is_a_miss(store: Store) -> None:

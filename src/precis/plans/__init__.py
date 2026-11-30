@@ -62,6 +62,10 @@ to ``scripts/ship`` because main can advance between review and land.
 Review still flags changes to sealed migrations and bare migration numbers
 in prose, which the file-stem rewrite cannot update.
 
+``REPORT_BOUNDARY`` masks missing-affordance report lines before receipt
+and verdict scans, keeping control tokens from joining across them.
+``parse_verdict`` removes it from the returned rest.
+
 The dispatcher tick lives with the other job types
 (``precis.workers.job_types``), not here: this package holds the plan
 model and its pure evaluators, the worker side holds the pass.

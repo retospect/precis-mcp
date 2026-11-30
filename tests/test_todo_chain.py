@@ -191,6 +191,50 @@ def _parts(n: int) -> tuple[SplitPart, ...]:
     )
 
 
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "brief: td42\nRead: td7 at 2026-11-21T20:44:58Z\nChange: x",
+            Brief(42, "Change: x", (7, "2026-11-21T20:44:58Z")),
+        ),
+        ("refuse: rewrite — missing Where", Refusal("rewrite", "missing Where")),
+        (_split_msg(2), Split(_parts(2))),
+    ],
+)
+def test_parse_brief_excludes_affordance_report_lines(
+    message: str, expected: Brief | Refusal | Split
+) -> None:
+    report = "MISSING AFFORDANCE: source metadata; used the quoted todo"
+    assert (
+        parse_brief(f"handoff: {message}\n\n{report}\n\n{report}\n")
+        == parse_brief(message)
+        == expected
+    )
+
+
+def test_parse_brief_drops_indented_trailing_affordance_report() -> None:
+    assert parse_brief(
+        "refuse: rewrite — missing Where\n"
+        "  MISSING AFFORDANCE: source metadata; used the quoted todo"
+    ) == Refusal("rewrite", "missing Where")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "{report}\nrefuse: rewrite — missing Where",
+        "brief: td42\n{report}\nRead: td7 at 2026-11-21T20:44:58Z\nChange: x",
+        "brief: td42\nRead: td7 at 2026-11-21T20:44:58Z\n{report}",
+    ],
+)
+def test_parse_brief_affordance_reports_cannot_replace_required_lines(
+    message: str,
+) -> None:
+    report = "MISSING AFFORDANCE: source metadata; used the quoted todo"
+    assert parse_brief("handoff: " + message.format(report=report)) is None
+
+
 @pytest.mark.parametrize("n", [2, 3, 4, 5])
 def test_split_well_formed(n: int) -> None:
     """Five parts still parses: the dispatcher turns it into a refusal."""

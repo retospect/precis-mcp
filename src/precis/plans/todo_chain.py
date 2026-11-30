@@ -298,10 +298,29 @@ def _parse_split(count: int, rest: list[str]) -> Split | None:
     return Split(tuple(parts))
 
 
+# Private use: neither \s nor \w matches it, so patterns cannot join across it.
+# Reviewers do not type it, unlike a period. PostgreSQL can store it, so a
+# leak would appear as an odd character in a comment rather than a failed write.
+REPORT_BOUNDARY = ""
+_AFFORDANCE_REPORT_PREFIX = "MISSING AFFORDANCE:"
+
+
+def without_affordance_reports(text: str, *, separator: str = "") -> str:
+    """Remove report lines before scanning a handoff for control tokens.
+
+    A non-whitespace separator keeps patterns that span whitespace from
+    matching across a removed line.
+    """
+    return "\n".join(
+        separator if line.lstrip().startswith(_AFFORDANCE_REPORT_PREFIX) else line
+        for line in text.split("\n")
+        if separator or not line.lstrip().startswith(_AFFORDANCE_REPORT_PREFIX)
+    )
+
+
 def parse_brief(text: str) -> BriefOutcome | None:
     """The outcome of a brief session's final message, or ``None``.
 
-    Decided by the FIRST non-empty line alone (after the optional
     Decided by the FIRST non-empty line alone (after the optional
     ``handoff:`` prefix the posted comment carries): ``brief: td<id>``
     with a ``Read:`` line second — the source revision the writer read,
@@ -314,11 +333,18 @@ def parse_brief(text: str) -> BriefOutcome | None:
     — a failed step, never a pass to the build. A message carrying
     :data:`CLIP_MARKER` is ``None``: a cut brief is not a brief. A
     ``brief:``, ``refuse:`` or ``split:`` line further down, or inside a
-    quoted block, decides nothing: it is not the first line."""
+    quoted block, decides nothing: it is not the first line.
+    Trailing ``MISSING AFFORDANCE:`` lines stay in the handoff comment
+    and are excluded from the parsed outcome."""
     if CLIP_MARKER in text:
         return None
     m = _HANDOFF_PREFIX_RE.match(text)
     lines = (text[m.end() :] if m else text).strip().splitlines()
+    while lines and (
+        not lines[-1].strip()
+        or lines[-1].lstrip().startswith(_AFFORDANCE_REPORT_PREFIX)
+    ):
+        lines.pop()
     if not lines:
         return None
     first, rest = lines[0].strip(), "\n".join(lines[1:]).strip()

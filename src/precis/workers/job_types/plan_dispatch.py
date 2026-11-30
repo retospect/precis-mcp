@@ -84,8 +84,11 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    marker never strands a review. A LAND is a diff read, never a test
    result. A LAND on a held pre-land land mints the held ``land_slice``
    only when the verdict's judged head (``verified head <sha>``,
-   :func:`_verdict_heads`) reads as the stamp's pushed tip
-   (:func:`_judged_sha`): the tip one hex character short still counts
+   :func:`_verdict_heads`) reads as the stamp's pushed tip.
+   ``REPORT_BOUNDARY`` masks report lines before verdict and head scans
+   to keep tokens from joining across them (gr677004, td770686).
+   :func:`parse_verdict` removes it from the returned rest.
+   In :func:`_judged_sha`, the tip one hex character short still counts
    — the hand-copy slip of gr806875, but a 39-hex token is a valid git
    abbreviation and could name another commit, so the slip is forgiven
    only when the review job's recorded attempt head
@@ -688,6 +691,7 @@ from precis.plans.todo_chain import (
     CLIP_MARKER,
     HANDOFF_JOB_KEY,
     MAX_SPLIT_PARTS,
+    REPORT_BOUNDARY,
     SOURCE_TODO_KEY,
     SPLIT_PART_KEY,
     Brief,
@@ -702,6 +706,7 @@ from precis.plans.todo_chain import (
     refuse_source,
     source_updated_at,
     split_source,
+    without_affordance_reports,
 )
 from precis.principal import worker_comment_meta
 from precis.store._todo_sql import _DOABLE_EXCLUSION_TAGS, SERVES_PARENT_WAIT_KEY
@@ -2582,10 +2587,23 @@ def _verdict_lines(body: str) -> list[tuple[str, str]]:
     return out
 
 
+def _review_body(text: str) -> str:
+    """Strip the handoff prefix and mask report lines with ``REPORT_BOUNDARY``.
+    Keep every boundary during scans so tokens cannot join across it.
+    :func:`parse_verdict` removes the boundaries from its returned rest."""
+    body = text.strip()
+    if body.lower().startswith("handoff:"):
+        body = body[len("handoff:") :].lstrip()
+    return without_affordance_reports(body, separator=REPORT_BOUNDARY)
+
+
 def parse_verdict(text: str) -> tuple[str, str] | None:
     """``(LAND|FIX|REVERT, rest)`` of one ``review:`` line, or ``None``
     when it is not a verdict. ``FIX`` and ``REVERT`` need a non-empty rest
-    (the list / the why); a ``handoff:`` prefix is stripped first. Verdict
+    (the list / the why); a ``handoff:`` prefix is stripped first, and
+    ``REPORT_BOUNDARY`` masks report lines before scans so tokens cannot
+    join across them (gr677004, td770686). Strip the boundaries from the
+    returned rest. Verdict
     lines that disagree are malformed — ``None``, a retried review, never
     a strictest pick (td636385); a placeholder ``<…>`` line among them is
     a grammar echo and just as malformed — a later ``review:`` line is
@@ -2598,10 +2616,21 @@ def parse_verdict(text: str) -> tuple[str, str] | None:
     gr573564) — the fallback's surviving candidates rule: a FIX with
     findings wins over a LAND; REVERT never comes from a token; anything
     else is a miss."""
-    body = text.strip()
-    if body.lower().startswith("handoff:"):
-        body = body[len("handoff:") :].strip()
-    body = _READONLY_MARKER_RE.sub("", body)
+    result = _parse_verdict_masked(_review_body(text))
+    verdict = None
+    if result is not None:
+        word, rest = result
+        rest = "\n".join(
+            line for line in rest.split("\n") if line.strip() != REPORT_BOUNDARY
+        ).strip()
+        # A boundary can stop the regex before it consumes the separator.
+        if word == "LAND" or _VERDICT_LEAD_RE.fullmatch(rest) is None:
+            verdict = (word, rest)
+    return verdict
+
+
+def _parse_verdict_masked(text: str) -> tuple[str, str] | None:
+    body = _READONLY_MARKER_RE.sub("", text)
     lines = _verdict_lines(body)
     words = {word for word, _ in lines}
     if len(words) > 1:
@@ -2645,13 +2674,12 @@ def _is_review_line(text: str) -> bool:
     """A comment the verdict is read from: one starting ``review:``, or a
     ``handoff:`` whose own body starts ``review:`` or carries a surviving
     fallback token (gr573564). Any other comment is never scanned — the
-    dispatcher's own retry note quotes the grammar."""
-    body = text.strip().lower()
-    if body.startswith("review:"):
-        return True
-    if not body.startswith("handoff:"):
-        return False
-    inner = body[len("handoff:") :].strip()
+    dispatcher's own retry note quotes the grammar. ``REPORT_BOUNDARY``
+    masks report lines before matching, keeping split tokens apart.
+    :func:`parse_verdict` removes it from the returned rest."""
+    if not text.strip().lower().startswith("handoff:"):
+        return _review_body(text).lower().startswith("review:")
+    inner = _review_body(text).strip().lower()
     return (
         inner.startswith("review:")
         # A mid-message verdict LINE incl. REVERT (gr568824) — a
@@ -4004,7 +4032,11 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
 
 def _verdict_heads(raw: str) -> list[str]:
     """The shas ``raw`` names as the head it JUDGED, in text order —
-    what the reviewer actually read (gr688058). A judgment verb's sha
+    what the reviewer actually read (gr688058). ``REPORT_BOUNDARY``
+    masks report lines before scanning for heads. A detour naming
+    ``verified head <pushed sha>`` cannot release a stale verdict's hold.
+    :func:`parse_verdict` removes the boundary from the returned rest.
+    A judgment verb's sha
     (``verified head <sha>``, ``<sha> verified``) is that head — read
     inside the verb's own clause (the finding-clause boundaries), so a
     neighbouring clause's sha is never judged, and with every
@@ -4014,6 +4046,7 @@ def _verdict_heads(raw: str) -> list[str]:
     ``head``/``tip`` mention counts only when no verb named one.
     ``"verified head <old>; expected head <current>"`` reads as the
     stale judged head it is (td688394)."""
+    raw = _review_body(raw)
     clauses: list[tuple[int, str]] = []
     start = 0
     for m in _FINDING_CLAUSE_RE.finditer(raw):

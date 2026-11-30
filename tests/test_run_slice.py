@@ -523,6 +523,10 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         "ps_identity": "Sat Oct 31 19:57:00 2026 slice-user",
         "process_alive": run_slice._process_alive,
         "real_git": run_slice._git,
+        # ``rev-parse <lookup>^{commit}`` answers only what is declared
+        # here. ``origin/main`` resolves because a real clone's always
+        # does — the governed-skill scan probes it at every launch.
+        "commit_refs": {"origin/main": "0" * 40},
     }
     # The seams model a macOS launch: a ``ps`` identity and no ``/proc`` one.
     # Pinned, so a Linux run records the same identity and sends the same
@@ -548,17 +552,28 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             branches = calls.get("branches")
             if branches is not None:
                 return _proc(rc=0 if args[3] in branches else 1)
+        if (
+            args[:1] == ["rev-parse"]
+            and len(args) == 2
+            and args[1].endswith("^{commit}")
+        ):
+            # ``_land_head`` expands a lookup for the landed squash's
+            # readability probe (td770732) and the pre-land ancestry
+            # probe — both can name an abbreviated sha — and the
+            # governed-skill scan resolves ``origin/main`` at every
+            # launch. ``commit_refs`` maps each lookup the clone knows
+            # to the full sha rev-parse prints; a lookup it does not
+            # know fails, the stale-checkout path — never a fabricated
+            # success.
+            ref = args[1][: -len("^{commit}")]
+            full = calls.get("commit_refs", {}).get(ref)
+            return _proc(full) if full is not None else _proc("", rc=1)
         if args[:1] == ["rev-parse"] and len(args) == 2 and args[1].startswith("refs/"):
             # A bare ref-tip read — the pre-land defer failure's
             # ``preland_defer_failed`` stamp (gr663738) names a head;
             # the verdict-hold's restore (gr681208) also reads the
             # ``refs/remotes/origin/`` tracking tip.
             return _proc(calls.get("tips", {}).get(args[1], ""))
-        landed_commit = calls.get("landed_commit")
-        if landed_commit is not None:
-            short_sha, full_sha = landed_commit
-            if args == ["rev-parse", f"{short_sha}^{{commit}}"]:
-                return _proc(full_sha)
         if args == ["symbolic-ref", "-q", "HEAD"]:
             head_ref = calls.get("head_ref", "")
             return _proc(head_ref, rc=0 if head_ref else 1)
@@ -853,6 +868,20 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     monkeypatch.delenv("DOCKER_HOST", raising=False)
     monkeypatch.delenv("PRECIS_DEVIN_SANDBOX", raising=False)
     return calls
+
+
+def test_seams_resolve_qualified_commit_refs(
+    seams: dict[str, Any], tmp_path: Path
+) -> None:
+    ref = "refs/heads/slice/42"
+    lookup = ["rev-parse", f"{ref}^{{commit}}"]
+    assert run_slice._git(lookup, tmp_path).returncode != 0
+
+    sha = "a" * 40
+    seams["commit_refs"][ref] = sha
+    result = run_slice._git(lookup, tmp_path)
+    assert result.returncode == 0
+    assert result.stdout.strip() == sha
 
 
 # ── lanes ──────────────────────────────────────────────────────────
@@ -3666,8 +3695,14 @@ def test_submit_runs_a_reviewer_on_a_lane_without_mcp(
     )
     # The landed-squash readability gate (td770732) expands the sha the
     # `landed:` comment names in the reviewer clone; give the seam the full
-    # hex so the squash reads as held.
-    seams["landed_commit"] = (landed_sha, landed_sha + "0" * 30)
+    # hex so the squash reads as held. A lookup the seam does not map
+    # fails closed — never a fabricated sha (td770686 review).
+    target = run_slice._review_target(
+        store, {"generate": {"role": "reviewer", "from": "td7"}}, tree=tmp_path
+    )
+    assert target is not None
+    assert "stale checkout: landed squash unavailable" in target
+    seams["commit_refs"][landed_sha] = landed_sha + "0" * 30
     ctx, handle = _submit(store, seams)
     assert handle is not None and ctx.meta_set["lane"] == "codex"
     tree = _job_tree(tmp_path, 42)
@@ -5169,6 +5204,150 @@ def test_render_brief_read_mcp_paragraphs() -> None:
     assert "rel='fixes'" in para or 'rel="fixes"' in para
 
 
+def test_write_constrained_briefs_keep_the_missing_affordance_line() -> None:
+    """gr677004: a brief that forbids writes still leaves the report line
+    open — every write-constrained brief the factory mints carries the
+    ``MISSING AFFORDANCE:`` contract, so a needed-but-lacking affordance
+    is named for the caller to file instead of surfacing only in
+    session-miner detour counts. Exactly once per brief."""
+    kw: dict[str, Any] = {
+        "todo_id": 42,
+        "title": "t",
+        "body": "b",
+        "latest": None,
+        "lane": "codex",
+        "model": None,
+        "effort": "low",
+        "mcp": False,
+    }
+    for scope in (None, "reader", "triage"):
+        brief = run_slice.render_brief(**kw, read_mcp=scope)
+        assert "MISSING AFFORDANCE: <what you needed>; used <detour>" in brief
+    for role in ("reviewer", "analyst"):
+        for mcp in (False, True):
+            brief = run_slice.render_brief(
+                **{**kw, "mcp": mcp}, generator=True, role=role
+            )
+            assert "MISSING AFFORDANCE:" in brief, (role, mcp)
+            assert brief.count("MISSING AFFORDANCE:") == 1, (role, mcp)
+    repo = run_slice._render_repo_review_brief(
+        lanes.REPO_PROFILES["catpath"],
+        todo_id=55,
+        sha="a" * 40,
+        tip="b" * 40,
+        target_title="t",
+        target_brief="b",
+        shas=("a" * 40,),
+    )
+    assert "MISSING AFFORDANCE:" in repo
+    # A conflict-only attempt and a foreign-repo build are
+    # write-constrained builders too.
+    assert "MISSING AFFORDANCE:" in run_slice.render_brief(
+        **kw, conflict={"try": 1, "head": "a" * 40}
+    )
+    assert "MISSING AFFORDANCE:" in run_slice.render_brief(
+        **kw, profile=replace(lanes.REPO_PROFILES["catpath"], mcp=True)
+    )
+    # A write-capable build lane files its own gripe — the fallback
+    # channel is not minted where nothing constrains writes.
+    brief = run_slice.render_brief(**{**kw, "mcp": True})
+    assert "MISSING AFFORDANCE" not in brief
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_brief_writer_appends_affordance_reports_to_its_final_message(
+    mcp: bool,
+) -> None:
+    brief = run_slice.render_brief(
+        todo_id=42,
+        title="t",
+        body="b",
+        latest=None,
+        lane="codex",
+        model=None,
+        effort="low",
+        mcp=mcp,
+        generator=True,
+        role="brief",
+    )
+    assert brief.count("MISSING AFFORDANCE:") == 1
+    assert "last in your final message, after the brief, refusal or split" in brief
+
+
+@pytest.mark.parametrize("variant", ["plain", "devin", "conflict"])
+def test_catpath_brief_orders_affordance_reports_before_tests(variant: str) -> None:
+    brief = run_slice.render_brief(
+        todo_id=42,
+        title="t",
+        body="b",
+        latest=None,
+        lane="devin" if variant == "devin" else "codex",
+        model=None,
+        effort="low",
+        mcp=False,
+        profile=lanes.REPO_PROFILES["catpath"],
+        adapter="devin_tree" if variant == "devin" else None,
+        conflict={"try": 1, "head": "a" * 40} if variant == "conflict" else None,
+    )
+    assert brief.count("MISSING AFFORDANCE:") == 1
+    assert "before the final `tests:` line" in brief
+    assert "skills:" not in brief
+
+
+def test_missing_affordance_orders_above_the_tests_marker() -> None:
+    """td770686 review of gr677004: a no-MCP builder's finishing contract
+    ends the final message on the ``tests:`` line, so the paragraph that
+    mints the report line also says where it sits — above ``tests:``,
+    under a first-line verdict. A generator's close has no ``tests:``
+    contract, so it mints the hint without the ordering clause. The
+    ``skills:`` anchor is conditional on the handoff contract: the precis
+    builder's mints a ``skills:`` line, a conflict-only or foreign-repo
+    brief does not, so their clauses must not name one."""
+    kw: dict[str, Any] = {
+        "todo_id": 42,
+        "title": "t",
+        "body": "b",
+        "latest": None,
+        "lane": "codex",
+        "model": None,
+        "effort": "low",
+        "mcp": False,
+    }
+    order = "before the final `tests:` line"
+    anchor = "next to `skills:`"
+    for scope in (None, "reader", "triage"):
+        brief = run_slice.render_brief(**kw, read_mcp=scope)
+        assert order in brief, scope
+        # The precis handoff contract mints a ``skills:`` line, so the
+        # ordering names it.
+        assert anchor in brief, scope
+        # The report contract is stated before the tests marker the
+        # ordering clause names.
+        assert brief.index("MISSING AFFORDANCE:") < brief.index(order)
+        assert brief.index(order) < brief.index("`tests: ran`")
+    for role in ("reviewer", "analyst"):
+        brief = run_slice.render_brief(**kw, generator=True, role=role)
+        assert "MISSING AFFORDANCE:" in brief, role
+        assert order not in brief, role
+    # A conflict-only attempt keeps the ``tests:`` ordering but names no
+    # ``skills:`` anchor: its finish contract never mints that line.
+    conflict = run_slice.render_brief(**kw, conflict={"try": 1, "head": "a" * 40})
+    assert order in conflict
+    assert anchor not in conflict
+    assert "`tests: ran`" in conflict
+    # Same for a foreign-repo build and a foreign-repo conflict attempt
+    # on a profile that carries the precis MCP.
+    profile = replace(lanes.REPO_PROFILES["catpath"], mcp=True)
+    repo = run_slice.render_brief(**kw, profile=profile)
+    assert order in repo
+    assert anchor not in repo
+    repo_conflict = run_slice.render_brief(
+        **kw, conflict={"try": 1, "head": "a" * 40}, profile=profile
+    )
+    assert order in repo_conflict
+    assert anchor not in repo_conflict
+
+
 def test_poll_running_then_success(seams: dict[str, Any]) -> None:
     store = _Store()
     store.add_todo(42, "t", body="b")
@@ -6051,17 +6230,30 @@ def test_poll_tests_ran_marker_lands_quick(seams: dict[str, Any]) -> None:
     assert seams["land_checked"] == [False]
 
 
-def test_poll_no_tests_marker_fails_the_gate(seams: dict[str, Any]) -> None:
+@pytest.mark.parametrize(
+    "result",
+    [
+        "Done.",
+        "Done.\nMISSING AFFORDANCE: test evidence; used a note saying tests: ran",
+        "Done.\nMISSING AFFORDANCE: test evidence; used a note saying tests: NOT RUN",
+        "tests:\nMISSING AFFORDANCE: test evidence; used a note\nran a separate check",
+        "tests:\nMISSING AFFORDANCE: test evidence; used a note\nNOT RUN elsewhere",
+        "tests: NOT\nMISSING AFFORDANCE: test evidence; used a note\nRUN elsewhere",
+    ],
+)
+def test_poll_no_tests_marker_fails_the_gate(
+    seams: dict[str, Any], result: str
+) -> None:
     """gr595545 (review td655142): a hand-off with no ``tests:`` marker
     on a code run that left commits owes the receipt and fails the
     every-run gate — the lander's ``--checked`` pass is no substitute
     for THIS run's evidence. Covers the pinned-codex build that omits
-    the marker."""
+    the marker, including when a detour quotes or interrupts a receipt."""
     store = _Store()
     store.add_todo(42, "t")
     ctx, handle = _submit(store, seams)
     seams["ahead"] = "abc1234 fix(x): the fix (td42)\n"
-    _finish(handle, 0, json.dumps({"is_error": False, "result": "Done."}))
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}))
     pctx = _poll_ctx(store, ctx)
     assert run_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"
@@ -7599,6 +7791,8 @@ def test_poll_round_two_release_fixer_with_no_commit_is_no_commit(
         meta={"op": "run_slice", "land_target": "release/r7"},
     )
     _fix_norepro_env(store, monkeypatch)
+    # The governed-skill scan resolves the launch's land base.
+    seams["commit_refs"]["origin/release/r7"] = "0" * 40
     seams["ahead_by_range"] = {
         "origin/main..HEAD": "abc1234 fix(x): round 1's release fix (td40)\n",
         "origin/release/r7..HEAD": "",
@@ -9931,6 +10125,7 @@ def test_parse_result_takes_last_result_object() -> None:
     [
         ("Done.\ntests: ran", True),
         ("tests: ran — all green", True),
+        ("tests:\nran — all green", True),
         ("Done.\ntests: NOT RUN — scripts/test cannot reach docker", False),
         ("tests: not run — no docker socket", False),
         ("tests: red", False),
@@ -9939,6 +10134,7 @@ def test_parse_result_takes_last_result_object() -> None:
         ("tests: NOT RUN — first try\ntests: ran", True),
         ("tests: ran\ntests: NOT RUN — final gate", False),
         ("tests: ran\ntests: red", False),
+        ("tests: ran\nMISSING AFFORDANCE: evidence; used tests: red", True),
         ("no marker at all", False),
         (None, False),
         ("", False),
@@ -9961,6 +10157,7 @@ def test_tests_ran_reads_the_last_marker(text: str | None, want: bool) -> None:
         ("tests: not run — no docker socket", True),
         ("tests: not-run — no docker", True),
         ("tests: NOT RUN", True),
+        ("tests:\nNOT\nRUN", True),
         ("Done.\ntests: ran", False),
         ("tests: red", False),
         ("tests: FAILED — 2 errors", False),
@@ -9970,6 +10167,7 @@ def test_tests_ran_reads_the_last_marker(text: str | None, want: bool) -> None:
         # the LAST marker decides, like tests_ran
         ("tests: ran\ntests: NOT RUN — final gate", True),
         ("tests: NOT RUN — first try\ntests: ran", False),
+        ("tests: NOT RUN\nMISSING AFFORDANCE: evidence; used tests: ran", True),
         ("no marker at all", False),
         (None, False),
         ("", False),
@@ -16734,6 +16932,8 @@ def _rf_world(
         tags=tags,
         meta={_release_real.LAND_TARGET_KEY: "release/r7"} if meta is None else meta,
     )
+    # The governed-skill scan resolves the launch's land base.
+    seams["commit_refs"]["origin/release/r7"] = "0" * 40
     ctx, handle = _submit(store, seams)
     return store, ctx, handle
 

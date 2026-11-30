@@ -428,7 +428,12 @@ from precis.plans.nodes import (
     node_kind,
     unwrap_verdict_line,
 )
-from precis.plans.todo_chain import CLIP_MARKER, HANDOFF_JOB_KEY
+from precis.plans.todo_chain import (
+    CLIP_MARKER,
+    HANDOFF_JOB_KEY,
+    REPORT_BOUNDARY,
+    without_affordance_reports,
+)
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.utils.container_limits import mem_limit_preexec
@@ -2712,6 +2717,9 @@ def _reviewer_close(todo_id: int, mcp: bool = True) -> list[str]:
         f"`{REVIEW_READONLY_MARKER}`.",
         "",
         "The rest of your final message: what you checked, in a line or two.",
+        # On a no-MCP lane ``_no_mcp_lines`` already minted the line into
+        # the scope paragraph; here it is the only copy on an MCP lane.
+        *(["", _MISSING_AFFORDANCE_HINT] if mcp else []),
     ]
 
 
@@ -2748,6 +2756,9 @@ def _analyst_close(todo_id: int, mcp: bool = True) -> list[str]:
         "posted.",
         "",
         "The rest of your final message: what you read, in a line or two.",
+        # On a no-MCP lane ``_no_mcp_lines`` already minted the line into
+        # the scope paragraph; here it is the only copy on an MCP lane.
+        *(["", _MISSING_AFFORDANCE_HINT] if mcp else []),
     ]
 
 
@@ -2815,6 +2826,10 @@ def _brief_close(todo_id: int, mcp: bool = True) -> list[str]:
         "- what is out of scope;",
         "- that the builder's commit subject ends `(td<build id>)` and must "
         "NOT name the source todo: naming it would close that todo at land.",
+        "",
+        _MISSING_AFFORDANCE_HINT
+        + " Put those lines last in your final message, after the brief, "
+        "refusal or split.",
         "",
         "Keep the whole final message under 5000 characters: it is posted as "
         "one comment and a longer one is cut in the middle. Start no line of "
@@ -3440,6 +3455,7 @@ def _render_repo_review_brief(
         "- Do not run `uv`, a linter or tests: " + ran + " on this commit.",
         "- Do not file reports or leave notes anywhere; your final message is "
         "all you write.",
+        "- " + _MISSING_AFFORDANCE_HINT,
         "",
         "## What to read",
         "",
@@ -3662,6 +3678,44 @@ _DEVIN_TURN_RULES_FOREIGN = (
     "your first final message ends the session."
 )
 
+#: The report line every write-constrained brief carries (gr677004): the
+#: constraint forbids writes, not observations — a session that needed an
+#: affordance it lacked (a verb the scope denies, a writable path, a
+#: command it may not run) still names it on this line and the caller
+#: files it. The affordance-shaped form of the read-only ``FRICTION``
+#: report (``precis-gripe-help``); briefer-side rule:
+#: ``docs/conventions/briefing.md``. Positional-neutral on purpose: where
+#: the lines sit is each close's call — a builder's is
+#: :data:`_MISSING_AFFORDANCE_ORDER` (td770686 review).
+_MISSING_AFFORDANCE_HINT = (
+    "The constraint forbids writes, not observations: when the work "
+    "needed an affordance you lacked (a verb, a writable path, a command "
+    "you may not run), report it in your final message as `MISSING "
+    "AFFORDANCE: <what you needed>; used <detour>` lines — the caller "
+    "files them."
+)
+
+#: Where a builder's ``MISSING AFFORDANCE:`` lines sit (gr677004, the
+#: td770686 review): the finishing contract's ``tests:`` line is the
+#: message's last — :func:`tests_ran` reads the LAST marker — so the
+#: report lines go above it; a first-line
+#: ``validated:``/``no-op:``/``moot:`` verdict still comes first. Used
+#: on builder briefs whose handoff has a ``tests:`` contract.
+_MISSING_AFFORDANCE_ORDER = (
+    " Put them before the final `tests:` line — a first-line "
+    "`validated:`/`no-op:`/`moot:` verdict still comes first."
+)
+
+#: The precis builder's variant: its handoff contract also mints a
+#: ``skills:`` line before ``tests:``, so the clause names that anchor.
+#: A conflict-only or foreign-repo brief requests no ``skills:`` line,
+#: so naming the anchor there would point at a line the session was
+#: never asked to write (the td770686 review of gr677004).
+_MISSING_AFFORDANCE_ORDER_SKILLS = (
+    " Put them before the final `tests:` line, next to `skills:` — a "
+    "first-line `validated:`/`no-op:`/`moot:` verdict still comes first."
+)
+
 
 def _brief_intro(
     todo_id: int,
@@ -3697,14 +3751,35 @@ def _brief_intro(
     return lines
 
 
-def _no_mcp_lines(read_mcp: str | None) -> list[str]:
+def _no_mcp_lines(
+    read_mcp: str | None,
+    *,
+    builder: bool = True,
+    skills: bool = True,
+    report: bool = True,
+) -> list[str]:
     """The brief paragraph for a lane without the full precis MCP: the
     ``reader`` or ``triage`` scope's own text (gr574082), else the
     no-MCP notice. gr741695: the python kind's ``wt-<tree>`` aliases come
     from the checkout's linked-worktree registry
     (``handlers/_python_worktrees``: ``<main>/.git/worktrees/<id>/gitdir``);
     an attempt's clone is not a linked worktree, so it is never indexed and
-    the brief no longer names a ``wt-slice-td<id>`` id."""
+    the brief no longer names a ``wt-slice-td<id>`` id. With ``report``, the
+    paragraph ends with :data:`_MISSING_AFFORDANCE_HINT` (gr677004); a ``builder``
+    brief adds the ordering clause — the finishing contract's ``tests:``
+    line stays the message's last — while a generator's close has no
+    ``tests:`` contract to order against. ``skills`` marks a brief whose
+    handoff contract also mints a ``skills:`` line (the precis
+    builder's): the clause then names that anchor
+    (:data:`_MISSING_AFFORDANCE_ORDER_SKILLS`); a conflict-only or
+    foreign-repo brief requests none and gets the plain
+    :data:`_MISSING_AFFORDANCE_ORDER` (the td770686 review)."""
+    order = (
+        (_MISSING_AFFORDANCE_ORDER_SKILLS if skills else _MISSING_AFFORDANCE_ORDER)
+        if builder
+        else ""
+    )
+    report_suffix = " " + _MISSING_AFFORDANCE_HINT + order if report else ""
     if read_mcp == "reader":
         return [
             "",
@@ -3718,7 +3793,7 @@ def _no_mcp_lines(read_mcp: str | None) -> list[str]:
             "Your task's comments: get(kind='todo', id='td<id>', "
             "view='comments'). Skills: search(kind='skill', q='<task>'). "
             "Nothing else is served and nothing is writable; your "
-            "hand-off is still your final message.",
+            "hand-off is still your final message." + report_suffix,
         ]
     elif read_mcp == "triage":
         return [
@@ -3739,13 +3814,13 @@ def _no_mcp_lines(read_mcp: str | None) -> list[str]:
             "STATUS: or claimed-by: values on those; and "
             "link(kind='todo', id='td<id>', target='gr<id>', "
             "rel='fixes') for the gripe you pick. Everything else "
-            "refuses; your hand-off is still your final message.",
+            "refuses; your hand-off is still your final message." + report_suffix,
         ]
     else:
         return [
             "",
             "This lane has no precis MCP. Do not try to reach it. "
-            "Everything you want recorded goes in your final message.",
+            "Everything you want recorded goes in your final message." + report_suffix,
         ]
 
 
@@ -4173,7 +4248,13 @@ def render_brief(
         "the mark belongs to the coordinator."
     )
     if not mcp:
-        lines += _no_mcp_lines(read_mcp)
+        # A builder's close ends on the `tests:` line, so its paragraph
+        # also mints the report-line ordering — `skills:` included: the
+        # precis handoff contract below mints that line. A generator's
+        # does not.
+        lines += _no_mcp_lines(
+            read_mcp, builder=not generator, report=not (generator and role == "brief")
+        )
     if not generator:
         lines += _continuing_lines(base, start, pushes=pushes)
     if deny_paths is None:
@@ -4517,7 +4598,11 @@ def _render_repo_brief(
             + " here."
         )
     if profile.mcp and not mcp:
-        lines += _no_mcp_lines(read_mcp)
+        # The repo brief's handoff contract mints no `skills:` line, so
+        # the ordering names only the `tests:` marker.
+        lines += _no_mcp_lines(read_mcp, skills=False)
+    elif not profile.mcp:
+        lines += ["", _MISSING_AFFORDANCE_HINT + _MISSING_AFFORDANCE_ORDER]
     lines += _continuing_lines(base, start, pushes=pushes)
     lines += _repo_rules_lines(profile, todo_id, pushes, latest)
     lines += _repo_check_lines(profile)
@@ -4648,12 +4733,15 @@ def _render_conflict_brief(
             "belongs to the coordinator."
         )
         if not mcp:
-            lines += _no_mcp_lines(read_mcp)
+            # The conflict finish contract mints no `skills:` line.
+            lines += _no_mcp_lines(read_mcp, skills=False)
         deny = deny_paths if deny_paths is not None else _lanes.deny_paths_for(None)
     else:
         lines[-1] += f" This is the `{profile.name}` repository."
         if profile.mcp and not mcp:
-            lines += _no_mcp_lines(read_mcp)
+            lines += _no_mcp_lines(read_mcp, skills=False)
+        elif not profile.mcp:
+            lines += ["", _MISSING_AFFORDANCE_HINT + _MISSING_AFFORDANCE_ORDER]
         deny = (
             profile.deny_paths
             if profile.deny_paths is not None
@@ -9842,11 +9930,13 @@ def tests_ran(text: str | None) -> bool:
     ``False``: a hand-off without a ``tests:`` line lands checked, not
     quick — a pinned codex build that omits it included. A devin
     ``result`` is the whole transcript, so the last marker anywhere
-    decides."""
+    decides after filtering missing-affordance reports."""
     if not text:
         return False
     last = None
-    for match in _TESTS_MARKER_RE.finditer(text):
+    for match in _TESTS_MARKER_RE.finditer(
+        without_affordance_reports(text, separator=REPORT_BOUNDARY)
+    ):
         last = match
     return last is not None and last.group(1).lower() == "ran"
 
@@ -9861,8 +9951,8 @@ def tests_not_run(text: str | None) -> bool:
     """``True`` when the LAST ``tests:`` marker in ``text`` declares
     ``NOT RUN`` — the session's explicit "this sandbox could not run
     the step" receipt (gr674798). Same last-marker-wins read as
-    :func:`tests_ran`. Distinct from no marker at all: on a code run
-    the declaration is an honest non-observation the every-run gate
+    :func:`tests_ran`, excluding missing-affordance reports. On a code
+    run the declaration is an honest non-observation the every-run gate
     records as unobservable (``tests_observed=None``), so the run does
     not burn the retry ladder; its land mints ``checked`` — honoured
     as ``--checked`` only when ``ship_flag``'s spot selection allows,
@@ -9870,6 +9960,7 @@ def tests_not_run(text: str | None) -> bool:
     (gr599427). A marker-free hand-off still owes the receipt."""
     if not text:
         return False
+    text = without_affordance_reports(text, separator=REPORT_BOUNDARY)
     last = None
     for match in _TESTS_MARKER_RE.finditer(text):
         last = match

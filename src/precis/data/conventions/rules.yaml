@@ -2,6 +2,41 @@
 # enforcers: [] means nothing goes red on a violation (review / honour system).
 # path is a repo-relative file, or "ruff:<RULEID>" for a selected ruff rule.
 
+# -------------------------------------------------------------------- briefing
+- id: briefing/name-writes-or-files
+  file: docs/conventions/briefing.md
+  section: 'Say "writes" or "files", never an unqualified "do not"'
+  title: "A 'do not write' constraint in a brief says 'writes' or 'files', never an unqualified 'do not'."
+  body: >-
+    An unqualified prohibition silences the report channel too: the agent
+    obeys literally and a needed-but-missing affordance surfaces only in
+    session-miner detour counts, after the fact (gr677004).
+  enforcers: []
+- id: briefing/report-line-stays-open
+  file: docs/conventions/briefing.md
+  section: "Leave the report line open"
+  title: "Every write-constrained brief leaves the MISSING AFFORDANCE report line open."
+  body: >-
+    The constraint forbids writes, not observations: the agent closes its
+    report with 'MISSING AFFORDANCE: <what you needed>; used <detour>'
+    lines — below a first-line verdict and above a final 'tests:' marker
+    when its own contract requires them — and the caller files them.
+    Factory-minted briefs carry the
+    sentence in run_slice._MISSING_AFFORDANCE_HINT and, on a builder
+    brief, the ordering clause — run_slice._MISSING_AFFORDANCE_ORDER_SKILLS
+    where the handoff contract mints a 'skills:' line, else
+    run_slice._MISSING_AFFORDANCE_ORDER.
+    A brief writer puts the lines last in its final message, after the
+    brief, refusal or split. The handoff comment keeps the full message
+    and todo_chain.parse_brief drops the report lines before parsing the outcome.
+  enforcers:
+    - path: tests/test_run_slice.py
+      what: "every write-constrained minted brief carries the MISSING AFFORDANCE report line"
+    - path: src/precis/plans/todo_chain.py
+      what: "parse_brief excludes report lines from the parsed outcome"
+    - path: tests/test_todo_chain.py
+      what: "report lines leave brief, refusal and split outcomes unchanged"
+
 # ------------------------------------------------------------ citable-sources
 - id: citable-sources/every-claim-sourced
   file: docs/conventions/citable-sources.md
