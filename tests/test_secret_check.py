@@ -587,18 +587,21 @@ def test_present_and_file_refuse_traversal(
 # ── gr601062: the claude_oauth probe group runs the lane's own ping ────
 
 
-@pytest.mark.asyncio
-async def test_anthropic_probe_refuses_subscription_token() -> None:
+def test_anthropic_probe_refuses_subscription_token() -> None:
     async def unexpected_request(request: httpx.Request) -> httpx.Response:
         pytest.fail("the API probe must not send a subscription OAuth token")
 
     token = "sk-ant-oat" + "01-synthetic-sentinel"
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(unexpected_request)
-    ) as client:
-        result = await secret_status._probe_anthropic(
-            client, {"ANTHROPIC_API_KEY": token}
-        )
+
+    async def probe() -> CheckResult:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(unexpected_request)
+        ) as client:
+            return await secret_status._probe_anthropic(
+                client, {"ANTHROPIC_API_KEY": token}
+            )
+
+    result = asyncio.run(probe())
     assert result.state == "bad"
     assert "ANTHROPIC_API_KEY expects Anthropic API key" in result.detail
     assert "Received: Claude Code subscription OAuth token" in result.detail

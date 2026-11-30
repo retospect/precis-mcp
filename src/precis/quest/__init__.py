@@ -103,11 +103,10 @@ Package-level invariants (detail lives on the named module):
   with one coordinator; ``allocator`` runs manual one-shots.
   ``view='tick-dryrun'`` reads without healing, keeps computed hashes in
   memory, and skips skill matching to avoid model calls.
-- **Lit-search is local-first, and always peeks outside.** A tick's
-  ``searches`` hit the graph first; the full Semantic Scholar + acquire leg
-  runs only on a miss, and an answered query still acquires a small peek
-  (gr626691). Thresholds, the peek knob, what links ``serves`` and the
-  logbook line: :mod:`precis.quest.search`.
+- **Literature search starts with the graph.** A miss triggers full Semantic
+  Scholar search and acquisition. A hit still acquires a small external
+  sample (gr626691). See :mod:`precis.quest.search` for thresholds, the sample
+  size, ``serves`` links and logbook entries.
 - **Human-set knobs the LLM may not tune**: ``meta.rubric_composite``,
   ``meta.fidelity_levels`` (screening→neb→verify), seed time only.
   ``meta.operating_conditions`` and ``meta.environment_space`` use the
@@ -146,9 +145,9 @@ Package-level invariants (detail lives on the named module):
   missing plugin degrades to notes,
   never a crash. Anchor-scan placement is **propose-only**: ranked
   proposals go on the logbook; the dispatcher mints.
-- **Proposal lineage is advisory.** Log skipped links by candidate. The tick
-  shows job status, including pre-aggregate barrier seeds. Resubmission can
-  repair lineage and queue compute. Parent results trigger neither action.
+- **Proposal lineage is advisory.** Log skipped links by candidate. Ticks
+  show job status, including pre-aggregate barrier seeds. Resubmission can
+  repair lineage and queue compute. Parent results trigger neither.
 - **Engine deploys re-score.** The autocatpath content key folds an
   engine-version token, so new results never dedupe onto stale jobs;
   ``compute.redispatch_candidates``/``reset_compute`` are the CLIs.
