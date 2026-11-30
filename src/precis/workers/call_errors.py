@@ -245,6 +245,14 @@ def _cluster(rows: list[_Row]) -> list[Cluster]:
     return sorted(out.values(), key=lambda c: (-c.n, c.fingerprint))
 
 
+def _eligible_clusters(rows: list[_Row]) -> list[Cluster]:
+    return [
+        cl
+        for cl in _cluster(rows)
+        if cl.n >= MIN_CALLS or len(cl.sessions) >= MIN_SESSIONS
+    ]
+
+
 # ── scan ──────────────────────────────────────────────────────────────────
 
 _SCAN_SQL = """
@@ -605,11 +613,7 @@ def run_call_errors_pass(
         log.info("call_errors: auto-closed %d cleared cluster gripe(s)", closed)
         live = _live_cluster_gripes(store)
     rows = _scan(store, lookback_hours)
-    clusters = [
-        cl
-        for cl in _cluster(rows)
-        if cl.n >= MIN_CALLS or len(cl.sessions) >= MIN_SESSIONS
-    ]
+    clusters = _eligible_clusters(rows)
     if not clusters:
         return BatchResult(handler="call_errors", claimed=0, ok=0, failed=0)
 

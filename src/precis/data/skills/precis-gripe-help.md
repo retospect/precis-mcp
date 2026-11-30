@@ -808,16 +808,29 @@ stamp: their `agent:<run>` and `source:agent_ro` tags appear on the page
 instead. Older rows may have neither stamp nor tags. The `/gripes` web
 form also keeps its signed-in `user:<login>` tag and body attribution.
 
-Two automated filers exist. The daily `call_errors` pass files gripes
+## Which gripes do workers file automatically?
+
+Three automated filers exist. The daily `call_errors` pass files gripes
 for clusters of MCP calls the server rejected before real work, tagged
 `origin:call-errors` + `callerr:<mcp|skill|hint|needs-triage>`; repeats
 bump the open gripe with a count comment instead of re-filing. The
-health digest router files `origin:health-digest-router` gripes for
-watchdog alerts past their self-heal budget. Both file at prio 7 (a
-critical alert at 4), below an unset PRIO, and close their own gripe
-when the condition clears (call_errors: no matching error for three
-daily passes) with a `resolved: auto-closed: …` comment and
-`STATUS:done`.
+weekly `call_patterns` pass mines the trailing 7 days of the whole
+dispatch ledger for misuse, post-error help-seeking, retry-to-success
+and abandon patterns, tagged `origin:call-patterns` +
+`origin-class:self-improvement`. A pattern already on file (dedup by
+detector+kind+error-head fingerprint) bumps its gripe with a comment
+instead of re-filing; at most 5 new gripes file per run, and each run
+also writes a one-paragraph digest memory (the week's counts, cap and
+below-threshold leftovers) tagged `origin:call-patterns`. The health
+digest router files `origin:health-digest-router` gripes for watchdog
+alerts past their self-heal budget. None of the three sets a PRIO (the
+column is human-only, gr604593); each carries the auto-filing score
+(2.0, a critical alert 16) so judged gripes sort first. `call_errors`
+and the router close their own gripe when the condition clears
+(call_errors: no matching error for three daily passes) with a
+`resolved: auto-closed: …` comment and `STATUS:done`. `call_patterns`
+never closes: a pattern that stops recurring just stops being bumped,
+so close its gripe yourself once the underlying friction is fixed.
 
 A `gripe_triage` tick fires every 15 minutes, off on a host unless its
 resolved `gripe_triage` service_config prio is > 0 (an exact-host row

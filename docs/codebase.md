@@ -537,6 +537,9 @@ Most work lands at one of these. Each has a convention that bites:
   at release time (`scripts/bump`), never hand-edit it.
 - **Add a worker pass** → register on the derived queue; don't call
   `fill_embeddings` from the ingest path (workers own it).
+- **Dispatch friction** → `workers/call_patterns.py` mines the trailing week
+  of the dispatch ledger. Findings accrue on fingerprinted gripes, with a
+  weekly digest memory tagged `origin:call-patterns`.
 - **Journal names** → `ingest/journal_record.py` caches Crossref journal
   records by ISSN in `app_state`; metadata enrichment materializes the title
   in `meta.journal`. The worker repairs old papers and refreshes every 30 days;

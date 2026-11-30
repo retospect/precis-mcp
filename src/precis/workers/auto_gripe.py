@@ -1,4 +1,5 @@
-"""Shared lifecycle for system-filed gripes (health_digest router, call_errors).
+"""Shared lifecycle for system-filed gripes (health_digest router, call_errors,
+call_patterns).
 
 A worker that files a gripe for a condition it can observe owns two ends of
 that gripe's life:

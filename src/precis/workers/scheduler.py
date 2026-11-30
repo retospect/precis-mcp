@@ -388,6 +388,21 @@ def _run_competency_check(store: Store, batch_size: int) -> None:
     log.info("scheduler: competency_check quests=%d", run_all(store))
 
 
+def _run_call_patterns(store: Store, batch_size: int) -> BatchResult:
+    """One weekly full-ledger mining pass (gr692112): detect misuse,
+    post-error help-seeking, retry-to-success and abandon patterns over
+    the trailing 7 days of ``tool_calls`` and file/bump one gripe per
+    pattern. Fired from the host-agnostic ``call_patterns`` cadence — any
+    live worker can win it, and the pass's ``app_state`` period stamp
+    under an advisory lock makes a repeat fire in the same ISO week a
+    no-op. ``batch_size`` is unused — the pass's own per-run gripe cap is
+    the throttle. spends=False: pure local SQL + gripe writes, no LLM."""
+    del batch_size
+    from precis.workers.call_patterns import run_call_patterns_pass
+
+    return run_call_patterns_pass(store)
+
+
 def _run_call_errors(store: Store, batch_size: int) -> None:
     """One failed-call mining pass (gr484070): cluster the last 24h of
     rejected-before-work ``tool_calls`` errors and file/bump one gripe
@@ -1698,6 +1713,17 @@ CADENCES: tuple[Cadence, ...] = (
         name="competency_check",
         interval_s=24 * 3600 + 29 * 60,
         run=_run_competency_check,
+    ),
+    # gr692112: mine the full tool_calls ledger weekly for misuse,
+    # post-error help-seeking, retry-to-success and abandon patterns.
+    # Host-agnostic: pure local SQL + gripe writes, nothing to gate on.
+    # The pass is idempotent per ISO week via its app_state stamp under a
+    # transaction-scoped advisory lock, and its own per-run gripe cap is
+    # the flood control. spends=False.
+    Cadence(
+        name="call_patterns",
+        interval_s=7 * 24 * 3600,
+        run=_run_call_patterns,
     ),
     # Gripe pipeline v2 slice 3: the LLM triage tick — 15 minutes, one
     # Sonnet-class batch call per fire. `service` gates the claim on the
