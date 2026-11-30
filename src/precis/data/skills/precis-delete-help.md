@@ -128,6 +128,9 @@ delete(kind='memory', id='me42', args={'force': True}, reason='claim withdrawn')
 ```
 
 Forced mentions remain for review as successor-less dangling mentions.
+Each retirement is also queued: the `memory_retirement` pass files one todo
+tagged `origin:memory-retirement` listing the mentioning memories and the
+successor, for a gardener to rewrite; earlier retirements are backfilled.
 The preview writes nothing, including when the real delete would refuse.
 The mention scan is an indexed whole-handle lookup, complete at any
 corpus size. A handle glued inside a dotted or slashed token —
