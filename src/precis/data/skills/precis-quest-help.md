@@ -741,7 +741,10 @@ reads it — acquisitions and gate-passing links only.
 concrete atomistic `structure` (a periodic cell + atoms) becomes a
 `structure` that `serves` the quest (the graph *is* the memory of
 explored space), content-addressed so re-proposing a material is a cache
-hit. Its relax may run inline, reuse a cached result, or queue a derived
+hit. When a stale or failed duplicate blocks a corrected proposal, set
+`fresh_attempt` on it to a short non-empty retry key (`"gase-corrected-input"`):
+the same geometry then gets its own candidate and dispatch identity, and the
+same spec plus key reuses that attempt. Its relax may run inline, reuse a cached result, or queue a derived
 compute job;
 a later tick **harvests** the result into a `result` logbook entry (with
 an energy + step-count cost that feeds the tote). A failed relax rules
