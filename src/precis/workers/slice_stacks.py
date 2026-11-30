@@ -162,7 +162,7 @@ def remove_foreign_entries(folder: Path) -> bool:
             "--network=none",
             "--user=0:0",
             "--mount",
-            f"type=bind,source={source},target=/w,bind-nonrecursive",
+            f"type=bind,source={source},target=/w",
             "--entrypoint",
             "/bin/sh",
             "precis-dev",
