@@ -40,8 +40,8 @@ For link mechanics and target grammar, see `precis-link-help`.
 | `rejected-after` | (none) | A records deciding against an approach after reading B prior art. |
 | `derived-from` | `derived-into` | A was produced from B (summary, distillation, chase result). |
 | `refines` | (none) | A is a higher-fidelity treatment of the same object as B — no inverse (advisory only). Two independent uses: a sharper/reworded taproot claim hub → the coarser claim hub it refines; a verify-tier (coadsorbed) reaction `pathway` → its neb-tier (parked) sibling on the same catalyst candidate. |
-| `conjunct-of` | (none) | Taproot only: A (an atomic claim hub) is one conjunct of B (the composite hub bundling it) — no inverse, advisory-only, written by `taproot.hub.apply_extraction`'s decomposition, not hand-authored. |
-| `explains` | (none) | Taproot only: A (a claim hub stating a mechanism/cause) explains B (the claim hub it is the "because" of) — directed A → B, no inverse, no cycles, advisory-only: no evidence flows along it and it never feeds trust or the cite fallback. Written by `taproot.hub.apply_extraction`'s causal split, or `link(rel='explains')` on a claim hub. |
+| `conjunct-of` | (none) | Taproot only: A (an atomic claim hub) is one conjunct of B (the composite hub bundling it) — no inverse, advisory-only, written by the taproot decomposition, not hand-authored. |
+| `explains` | (none) | Taproot only: A (a claim hub stating a mechanism/cause) explains B (the claim hub it is the "because" of) — directed A → B, no inverse, no cycles, advisory-only: no evidence flows along it and it never feeds trust or the cite fallback. Written by the taproot causal split, or `link(rel='explains')` on a claim hub. |
 | `generalises` | `specialises` | A is the broader abstraction of B. |
 
 ## Memory ↔ memory — hub, thread and duplicate edges
@@ -58,9 +58,8 @@ For link mechanics and target grammar, see `precis-link-help`.
 
 Link budget: one `part-of` plus 0–3 typed edges per memory; anything
 more belongs in the body as `[handle]` mentions. Hub/member mechanics
-and the write recipe: `precis-memory-help` ("Hubs, part-of and
-qualifies", "Write a memory that will be found later"); where each
-edge renders: `precis-fisheye-help`.
+and the write recipe: `precis-memory-help`; where each edge renders:
+`precis-fisheye-help`.
 
 ## Which relation for workflow items, reasoning and documents?
 ## Relation slugs beyond claims and citations — blocks, fixes, entails, cited-in
@@ -92,15 +91,15 @@ edge renders: `precis-fisheye-help`.
 
 | `rel=` | Inverse | Use for |
 |---|---|---|
-| `realized-by` | `realizes` | A is made real by B: a cad design's catalog part → the component that realizes it, or a component → the catalog part that builds it (`target='part:C25804'`; the part's ref is minted on its first link). |
+| `realized-by` | `realizes` | A is made real by B: a cad design's catalog part → the component that realizes it, or a component → the catalog part that builds it (`target='part:C25804'`; its ref mints on first link). |
 | `made-of` | `used-in` | Component A is made of material B. |
 | `used-in` | `made-of` | Material A is used in component B. |
 | `selects` | (none) | A memory selection record chooses a part or component; part selection only. |
 | `rejects` | (none) | A memory selection record rejects a part or component; requires nonblank `meta.reason`. |
-| `considered` | (none) | A scope (memory, quest, research node) was judged against a source: `meta={'verdict': …, 'reason': …, 'depth': …}` records the "checked, does not fit because" verdict (every judgment lands in the `considerations` history); `depth='none'` is acquisition state, not rejection. Read the ledger: `get(id=N, view='considerations')` on the scope (memory or quest). |
+| `considered` | (none) | A scope (memory, quest, research node) was judged against a source: `meta={'verdict': …, 'reason': …, 'depth': …}` records the "checked, does not fit because" verdict (judgments land in the `considerations` history); `depth='none'` is acquisition state, not rejection. Read the ledger: `get(id=N, view='considerations')` on the scope. |
 | `quantifies` | `quantified-by` | Paper chunk A states a number for measurand taxon B. One shared edge per chunk and measurand; each measure keeps its own span. Written by measure extraction (see `precis-measure-help`), never by hand. |
 | `datasheet-of` | `has-datasheet` | Datasheet A documents part B. `edit(kind='datasheet', part_lcsc='C25804')` writes it. |
-| `part-of` | `contains` | Memory → hub or summary (see above). SI ingest also links a supplementary PDF's paper ref → parent paper with `meta.role='supplement'`. The SI cites as the parent. A dedicated `supplements` / `has-supplement` pair is not seeded yet. |
+| `part-of` | `contains` | Memory → hub or summary (see above). SI ingest also links a supplementary PDF's paper ref → parent paper with `meta.role='supplement'`; the SI cites as the parent. No dedicated `supplements`/`has-supplement` pair yet. |
 
 ## Which endpoints does a relation accept?
 ## Why did link() refuse my rel= — wrong kind, second draft, or a cycle?
@@ -126,6 +125,7 @@ enforce. Every other relation accepts any two refs.
 | `contains` | any | any | - | yes |
 | `has-prerequisite` | any | any | - | yes |
 | `serves` | any | any | - | yes |
+| `blocked-by`, `blocks` | any | any | - | yes |
 
 Domain is the kind you link **from**, range the `target=` kind.
 `functional` means a target holds at most one source — one `draft-of`,
@@ -144,6 +144,9 @@ A refusal names the relation, the offending end and what it accepts:
   new one.
 - `'serves' would form a cycle: quest:3 already reaches quest:7` — the
   target is above the source in the chain; pick one that is not.
+- `blocked-by cycle: td9 -> td5 -> gr3 -> td9` — a `blocked-by`/`blocks`
+  edge that would close a dependency loop; drop an edge on the path or
+  pick another blocker.
 
 Inverse slugs are automatic and checked as the relation they mirror
 (`has-draft` as `draft-of`, `part-of` as `contains`): `cites` reads as
@@ -236,7 +239,9 @@ link(kind="todo", id=158, target="gripe:7", rel="blocks")
 
 `blocks` / `blocked-by` sequences the work (gr656970): either kind on
 either side waits — undispatched and unclaimed — until the blocker
-reaches a terminal STATUS; `view='blocked'` names it.
+reaches a terminal STATUS; `view='blocked'` names it. The spellings form
+one DAG across every kind — an edge that would close a loop is refused
+(`blocked-by cycle: <path>`).
 
 ## Mark a retraction, correction, or concern
 ## A retracts / corrects / raises concern about B
@@ -337,8 +342,8 @@ These rules apply to generated/computed writes with a model identity:
   The `+recall` distance floor applies outside `supports`, `disputes`,
   `qualifies`, `derived-from`, `establishes`, `corroborates`, `refines`
   and `explains`.
-- `explains` connects claim hubs through `taproot.hub.link_claims`
-  and carries no evidence pins.
+- `explains` connects claim hubs through the taproot linker and carries
+  no evidence pins.
 
 ## See also
 

@@ -39,7 +39,9 @@ Everything is one Postgres DB (pgvector). Two ideas carry the whole model:
   `considered` edge (scope memory/quest → a judged candidate source)
   carries a verdict block instead, and every judgment also lands an
   append-only `considerations` row (`store/_consideration_ops.py`) — the
-  edge shows the latest verdict, the table keeps them all.
+  edge shows the latest verdict, the table keeps them all. The links table
+  refuses cycles across `blocked-by` and inverse `blocks` edges, including
+  dependencies between different kinds.
 - **Anchors** record immutable text, code or structured-ref observations with
   a separate current resolution. Measures and finding evidence link to text
   anchors. The Python kind resolves code anchors across indexed files and

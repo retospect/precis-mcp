@@ -11,7 +11,8 @@ Todo-tree detectors (each one SQL query → finding rows):
   age from ``ref_tags.created_at`` (same source the ingest lock TTL uses).
 * **long waits** — ``waiting-for:*`` held > ``LONG_WAIT_DAYS=7``, except
   the targets in :data:`_LONG_WAIT_EXEMPT_TARGETS` (``waiting-for:reto``,
-  the human's own queue — see there for why).
+  the human's own queue — see there for why). After 60 days every live
+  wait qualifies, including blocked status, parked gripes and dependency links.
 * **stale halts** — a legacy or contextless ``halt:*`` tag held >
   ``STALE_HALT_DAYS=14`` on an open leaf: awaiting review, never retried.
   A ``triage:`` comment newer than the halt records the review and
@@ -122,13 +123,18 @@ from typing import Any
 
 from precis.alerts import notify_critical_alert, raise_alert, resolve_stale_alerts
 from precis.store import Store
+from precis.store._secret_scope import secret_fence, viewing_public_refs
 from precis.store._todo_sql import (
     _doable_exclusion_clause,
     direction_todo_sql,
     todo_root_sql,
 )
 from precis.store.types import TODO_BODY_KIND
-from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
+from precis.todo import (
+    BLOCKER_TERMINAL_STATUSES,
+    TERMINAL_TODO_STATUSES,
+    blocker_terminal_sql,
+)
 from precis.utils import handle_registry
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.failure_cause import classify_failure
@@ -141,6 +147,7 @@ log = logging.getLogger(__name__)
 # operator can find the canonical values without reading code.
 STALE_CLAIM_HOURS = 3
 LONG_WAIT_DAYS = 7
+STALE_BLOCKED_DAYS = 60
 STALE_HALT_DAYS = 14
 STUCK_DOABLE_HOURS = 24
 
@@ -440,7 +447,7 @@ def _kind_roster_due(store: Store) -> bool:
 
 #: Detectors in catalogue order, each paired with its category. The
 #: category is both the alert sub-source (``nursery:<category>``) and
-#: the dedup-fingerprint prefix. Each detector self-limits to 50 hits.
+#: the dedup-fingerprint prefix. Detectors with display quotas apply their own limits.
 _DETECTORS: tuple[tuple[str, Callable[[Store], list[Symptom]]], ...] = (
     ("spin-loop", lambda s: _detect_spin_loops(s)),
     ("plan-tick-spin", lambda s: _detect_plan_tick_spins(s)),
@@ -716,20 +723,76 @@ _HANDOFF_LONG_WAIT_ACTION = (
 
 
 def _detect_long_waits(store: Store) -> list[Symptom]:
-    """Leaves with ``waiting-for:*`` tagged more than ``LONG_WAIT_DAYS``,
-    excluding the targets in :data:`_LONG_WAIT_EXEMPT_TARGETS`.
+    """Surface aged waits with one finding per ref.
 
-    The wait may still be legitimate (a slow API, a paper that takes
-    weeks to ingest) but past the threshold the operator probably
-    wants to know about it. The detail line carries the todo's handle,
-    the since-date, the threshold and a quote of its ``todo_body`` —
-    enough to triage without a second ``get`` (gr514252); the alert's
-    ``related-to`` subject link (gr514321) names the todo itself.
+    The seven-day nudge is for ordinary todo wait tags. The sixty-day
+    backstop covers live dependencies, blocked or parked statuses and
+    wait tags, including the human decision queue. Its results bypass the
+    short-wait quota so unresolved older items cannot crowd it out.
     """
-    with store.pool.connection() as conn:
+    with viewing_public_refs(), store.pool.connection() as conn:
         rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, t.value AS wait, rt.created_at,
+            f"""
+            WITH wait_tags AS (
+                SELECT rt.ref_id, t.value AS wait, rt.created_at AS since,
+                       %(stale_days)s AS threshold
+                  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                 WHERE ((t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%')
+                        OR (t.namespace = 'STATUS' AND t.value IN ('blocked', 'parked')))
+                   AND rt.created_at < now() - %(stale_age)s::interval
+                UNION ALL
+                SELECT r.ref_id, t.value, rt.created_at, %(wait_days)s
+                  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                  JOIN refs r ON r.ref_id = rt.ref_id
+                 WHERE r.kind = 'todo'
+                   AND t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%'
+                   AND t.value <> ALL(%(exempt)s::text[])
+                   AND rt.created_at < now() - %(wait_age)s::interval
+                   AND NOT {direction_todo_sql("r")}
+            ),
+            old_links AS (
+                SELECT src_ref_id AS waiter, dst_ref_id AS blocker, created_at
+                  FROM links WHERE relation = 'blocked-by'
+                   AND created_at < now() - %(stale_age)s::interval
+                UNION ALL
+                SELECT dst_ref_id, src_ref_id, created_at
+                  FROM links WHERE relation = 'blocks'
+                   AND created_at < now() - %(stale_age)s::interval
+            ),
+            waits AS (
+                SELECT ref_id, wait, since, threshold FROM wait_tags
+                UNION ALL
+                SELECT l.waiter, 'dependency', l.created_at, %(stale_days)s
+                  FROM old_links l JOIN refs b ON b.ref_id = l.blocker
+                 WHERE b.retired_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = ANY(%(terminal)s)
+                   )
+            ),
+            oldest AS (
+                SELECT DISTINCT ON (ref_id) ref_id, wait, since, threshold
+                  FROM waits ORDER BY ref_id, since, threshold DESC, wait
+            ),
+            active AS (
+                SELECT w.*
+                  FROM oldest w JOIN refs r ON r.ref_id = w.ref_id
+                 WHERE r.retired_at IS NULL
+                   AND {secret_fence("r", path="nursery_long_wait")}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = ANY(%(terminal)s)
+                   )
+            ),
+            surfaced AS (
+                SELECT * FROM active WHERE threshold = %(stale_days)s
+                UNION ALL
+                (SELECT * FROM active WHERE threshold = %(wait_days)s
+                  ORDER BY ref_id LIMIT 50)
+            )
+            SELECT r.ref_id, r.title, w.wait, w.since,
                    (SELECT c.text FROM chunks c
                      WHERE c.ref_id = r.ref_id
                        AND c.chunk_kind = %(body_kind)s
@@ -737,32 +800,18 @@ def _detect_long_waits(store: Store) -> list[Symptom]:
                      ORDER BY c.ord LIMIT 1) AS body,
                    EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
                             WHERE ht.ref_id = r.ref_id
-                              AND h.value = 'session-handoff') AS is_handoff
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN'
-               AND t.value LIKE 'waiting-for:%%'
-               AND t.value <> ALL(%(exempt)s::text[])
-               AND rt.created_at < now() - %(age)s::interval
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%(terminal)s)
-                   -- Rotation fence (retire-dossier): direction todos
-                   -- are a quest's attempt tree, not work — never waits.
-                   AND NOT """
-            + direction_todo_sql("r")
-            + """
-             ORDER BY r.ref_id
-             LIMIT 50
+                              AND h.value = 'session-handoff') AS is_handoff,
+                   r.kind, w.threshold
+              FROM surfaced w JOIN refs r ON r.ref_id = w.ref_id
+             ORDER BY w.threshold DESC, r.ref_id
             """,
             {
                 "exempt": sorted(_LONG_WAIT_EXEMPT_TARGETS),
-                "age": f"{LONG_WAIT_DAYS} days",
-                "terminal": sorted(TERMINAL_TODO_STATUSES),
+                "wait_age": f"{LONG_WAIT_DAYS} days",
+                "wait_days": LONG_WAIT_DAYS,
+                "stale_age": f"{STALE_BLOCKED_DAYS} days",
+                "stale_days": STALE_BLOCKED_DAYS,
+                "terminal": sorted(BLOCKER_TERMINAL_STATUSES),
                 "body_kind": TODO_BODY_KIND,
             },
         ).fetchall()
@@ -770,18 +819,21 @@ def _detect_long_waits(store: Store) -> list[Symptom]:
     for r in rows:
         wait = str(r[2])
         days = _days_since(r[3])
-        detail = (
-            f"{handle_registry.format_handle('todo', int(r[0]))} waiting "
-            f"{days:.0f}d on {wait.removeprefix('waiting-for:')} since "
-            f"{r[3]:%Y-%m-%d} UTC (threshold {LONG_WAIT_DAYS}d)"
-        )
+        handle = handle_registry.try_format(r[6], int(r[0])) or f"{r[6]}:{r[0]}"
+        if wait.startswith("waiting-for:"):
+            reason = f"waiting {days:.0f}d on {wait.removeprefix('waiting-for:')}"
+        elif wait == "dependency":
+            reason = f"blocked on a live dependency for {days:.0f}d"
+        else:
+            reason = f"marked {wait} for {days:.0f}d"
+        detail = f"{handle} {reason} since {r[3]:%Y-%m-%d} UTC (threshold {r[7]}d)"
         if r[4]:
             detail += f"; {_first_line(str(r[4]))!r}"
         if r[5]:
             detail += _HANDOFF_LONG_WAIT_ACTION
         else:
             detail += (
-                "; decide: chase the dependency, extend the wait, or close the todo"
+                "; decide: chase the dependency, extend the wait, or close the item"
             )
         out.append(
             Symptom(

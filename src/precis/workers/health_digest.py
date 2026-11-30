@@ -3518,7 +3518,7 @@ def _cluster_utilisation_lines(store: Store, cap: int) -> list[str] | None:
 
 
 def _cluster_wait_lines(store: Store, cap: int) -> list[str]:
-    """Amber waits: todos parked on a dependency past the long-wait line."""
+    """Amber waits: work items past the nursery long-wait threshold."""
     try:
         from precis.workers.nursery import _detect_long_waits
 

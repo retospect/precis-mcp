@@ -16,7 +16,8 @@ Tag usage counts are evaluated per request because a privacy tag can
 change on another process between reads. Cache writes recheck visibility
 while holding the ref lock so a lookup miss cannot overwrite private data.
 Worker dispatch checks dependencies independently of board visibility to
-preserve work ordering. Direct SQL bypasses the store and remains subject
+preserve work ordering. A trigger keeps dependency links acyclic on every
+write. Direct SQL bypasses the store and remains subject
 to the standing restriction on reading private rows.
 
 Superseded-ref restoration clears retirement, merge markers and incoming

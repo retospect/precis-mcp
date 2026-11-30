@@ -48,6 +48,7 @@ from precis.workers.nursery import (
     PLAN_TICK_REMINT_24H,
     QUEST_LOOP_FAIL_24H,
     SPIN_LOOP_EVENTS_24H,
+    STALE_BLOCKED_DAYS,
     STALE_CLAIM_HOURS,
     STUCK_DOABLE_HOURS,
     WORKER_CONTINUOUS_PROCESSES,
@@ -77,6 +78,7 @@ from precis.workers.nursery import (
     _restart_storm_detail,
     run_nursery_pass,
 )
+from tests._refs import insert_gripe
 
 #: A daemon the dead-worker detector actually watches. Taken from the live
 #: constant rather than spelled out: these tests previously hardcoded
@@ -333,6 +335,51 @@ def test_long_wait_detector_exempts_the_human_decision_queue(
     findings = _detect_long_waits(store)
 
     assert rid not in {f.ref_id for f in findings}
+
+
+def test_long_wait_backstop_includes_old_human_waits(
+    handler: TodoHandler, store: Store
+) -> None:
+    rid = _id_of(handler.put(text="Decide an old ask").body)
+    store.add_tag(rid, Tag.open("waiting-for:reto"), set_by="agent")
+    _backdate_tag(store, rid, "waiting-for:reto", (STALE_BLOCKED_DAYS + 1) * 24)
+    assert rid in {f.ref_id for f in _detect_long_waits(store)}
+
+
+def test_long_wait_backstop_includes_blocked_status(
+    handler: TodoHandler, store: Store
+) -> None:
+    rid = _id_of(handler.put(text="Old blocked status with no link").body)
+    handler.tag(id=rid, add=["STATUS:blocked"])
+    _backdate_status_tag(store, rid, (STALE_BLOCKED_DAYS + 1) * 24)
+    detail = next(f.detail for f in _detect_long_waits(store) if f.ref_id == rid)
+    assert "marked blocked" in detail
+
+
+def test_long_wait_backstop_includes_parked_gripes(store: Store) -> None:
+    gripe = insert_gripe(store, "Parked gripe", status="parked")
+    _backdate_status_tag(store, gripe.id, (STALE_BLOCKED_DAYS + 1) * 24)
+    detail = next(f.detail for f in _detect_long_waits(store) if f.ref_id == gripe.id)
+    assert "marked parked" in detail
+
+
+def test_long_wait_backstop_tracks_live_gripe_dependency(
+    handler: TodoHandler, store: Store
+) -> None:
+    gripe = insert_gripe(store, "Blocked by a todo")
+    blocker = _id_of(handler.put(text="Blocker for a gripe").body)
+    edge = store.add_link(src_ref_id=blocker, dst_ref_id=gripe.id, relation="blocks")
+    assert gripe.id not in {f.ref_id for f in _detect_long_waits(store)}
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE links SET created_at = now() - %s::interval WHERE link_id = %s",
+            (f"{STALE_BLOCKED_DAYS + 1} days", edge.id),
+        )
+    detail = next(f.detail for f in _detect_long_waits(store) if f.ref_id == gripe.id)
+    assert f"gr{gripe.id} blocked" in detail
+
+    handler.tag(id=blocker, add=["STATUS:done"])
+    assert gripe.id not in {f.ref_id for f in _detect_long_waits(store)}
 
 
 def test_long_wait_detail_guides_session_handoff_cleanup(

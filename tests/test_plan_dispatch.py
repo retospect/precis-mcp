@@ -15430,7 +15430,8 @@ def test_gate_release_on_is_idempotent_and_skips_closed_releases(
     reopens a cut release's gate."""
     mint = _release_plan(store, slices=("b1", "b2"))
     rel, review = mint.ids["rel"], mint.ids["rb1"]
-    gate = mint.ids["pin"]  # any todo id stands in for the fix todo
+    gate = mint.ids["b1"]  # stand-in fix todo; a node already downstream
+    # of rel (like pin) would be refused as a real blocked-by cycle
     plan = pd._load(store)
     w = pd._Writer(store, False)
     now = datetime.now(UTC)

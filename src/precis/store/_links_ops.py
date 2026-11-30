@@ -43,13 +43,13 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from psycopg import Connection
-from psycopg.errors import ForeignKeyViolation, InFailedSqlTransaction
+from psycopg.errors import CheckViolation, ForeignKeyViolation, InFailedSqlTransaction
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
@@ -267,6 +267,24 @@ def canonical_relation(relation: Any) -> str | None:
     """The active spelling ``relation`` is stored as (ends swapped) by
     :meth:`LinksMixin.add_link`, or None when it is stored as written."""
     return _CANONICAL_FLIP.get(relation) if isinstance(relation, str) else None
+
+
+def _blocked_by_cycle_error(conn: Connection, path: list[int]) -> BadInput:
+    """Render the witness without exposing refs outside the caller's scope."""
+    rows = conn.execute(
+        "SELECT r.ref_id, r.kind FROM refs r WHERE r.ref_id = ANY(%s) AND "
+        + secret_fence("r", path="blocked_by_cycle"),
+        (path,),
+    ).fetchall()
+    handles = {
+        ref_id: handle_registry.try_format(kind, ref_id) or f"{kind}:{ref_id}"
+        for ref_id, kind in rows
+    }
+    loop = " -> ".join(handles.get(ref_id, "[hidden]") for ref_id in path)
+    return BadInput(
+        f"blocked-by cycle: {loop}",
+        next="remove an obsolete dependency from the loop or choose another blocker",
+    )
 
 
 def _refuse_retired_represents_concept(
@@ -1854,6 +1872,8 @@ class LinksMixin:
         if (meta or {}).get("reason") == "reviewed-obvious":
             meta = {**(meta or {}), "reason": LINK_REASON_OBVIOUS}
 
+        is_dependency = relation in ("blocked-by", "blocks")
+
         def _do(c: Connection) -> Link:
             src_chunk_id = _resolve_chunk_id_for_link(c, src_ref_id, src_pos)
             dst_chunk_id = _resolve_chunk_id_for_link(c, dst_ref_id, dst_pos)
@@ -1866,8 +1886,13 @@ class LinksMixin:
 
             # Self-loop check: same ref + same chunk endpoint (both
             # NULL ⇒ ref-level self-loop; both same chunk_id ⇒
-            # chunk-level self-loop).
-            if src_ref_id == dst_ref_id and src_chunk_id == dst_chunk_id:
+            # chunk-level self-loop). Dependencies use the trigger's
+            # ref-level loop check and report its path.
+            if (
+                not is_dependency
+                and src_ref_id == dst_ref_id
+                and src_chunk_id == dst_chunk_id
+            ):
                 raise BadInput(
                     "cannot link a ref to itself at the same position",
                     next=(
@@ -2088,19 +2113,26 @@ class LinksMixin:
                 "RETURNING link_id"
             )
             try:
-                row = c.execute(
-                    sql,
-                    (
-                        src_ref_id,
-                        src_chunk_id,
-                        dst_ref_id,
-                        dst_chunk_id,
-                        relation,
-                        set_by,
-                        Jsonb(ins_meta),
-                        *extra_params,
-                    ),
-                ).fetchone()
+                # Recover from a cycle refusal before reading the witness refs.
+                with c.transaction() if is_dependency else nullcontext():
+                    row = c.execute(
+                        sql,
+                        (
+                            src_ref_id,
+                            src_chunk_id,
+                            dst_ref_id,
+                            dst_chunk_id,
+                            relation,
+                            set_by,
+                            Jsonb(ins_meta),
+                            *extra_params,
+                        ),
+                    ).fetchone()
+            except CheckViolation as exc:
+                if exc.diag.constraint_name != "links_blocked_by_acyclic":
+                    raise
+                path = json.loads(exc.diag.message_detail or "[]")
+                raise _blocked_by_cycle_error(c, path) from None
             except ForeignKeyViolation as exc:
                 # gr250037 — a raw FK violation here would otherwise
                 # escape as ``[error:Internal] ... ForeignKeyViolation``

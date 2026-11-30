@@ -33,7 +33,8 @@ pull-only.
 |---|---|---|
 | `orphan` | open todo whose top-level ancestor doesn't carry `meta.rotation_root=true` | — · **detected, never alerted** |
 | `stale-claim` | leaf carries `claimed-by:*` older than threshold | 3 h |
-| `long-wait` | leaf carries `waiting-for:*` older than threshold; on a `session-handoff` todo the detail says: audit its items, close it with an `answer:` comment if all are done, else re-file only the open ones as fresh todos and then close it | 7 d |
+| `long-wait` | todo leaf carries `waiting-for:*` older than threshold (`waiting-for:reto`, the human queue, exempt at this tier); on a `session-handoff` todo the detail says: audit its items, close it with an `answer:` comment if all are done, else re-file only the open ones as fresh todos and then close it. The 60-day backstop fires on any kind: any `waiting-for:*` incl. `waiting-for:reto`, a held `STATUS:blocked`/`parked`, or a live `blocked-by`/`blocks` dependency edge | 7 d · 60 d backstop |
+| `stale-halt` | open todo leaf carries a legacy or contextless `halt:*` older than threshold — awaiting review, never retried; a `triage:` comment newer than the newest halt records the review and clears the alert | 14 d |
 | `stuck-doable` | dispatch-candidate open leaf (`meta.executor` / `meta.llm_tier` / `OPEN:executor:*`), no claim, no doable-exclusion tag (`halt`, `waiting-for:`, `ask-user`, `child-failed:` — the shared registry), no blocker, >threshold old | 24 h |
 | `stalled-recurring` | recurring's most recent spawned child has been open >1 h | 1 h floor |
 | `child-failed-parked` | a todo parked on an open `child-failed:<job>` tag past budget | 6 h |
@@ -129,7 +130,7 @@ meta.seen_count=<how many passes have seen it still open>
 ```
 
 Severity: `spin-loop` / `stale-claim` / `stalled-recurring` → `warn`;
-`long-wait` / `stuck-doable` → `info`. `orphan` keeps an `info` entry for
+`long-wait` / `stale-halt` / `stuck-doable` → `info`. `orphan` keeps an `info` entry for
 the day it is re-armed but raises nothing.
 
 Read the current open set with:
