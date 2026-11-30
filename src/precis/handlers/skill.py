@@ -32,7 +32,9 @@ and reciprocal-rank-fuses them — a section several phrasings agree on
 rises, one only an odd phrasing hit sinks. Rows carry per-query
 attribution (``q1,q4``) so the vocabulary is learnable before
 anything is read, every phrasing keeps its own top-1 row, and the
-fisheye caps (≤3 rows per skill, ~20 total) never paginate. Each leg
+fisheye caps (≤3 rows per skill, ~20 total — an explicit ``page_size=``
+only tightens that total, a ``page=2`` is refused with the narrowing
+door) never paginate. Each leg
 is floored at an absolute relevance minimum before fusion — the
 relative gap cut (gr496170) can't tell a leg's top row is junk; the
 floor can. This is deliberately *not* memory's ``batch=``: that is a
@@ -937,12 +939,18 @@ def _fence_fused_sections(
 
 def _rank_skill_sections(
     legs: list[list[tuple[_SectionKey, _SkillSearchRow]]],
+    *,
+    total_rows: int | None = None,
 ) -> tuple[list[_RankedSection], list[_RankedSection], int]:
     """Reserve each eligible leg winner before filling the fisheye.
 
     A fourth distinct winner in one skill remains a direct read link
     below the table, preserving the query winner and the three-row cap.
+    ``total_rows`` bounds the table (the caller's explicit ``page_size``
+    tightens ``_FUSED_TOTAL_ROWS``, gr817802); None means the default.
     """
+    if total_rows is None:
+        total_rows = _FUSED_TOTAL_ROWS
     totals, sources = reciprocal_rank_fusion(
         (f"q{i}", ((key, row.score) for key, row in rows))
         for i, rows in enumerate(legs, 1)
@@ -965,7 +973,7 @@ def _rank_skill_sections(
     selected: set[_SectionKey] = set()
     per_skill: Counter[str] = Counter()
     for key in sorted(order, key=lambda key: key not in winners):
-        if len(selected) == _FUSED_TOTAL_ROWS:
+        if len(selected) == total_rows:
             break
         if per_skill[key[0]] < _FUSED_ROWS_PER_SKILL:
             selected.add(key)
@@ -2504,16 +2512,27 @@ class SkillHandler(Handler):
         page = max(1, int(page))
         # gr568491: the fused multi-question form. It caps its own output
         # (≤3 rows per skill, ~20 total — a fisheye, never a page), so
-        # caller paging is refused with the narrowing door instead.
+        # caller paging is only ever a tightening hint, never a
+        # continuation: an explicit page_size narrows the total-row cap
+        # (gr817802 — MCP clients auto-send page=1/page_size=N alongside
+        # queries=, and refusing it trained repeated identical failing
+        # calls across sessions), while page>1 is refused with the
+        # narrowing door since page 2 does not exist.
         if queries_legs is not None:
-            if page_size_explicit or page > 1:
+            if page > 1:
                 raise BadInput(
                     "search(kind='skill'): the fused queries= form never "
-                    "paginates — its fisheye caps are the whole page",
+                    "paginates — its fisheye caps are the whole page "
+                    f"(page={page} has no continuation)",
                     next="narrow by section instead: get(kind='skill', "
                     "id='<slug>~N') reads one section, "
                     "get(kind='skill', id='<slug>/toc') maps the rest",
                 )
+            total_rows = (
+                _FUSED_TOTAL_ROWS
+                if not page_size_explicit
+                else min(page_size, _FUSED_TOTAL_ROWS)
+            )
             return self._fused_search(
                 queries_legs,
                 mode_norm=mode_norm,
@@ -2522,6 +2541,7 @@ class SkillHandler(Handler):
                 kinds=kinds,
                 family=family,
                 configured_only=configured_only,
+                total_rows=total_rows,
             )
         # ``q=`` is optional — round-2 picky N4/F-6, 2026-05-30. The
         # rest of the surface (``search(kind='memory', tags=[...])``,
@@ -2823,6 +2843,7 @@ class SkillHandler(Handler):
         kinds: str | None,
         family: str | None,
         configured_only: bool,
+        total_rows: int,
     ) -> Response:
         """The fused ``queries=`` render (gr568491).
 
@@ -2831,10 +2852,12 @@ class SkillHandler(Handler):
         ``(slug, section_idx)`` so a section several phrasings agree on
         rises and a section only one odd phrasing hit sinks, then renders
         the fisheye page: per-query attribution (``q1,q4``), ≤3 rows per
-        skill, ~20 rows total, never a ``page=``. Every phrasing keeps
-        its top-1 row regardless of fusion — phrasings fuse, but distinct
-        sub-tasks the caller bundled ("memory search" vs "tagging") must
-        each stay represented.
+        skill, ``total_rows`` rows overall (``_FUSED_TOTAL_ROWS`` by
+        default, tightened by an explicit caller ``page_size`` — gr817802;
+        a ``page>1`` never exists). Every phrasing keeps its top-1 row
+        regardless of fusion — phrasings fuse, but distinct sub-tasks the
+        caller bundled ("memory search" vs "tagging") must each stay
+        represented.
 
         Read scope, domain, facets and availability filter the legs
         before fusion so each leg's winner is an eligible section.
@@ -2867,7 +2890,9 @@ class SkillHandler(Handler):
         eligible_legs = [
             [(key, row) for key, row in rows if key[0] in slugs] for rows in leg_rows
         ]
-        final, overflow, n_more = _rank_skill_sections(eligible_legs)
+        final, overflow, n_more = _rank_skill_sections(
+            eligible_legs, total_rows=total_rows
+        )
         weak_legs = [f"q{i}" for i, rows in enumerate(eligible_legs, 1) if not rows]
 
         trailer = ""

@@ -818,11 +818,12 @@ deduplicated order, and each phrasing with a confident eligible match
 keeps its top section. If that section exceeds the per-skill cap, the
 response provides a direct read link below the table.
 
-The table shows at most three sections per skill and 20 total. Open a
+The table shows at most three sections per skill and 20 total; an
+explicit `page_size=` only tightens that total cap. The fused form has no
+page 2 — asking for one is refused with the narrowing door. Open a
 section with `get(kind='skill', id='<slug>~N')` or map the rest with
 `get(kind='skill', id='<slug>/toc')`. When the index reports more
-matches, narrow the phrasings or filter by skill family or tag. The
-fused form never paginates.
+matches, narrow the phrasings or filter by skill family or tag.
 
 For a single ordinary search, use `q=` alone. Skill hits whose kind or
 required tool is unavailable carry `[not configured: <why>]`. Pass

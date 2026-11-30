@@ -301,10 +301,30 @@ def test_fused_queries_type_refusals(skill: SkillHandler) -> None:
 
 
 def test_fused_queries_paging_refused(skill: SkillHandler) -> None:
+    """gr817802: page=2 keeps the narrowing-door refusal — the fused
+    fisheye has no continuation."""
     with pytest.raises(BadInput, match="never"):
         skill.search(queries=[_Q1], page=2)
-    with pytest.raises(BadInput, match="never"):
-        skill.search(queries=[_Q1], page_size=30)
+
+
+def test_fused_queries_page_size_tightens_total_cap(
+    skill: SkillHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit page_size= (MCP clients auto-send page=1/page_size=N)
+    tightens the fused total-row cap instead of erroring; beyond the
+    built-in cap it clamps, so the call still runs (gr817802)."""
+    _stub_legs(
+        skill,
+        monkeypatch,
+        {_Q1: [_hit(f"many-hits-{i:02d}", 0, 0.9 - i * 0.01) for i in range(8)]},
+    )
+    out = skill.search(queries=[_Q1], page=1, page_size=5)
+    assert len(_rows(out.body)) == 5
+    assert "…and 3 more section matches" in out.body
+    # page=1 alongside page_size is the same call, not an error.
+    out = skill.search(queries=[_Q1], page=1, page_size=30)
+    assert len(_rows(out.body)) == 8
+    assert "…and more" not in out.body.split("Next:")[0]
 
 
 def test_fused_queries_scope_refused(skill: SkillHandler) -> None:
