@@ -3065,7 +3065,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
     # PRECIS_GATE_N overrides the default for a memory/connection-pressured
     # host: on a machine already running several sibling worktree gates (or
     # under desktop RAM pressure), the full-suite -n6 run can saturate the test
-    # DB's 100-connection ceiling — new connections get RST'd from the listen
+    # DB's 150-connection ceiling — new connections get RST'd from the listen
     # backlog and surface client-side as "server closed the connection
     # unexpectedly" across every dir, with nothing logged server-side. Drop to
     # -n3/-n2 to halve peak connections + backends when that bites.

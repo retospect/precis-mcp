@@ -65,7 +65,7 @@ resolve_inventory_var() {
     printf '%s\n' "$val"
 }
 
-# Host names of one inventory group (`compute`, `linux`, `vllm_serving`, …),
+# Host names of one inventory group (`compute`, `linux`, `sglang_serving`, …),
 # one per line, in file order. Empty output when the group is absent or has
 # `hosts: {}` — callers decide whether that is an error, so this stays quiet.
 inventory_group_hosts() {
