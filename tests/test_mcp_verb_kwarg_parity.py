@@ -300,6 +300,9 @@ _ARGS_ONLY: frozenset[tuple[str, str, str]] = frozenset(
         ("draft", "edit", "view"),
         ("draft", "edit", "render"),
         ("draft", "edit", "plots"),
+        # -- edit: draft cite-gap coverage (gr690331), args= by design —
+        # draft-only, the same value the ref-meta door accepts.
+        ("draft", "edit", "covers"),
         # -- edit: finding acquisition-mode's dead-end flip side ----------
         ("finding", "edit", "unacquirable_mode"),
         ("finding", "edit", "unacquirable_note"),

@@ -3696,7 +3696,9 @@ def quick_test_step(
                 ctx.store, todo_id, f"{_rs._LANDER_HANDOFF_PREFIX} {note}"
             )
         except Exception:
-            log.warning("land_slice: main-red note on td%d failed", todo_id)
+            log.warning(
+                "land_slice: main-red note on td%d failed", todo_id, exc_info=True
+            )
     if not mine:
         return True
     _fail(
