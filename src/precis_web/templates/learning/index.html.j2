@@ -10,13 +10,17 @@
   .learning-days {display:grid;grid-template-columns:repeat(12, minmax(0, 1fr));gap:2px;}
   .learning-day {display:grid;place-items:center;aspect-ratio:1;border:1px solid rgb(var(--border-line));border-radius:2px;font-size:.6rem;}
   .learning-day:focus-visible {outline:2px solid currentColor;outline-offset:2px;}
-  {# Masked cloze gaps (gr664414): the answer stays in the DOM for assistive
-     tech and hover reveal, visually replaced by a blank until hover/focus. #}
+  {# Masked cloze gaps (gr664414): the answer stays in the DOM and reveals
+     on hover/focus. The gap box is the width of the original answer with a
+     minimum (gr813512): the answer sits inside visibility-hidden so it
+     still sizes the box, and the blank dash overlays it — the reveal swaps
+     one for the other without reflowing the line. #}
   .cloze-mask {display:inline-flex;align-items:baseline;gap:.15rem;border-radius:.25rem;}
   .cloze-mask:focus-visible {outline:2px solid currentColor;outline-offset:2px;}
-  .cloze-mask .cloze-blank {padding:0 .4rem;border-radius:.25rem;background:color-mix(in srgb, currentColor 25%, transparent);}
-  .cloze-mask .cloze-answer {display:none;}
-  .cloze-mask:hover .cloze-answer, .cloze-mask:focus .cloze-answer {display:inline;}
+  .cloze-mask .cloze-gap {position:relative;display:inline-block;min-width:2rem;text-align:center;}
+  .cloze-mask .cloze-answer {visibility:hidden;}
+  .cloze-mask .cloze-blank {position:absolute;inset:0;display:flex;align-items:center;justify-content:center;border-radius:.25rem;background:color-mix(in srgb, currentColor 25%, transparent);}
+  .cloze-mask:hover .cloze-answer, .cloze-mask:focus .cloze-answer {visibility:visible;}
   .cloze-mask:hover .cloze-blank, .cloze-mask:focus .cloze-blank {display:none;}
   .cloze-mask .cloze-index {font-size:.6em;opacity:.7;margin-left:.1rem;}
 </style>
@@ -34,12 +38,15 @@
 <section aria-labelledby="context-heading" class="rounded-lg border border-line bg-surface p-4">
   <h2 id="context-heading" class="text-sm font-semibold">Current context</h2>
   {% if groups %}
-  <p class="mt-1 text-xs text-fg-subtle">The cards you are learning right now, grouped by concept — cards with no live concept sit in a "No live concept" group of their own. Submit an answer to record a study attempt, or hover or focus a gap for a quick reveal. <strong>boost</strong> queues a card to come up today at the next Anki sync; <strong>drop</strong> retires it; <strong>I know this</strong> marks the concept as mastered and permanently removes your cards for it from study and from Anki at the next sync. Use <strong>Undo</strong> to restore them.</p>
+  <p class="mt-1 text-xs text-fg-subtle">The cards you are learning right now, grouped by concept — cards with no live concept sit in a "No live concept" group of their own. Groups carry a <code>cn</code> handle and questions an <code>ak</code> handle so you can refer to them. Submit an answer to record a study attempt, or hover or focus a gap for a quick reveal. <strong>boost</strong> queues a card to come up today at the next Anki sync; <strong>drop</strong> retires it and keeps the question out of study and Anki until you ask for it again or {{ drop_retention_days }} days pass; <strong>I know this</strong> marks the concept as mastered and permanently removes your cards for it from study and from Anki at the next sync. Use <strong>Undo</strong> to restore them.</p>
   <ul class="mt-3 divide-y divide-line-subtle">
     {% for g in groups %}
     <li class="py-3">
       <div class="flex items-start gap-2">
-        <span class="flex-1 text-sm font-medium text-fg-primary">{{ g.name }}
+        <span class="flex-1 text-sm font-medium text-fg-primary">
+          {# Stable handles for arguing about a grouping and its questions
+             (gr813512) — the ungrouped shelf has no concept, so no cn. #}
+          {% if not g.ungrouped %}<code class="text-xs font-normal text-fg-faint">cn{{ g.concept_id }}</code> {% endif %}{{ g.name }}
           <span class="text-xs font-normal text-fg-faint">&mdash; {{ g.state }}{% if g.mastery %} &middot; mastery {{ '%.2f' | format(g.mastery) }}{% endif %}</span>
         {% if g.memory %}<a href="{{ g.memory.href }}" class="ml-2 text-xs font-normal text-info-emphasis hover:underline">{{ g.memory.label }}</a>{% endif %}
         </span>
@@ -59,7 +66,7 @@
         <li id="study-card-{{ card.id }}" class="py-1 text-sm text-fg-secondary">
           <div class="flex items-center gap-2">
             {% if card.source %}<span class="shrink-0 rounded border border-line px-1 text-xs text-fg-subtle" title="made {{ card.date }}">{{ card.source }}</span>{% endif %}
-            <span class="flex-1">{% if answered == card.id|string %}{{ card.text | render_cloze }}{% else %}{{ card.text | render_cloze_masked }}{% endif %}</span>
+            <span class="flex-1"><code class="text-fg-faint">ak{{ card.id }}</code> {% if answered == card.id|string %}{{ card.text | render_cloze }}{% else %}{{ card.text | render_cloze_masked }}{% endif %}</span>
             {% if card.boosted %}
             {% include "anki/_boosted.html.j2" %}
             {% else %}

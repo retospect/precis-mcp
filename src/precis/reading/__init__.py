@@ -30,7 +30,9 @@ package holds the concept-graph layer:
   prior mints. A transaction lock makes the final budget check and publication
   atomic across forge runs. Synchronized due reviews reduce each owner's
   allowance across decks. Unowned intake shares that allowance when the
-  sole configured Anki account will claim it.
+  sole configured Anki account will claim it — and a drop tombstone is
+  matched against that same effective owner, since sync claims unowned
+  cards without stamping their concept (gr813512).
 - `asked` — the ``twin:asked`` capture queue (what-is grammar, the ``/anki``
   textarea and the page-selection "Card this" chip, gr743234). Every ask
   files a ``meta.asked_submissions`` token — the highlight toast's Undo is

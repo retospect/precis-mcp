@@ -56,7 +56,11 @@ from precis.anki.work_tracking import (
 from precis.errors import NotFound
 from precis.eye_visits import RETENTION_DAYS
 from precis.handlers.anki import _split_extra, _strip_cloze
-from precis.reading.asked import DROPPED_WALK_SQL, LIVE_CARD_SQL, live_card_exists
+from precis.reading.asked import (
+    DROP_SUPPRESSED_SQL,
+    LIVE_CARD_SQL,
+    live_card_exists,
+)
 from precis.reading.concepts import STATE_ACTIVE, STATE_MASTERED
 from precis.reading.mastery import (
     DEFAULT_MASTERY_THRESHOLD,
@@ -380,9 +384,15 @@ _LATEST_HIGHLIGHT = """
     LIMIT 1
 """
 _CARD_OWNER = "COALESCE(c.owner_login, c.meta->>'asked_by')"
-_WALK_DROPPED = DROPPED_WALK_SQL.format(
+#: The owner a drop tombstone is matched against: the concept's owner, else
+#: the sole configured Anki login (``%(solo)s``). Sync's
+#: ``claim_unowned_refs`` assigns an unowned card to that login without
+#: stamping the concept, so the tombstone's ``owner_login`` is the login
+#: even while the concept still reads unowned (gr813512).
+_DROP_OWNER = "COALESCE(c.owner_login, c.meta->>'asked_by', %(solo)s::text)"
+_DROP_SUPPRESSED = DROP_SUPPRESSED_SQL.format(
     concept="c.ref_id",
-    owner=_CARD_OWNER,
+    owner=_DROP_OWNER,
     cutoff=f"now() - make_interval(hours => {24 * RETENTION_DAYS})",
 )
 
@@ -406,13 +416,16 @@ def _cardless_concepts(
     cohort: str | None,
     limit: int,
     paused_owners: list[str] | None = None,
+    solo_login: str | None = None,
 ) -> list[tuple[int, str, str, str | None, str | None, str, str | None]]:
     """Pending highlights and unmastered concepts without a live owner card.
 
     Each row is ``(ref_id, name, definition, owner, highlight submission,
     highlight context, walk-at)``. The latter is the newest non-highlight
-    ask's queue stamp if the ask came from a walk."""
-    cohort_clause = "AND jsonb_exists(c.meta->'cohorts', %s)" if cohort else ""
+    ask's queue stamp if the ask came from a walk. The drop tombstone bars
+    both intake branches: a pending highlight lifts it only when queued
+    after the drop (gr813512)."""
+    cohort_clause = "AND jsonb_exists(c.meta->'cohorts', %(cohort)s)" if cohort else ""
     live_card = LIVE_CARD_SQL.format(concept="c.ref_id", owner=_CARD_OWNER)
     sql = f"""
         SELECT c.ref_id, c.meta->>'name', c.meta->>'definition',
@@ -422,23 +435,27 @@ def _cardless_concepts(
         LEFT JOIN LATERAL ({_LATEST_WALK}) w ON true
         WHERE c.kind='concept' AND c.retired_at IS NULL
           {cohort_clause}
-          AND COALESCE({_CARD_OWNER}, '') <> ALL(%s)
+          AND COALESCE({_CARD_OWNER}, '') <> ALL(%(paused)s)
+          AND NOT EXISTS ({_DROP_SUPPRESSED})
           AND (h.submission IS NOT NULL OR (
               COALESCE(c.meta->>'state','candidate') != 'mastered'
               AND NOT (c.meta ? 'card_forge_skip')
               AND NOT EXISTS ({live_card})
-              AND (w.walk_at IS NULL OR NOT EXISTS ({_WALK_DROPPED}))
           ))
         ORDER BY EXISTS (
             SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
             WHERE rt.ref_id = c.ref_id
               AND t.namespace = 'OPEN' AND t.value = 'twin:asked'
         ) DESC, c.ref_id DESC
-        LIMIT %s
+        LIMIT %(limit)s
     """
-    params: tuple[Any, ...] = (
-        (cohort, paused_owners or [], limit) if cohort else (paused_owners or [], limit)
-    )
+    params: dict[str, Any] = {
+        "paused": paused_owners or [],
+        "solo": solo_login,
+        "limit": limit,
+    }
+    if cohort:
+        params["cohort"] = cohort
     with store.pool.connection() as conn:
         return [
             (
@@ -462,6 +479,7 @@ def _current_mint_state(
     owner: str | None,
     submission: str | None,
     walk_at: str | None,
+    solo_login: str | None,
 ) -> str | None:
     # Get the row lock before reading the current capture. Queue/Undo may
     # have committed while we waited for the lock or for the model.
@@ -481,17 +499,21 @@ def _current_mint_state(
     latest = conn.execute(
         f"""
         SELECT h.submission, w.walk_at,
-               w.walk_at IS NOT NULL AND EXISTS ({_WALK_DROPPED})
+               EXISTS ({_DROP_SUPPRESSED})
         FROM refs c
         LEFT JOIN LATERAL ({_LATEST_HIGHLIGHT}) h ON true
         LEFT JOIN LATERAL ({_LATEST_WALK}) w ON true
-        WHERE c.ref_id = %s
+        WHERE c.ref_id = %(concept)s
         """,
-        (concept_id,),
+        {"concept": concept_id, "solo": solo_login},
     ).fetchone()
     if latest is None or latest[0] != submission:
         return None
-    if submission is None and (latest[1] != walk_at or latest[2]):
+    # The drop re-check binds every intake, a pending highlight included:
+    # one queued before the drop is stale, not a re-ask (gr813512).
+    if latest[2]:
+        return None
+    if submission is None and latest[1] != walk_at:
         return None
     return str(state)
 
@@ -550,7 +572,11 @@ def mint_daily_cards(
     if per_day <= 0:
         return report
     due_reviews = _due_reviews_by_owner(store)
-    logins = anki_logins(store) if any(due_reviews.values()) else []
+    # The sole configured login is the effective owner of unowned intake —
+    # sync claims those cards for it — so the drop tombstone check needs it
+    # even before any review stats exist (gr813512), not only when a budget
+    # is being throttled.
+    logins = anki_logins(store)
     solo_login = logins[0] if len(logins) == 1 else None
     due_limit = max(
         1, _env_int("PRECIS_READING_DUE_REVIEW_LIMIT", DEFAULT_DUE_REVIEW_LIMIT)
@@ -581,7 +607,11 @@ def mint_daily_cards(
         context,
         walk_at,
     ) in _cardless_concepts(
-        store, cohort=cohort, limit=remaining, paused_owners=paused_owners
+        store,
+        cohort=cohort,
+        limit=remaining,
+        paused_owners=paused_owners,
+        solo_login=solo_login,
     ):
         budget_owner = owner or solo_login
         owner_budget = budgets.get(budget_owner, per_day) if budget_owner else per_day
@@ -639,7 +669,9 @@ def mint_daily_cards(
             remaining = min(per_day - used.total(), owner_budget - used[budget_owner])
             if remaining <= 0:
                 continue
-            state = _current_mint_state(conn, concept_id, owner, submission, walk_at)
+            state = _current_mint_state(
+                conn, concept_id, owner, submission, walk_at, solo_login
+            )
             if state is None:
                 continue
             for card in cards[:_MAX_CARDS_PER_CONCEPT]:

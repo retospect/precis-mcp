@@ -108,9 +108,15 @@ mastered concept, idempotent per live walk submission); the forge mints
 them under its usual daily cap and stamps the cards `meta.source="walk"`
 + `meta.walk_date` when the walk drives the mint. The `/anki` and
 `/learning` reviews badge auto-made cards and retire displayed batches by
-source and UTC mint day. An explicit walk-card drop records its marker in
-the retirement transaction, and walk intake reads the owner's recent
-marked tombstones.
+source and UTC mint day. An explicit card drop records a `dropped_at`
+marker in the retirement transaction, and automatic re-intake — walk
+re-queue and the forge's cardless re-mint — reads the owner's recent
+marked tombstones, so a dropped question stays out of study and Anki
+until an explicit re-ask. The tombstone is matched by the concept's
+effective owner — the sole configured Anki login for an unowned concept,
+since sync claims its cards without stamping the concept — and a pending
+highlight lifts it only when queued after the drop; the suppression
+expires with the walk retention window.
 
 `precis.oauth` adds independently revocable user/app grants backed by the same
 account IDs. Web routes own consent and token exchange; `oauth_transport`

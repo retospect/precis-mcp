@@ -548,21 +548,19 @@ def test_drop_batch_matches_visible_origin_and_utc_mint_day(store: Any) -> None:
         _drop_batch(store, owner, "walk", day, learning=False, expected_count=2)
     assert stale.value.status_code == 409
     assert _drop_batch(store, owner, "walk", day, learning=False, expected_count=1) == 1
-    assert store.get_ref(kind="anki", id=walk, include_deleted=True).meta[
-        "walk_dropped_at"
-    ]
+    assert store.get_ref(kind="anki", id=walk, include_deleted=True).meta["dropped_at"]
     assert _drop_batch(store, owner, "highlight", day, learning=False) == 1
-    assert (
-        "walk_dropped_at"
-        not in store.get_ref(kind="anki", id=highlight, include_deleted=True).meta
-    )
+    # Every drop stamps the tombstone, not just walk cards (gr813512).
+    assert store.get_ref(kind="anki", id=highlight, include_deleted=True).meta[
+        "dropped_at"
+    ]
     for card in (foreign, readonly, orphan, extra, older, agent):
         assert store.get_ref(kind="anki", id=card) is not None
     assert _drop_batch(store, owner, "walk", day, learning=True) == 1
     assert store.get_ref(kind="anki", id=orphan) is None
 
 
-def test_drop_batch_rolls_back_retirement_and_walk_marker(
+def test_drop_batch_rolls_back_retirement_and_drop_marker(
     store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = _user(store)
@@ -590,4 +588,4 @@ def test_drop_batch_rolls_back_retirement_and_walk_marker(
     for card in (first, second):
         ref = store.get_ref(kind="anki", id=card)
         assert ref is not None
-        assert "walk_dropped_at" not in ref.meta
+        assert "dropped_at" not in ref.meta

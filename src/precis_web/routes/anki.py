@@ -15,9 +15,10 @@ teach, and the daily mint cap for heavy mornings.
                           mirror) and set ``meta.mastery=1.0`` /
                           ``state='mastered'``.
 * ``POST /anki/undo-known`` — restore the signed-in owner's dismissal.
-* ``POST /anki/drop``   — retire one card. Dropping a walk card also
-                          suppresses walk intake for its owner and concept
-                          for the walk retention window.
+* ``POST /anki/drop``   — retire one card. The ``meta.dropped_at``
+                          tombstone also suppresses automatic re-intake
+                          (forge re-mint, walk re-queue) for its owner and
+                          concept for the retention window (gr813512).
 * ``POST /anki/drop-source`` — retire a displayed batch of walk, highlight
                           or forge cards by UTC mint date. The next sync
                           removes the notes, as for a single drop.
@@ -442,13 +443,20 @@ async def drop(
 
 
 def _retire_card(store: Store, conn: Connection, card: int) -> None:
-    # Keep the owner and concept links on the retired card so walk intake
-    # can read the dismissal without writing to a shared concept.
+    # The ``meta.dropped_at`` tombstone is what suppresses automatic
+    # re-intake — the forge's cardless scan and the walk pass read it back
+    # off the owner's links to the dropped card's concepts, so a dropped
+    # question is not re-carded (and pushed back to Anki) for the
+    # retention window (gr813512). Only an explicit drop stamps it: sync,
+    # rework and concept retirement also leave tombstones but no marker,
+    # and a later non-drop re-retire moves ``retired_at`` off the stamp.
+    # Keep the owner and concept links on the retired card so that read
+    # never writes to a shared concept.
     store.retire_ref(card, conn=conn)
     conn.execute(
-        f"""UPDATE refs a
-            SET meta = meta || jsonb_build_object('walk_dropped_at', a.retired_at)
-            WHERE a.ref_id = %s AND {_ORIGIN_SQL} = 'walk'""",
+        """UPDATE refs a
+           SET meta = meta || jsonb_build_object('dropped_at', a.retired_at)
+           WHERE a.ref_id = %s""",
         (card,),
     )
 

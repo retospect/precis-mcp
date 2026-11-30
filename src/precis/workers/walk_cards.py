@@ -27,7 +27,7 @@ throttle, same as ``health_digest``/``ots_sweep``):
    new term (the contract's hard rule). Skipped: mastered concepts,
    concepts with a live card for this owner, concepts the forge already
    declined (``card_forge_skip``), and concepts with a live walk
-   submission or an explicit walk-card drop for this owner within
+   submission or an explicit card drop for this owner within
    retention. The submission check makes re-reading the same 90-day
    log idempotent. The candidate also passes the same
    secret-tag fence as the focused refs — another login's secret
@@ -68,7 +68,7 @@ from typing import TYPE_CHECKING
 
 from precis.eye_visits import RETENTION_DAYS
 from precis.reading.asked import (
-    DROPPED_WALK_SQL,
+    DROPPED_CARD_SQL,
     LIVE_CARD_SQL,
     queue_asked_term,
     unqueue_asked_term,
@@ -225,7 +225,7 @@ def _candidates(
 ) -> list[tuple[int, str]]:
     """Queueable concepts for one owner — see :data:`_CANDIDATES_SQL`."""
     live_card = LIVE_CARD_SQL.format(concept="c.ref_id", owner="%(owner)s::text")
-    dropped_walk = DROPPED_WALK_SQL.format(
+    dropped_walk = DROPPED_CARD_SQL.format(
         concept="c.ref_id", owner="%(owner)s", cutoff="%(cutoff)s"
     )
     visible = _VISIBLE_SQL.format(ref="c.ref_id")

@@ -148,17 +148,44 @@ LIVE_CARD_SQL = """
 
 
 # Only an explicit drop starts the cooldown; sync, rework and concept
-# retirement also leave tombstones. The owner lives on the dropped card.
-DROPPED_WALK_SQL = """
+# retirement also leave tombstones, so the stamp must equal ``retired_at``
+# to count (a later non-drop re-retire moves ``retired_at`` off the stamp
+# and the cooldown ends). The owner lives on the dropped card. The stamp
+# moved to ``meta.dropped_at`` (gr813512) — earlier drops read
+# ``walk_dropped_at`` via COALESCE.
+DROPPED_CARD_SQL = """
     SELECT 1 FROM links l
     JOIN refs a ON a.kind = 'anki' AND a.owner_login = {owner}
                AND a.ref_id = CASE WHEN l.src_ref_id = {concept}
                                    THEN l.dst_ref_id ELSE l.src_ref_id END
     WHERE ((l.src_ref_id = {concept} AND l.relation = 'represents')
         OR (l.dst_ref_id = {concept} AND l.relation = 'represented-by'))
-      AND a.retired_at = (a.meta->>'walk_dropped_at')::timestamptz
+      AND a.retired_at = (COALESCE(a.meta->>'dropped_at',
+                                   a.meta->>'walk_dropped_at'))::timestamptz
       AND a.retired_at >= {cutoff}
 """
+
+#: The forge-side read of that cooldown (gr813512): a drop suppresses the
+#: concept's automatic re-mint while the drop is newer than every ask the
+#: owner filed — without it the forge re-cards a dropped question at the
+#: next pass and pushes a fresh note back to Anki. Any later ask lifts it:
+#: an explicit re-ask stamps a newer submission, and a pending highlight
+#: counts by its own queue stamp, so one captured before the drop stays
+#: suppressed while one captured after it is the re-ask that mints again.
+#: ``{owner}`` is the concept's effective owner — the forge passes the sole
+#: configured login for an unowned concept, because sync claims unowned
+#: cards for that login without stamping the concept.
+DROP_SUPPRESSED_SQL = (
+    DROPPED_CARD_SQL
+    + """
+      AND a.retired_at >= COALESCE((
+          SELECT MAX((s.value->>'at')::timestamptz)
+          FROM jsonb_each(c.meta->'asked_submissions') s
+          WHERE s.value->>'owner' = {owner}
+            AND s.value->>'forge_skipped' IS NULL),
+          '-infinity'::timestamptz)
+"""
+)
 
 
 def live_card_exists(conn: Connection, concept_id: int, owner: str | None) -> bool:

@@ -18,10 +18,14 @@ bar the sync worker applies (gr742681) — plus a trailing "No live
 concept" shelf for cards with no live concept at all (gr742735; drop
 and boost apply, "I know this" does not). That read is owner-scoped by ``refs.owner_login`` and never
 touches the private learning ledger. The card actions (drop, known, boost,
-and drop by source and UTC mint date) use the ``/anki`` routes. Source badges
+and drop by source and UTC mint date) use the ``/anki`` routes; a drop also
+suppresses automatic re-intake (forge re-mint, walk re-queue) for the owner
+and concept, so a dropped question stays out of Anki until an explicit
+re-ask or the retention window's end lifts the suppression (gr813512). Source badges
 identify walk, highlight and ordinary forge cards. The batch includes
 matching cards on the orphan shelf, which this page lists and ``/anki``
-omits.
+omits. Groupings show their ``cn`` handle and questions their ``ak`` card
+handle (gr813512).
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from precis.anki.cloze import has_cloze
 from precis.errors import BadInput, Conflict, Denied, NotFound
-from precis.eye_visits import WALK_LIMIT, EyeVisitStore
+from precis.eye_visits import RETENTION_DAYS, WALK_LIMIT, EyeVisitStore
 from precis.learning import LearningStore, timezone_choices
 from precis.reading.known import known_undo_entries
 from precis.user_context import user_scope
@@ -171,6 +175,7 @@ def _render(
             "walk": _walk_rows(request),
             "answered": answered,
             "attempt": uuid4(),
+            "drop_retention_days": RETENTION_DAYS,
             "undo_entries": known_undo_entries(get_store(request), user),
             "return_to": "learning",
             "selected": selected,

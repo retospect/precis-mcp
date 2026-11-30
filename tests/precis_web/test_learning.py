@@ -20,6 +20,7 @@ pytest.importorskip("fastapi")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from precis.eye_visits import RETENTION_DAYS
 from precis.learning import LearningStore, timezone_choices
 from precis.user_context import current_principal, user_scope
 from precis.users import hash_password
@@ -265,8 +266,20 @@ def test_current_context_lists_live_forge_cards_masked(
         r'<span class="cloze-answer"><span data-cloze-math="inline">^\top</span></span>'
         in page.text
     )
+    # The gap box is answer-width with a minimum — the blank overlays the
+    # in-flow hidden answer so the hover reveal does not reflow (gr813512).
+    assert 'class="cloze-gap"' in page.text
+    assert "cloze-answer {visibility:hidden;}" in page.text
+    assert "min-width:" in page.text
     assert 'title="hover to reveal · hint: symbol"' in page.text
     assert '<span class="cloze-answer">transpose</span>' in page.text
+    # Stable handles: the grouping carries cn<concept>, each question ak<card>.
+    assert f">cn{cid}</code>" in page.text
+    assert f">ak{mine}</code>" in page.text
+    assert f">ak{theirs}</code>" not in page.text
+    # The help text states the drop suppression expires with the retention
+    # window (gr813512).
+    assert f"or {RETENTION_DAYS} days pass" in page.text
     # Owner scope: my card row is there, the other user's is not.
     assert f'"card": "{mine}"' in page.text
     assert f'"card": "{theirs}"' not in page.text

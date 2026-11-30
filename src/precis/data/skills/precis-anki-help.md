@@ -291,8 +291,11 @@ new term, never a carded or mastered one). Cards the forge mints from a
 walk-queued concept carry `meta.source="walk"` + `meta.walk_date`; cards
 from a pending highlight carry `meta.source="highlight"` (a highlight wins
 over a walk, since its text supplies the prompt), and a rework keeps the
-old card's source. Dropping a walk card pauses walk intake for that concept
-on your account for 90 days.
+old card's source.
+
+Dropping any card pauses automatic walk intake and forge re-minting for
+its concept on your account for 90 days. Ask for the concept again to let
+the forge make a replacement sooner.
 
 On `/anki` and `/learning`, automatic cards show a **walk**, **highlight**
 or **forge** badge, and **drop all** retires a whole source + UTC mint-day

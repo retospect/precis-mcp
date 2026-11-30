@@ -1128,6 +1128,10 @@ def test_render_cloze_masked_hides_answer_under_a_labeled_blank() -> None:
     assert 'class="cloze-mask"' in out
     assert 'class="cloze-blank"' in out
     assert 'class="cloze-answer">capital</span>' in out  # present, CSS-hidden
+    # The answer and blank sit in one .cloze-gap box so the CSS can size the
+    # blank to the answer's own width — reveal without reflow (gr813512).
+    assert 'class="cloze-gap"' in out
+    assert out.index('class="cloze-answer"') < out.index('class="cloze-blank"')
     assert ">c1</sup>" in out
 
 

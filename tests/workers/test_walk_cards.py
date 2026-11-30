@@ -19,7 +19,11 @@ import pytest
 
 from precis.eye_visits import RETENTION_DAYS, EyeVisitStore
 from precis.reading.asked import ASKED_TAG, queue_asked_term, unqueue_asked_term
-from precis.reading.flashcards import author_card, mint_daily_cards
+from precis.reading.flashcards import (
+    _current_mint_state,
+    author_card,
+    mint_daily_cards,
+)
 from precis.reading.promote import create_concept
 from precis.store import Tag
 from precis.user_context import user_scope
@@ -467,3 +471,152 @@ def test_highlight_mint_uses_highlight_provenance_with_a_pending_walk(
     assert meta["source"] == "highlight"
     assert meta["highlight_submission"] == ask["submission"]
     assert "walk_date" not in meta
+
+
+@pytest.mark.db
+def test_a_dropped_card_is_not_reminted_until_reasked(store: Any) -> None:
+    """gr813512: the drop tombstone suppresses the forge's re-mint for every
+    origin, not just walk cards — an explicit re-ask is what lifts it."""
+    user = _user(store)
+    cid = _concept(store)
+    name = store.get_ref(kind="concept", id=cid).meta["name"]
+    queue_asked_term(store, name, owner_login=user.login)
+    client = _FakeClient({"cards": [{"text": "X is {{c1::Y}}."}]})
+    [(concept, [card])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert concept == cid
+    assert store.get_ref(kind="anki", id=card).owner_login == user.login
+
+    _drop_card(store, card)
+    assert store.get_ref(kind="anki", id=card, include_deleted=True).meta["dropped_at"]
+    assert mint_daily_cards(store, client=client, per_day=5).minted == []
+
+    queue_asked_term(store, name, owner_login=user.login)
+    [(again, [recarded])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert again == cid
+    assert store.get_ref(kind="anki", id=recarded).owner_login == user.login
+
+
+@pytest.mark.db
+def test_a_dropped_highlight_card_stays_dropped(store: Any) -> None:
+    """gr813512: a highlight-minted card dropped on /learning stays dropped —
+    the mint consumes the pending highlight, so without the tombstone the
+    cardless concept would be re-carded at the next pass."""
+    user = _user(store)
+    name = f"captured-{uuid.uuid4().hex[:8]}"
+    ask = queue_asked_term(
+        store,
+        name,
+        owner_login=user.login,
+        source="highlight",
+        definition="Context text.",
+    )
+    cid = ask["ref_id"]
+    client = _FakeClient({"cards": [{"text": "X is {{c1::Y}}."}]})
+    [(concept, [card])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert concept == cid
+
+    _drop_card(store, card)
+
+    assert mint_daily_cards(store, client=client, per_day=5).minted == []
+
+
+@pytest.mark.db
+def test_a_drop_on_a_card_claimed_by_the_sole_login_is_not_reminted(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr813512: sync claims an unowned forge card for the sole configured
+    login but leaves the concept unowned — the forge must read the drop
+    tombstone through that same effective owner, or it re-cards the
+    concept and sync claims and pushes the replacement."""
+    from precis.reading import flashcards
+
+    user = _user(store)
+    monkeypatch.setattr(flashcards, "anki_logins", lambda _store: [user.login])
+    cid = _concept(store)
+    name = store.get_ref(kind="concept", id=cid).meta["name"]
+    client = _FakeClient({"cards": [{"text": "X is {{c1::Y}}."}]})
+    [(concept, [card])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert concept == cid
+    assert store.get_ref(kind="anki", id=card).owner_login is None
+
+    # Anki sync's one-shot catch-up claims the unowned card for the login.
+    assert store.claim_unowned_refs("anki", user.login) == 1
+    _drop_card(store, card)
+
+    assert mint_daily_cards(store, client=client, per_day=5).minted == []
+
+    # An explicit re-ask by that login is what lifts the suppression.
+    queue_asked_term(store, name, owner_login=user.login)
+    [(again, [recarded])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert again == cid
+    assert store.get_ref(kind="anki", id=recarded).owner_login == user.login
+
+
+@pytest.mark.db
+def test_a_highlight_queued_before_the_drop_does_not_lift_it(store: Any) -> None:
+    """gr813512: a pending highlight counts as an ask at its queue stamp —
+    captured before the drop it stays suppressed; captured after, it is
+    the re-ask that mints again."""
+    user = _user(store)
+    name = f"captured-{uuid.uuid4().hex[:8]}"
+    first = queue_asked_term(
+        store, name, owner_login=user.login, source="highlight", definition="One."
+    )
+    cid = first["ref_id"]
+    client = _FakeClient({"cards": [{"text": "X is {{c1::Y}}."}]})
+    [(concept, [card])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert concept == cid
+
+    stale = queue_asked_term(
+        store, name, owner_login=user.login, source="highlight", definition="Two."
+    )
+    assert stale["ref_id"] == cid
+    _drop_card(store, card)
+
+    assert mint_daily_cards(store, client=client, per_day=5).minted == []
+
+    fresh = queue_asked_term(
+        store, name, owner_login=user.login, source="highlight", definition="Three."
+    )
+    assert fresh["ref_id"] == cid
+    [(again, [recarded])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert again == cid
+    meta = store.get_ref(kind="anki", id=recarded).meta
+    assert meta["highlight_submission"] == fresh["submission"]
+
+
+@pytest.mark.db
+def test_the_mint_recheck_reads_a_pending_highlight_against_the_drop(
+    store: Any,
+) -> None:
+    """gr813512: the locked re-check binds the highlight branch too — a
+    drop that landed after candidate selection still bars a highlight
+    queued before it, while one queued after it mints."""
+    user = _user(store)
+    name = f"captured-{uuid.uuid4().hex[:8]}"
+    first = queue_asked_term(
+        store, name, owner_login=user.login, source="highlight", definition="One."
+    )
+    cid = first["ref_id"]
+    client = _FakeClient({"cards": [{"text": "X is {{c1::Y}}."}]})
+    [(concept, [card])] = mint_daily_cards(store, client=client, per_day=5).minted
+    assert concept == cid
+
+    stale = queue_asked_term(
+        store, name, owner_login=user.login, source="highlight", definition="Two."
+    )
+    _drop_card(store, card)
+    with store.pool.connection() as conn:
+        assert (
+            _current_mint_state(conn, cid, user.login, stale["submission"], None, None)
+            is None
+        )
+
+    fresh = queue_asked_term(
+        store, name, owner_login=user.login, source="highlight", definition="Three."
+    )
+    with store.pool.connection() as conn:
+        assert (
+            _current_mint_state(conn, cid, user.login, fresh["submission"], None, None)
+            == "active"
+        )
