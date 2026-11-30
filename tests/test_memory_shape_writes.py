@@ -8,10 +8,11 @@ from unittest.mock import Mock
 import pytest
 
 from precis.dispatch import Hub
+from precis.errors import BadInput
 from precis.handlers import _memory_shape
 from precis.handlers.memory import MemoryHandler
 from precis.store import ActorSlug, Store, Tag
-from tests.conftest import id_of
+from tests.conftest import _active_dsn, id_of
 
 _CLEAN_TITLE = "Memory writes retain their evidence"
 _CLEAN_BODY = "The evidence stays on the source ref.\nSource: memory:1"
@@ -330,6 +331,282 @@ def test_route_link_reaudit_keeps_an_author_set_flag(
     assert "AUDIT:missing-route" in _tags(store, ref_id)
 
 
+# ── edit(mode='audit'): the re-audit door (gr688899 spec item 2) ──
+
+
+def test_edit_audit_clears_a_stale_flag_without_a_body_write(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """A flag a route edge already resolved still clears — the door is for
+    nodes tagged before the link-time re-audit existed, or routed through
+    another kind's link door."""
+    ref_id, target = _unrouted_reference(handler)
+    handler.link(id=ref_id, target=target, rel="cites")
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    store.add_tag(ref_id, Tag.closed("AUDIT", "missing-route"), set_by="system")
+    ack = handler.edit(id=ref_id, mode="audit")
+    assert "cleared AUDIT:missing-route" in ack.body
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    assert handler._body_text(handler._resolve_live_ref(ref_id)) == (
+        "Memory writes always retain evidence."
+    )
+
+
+def test_edit_audit_sets_flags_its_detectors_find(
+    handler: MemoryHandler, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every detector runs, not just missing-route: a node written while
+    the shape audit was down gets its flag on the next audit pass."""
+    monkeypatch.setattr("precis.handlers.memory.audit_shape", lambda **_kw: None)
+    ref_id = id_of(
+        handler.put(
+            title=_CLEAN_TITLE,
+            text="Memory writes always retain evidence.",
+            tags=["section:reference"],
+        ).body
+    )
+    monkeypatch.undo()
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    ack = handler.edit(id=ref_id, mode="audit")
+    assert "set AUDIT:missing-route" in ack.body
+    assert "AUDIT:missing-route:" in ack.body
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+
+
+def test_edit_audit_preserves_an_author_set_flag(
+    handler: MemoryHandler, store: Store
+) -> None:
+    ref_id = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
+    handler.tag(id=ref_id, add=["AUDIT:grab-bag"])
+    handler.edit(id=ref_id, mode="audit")
+    assert "AUDIT:grab-bag" in _tags(store, ref_id)
+
+
+def test_edit_audit_reports_an_unchanged_clean_node(
+    handler: MemoryHandler, store: Store
+) -> None:
+    ref_id = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
+    ack = handler.edit(id=ref_id, mode="audit")
+    assert "AUDIT flags unchanged" in ack.body
+    assert not any(tag.startswith("AUDIT:") for tag in _tags(store, ref_id))
+
+
+def test_edit_audit_dry_run_reports_without_writing(
+    handler: MemoryHandler, store: Store
+) -> None:
+    ref_id, target = _unrouted_reference(handler)
+    handler.link(id=ref_id, target=target, rel="cites")
+    store.add_tag(ref_id, Tag.closed("AUDIT", "missing-route"), set_by="system")
+    ack = handler.edit(id=ref_id, mode="audit", dry_run=True)
+    assert "no tags changed" in ack.body
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+
+
+def test_edit_audit_sweeps_a_batch_in_one_call(
+    handler: MemoryHandler, store: Store
+) -> None:
+    first, _ = _unrouted_reference(handler)
+    second, _ = _unrouted_reference(handler)
+    out = handler.edit(id=[first, second], mode="audit")
+    assert "AUDIT flags unchanged" in out.body
+    for ref_id in (first, second):
+        assert "AUDIT:missing-route" in _tags(store, ref_id)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"text": "a rewrite"},
+        {"title": "A retitle"},
+        {"meta": {"hook": "a hook"}},
+        {"find": "evidence"},
+    ],
+)
+def test_edit_audit_refuses_content_args(
+    handler: MemoryHandler, store: Store, kw: dict[str, Any]
+) -> None:
+    ref_id = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
+    with pytest.raises(BadInput, match="mode='audit'"):
+        handler.edit(id=ref_id, mode="audit", **kw)
+
+
+def _unregistered_section_node(handler: MemoryHandler, store: Store) -> int:
+    """A live node carrying a ``section:`` value its space never
+    registered — stamped at the store layer, the state a renamed or
+    dropped type leaves behind (``put``/``tag`` refuse it up front).
+
+    The space registers by its root hub's body naming the type set, so
+    the hub pair comes first and the offending tag is added directly:
+    ``validate_stored_sections`` then refuses a content edit on the node
+    while ``mode='audit'`` still runs (review td771291).
+    """
+    space = "SPACE:scratch"
+    root = id_of(
+        handler.put(
+            title="Slice audit hub: threads and reference",
+            text="This space registers section:threads and section:reference.",
+            tags=[space, "section:index"],
+        ).body
+    )
+    sub = id_of(
+        handler.put(
+            title="Slice audit threads hub: threads",
+            text="Threads of this space live here.",
+            tags=[space, "section:index"],
+        ).body
+    )
+    store.add_link(src_ref_id=sub, dst_ref_id=root, relation="part-of")
+    ref_id = id_of(
+        handler.put(
+            title=_CLEAN_TITLE,
+            text="Memory writes always retain evidence.",
+            tags=[space, "section:reference"],
+        ).body
+    )
+    store.add_tag(ref_id, Tag.open("section:bogus"), set_by="agent")
+    return ref_id
+
+
+def test_edit_audit_runs_past_an_unregistered_stored_section(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """The stored-section guard gates body writes only: ``dry_run``
+    reports and a plain audit applies on a node the guard would refuse
+    (review td771291)."""
+    ref_id = _unregistered_section_node(handler, store)
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    source = id_of(
+        handler.put(title="Evidence has a stable handle", text="Evidence.").body
+    )
+    store.add_link(src_ref_id=ref_id, dst_ref_id=source, relation="cites")
+    preview = handler.edit(id=ref_id, mode="audit", dry_run=True)
+    assert "no tags changed" in preview.body
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    ack = handler.edit(id=ref_id, mode="audit")
+    assert "cleared AUDIT:missing-route" in ack.body
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+
+
+def test_edit_audit_batch_keeps_earlier_results_past_a_guarded_node(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """A later id's unregistered section can no longer roll the batch
+    back — both audits land in the one transaction."""
+    first, target = _unrouted_reference(handler)
+    handler.link(id=first, target=target, rel="cites")
+    store.add_tag(first, Tag.closed("AUDIT", "missing-route"), set_by="system")
+    guarded = _unregistered_section_node(handler, store)
+    out = handler.edit(id=[first, guarded], mode="audit")
+    assert "cleared AUDIT:missing-route" in out.body
+    assert "AUDIT:missing-route" not in _tags(store, first)
+    assert "AUDIT:missing-route" in _tags(store, guarded)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"mode": "replace", "text": _CLEAN_BODY},
+        {"find": "evidence", "text": "grounds"},
+        {"title": "The evidence keeps a stable handle"},
+        {"mode": "delete", "find": "evidence"},
+    ],
+)
+def test_content_edit_on_an_unregistered_section_still_refused(
+    handler: MemoryHandler, store: Store, kw: dict[str, Any]
+) -> None:
+    ref_id = _unregistered_section_node(handler, store)
+    with pytest.raises(BadInput, match="invalid section"):
+        handler.edit(id=ref_id, **kw)
+
+
+def test_audit_tagged_search_names_the_reaudit_door(
+    handler: MemoryHandler, store: Store
+) -> None:
+    ref_id, _ = _unrouted_reference(handler)
+    out = handler.search(tags=["AUDIT:missing-route"])
+    assert str(ref_id) in out.body
+    assert "Next:" in out.body
+    assert "mode='audit'" in out.body
+    unrelated = handler.search(tags=["section:reference"])
+    assert "mode='audit'" not in unrelated.body
+
+
+def test_edit_audit_applies_the_locked_recheck_not_the_preflight(
+    handler: MemoryHandler, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A route link committed between the preflight read and the flag
+    write decides the outcome: the audit re-derives on the locked row
+    and must not apply its stale snapshot over the link's own re-audit
+    (review td771291)."""
+    ref_id, target = _unrouted_reference(handler)
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    write_retried = handler._write_retried
+
+    def interleaved(ref: int, what: str, fn: Any) -> Any:
+        if what == "audit":
+            # The cites edge clears the flag through the link door's own
+            # re-audit — committed before the audit's locked pass opens.
+            handler.link(id=ref_id, target=target, rel="cites")
+            assert "AUDIT:missing-route" not in _tags(store, ref_id)
+        return write_retried(ref, what, fn)
+
+    monkeypatch.setattr(handler, "_write_retried", interleaved)
+    ack = handler.edit(id=ref_id, mode="audit")
+    # The stale preflight saw no route edge: applying it would re-set
+    # the flag the link just cleared.
+    assert "set AUDIT:missing-route" not in ack.body
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+
+
+def test_attribution_flag_never_claims_an_author_set_flag(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """A matching miss must not claim a hand-set AUDIT:ungrounded-number:
+    the ``add_tag`` upsert would flip ``set_by`` to 'system', and the next
+    clean audit would delete the author's flag (review td771291) — the
+    same ownership read ``_apply_shape_tags`` does."""
+    source = id_of(
+        handler.put(title="Evidence has no figures", text="No figures.").body
+    )
+    ref_id = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
+    handler.tag(id=ref_id, add=["AUDIT:ungrounded-number"])
+    # The detector agrees the flag belongs; its upsert keeps the author.
+    handler.edit(
+        id=ref_id,
+        mode="replace",
+        text=f"The scale is 5 nm per memory:{source}.",
+    )
+    with store.tx() as conn:
+        row = conn.execute(
+            "SELECT rt.set_by FROM ref_tags rt JOIN tags t "
+            "ON t.tag_id = rt.tag_id WHERE rt.ref_id = %s "
+            "AND t.namespace = 'AUDIT' AND t.value = 'ungrounded-number'",
+            (ref_id,),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "agent"
+    # A clean body rewrite and a re-audit both leave the author's flag.
+    handler.edit(id=ref_id, mode="replace", text=_CLEAN_BODY)
+    handler.edit(id=ref_id, mode="audit")
+    assert "AUDIT:ungrounded-number" in _tags(store, ref_id)
+
+
+def test_edit_audit_batch_dry_run_carries_each_ids_findings(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """``id=[...], dry_run=True`` reports what each audit found — the
+    per-id first line alone said "audited" and dropped the detector
+    advisories (review td771291)."""
+    first, _ = _unrouted_reference(handler)
+    second = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
+    out = handler.edit(id=[first, second], mode="audit", dry_run=True)
+    assert f"dry run — audited me{first}" in out.body
+    assert f"dry run — audited me{second}" in out.body
+    assert "AUDIT:missing-route:" in out.body
+    assert "AUDIT:missing-route" in _tags(store, first)
+    assert "AUDIT:missing-route" not in _tags(store, second)
+
+
 def test_shape_tag_failure_rolls_back_only_the_savepoint(
     handler: MemoryHandler, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -494,3 +771,193 @@ def test_notation_exempt_and_clean_text_gets_no_warning(
     ack = handler.put(title=_CLEAN_TITLE, text=body)
     assert "AUDIT:notation" not in ack.body
     assert "AUDIT:notation" not in _tags(store, id_of(ack.body))
+
+
+# ── review td771291 round 2 ──
+
+
+def test_audit_search_next_line_parses_as_a_literal_call(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """The ``Next:`` example must survive the command parser: ids are
+    literals, so a bare ``me123`` is rejected."""
+    from precis.tools.command_parser import parse_command
+
+    ref_id, _ = _unrouted_reference(handler)
+    out = handler.search(tags=["AUDIT:missing-route"])
+    line = next(ln for ln in out.body.splitlines() if "mode='audit'" in ln)
+    call = line[line.index("edit(") :].strip()
+    verb, kwargs = parse_command(call)
+    assert verb == "edit"
+    assert kwargs["mode"] == "audit"
+    assert str(kwargs["id"]).endswith(str(ref_id))
+
+
+def test_system_owned_only_tag_mutations_leave_an_author_row(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """Ownership is enforced in the mutation itself, so a hand-set flag
+    written after an ownership read cannot be claimed or deleted."""
+    ref_id = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
+    tag = Tag.closed("AUDIT", "missing-route")
+    store.add_tag(ref_id, tag, set_by="agent")
+    store.add_tag(ref_id, tag, set_by="system", system_owned_only=True)
+    assert store.remove_tag(ref_id, tag, system_owned_only=True) is False
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    assert store.remove_tag(ref_id, tag) is True
+    store.add_tag(ref_id, tag, set_by="system", system_owned_only=True)
+    store.add_tag(ref_id, tag, set_by="system", system_owned_only=True)
+    assert store.remove_tag(ref_id, tag, system_owned_only=True) is True
+
+
+def test_passive_route_link_through_another_kind_reaudits_the_memory(
+    handler: MemoryHandler, store: Store, hub: Hub
+) -> None:
+    from precis.handlers.todo import TodoHandler
+
+    hub.register_handler("memory", handler)
+    ref_id, _ = _unrouted_reference(handler)
+    todo = TodoHandler(hub=hub)
+    todo_id = id_of(todo.put(title="Evidence todo", text="Evidence.").body)
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    todo.link(id=todo_id, target=f"memory:{ref_id}", rel="cited-by")
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    todo.link(id=todo_id, target=f"memory:{ref_id}", mode="remove", rel="cited-by")
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+
+
+def test_route_link_through_apply_link_ops_reaudits_the_memory(
+    handler: MemoryHandler, store: Store, hub: Hub
+) -> None:
+    """paper (and the cache kinds) write edges through ``apply_link_ops`` —
+    the shared link door moves a memory's flag like the numeric door does:
+    ``cited-by`` stores ``memory -cites-> paper`` (review td771291)."""
+    from precis.handlers.paper import PaperHandler
+
+    hub.register_handler("memory", handler)
+    ref_id, _ = _unrouted_reference(handler)
+    paper = PaperHandler(hub=hub)
+    paper.hub = hub  # what _register_with stashes on a booted handler
+    store.insert_ref(kind="paper", slug="routed2026", title="Routed")
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    paper.link(id="routed2026", target=f"memory:{ref_id}", rel="cited-by")
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    paper.link(
+        id="routed2026", target=f"memory:{ref_id}", mode="remove", rel="cited-by"
+    )
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+
+
+def test_bare_remove_reaudits_only_the_moved_outgoing_end(
+    handler: MemoryHandler, store: Store, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wildcard ``unlink`` deletes the caller's outgoing edges only, so
+    the target memory's own route set cannot have moved — no re-audit
+    fires for it (review td771291). The passive-rel door still re-derives,
+    and only when a row actually left."""
+    from precis.handlers.todo import TodoHandler
+
+    hub.register_handler("memory", handler)
+    calls: list[int] = []
+    monkeypatch.setattr(handler, "reaudit_route", calls.append)
+    ref_id, _ = _unrouted_reference(handler)
+    todo = TodoHandler(hub=hub)
+    todo_id = id_of(todo.put(title="Evidence todo", text="Evidence.").body)
+    todo.link(id=todo_id, target=f"memory:{ref_id}", rel="related-to")
+    assert calls == []
+    todo.link(id=todo_id, target=f"memory:{ref_id}", mode="remove")
+    assert calls == []  # only `todo -related-to-> memory` left the table
+    todo.link(id=todo_id, target=f"memory:{ref_id}", mode="remove", rel="cited-by")
+    assert calls == []  # nothing removed — no stored `me -cites-> todo` edge
+    todo.link(id=todo_id, target=f"memory:{ref_id}", rel="cited-by")
+    assert calls == [ref_id]
+    todo.link(id=todo_id, target=f"memory:{ref_id}", mode="remove", rel="cited-by")
+    assert calls == [ref_id, ref_id]
+
+
+def test_reaction_passive_route_add_and_remove_reaudit_memory(
+    handler: MemoryHandler, store: Store, hub: Hub
+) -> None:
+    from precis.handlers.rxn import RxnHandler
+
+    hub.register_handler("memory", handler)
+    ref_id, _ = _unrouted_reference(handler)
+    reaction = RxnHandler(hub=hub)
+    store.insert_ref(kind="rxn", slug="route-evidence", title="Route evidence")
+    target = f"memory:{ref_id}"
+
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+    reaction.link(id="route-evidence", target=target, rel="cited-by")
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    reaction.link(id="route-evidence", target=target, mode="remove")
+    assert "AUDIT:missing-route" not in _tags(store, ref_id)
+    reaction.link(id="route-evidence", target=target, mode="remove", rel="cited-by")
+    assert "AUDIT:missing-route" in _tags(store, ref_id)
+
+
+def test_memory_bare_remove_reaudits_caller_only(
+    handler: MemoryHandler, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ref_id, _ = _unrouted_reference(handler)
+    target_id, _ = _unrouted_reference(handler)
+    target = f"memory:{target_id}"
+    handler.link(id=ref_id, target=target, rel="cites")
+    calls: list[int] = []
+    monkeypatch.setattr(handler, "_reaudit_route", calls.append)
+
+    handler.link(id=ref_id, target=target, mode="remove")
+
+    assert calls == [ref_id]
+
+
+def test_edit_audit_citation_reads_join_the_locked_transaction(
+    handler: MemoryHandler, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The locked pass's citation reads reuse its connection (review
+    td771291): a second checkout would deadlock a one-connection pool."""
+    ref_id, _target = _unrouted_reference(handler)
+    seen: list[bool] = []
+
+    def _probe(st: Store, body: str, **_kw: Any) -> list[Any]:
+        with st.pool.connection() as conn:
+            seen.append(conn.info.transaction_status.name == "INTRANS")
+        return []
+
+    monkeypatch.setattr("precis.handlers.memory.ungrounded_cited_numbers", _probe)
+    handler.edit(id=ref_id, mode="audit")
+    assert seen
+    assert seen[-1] is True
+
+
+def test_edit_audit_flags_a_real_cited_number_on_a_one_connection_pool(
+    store: Store,
+) -> None:
+    """The unstubbed citation detector runs inside the locked
+    transaction (review td771291): its evidence reads join the pinned
+    connection — a second checkout on a one-connection pool would
+    wait out ``pool.timeout`` and fail open, dropping the flag."""
+    from precis.embedder import MockEmbedder
+
+    small = Store.connect(_active_dsn(), min_size=1, max_size=1)
+    try:
+        small.pool.timeout = 5
+        hub = Hub(store=small, embedder=MockEmbedder(dim=small.embedding_dim()))
+        small_handler = MemoryHandler(hub=hub)
+        source = id_of(
+            small_handler.put(title="Evidence has no figures", text="No figures.").body
+        )
+        ref_id = id_of(
+            small_handler.put(
+                title=_CLEAN_TITLE,
+                text=f"The scale is 5 nm per memory:{source}.",
+            ).body
+        )
+        assert "AUDIT:ungrounded-number" in _tags(small, ref_id)
+        small.remove_tag(ref_id, Tag.closed("AUDIT", "ungrounded-number"))
+
+        ack = small_handler.edit(id=ref_id, mode="audit")
+
+        assert "set AUDIT:ungrounded-number" in ack.body
+        assert "AUDIT:ungrounded-number" in _tags(small, ref_id)
+    finally:
+        small.close()

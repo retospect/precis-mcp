@@ -23,6 +23,7 @@ these helpers.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -30,6 +31,7 @@ from typing import Any
 
 from precis.errors import BadInput, NotFound
 from precis.store import Store, Tag
+from precis.store._links_ops import canonical_relation
 from precis.store.types import EdgeProposal, Relation, RelationConstraint
 from precis.utils.link_target import (
     LinkTarget,
@@ -43,6 +45,8 @@ from precis.utils.relations import (  # noqa: F401  (re-export)
     _VALID_RELATIONS,
     validate_relation,
 )
+
+log = logging.getLogger(__name__)
 
 
 def require_tag_ops(kind: str, add: list[str] | None, remove: list[str] | None) -> None:
@@ -727,6 +731,55 @@ def guard_and_route_contradicts_disputes(
     return None
 
 
+def reaudit_route_edge(
+    store: Store,
+    hub: Any,
+    src_ref_id: int,
+    target: LinkTarget,
+    relation: str | None,
+) -> None:
+    """Re-derive ``AUDIT:missing-route`` on the memory whose outgoing route
+    edge this link write moved (gr688899, review td771291).
+
+    A memory's route edge can be written through another kind's door —
+    ``paper -cited-by-> memory`` stores ``memory -cites-> paper`` — where
+    the memory's own ``link`` door never sees it and no body write
+    follows. The audit reads only the memory's *outgoing* route set, so
+    the re-derivation runs on the stored edge's source end: ``src`` for
+    an active ``cites`` / ``derived-from`` and for a wildcard remove
+    (:meth:`Store.remove_link` with no ``rel`` deletes ``src -> target``
+    rows only — the target's own outgoing set cannot have moved),
+    ``target`` for a passive spelling. Fails open: a stale flag is
+    recoverable through ``edit(kind='memory', mode='audit')``, a failed
+    link write is not.
+    """
+    if hub is None:
+        return
+    from precis.handlers.memory import _ROUTE_RELATIONS
+
+    try:
+        if relation is not None:
+            flipped = canonical_relation(relation)
+            stored_src = target.ref_id if flipped is not None else src_ref_id
+            if (flipped or relation) not in _ROUTE_RELATIONS:
+                return
+        else:
+            stored_src = src_ref_id
+        if stored_src == target.ref_id:
+            if target.pending or target.kind != "memory":
+                return
+            reaudit_id = target.ref_id
+        else:
+            if _endpoint_kinds(store, src_ref_id, None).get(src_ref_id) != "memory":
+                return
+            reaudit_id = src_ref_id
+        memory = hub.sibling("memory")
+        if memory is not None:
+            memory.reaudit_route(reaudit_id)
+    except Exception:
+        log.warning("memory route re-audit failed open", exc_info=True)
+
+
 def apply_link_ops(
     store: Store,
     src_ref_id: int,
@@ -797,6 +850,8 @@ def apply_link_ops(
                 proposals.append(written)
             else:
                 n_added = 1
+        if n_added:
+            reaudit_route_edge(store, hub, src_ref_id, target, relation)
         # A link to a part queues its datasheet pull + facts read —
         # the same jobs ``get(kind='part')`` runs, idempotent (gr520243).
         if n_added and target.kind == "part" and hub is not None:
@@ -820,6 +875,10 @@ def apply_link_ops(
             dst_pos=target.pos,
             relation=relation if rel is not None else None,
         )
+        if n_removed:
+            reaudit_route_edge(
+                store, hub, src_ref_id, target, relation if rel is not None else None
+            )
 
     return n_added, n_removed, proposals
 
@@ -981,6 +1040,7 @@ __all__ = [
     "guard_add_link",
     "guard_and_route_contradicts_disputes",
     "guard_taxon_hierarchy",
+    "reaudit_route_edge",
     "require_link_target",
     "require_tag_ops",
     "validate_link_mode",

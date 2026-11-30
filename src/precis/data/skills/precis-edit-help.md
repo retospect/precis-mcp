@@ -34,7 +34,11 @@ details body (literal `find=`, unique unless `match=`, `dry_run=True`
 previews; comments are untouched); see `precis-todo-tree-help`. `memory` takes `replace` plus the `find-replace` /
 `insert` anchors on its body — and `ops=[{find,text,...}]`, several
 anchored ops applied in order in one transaction, a bad op refusing the
-whole call as `ops[i]` (`precis-memory-help`). `finding` takes `replace`
+whole call as `ops[i]`; `mode='audit'` re-runs its AUDIT detectors with
+no body write — the stale-flag re-audit door, exempt from the
+stored-`section:` guard that refuses body edits on a node carrying an
+unregistered value (`precis-memory-help`).
+`finding` takes `replace`
 / `find-replace`; `fleet` and `learning` take `replace`. Most other
 kinds either ignore `mode=` (metadata-patch edits on `paper`/`structure`)
 or don't support `edit` at all. A wrong `mode=` raises `BadInput`
@@ -74,7 +78,7 @@ lands (relocated exact-hash run). Omit it to edit regardless.
 | python | `find-replace`, `insert`, `append`, `replace` |
 | todo | `replace`, `find-replace`, `insert`, `delete`, `gate` |
 | quest | `replace`, `pause`, `resume` |
-| memory | `replace`, `find-replace`, `insert`, `append`, `delete` |
+| memory | `replace`, `find-replace`, `insert`, `append`, `delete`, `audit` |
 | finding | `replace`, `find-replace` |
 | fleet | `replace` |
 | learning | `replace` |

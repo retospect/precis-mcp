@@ -633,6 +633,7 @@ class RefsMixin:
             set_by: ActorSlug = "agent",
             replace_prefix: bool = False,
             expires_at: datetime | None = None,
+            system_owned_only: bool = False,
             conn: Connection | None = None,
         ) -> None: ...
 

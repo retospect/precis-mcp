@@ -1238,7 +1238,16 @@ Memory accepts four closed UPPERCASE axes:
 
 A clean rewrite clears only system-set audit flags; hand-set flags stay.
 `missing-route` is also re-checked when `link` adds or removes a
-`cites`/`derived-from` edge, with no body write.
+`cites`/`derived-from` edge, with no body write — including a `cited-by`
+written from the evidence side (any link door re-derives the flag). To
+re-run every AUDIT
+detector on one node without rewriting it — e.g. a flag that went stale
+when its inputs moved outside a body write — use
+`edit(kind='memory', id=<n>, mode='audit')` (`id=[...]` sweeps a list;
+`dry_run=True` reports findings and writes nothing). It writes no body,
+so it is exempt from the stored-`section:` refusal that gates content
+edits — a node carrying an unregistered value can still be re-audited. An
+`AUDIT:`-tagged search names this door in its `Next:` block.
 Unavailable checks preserve their flags, including `old-sha` when Git
 cannot be queried. Preview a grab-bag with `put(..., dry_run=True)` or an
 anchored edit's `dry_run=True` to see proposed atomic titles; these are

@@ -4781,6 +4781,26 @@ class NumericRefHandler(Handler):
             return Response(body="\n".join(extras))
         return Response(body=appended.body + "".join(f"\nAlso {b}" for b in extras))
 
+    def _memory_route_changed(self, link_target: Any, stored_rel: str) -> None:
+        """Re-audit a memory whose outgoing route edge this link write moved.
+
+        A passive spelling (``cited-by``) written through another kind's
+        door stores ``memory -cites-> this``, and removing it moves the
+        memory's route set. The memory's own ``link`` door re-derives
+        ``AUDIT:missing-route`` itself; this is the same re-audit for the
+        cross-kind path (gr688899, review td771291). Fails open.
+        """
+        if self.kind == "memory" or link_target.kind != "memory":
+            return
+        if stored_rel not in ("cites", "derived-from"):
+            return
+        try:
+            memory = self.hub.handler_for("memory")
+            if memory is not None:
+                memory.reaudit_route(link_target.ref_id)
+        except Exception:
+            log.warning("memory route re-audit failed open", exc_info=True)
+
     def _link(
         self,
         *,
@@ -4885,6 +4905,7 @@ class NumericRefHandler(Handler):
             if (stored_rel := canonical_relation(relation)) is not None:
                 # Stored canonically as the active spelling with the ends
                 # swapped (store.add_link); the ack names the row that exists.
+                self._memory_route_changed(link_target, stored_rel)
                 return Response(
                     body=f"linked {target} {stored_rel} {self._sense()} id={ref_id}"
                 )
@@ -4896,6 +4917,14 @@ class NumericRefHandler(Handler):
             dst_pos=link_target.pos,
             relation=relation if rel is not None else None,
         )
+        if n_removed and (flipped := canonical_relation(relation)) is not None:
+            # A passive spelling removes the stored ``target -route-> this``
+            # edge, so the target memory's outgoing route moved. A bare
+            # remove (rel=None) deletes this ref's outgoing edges only —
+            # the target memory's route set cannot have changed, and a
+            # memory caller re-audits itself through its own door (review
+            # td771291).
+            self._memory_route_changed(link_target, flipped)
         if (stored_rel := canonical_relation(relation)) is not None:
             return Response(
                 body=(
@@ -5923,12 +5952,6 @@ class NumericRefHandler(Handler):
         ref_ids = self._coerce_ids(ids)
         lines: list[str] = []
         with self.store.atomic():
-            # Mutation review (gr626866): the per-id first line would drop
-            # the dependants block a dry-run preview appends and the
-            # summary line a real edit appends — carry them indented
-            # under the id's outcome line.
-            from precis.handlers._dependants_view import dependants_portion
-
             for rid in ref_ids:
                 handle = handle_registry.try_format(self.kind, rid) or str(rid)
                 try:
@@ -5941,9 +5964,22 @@ class NumericRefHandler(Handler):
                     exc.args = (exc.cause,)
                     raise
                 lines.append(f"{handle}: {resp.body.splitlines()[0]}")
-                lines.extend(f"  {l}" for l in dependants_portion(resp.body))
+                lines.extend(f"  {l}" for l in self._edit_batch_detail(resp))
         head = f"edited {len(ref_ids)} {self._sense()} in one transaction"
         return Response(body=head + "\n" + "\n".join(lines))
+
+    def _edit_batch_detail(self, resp: Response) -> list[str]:
+        """Extra per-id lines a batch edit keeps under the outcome line.
+
+        Mutation review (gr626866): the per-id first line would drop the
+        dependants block a dry-run preview appends and the summary line a
+        real edit appends — carry them indented. Kinds whose edits append
+        detector advisories override this to keep them too: a batch dry
+        run must still show what each id's audit found (review td771291).
+        """
+        from precis.handlers._dependants_view import dependants_portion
+
+        return dependants_portion(resp.body)
 
     # ── rendering hooks (subclasses may override) ─────────────────
 

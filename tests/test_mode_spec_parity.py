@@ -215,7 +215,16 @@ _EXPECTED_MODES: dict[tuple[str, str], tuple[str, ...] | None] = {
     # todo 'gate' (gr597921): fill a pending sha-in-prod gate's args.sha —
     # the lander's post-land write for a slice landed by hand.
     ("todo", "edit"): ("replace", "find-replace", "insert", "delete", "gate"),
-    ("memory", "edit"): ("replace", "find-replace", "insert", "append", "delete"),
+    # memory 'audit' (gr688899): the re-audit door — re-runs every AUDIT
+    # detector on one node without a body write.
+    ("memory", "edit"): (
+        "replace",
+        "find-replace",
+        "insert",
+        "append",
+        "delete",
+        "audit",
+    ),
     ("quest", "edit"): ("replace", "pause", "resume"),
     # finding body edits: whole-body replace or find-replace (gr509620)
     ("finding", "edit"): ("replace", "find-replace"),
@@ -346,6 +355,7 @@ def test_todo_memory_edit_replace_only_and_gripe_put_create_comment(
         "insert",
         "append",
         "delete",
+        "audit",
     )
     assert gripe.modes == ("create", "comment")
     # gripe's edit verb is title-only (Reto ruling 2026-10-19) — it takes

@@ -127,12 +127,11 @@ span. Marked excerpts keep oversized sentences from stalling the walk
 Identity warnings skip issue-page prefixes. Acquisition requires restoring
 retired identifier holders.
 
-Memory body writes lock the ref and anchored writes recheck the snapshot.
-Ruling dates come from explicit metadata because a moved decision can
-predate its memory node. Undated creates still get a review deadline.
-Anchors retry folded on a literal miss to handle retyped prose.
-Transaction and resolver details live in :mod:`precis.handlers.memory`.
-Attribution reads rendered decimals in cited text.
+Memory body writers lock refs and recheck anchored snapshots.
+Explicit ruling dates survive moves; undated creates get review deadlines.
+Anchors retry folded after a literal miss. Attribution reads cited decimals.
+Route audits follow the stored edge's source across link doors.
+See :mod:`precis.handlers.memory` for transaction and resolver details.
 
 Memory fusion deduplication retains the closest semantic distance across
 each ref's candidate chunks. Otherwise a lexical chunk can represent the

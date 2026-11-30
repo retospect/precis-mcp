@@ -371,9 +371,16 @@ class TagsMixin:
         set_by: ActorSlug = "agent",
         replace_prefix: bool = False,
         expires_at: datetime | None = None,
+        system_owned_only: bool = False,
         conn: Connection | None = None,
     ) -> None:
         """Add a tag to a ref (``pos=None``) or to a chunk (``pos=ord``).
+
+        ``system_owned_only=True`` (ref-level) makes the upsert refuse to
+        take over a row another actor set: the conflict update applies
+        only while the existing row is ``set_by='system'``. A detector
+        maintaining its own flag uses it so a concurrent ``tag()`` write
+        cannot be claimed between an ownership read and this upsert.
 
         When ``replace_prefix=True`` and the tag is closed-prefix-shaped
         (namespace != FLAG/OPEN), every existing tag in the same
@@ -439,7 +446,10 @@ class TagsMixin:
                     "ON CONFLICT (ref_id, tag_id) DO UPDATE "
                     "SET set_by = EXCLUDED.set_by, "
                     "    expires_at = EXCLUDED.expires_at, "
-                    "    principal = EXCLUDED.principal",
+                    "    principal = EXCLUDED.principal"
+                    + (
+                        " WHERE ref_tags.set_by = 'system'" if system_owned_only else ""
+                    ),
                     (ref_id, tag_id, set_by, expires_at, write_principal),
                 )
                 if namespace == "STATUS" and value in _JOB_TERMINAL:
@@ -483,9 +493,14 @@ class TagsMixin:
         tag: Tag,
         *,
         pos: int | None = None,
+        system_owned_only: bool = False,
         conn: Connection | None = None,
     ) -> bool:
         """Remove a tag from a ref / chunk. Idempotent (no-op on miss).
+
+        ``system_owned_only=True`` (ref-level) deletes the row only while
+        it is ``set_by='system'`` — the ownership check lives in the
+        DELETE itself, so a hand-set flag survives a racing audit.
 
         Returns ``True`` when a row was actually deleted, ``False`` on a
         no-op (the tag wasn't present) — lets a caller like ``tag()``
@@ -502,7 +517,8 @@ class TagsMixin:
                     "WHERE rt.tag_id = t.tag_id "
                     "  AND rt.ref_id = %s "
                     "  AND t.namespace = %s "
-                    "  AND t.value = %s",
+                    "  AND t.value = %s"
+                    + ("  AND rt.set_by = 'system'" if system_owned_only else ""),
                     (ref_id, namespace, value),
                 )
                 return cur.rowcount > 0

@@ -65,6 +65,7 @@ from precis.utils import handle_registry
 from precis.utils.link_tag_ops import (
     guard_add_link,
     guard_and_route_contradicts_disputes,
+    reaudit_route_edge,
     require_link_target,
     validate_link_mode,
     validate_relation,
@@ -1188,6 +1189,9 @@ class RxnHandler(Handler):
                     dst_pos=link_target.pos,
                     relation=relation,
                 )
+                reaudit_route_edge(
+                    self.store, self.hub, int(ref.id), link_target, relation
+                )
             return Response(body=f"linked rxn {sense} → {target}")
         n_removed = self.store.remove_link(
             src_ref_id=int(ref.id),
@@ -1195,6 +1199,14 @@ class RxnHandler(Handler):
             dst_pos=link_target.pos,
             relation=relation if rel is not None else None,
         )
+        if n_removed:
+            reaudit_route_edge(
+                self.store,
+                self.hub,
+                int(ref.id),
+                link_target,
+                relation if rel is not None else None,
+            )
         return Response(
             body=(
                 f"unlinked rxn {sense} ↛ {target} "

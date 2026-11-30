@@ -2856,10 +2856,9 @@ def edit(
     `replace` with `id='slug~selector'` rewrites one chunk.
 
     todo: `mode='replace', body=...` updates details; `text=` updates title.
-    quest needs explicit `mode='replace'`. memory accepts `ops=`.
-    Draft `replace-content` rewrites a block; `insert` edits around an anchor
-    within a chunk. To add an adjacent paragraph, use draft `put` with
-    `args={'at': {'before': 'dc<id>'}}` (or `after`).
+    quest needs explicit `mode='replace'`. memory: `ops=`, or `mode='audit'` (no `text=`).
+    Draft `replace-content` rewrites a block; `insert` edits around an anchor.
+    To add an adjacent paragraph, use draft `put` with `args={'at': {'before': 'dc<id>'}}`.
 
     Anchors: `before=`, `after=`, `match=`, `nth=`. `base_sha=` guards
     against stale edits. `dry_run=True` previews; `reason=` records why.
@@ -3289,14 +3288,14 @@ _EDIT_HELP: dict[str, str] = {
     "mode": "File kinds (markdown/plaintext/tex/python): 'find-replace' "
     "(default) | 'append' | 'insert' | 'replace'. todo: "
     "replace/find-replace/insert/delete/gate; quest: replace (explicit)/pause/resume; "
-    "memory: replace/find-replace/insert/append/delete — or "
+    "memory: replace/find-replace/insert/append/delete/audit — or "
     "ops=[{find,text,...}] for several anchored ops in one call; "
     "finding: replace/find-replace; fleet/learning: replace. "
     "Draft: replace-content or insert (requires find=, text= and where=); "
     "paper/structure ignore mode=.",
     "text": "Replacement / inserted content. Required for every mode "
-    "except 'reorder'. Pass text='' on find-replace to delete "
-    "the matched span.",
+    "except 'reorder' and memory 'audit' (no text=). Pass text='' "
+    "on find-replace to delete the matched span.",
     "find": "Literal anchor string. Required for find-replace and insert.",
     "before": "Literal bytes immediately preceding find=.",
     "after": "Literal bytes immediately following find=.",

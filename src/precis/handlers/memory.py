@@ -113,7 +113,14 @@ checked code maintains its own system-owned ``AUDIT`` tag; a clean rewrite
 clears it. Hand-set flags retain their owner even on a matching finding.
 A ``link`` write that adds or removes a route edge (``cites`` /
 ``derived-from``) re-derives ``missing-route`` alone: the edge feeds that
-check and no body write follows it (gr688899).
+check and no body write follows it (gr688899). The same re-derivation
+runs when another kind's door moves the memory's outgoing route — a
+passive ``cited-by`` stores ``memory -cites-> that kind`` — through
+``apply_link_ops`` and the numeric door's cross-kind hook (review
+td771291).
+``edit(mode='audit')`` re-runs every detector on one node without a body
+write — the re-audit door an ``AUDIT:``-tagged search result names in its
+``Next:`` block (gr688899 spec item 2).
 Preview responses
 include proposed titles for grab-bags. Unavailable checks leave flags
 untouched; tag maintenance has a savepoint so failures cannot poison the
@@ -204,7 +211,7 @@ from precis.handlers._memory_link_receipt import (
     preview_link_effects,
     unresolved_mention_notice,
 )
-from precis.handlers._memory_shape import ShapeAudit, audit_shape
+from precis.handlers._memory_shape import SHAPE_CODES, ShapeAudit, audit_shape
 from precis.handlers._memory_smells import (
     count_smell_nodes,
     render_memory_smells,
@@ -900,9 +907,18 @@ class MemoryHandler(AuditedRetirementHandler):
         # edit()'s accepted modes: 'replace' (whole body), the file-kind
         # anchored pair, and 'append' (tack text= onto the end, no anchor —
         # the word agents reach for when updating a thread/resume node;
-        # gr484228). See todo.py's annotation (gr292913) for why an
-        # omitted mode= still needs this declaration.
-        edit_modes=("replace", "find-replace", "insert", "append", "delete"),
+        # gr484228). 'audit' re-runs every AUDIT detector without a body
+        # write (gr688899 — the re-audit door for a stale flag). See
+        # todo.py's annotation (gr292913) for why an omitted mode= still
+        # needs this declaration.
+        edit_modes=(
+            "replace",
+            "find-replace",
+            "insert",
+            "append",
+            "delete",
+            "audit",
+        ),
     )
 
     kind: ClassVar[str] = "memory"
@@ -1043,8 +1059,8 @@ class MemoryHandler(AuditedRetirementHandler):
 
         ``AUDIT:missing-route`` used to move only on a body write, so a node
         fixed by ``link(rel='cites')`` stayed in the audit queue (gr688899).
-        A passive spelling stores the edge on the target; a bare remove can
-        drop either orientation.
+        A passive spelling stores the edge on the target. A bare remove
+        deletes only the caller's outgoing edges.
         """
         response = super()._link(id=id, target=target, mode=mode, rel=rel, meta=meta)
         try:
@@ -1053,7 +1069,7 @@ class MemoryHandler(AuditedRetirementHandler):
             bare_remove = mode == "remove" and rel is None
             if bare_remove or (flipped or relation) in _ROUTE_RELATIONS:
                 ends = set() if flipped else {self._coerce_id(id)}
-                if flipped or bare_remove:
+                if flipped:
                     # The write already acted on the canonical spelling; a
                     # target that no longer parses must not skip the source.
                     try:
@@ -2920,22 +2936,34 @@ class MemoryHandler(AuditedRetirementHandler):
         """Set ``AUDIT:ungrounded-number`` on a miss, clear it on a clean body.
 
         Derived like ``STALE:retracted-premise``: the latest body decides.
-        ``misses=None`` (gate failed open) changes nothing, and a clean body
-        only clears a tag the gate itself set (``set_by='system'``): a
-        hand-set flag survives.
+        ``misses=None`` (gate failed open) changes nothing. Ownership is
+        read before writing, the same rule ``_apply_shape_tags`` follows:
+        ``add_tag`` upserts ``set_by``, so adding on a miss without the
+        check would claim an author-set flag for the gate — and a later
+        clean audit would then delete it (review td771291). A hand-set
+        flag is neither claimed nor cleared.
         """
         if misses is None:
-            return
-        if misses:
-            self.store.add_tag(ref_id, _AUDIT_UNGROUNDED, set_by="system", conn=conn)
             return
         row = conn.execute(
             "SELECT rt.set_by FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
             "WHERE rt.ref_id = %s AND t.namespace = 'AUDIT' AND t.value = %s",
             (ref_id, AUDIT_VALUE),
         ).fetchone()
-        if row is not None and row[0] == "system":
-            self.store.remove_tag(ref_id, _AUDIT_UNGROUNDED, conn=conn)
+        if row is not None and row[0] != "system":
+            return
+        if misses:
+            self.store.add_tag(
+                ref_id,
+                _AUDIT_UNGROUNDED,
+                set_by="system",
+                system_owned_only=True,
+                conn=conn,
+            )
+        elif row is not None:
+            self.store.remove_tag(
+                ref_id, _AUDIT_UNGROUNDED, system_owned_only=True, conn=conn
+            )
 
     @staticmethod
     def _with_attribution_advisory(
@@ -3011,22 +3039,196 @@ class MemoryHandler(AuditedRetirementHandler):
                     ).fetchone()
                     if row is not None and row[0] != "system":
                         continue
+                    # The read above only skips the write early; the
+                    # system_owned_only guard is what stays correct when a
+                    # tag() write lands between it and the mutation.
                     if code in found:
-                        self.store.add_tag(ref_id, tag, set_by="system", conn=conn)
+                        self.store.add_tag(
+                            ref_id,
+                            tag,
+                            set_by="system",
+                            system_owned_only=True,
+                            conn=conn,
+                        )
                     elif row is not None:
-                        self.store.remove_tag(ref_id, tag, conn=conn)
+                        self.store.remove_tag(
+                            ref_id, tag, system_owned_only=True, conn=conn
+                        )
         except Exception:
             log.warning("memory shape tags failed open", exc_info=True)
+
+    def reaudit_route(self, ref_id: int) -> None:
+        """Re-derive ``missing-route`` after another kind's link door moved an edge."""
+        self._reaudit_route(ref_id)
 
     def _reaudit_route(self, ref_id: int) -> None:
         """Re-derive ``missing-route`` alone: a link write changes no other input."""
         with self.store.tx() as conn:
+            # The same FOR NO KEY UPDATE the body writers and
+            # ``edit(mode='audit')`` take: whoever commits second re-reads
+            # under the lock, so a link's re-audit and an audit door can
+            # never apply a snapshot from before the other's write
+            # (review td771291).
+            conn.execute(
+                "SELECT 1 FROM refs WHERE ref_id = %s FOR NO KEY UPDATE",
+                (ref_id,),
+            )
             shape = self._shape_after_write(ref_id, None, conn=conn)
             if shape is not None:
                 route_only = replace(
                     shape, checked_codes=shape.checked_codes & {"missing-route"}
                 )
                 self._apply_shape_tags(ref_id, route_only, conn=conn)
+
+    def _edit_audit(self, ref_id: int, *, dry_mode: str | None) -> Response:
+        """``mode='audit'``: re-run every AUDIT detector on the live node.
+
+        The gardening door for a flag whose inputs moved without a body
+        write (gr688899 — ``link`` already re-derives ``missing-route`` on
+        its own, but a detector fixed retroactively or a route added
+        through another kind's link door leaves a stale tag until prose
+        changes). Runs the same checks a body write runs — the
+        attribution gate plus every shape code, Git lookup included —
+        and applies the same system-owned tag maintenance, so a hand-set
+        flag survives exactly as it would on a clean rewrite.
+        ``dry_run`` reports the findings and writes nothing.
+
+        The write pass re-derives under the same ``FOR NO KEY UPDATE``
+        refs lock ``_write_body`` and ``_reaudit_route`` take, reading
+        body, tags and links on the locked row: applying the unlocked
+        preflight could overwrite a concurrent body edit or route link's
+        fresher verdict with a stale one (review td771291). The
+        preflight still runs — ``dry_run`` previews it and its Git
+        findings carry onto an identical locked title/body, exactly like
+        a body write.
+        """
+        ref = self._resolve_live_ref(ref_id)
+        body = self._body_text(ref)
+        misses = self._attribution_misses(body, reject=False)
+        shape = self._shape_audit(
+            title=str(ref.title or ""),
+            body=body,
+            tags=[str(tag) for tag in self.store.tags_for(ref.id)],
+            meta=ref.meta or {},
+            has_evidence=any(
+                link.relation in _ROUTE_RELATIONS
+                for link in self.store.links_for(ref.id, direction="out")
+            ),
+        )
+        handle = handle_registry.try_format(self.kind, ref.id) or f"me{ref.id}"
+        if dry_mode is not None:
+            ack = Response(
+                body=f"dry run — {self._audit_summary(handle, misses, shape)}; "
+                "no tags changed (repeat without dry_run= to apply)"
+            )
+            return self._with_attribution_advisory(ack, misses, shape)
+
+        def _do() -> tuple[
+            list[UngroundedNumber] | None, ShapeAudit | None, set[str], set[str]
+        ]:
+            # atomic(): the citation reads below open their own pooled
+            # checkouts; pinned, they join this connection instead of
+            # needing a second one (one-connection pool, review td771291).
+            with self.store.atomic() as conn:
+                row = conn.execute(
+                    "SELECT title, retired_at FROM refs "
+                    "WHERE ref_id = %s AND kind = 'memory' FOR NO KEY UPDATE",
+                    (ref_id,),
+                ).fetchone()
+                if row is None:
+                    raise NotFound(
+                        f"memory {ref_id} not found",
+                        next="search(kind='memory', q='<topic>') for the live id",
+                    )
+                if row[1] is not None:
+                    raise Gone(
+                        f"memory {ref_id} has been deleted",
+                        next="search(kind='memory', q='<topic>') for a live "
+                        "memory on the topic",
+                    )
+                locked_body = next(
+                    (
+                        chunk.text
+                        for chunk in self.store.chunks.list_chunks_for_ref(
+                            ref_id, conn=conn
+                        )
+                        if chunk.chunk_kind == _BODY_KIND
+                    ),
+                    str(row[0] or ""),
+                )
+                locked_misses = self._attribution_misses(locked_body, reject=False)
+                checked = self._shape_after_write(ref_id, shape, conn=conn)
+                before = {
+                    str(tag)
+                    for tag in self.store.tags_for(ref.id, conn=conn)
+                    if str(tag).startswith("AUDIT:")
+                }
+                self._apply_attribution_tag(ref.id, locked_misses, conn=conn)
+                self._apply_shape_tags(ref.id, checked, conn=conn)
+                after = {
+                    str(tag)
+                    for tag in self.store.tags_for(ref.id, conn=conn)
+                    if str(tag).startswith("AUDIT:")
+                }
+                return locked_misses, checked, before, after
+
+        locked_misses, checked, before, after = self._write_retried(
+            ref.id, "audit", _do
+        )
+        parts = [self._audit_summary(handle, locked_misses, checked)]
+        if added := sorted(after - before):
+            parts.append("set " + ", ".join(added))
+        if cleared := sorted(before - after):
+            parts.append("cleared " + ", ".join(cleared))
+        if len(parts) == 1:
+            parts.append("AUDIT flags unchanged")
+        ack = Response(body="; ".join(parts))
+        return self._with_attribution_advisory(ack, locked_misses, checked)
+
+    @staticmethod
+    def _audit_summary(
+        handle: str,
+        misses: list[UngroundedNumber] | None,
+        shape: ShapeAudit | None,
+    ) -> str:
+        """The ack's first line — names every detector that did not run.
+
+        ``misses=None`` means the attribution gate failed open;
+        ``shape=None`` the whole shape audit. A locked recheck keeps
+        ``old-sha`` only when it carried the preflight's Git context —
+        an identical locked title/body — so a row another writer
+        changed since preflight leaves the Git check unrun, and a
+        fail-opened preflight leaves it unrun twice over (review
+        td771291). Naming the gap matters more than the grammar: a
+        flag the skipped detector owns must not read as re-checked.
+        """
+        skipped = [AUDIT_VALUE] if misses is None else []
+        if shape is None:
+            skipped.append("shape checks")
+        else:
+            skipped.extend(sorted(SHAPE_CODES - shape.checked_codes))
+        if skipped:
+            return (
+                f"audited {handle}: AUDIT detectors re-run except {', '.join(skipped)}"
+            )
+        return f"audited {handle}: all AUDIT detectors re-run"
+
+    def _edit_batch_detail(self, resp: Response) -> list[str]:
+        """Keep an audit door's findings in a batch line (review td771291).
+
+        ``mode='audit'`` acks append the detector advisories after the
+        outcome line; the base batch render keeps only line one plus
+        dependants, so a documented ``id=[...]`` dry run would report
+        "audited" per id while omitting what the detectors found. The
+        audit acks this handler emits are the only memory responses whose
+        tail block is advisory content — other edit acks end on their
+        ``Next:`` section, which stays dropped as before.
+        """
+        lines = super()._edit_batch_detail(resp)
+        if resp.body.startswith(("audited ", "dry run — audited ")):
+            _, _, tail = resp.body.partition("\n\n")
+            lines.extend(tail.splitlines())
+        return lines
 
     def _shape_after_write(
         self, ref_id: int, prior: ShapeAudit | None, *, conn: Connection
@@ -3227,6 +3429,9 @@ class MemoryHandler(AuditedRetirementHandler):
           ``find=`` match.
         - ``mode='append'``: ``text=`` is tacked onto the end of the body —
           no anchor (the "add an update" door).
+        - ``mode='audit'``: re-runs every ``AUDIT`` detector on the node —
+          no content args. The re-audit door for a stale flag (gr688899);
+          ``dry_run`` reports findings without writing.
         - ``ops=[{...}, ...]``: several anchored ops in one call. Each dict
           takes the anchored grammar — ``find`` / ``text`` / ``before`` /
           ``after`` / ``match`` / ``nth``, ``'op': 'insert'`` + ``'where'``
@@ -3350,6 +3555,44 @@ class MemoryHandler(AuditedRetirementHandler):
         require_mode(spec=self.spec, verb="edit", mode=mode)
         ref_id = self._coerce_id(id)
         ref = self._resolve_live_ref(ref_id)
+        if mode == "audit":
+            # The re-audit door (gr688899): re-run every AUDIT detector on
+            # the live node and maintain the system-owned flags — the same
+            # checks a body write runs, minus the write. No content args:
+            # it inspects, it never edits. It runs ahead of
+            # ``validate_stored_sections``: that guard refuses a body
+            # rewrite on a node carrying an unregistered ``section:`` tag,
+            # but the audit writes no body — and such a node is exactly
+            # where a stale flag needs sweeping. Gating audit on it would
+            # refuse the dry-run too and, in a batch, roll the earlier
+            # ids' audits back (review td771291).
+            extra = [
+                name
+                for name, given in (
+                    ("text", text is not None),
+                    ("title", title is not None),
+                    ("rule", rule is not None),
+                    ("warrant", warrant is not None),
+                    ("meta", meta is not None),
+                    ("hook", hook is not None),
+                    ("find", find is not None),
+                    ("before", bool(before)),
+                    ("after", bool(after)),
+                    ("where", where is not None),
+                    ("nth", nth is not None),
+                    ("ops", ops is not None),
+                    ("reason", reason is not None),
+                )
+                if given
+            ]
+            if extra:
+                raise BadInput(
+                    f"edit(kind='memory', mode='audit') takes id= only — "
+                    f"no {'/'.join(extra)}= (it re-runs the AUDIT detectors; "
+                    "the body and meta are untouched)",
+                    next=f"edit(kind='memory', id={id!r}, mode='audit')",
+                )
+            return self._edit_audit(ref_id, dry_mode=normalize_dry_run(dry_run))
         validate_stored_sections(self.store, ref_id)
         delete_span = mode == "delete"
         if delete_span:
@@ -5512,6 +5755,29 @@ class MemoryHandler(AuditedRetirementHandler):
             id_max=id_hi,
             **kw,
         )
+        if (
+            view in (None, "index")
+            and resp.result_count
+            and any(str(t).startswith("AUDIT:") for t in caller_tags)
+        ):
+            # The queue listing names the re-audit door (gr688899): a
+            # flag that went stale without a body write clears through
+            # edit(mode='audit'), one node at a time — no prose rewrite.
+            example = (
+                f"'me{resp.result_ids[0]}'" if resp.result_ids else "'<a hit above>'"
+            )
+            resp = replace(
+                resp,
+                body=resp.body.rstrip()
+                + render_next_section(
+                    [
+                        (
+                            f"edit(kind='memory', id={example}, mode='audit')",
+                            "re-run every AUDIT detector on one memory",
+                        )
+                    ]
+                ),
+            )
         if q and q.strip():
             try:
                 ids = [
