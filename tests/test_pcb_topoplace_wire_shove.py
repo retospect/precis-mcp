@@ -264,21 +264,15 @@ def test_connected_probe_enumerates_its_witness_partners(cell, monkeypatch):
     assert tried == [(1,)]
 
 
-@pytest.mark.parametrize("key", [(1, 1), (2, 0)], ids=["crossing", "disconnected"])
-def test_dropped_net_names_all_pins_and_remains_failed(cell, key):
+def test_dropped_net_names_all_pins_and_remains_failed(cell):
     shove, st = cell
-    st = dataclasses.replace(st, keys={**st.keys, 0: key}, partners={0: [1]})
-    if key[0] > 1:
-        pin = int(shove.d.net_pins[0][1])
-        st = dataclasses.replace(
-            st, unreachable=[wm.Unreachable(net=0, pin=pin, pins=(pin,), owners=())]
-        )
+    st = dataclasses.replace(st, keys={**st.keys, 0: (1, 1)}, partners={0: [1]})
     after = shove._strip(st, 0)
     (row,) = after.unreachable
     assert row.net == 0 and row.pins == tuple(shove.d.net_pins[0])
-    assert row.pin == int(shove.d.net_pins[0][1 if key[0] > 1 else 0])
+    assert row.pin == int(shove.d.net_pins[0][0])
     assert row.blocked_by == (1,)
-    assert row.layered == bool(key[1])
+    assert row.layered
     w = wm.build_wires(shove.mesh, shove.d, 4, (_RULE,) * 3, shove=False)
     w = dataclasses.replace(
         w,
@@ -287,6 +281,99 @@ def test_dropped_net_names_all_pins_and_remains_failed(cell, key):
     )
     plan = plan_route(shove.d, shove.mesh, w, 4)
     assert 0 in _plan_failed_nets(plan), "a withdrawn net must never look sketched"
+
+
+def test_disconnected_net_with_cut_partners_keeps_its_tree(cell):
+    """td699514: partners with no crossing are the cut's owners — the
+    connected copper stays and only the stranded component is named
+    (nano's V5 lost all 20 pins to a 'crossing' it never had)."""
+    shove, st = cell
+    pin = int(shove.d.net_pins[0][1])
+    stranded = wm.Unreachable(net=0, pin=pin, pins=(pin,), owners=(), blocked_by=(1,))
+    st = dataclasses.replace(
+        st, keys={**st.keys, 0: (2, 0)}, partners={0: [1]}, unreachable=[stranded]
+    )
+    after = shove._strip(st, 0)
+    assert after is st
+    assert after.unreachable == [stranded] and after.fails(0)
+
+
+@pytest.fixture
+def tee(monkeypatch):
+    """Net 0 a three-pin tree (two branches), nets 1 and 2 two-pin."""
+    d = _board(
+        [{"x": x, "y": 10.0, "net": 0} for x in (6.0, 20.0, 34.0)]
+        + [
+            {"x": x, "y": y, "net": k}
+            for k, y in ((1, 20.0), (2, 30.0))
+            for x in (6.0, 34.0)
+        ],
+        n_nets=3,
+    )
+    mesh = build_mesh(d, d.pose0)
+    captured = []
+
+    def capture(shove, st):
+        captured.append((shove, st))
+        return st
+
+    with monkeypatch.context() as patch:
+        patch.setattr(wm._Shove, "run", capture)
+        wm.build_wires(mesh, d, 4, (_RULE,) * 3)
+    return captured[0]
+
+
+def _branch_oracle(monkeypatch, bad):
+    """Only net 0's branch ``bad`` crosses net 1, from either side."""
+
+    def crossings(occ, branch, *, witness=False):
+        if not witness:
+            return []
+        if branch == bad:
+            return [
+                (0, -1, j, 0, 1) for j, (o, *_r) in enumerate(occ.lines) if o.net == 1
+            ]
+        if branch.net == 1:
+            return [
+                (0, -1, j, 0, 1) for j, (o, *_r) in enumerate(occ.lines) if o == bad
+            ]
+        return []
+
+    monkeypatch.setattr(wm._Occupancy, "crossings", crossings)
+    monkeypatch.setattr(wm, "_affected_nets", lambda *_a: {0, 1, 2})
+
+
+def test_crossing_strip_keeps_the_non_crossing_branches(tee, monkeypatch):
+    """td699514: a crossing refusal withdraws only the crossing branch;
+    the rest of the tree stays and only the pins it strands are named."""
+    shove, st = tee
+    assert len(st.builts[0]) == 2
+    bad, good = st.builts[0]
+    _branch_oracle(monkeypatch, bad.branch)
+    st = dataclasses.replace(
+        st, keys={**st.keys, 0: (1, 1), 1: (1, 1)}, partners={0: [1], 1: [0]}
+    )
+    after = shove._strip(st, 0)
+    assert after.builts[0] == [good]
+    reached = {good.branch.pin_a, good.branch.pin_b}
+    stranded = tuple(int(p) for p in shove.d.net_pins[0] if int(p) not in reached)
+    assert len(stranded) == 1
+    (row,) = after.unreachable
+    assert (row.net, row.pins, row.pin) == (0, stranded, stranded[0])
+    assert row.cause == "crossing" and row.blocked_by == (1,)
+    assert after.fails(0) and after.keys[0] == (2, 0)
+    assert after.keys[1] == (1, 0) and not after.fails(1)
+    # the kept tree no longer crosses: a later strip leaves it alone
+    assert shove._strip(after, 0) is after
+    w = wm.build_wires(shove.mesh, shove.d, 4, (_RULE,) * 3, shove=False)
+    w = dataclasses.replace(
+        w,
+        branches=tuple(b for b in w.branches if b.net != 0 or b == good.branch),
+        unreachable=tuple(after.unreachable),
+    )
+    plan = plan_route(shove.d, shove.mesh, w, 4)
+    assert 0 in _plan_failed_nets(plan)
+    assert any(pc.net == 0 for pc in plan.pieces), "the kept copper emits"
 
 
 def test_greedy_skips_a_net_fixed_as_an_earlier_partner(cell, monkeypatch):

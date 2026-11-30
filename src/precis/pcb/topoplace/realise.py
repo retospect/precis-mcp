@@ -8038,6 +8038,10 @@ def sketch_rows(
                     else ""
                 )
                 message = f"withdrawn by shove ({u.cause}{by})"
+                if set(pins) < {int(p) for p in d.net_pins[k]}:
+                    # td699514: a partial withdrawal keeps the rest of
+                    # the tree — name only the pins it strands
+                    message += ": stranded " + ", ".join(pin_key(p) for p in pins)
             else:
                 message = "pins walled off: " + ", ".join(pin_key(p) for p in pins)
             problems.append({"reason": "unrouted", "message": message})

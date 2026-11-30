@@ -3588,6 +3588,19 @@ def test_sketch_rows_names_shove_withdrawal_cause() -> None:
     walled = rows["N1"]["fail"]["problems"][0]
     assert walled["reason"] == "unrouted"
     assert walled["message"].startswith("pins walled off")
+    # td699514: a partial crossing withdrawal names only its stranded pins
+    partial = dataclasses.replace(
+        plan,
+        stranded=(
+            wires_mod.Unreachable(
+                net=0, pin=1, owners=(), pins=(1,), cause="crossing", blocked_by=(1,)
+            ),
+        ),
+    )
+    rows = sketch_rows(partial, d, ir, ["F.Cu", "B.Cu"])
+    assert rows["N0"]["fail"]["problems"][0]["message"] == (
+        "withdrawn by shove (crossing; blocked by N1): stranded P2.1"
+    )
 
 
 _SLOT_VIA_RULE = (0.15, 0.15, 0.6)

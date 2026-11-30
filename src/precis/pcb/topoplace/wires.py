@@ -334,7 +334,9 @@ class Unreachable:
     ``edge_owner`` id space (part id, OWNER_BOARD, or n_parts + zone):
     the colour pass reports it as a certificate input. When the shove
     withdraws a refused net's partial copper, one row names ALL its pins:
-    a net with no copper must still be reported failed, never sketched."""
+    a net with no copper must still be reported failed, never sketched.
+    A crossing refusal withdraws only the crossing branches (td699514):
+    its row names just the pins the kept tree no longer reaches."""
 
     net: int
     pin: int
@@ -352,7 +354,9 @@ class Unreachable:
     #: for a chord-blocked failure (S1) every crossing partner,
     #: most-crossed first.
     blocked_by: tuple[int, ...] = ()
-    #: Why the shove withdrew the whole net (``_Shove._strip`` only):
+    #: Why the shove withdrew the net's copper (``_Shove._strip`` only —
+    #: all of it, or for 'crossing' the crossing branches where the rest
+    #: of the tree survives):
     #: 'guard', 'crossing', 'closure-walled', 'no-via-site', 'cut' or
     #: 'wall'. Empty for a genuinely stranded component. The two
     #: ``layered`` causes (:func:`_closure_walled`, gr700073):
@@ -6955,7 +6959,11 @@ class _Shove:
         round can retry it on the freed board. Only the shipped
         multi-start path (``run_greedy``) strips. Withdrawal can change the
         surviving copper's shaping, so it owes the same preservation check
-        as a swap; a refusal returns the original snapshot.
+        as a swap; a refusal returns the original snapshot. A crossing
+        refusal drops only the branches in a witness crossing when some
+        survive (:meth:`_strip_crossing`, td699514); the whole net goes
+        only when every branch crosses, none is found, or the partial
+        drop fails the preservation checks.
         """
         kept = [(kk, b) for kk, bl in st.builts.items() if kk != k for b in bl]
         builts = dict(st.builts)
@@ -6970,6 +6978,21 @@ class _Shove:
         if self.last_refusal.get(k) == "guard":
             cause = "guard"
         elif partners_k or st.keys[k][1]:
+            # td699514: only the branches that cross a partner go; the
+            # rest of the tree stays and only the pins it no longer
+            # reaches are named stranded
+            crossed = self._crossing_branches(st, k)
+            if not crossed and not st.keys[k][1]:
+                # nothing crosses: the partners are the cut's owners and
+                # the failure is the stranded components ``old_rows``
+                # already name (nano's V5: 17 clean branches, 3 comps) —
+                # or a tree already cut back to its non-crossing copper.
+                # The tree stays for a later re-grow to replace.
+                return st
+            if crossed and len(crossed) < len(st.builts[k]):
+                partial = self._strip_crossing(st, k, crossed)
+                if partial is not None:
+                    return partial
             cause = "crossing"
         elif any(u.layered for u in old_rows):
             # ``layered`` alone says only that a path exists with the
@@ -7035,6 +7058,103 @@ class _Shove:
         if not _preserves_other_nets(st.occupancy, occ2, st.builts, {k}):
             return st
         return candidate if self._preserves_guard(st, candidate, {k}) else st
+
+    def _crossing_branches(self, st: _ShoveState, k: int) -> set[int]:
+        """Indices into ``st.builts[k]`` of the branches in a witness
+        crossing — read from ``k``'s side and from each recorded
+        partner's, since the physical witness is judged per branch."""
+        own = st.builts.get(k, [])
+        index = {b.branch: i for i, b in enumerate(own)}
+        hit = {i for i, b in enumerate(own) if _witness_crossings(st.occupancy, [b])}
+        for n in st.partners.get(k, ()):
+            for _i, _ly, j, _lo, _hi in _witness_crossings(
+                st.occupancy, st.builts.get(n, ())
+            ):
+                i = index.get(st.occupancy.lines[j][0])
+                if i is not None:
+                    hit.add(i)
+        return hit
+
+    def _strip_crossing(
+        self, st: _ShoveState, k: int, crossed: set[int]
+    ) -> _ShoveState | None:
+        """``_strip``'s partial drop (td699514): withdraw only ``k``'s
+        ``crossed`` branches, keep the rest of its tree, and name one
+        Unreachable row with the pins outside the kept tree's largest
+        component. ``None`` when the drop fails the same preservation
+        checks a whole withdrawal owes."""
+        keep = [b for i, b in enumerate(st.builts[k]) if i not in crossed]
+        builts = dict(st.builts)
+        builts[k] = keep
+        kept = [(kk, b) for kk, bl in builts.items() for b in bl]
+        occ2 = st.occupancy.rebuild(kept)
+        pins = [int(p) for p in self.d.net_pins[k]]
+        root = {p: p for p in pins}
+
+        def find(p: int) -> int:
+            while root[p] != p:
+                root[p] = root[root[p]]
+                p = root[p]
+            return p
+
+        for b in keep:
+            if b.branch.pin_a in root and b.branch.pin_b in root:
+                root[find(b.branch.pin_a)] = find(b.branch.pin_b)
+        groups: dict[int, list[int]] = {}
+        for p in pins:
+            groups.setdefault(find(p), []).append(p)
+        comps = sorted(groups.values(), key=len, reverse=True)
+        main = set(comps[0])
+        stranded = tuple(p for p in pins if p not in main)
+        old_rows = [u for u in st.unreachable if u.net == k]
+        keys = dict(st.keys)
+        partners = dict(st.partners)
+        for n in sorted(_affected_nets(st.occupancy, occ2, {k}) - {k}):
+            cross = _witness_crossings(occ2, builts.get(n, ()))
+            keys[n] = (keys.get(n, (1, 0))[0], len(cross))
+            if cross:
+                partners[n] = self._ranked(occ2, cross)
+            elif keys[n][0] == 1:
+                partners.pop(n, None)
+        cross_k = _witness_crossings(occ2, keep)
+        keys[k] = (len(groups), len(cross_k))
+        blocked_by = tuple(st.partners.get(k, ())) or tuple(
+            dict.fromkeys(p for u in old_rows for p in u.blocked_by)
+        )
+        rows = (
+            [
+                Unreachable(
+                    net=k,
+                    pin=stranded[0],
+                    pins=stranded,
+                    owners=tuple(sorted({o for u in old_rows for o in u.owners})),
+                    layered=True,
+                    blocked_by=blocked_by,
+                    cause="crossing",
+                )
+            ]
+            if stranded
+            else []
+        )
+        if cross_k:
+            partners[k] = self._ranked(occ2, cross_k)
+        elif not stranded:
+            partners.pop(k, None)
+        pairs = {(b.branch.pin_a, b.branch.pin_b) for b in keep}
+        candidate = _ShoveState(
+            builts=builts,
+            keys=keys,
+            used=self.corridor.used_of(b.branch for _kk, b in kept),
+            occupancy=occ2,
+            collisions=[c for c in st.collisions if c[0] != k or (c[1], c[2]) in pairs],
+            unreachable=[u for u in st.unreachable if u.net != k] + rows,
+            extra=st.extra,
+            negotiated=st.negotiated,
+            partners=partners,
+        )
+        if not _preserves_other_nets(st.occupancy, occ2, st.builts, {k}):
+            return None
+        return candidate if self._preserves_guard(st, candidate, {k}) else None
 
     def run_greedy(
         self,
