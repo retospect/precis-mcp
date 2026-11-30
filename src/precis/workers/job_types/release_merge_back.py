@@ -62,6 +62,7 @@ from pathlib import Path
 from typing import Any
 
 from precis.plans import release as _release
+from precis.utils import run_as
 from precis.workers import factory_git as _factory_git
 from precis.workers import release_test_fixes
 
@@ -146,6 +147,33 @@ def _record(store: Any, todo_id: int, outcome: dict[str, Any]) -> None:
 def _resolver_body(rn: str, cut: str, head: str, files: list[str]) -> str:
     shown = ", ".join(f"`{f}`" for f in files[:20]) or "(git named none)"
     since = f"{cut[:12]}..{head[:12]}" if cut else head[:12]
+    if run_as.run_as_account() is not None:
+        # A vendor launch: the cut pinned the recorded head in the clone
+        # (``refs/factory/resolver/<sha>``, installed from the worker's
+        # bundle), and the clone's origin is the vendor cache — a fetch
+        # from it could substitute the commit the ours-merge records.
+        return (
+            f"Release {rn} deployed, but merging its head {head[:12]} back "
+            f"into main conflicts in {shown}. Make main carry the release "
+            "fixes' intent: on your slice branch (cut from origin/main), "
+            f"verify the recorded commit with `git cat-file -e "
+            f"{head}^{{commit}}` — the launch pinned it in this clone as "
+            f"`refs/factory/resolver/{head}`, so no fetch is needed. If "
+            "verification fails, STOP and report that the recorded commit "
+            f"is unavailable — never substitute `release/{rn}`'s tip or "
+            "another commit: the ours-merge that follows records this sha "
+            "as ancestor, and a resolution made against a different commit "
+            f"lands an incomplete carry (gr782614). Read the fixes with "
+            f"`git log -p {since}`, and apply each one's change to main, "
+            "resolving the conflicting hunks so BOTH sides' intent survives "
+            "(the release's fixes and main's later work). Commit the "
+            "resolved changes. The lander merges current main into the "
+            "slice before squashing. Run the tests the conflicted files "
+            "touch. A fix main already carries needs nothing. Once this "
+            f"lands, the plan's next merge-back node records release/{rn} "
+            "as merged into main (an ours-merge on the same head, no "
+            "content); the next release is not cut before then."
+        )
     return (
         f"Release {rn} deployed, but merging its head {head[:12]} back "
         f"into main conflicts in {shown}. Make main carry the release "

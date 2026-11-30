@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from precis.utils import run_as
 from precis.workers.job_types import _slice_ws, run_slice
 from tests.test_run_slice import (  # noqa: F401  (``seams`` is a fixture)
     _Ctx,
@@ -893,8 +894,9 @@ def _resolver_todo(rig: _Rig, rn: str, head: str) -> None:
     )
 
 
+@pytest.mark.parametrize("vendor", [False, True])
 def test_a_merge_back_resolver_launch_syncs_the_release_into_the_hub(
-    rig: _Rig,
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vendor: bool
 ) -> None:
     """gr782614: the resolver's clone reads ``release/r<N>`` through the
     hub — its origin — so a hub whose release tip is stale is the tip the
@@ -908,8 +910,25 @@ def test_a_merge_back_resolver_launch_syncs_the_release_into_the_hub(
     _slice_ws.sync_hub(rig.root, url=str(rig.github), base="release/r7")
     assert _slice_ws.hub_tip(rig.hub, "refs/heads/release/r7") == stale
     head = _commit(rig.root, "rel.txt", "release\n")
+    _commit(rig.root, "later.txt", "later release tip\n")
     _g(rig.root, "push", "-q", "origin", "release/r7")
     _g(rig.root, "checkout", "-q", "main")
+    if vendor:
+        monkeypatch.setenv(run_as.RUN_AS_ENV, "agent")
+        monkeypatch.setattr(run_as, "vendor_root", lambda _: tmp_path / "vendor")
+        real_wrap = run_as.wrap
+
+        def simulate(
+            argv: list[str],
+            account: str | None,
+            env: dict[str, str] | None = None,
+            *,
+            cwd: Path | None = None,
+        ) -> tuple[list[str], dict[str, str] | None]:
+            cmd, clean = real_wrap(argv, account, env, cwd=cwd)
+            return (cmd[cmd.index("--") + 1 :] if account else cmd), clean
+
+        monkeypatch.setattr(run_as, "wrap", simulate)
     _resolver_todo(rig, "r7", head)
     ctx = _Ctx(rig.store, {"todo_id": 43})
     ctx.ref_id = 901
@@ -917,7 +936,9 @@ def test_a_merge_back_resolver_launch_syncs_the_release_into_the_hub(
     opened = run_slice._open_attempt(ctx, rig.store, 43, rig.root, "main", None, notes)
     tree = opened.tree
     assert _slice_ws.hub_tip(rig.hub, "refs/heads/release/r7") == head
-    assert _g(tree, "rev-parse", "origin/release/r7") == head
+    ref = f"refs/factory/resolver/{head}" if vendor else "origin/release/r7"
+    assert _g(tree, "rev-parse", ref) == head
+    assert _g(tree, "show", f"{head}:rel.txt") == "release"
     # the brief's `git fetch origin <recorded-sha>` resolves in the clone
     assert _g(tree, "fetch", "-q", "origin", head) == ""
     assert _g(tree, "cat-file", "-t", head) == "commit"

@@ -184,6 +184,9 @@ artifact: derived, idempotent, content-addressed). This is "the factory."
 Headless slice jobs delegate vendor launch/output protocols to
 `workers/job_types/_slice_adapters.py`; `run_slice` owns leases, credentials
 and the branch check before handing work to the lander.
+With `PRECIS_RUN_AS`, vendor commands and Codex login probes run under
+the dedicated vendor account. The worker exchanges Git bundles with
+vendor clones, including the recorded release head for merge-back resolvers.
 The detached executor records a submit intent before launching either job.
 Recovery uses launch evidence from that attempt and host to resume poll,
 including a ship that finished before publishing its mirror squash.

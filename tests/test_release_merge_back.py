@@ -19,6 +19,7 @@ from precis.plans import release as R
 from precis.plans import templates as T
 from precis.store import Store
 from precis.store.types import Tag
+from precis.utils import run_as
 from precis.workers.job_types import release_merge_back as mb
 from tests._refs import insert_gripe
 
@@ -154,11 +155,12 @@ def test_a_conflicting_merge_mints_one_resolver_and_pushes_nothing(
 
 
 def test_a_deleted_release_branch_conflict_briefs_the_resolver_on_the_sha(
-    store: Store, rig: dict[str, Path]
+    store: Store, rig: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gone-ref path can still hit a real conflict: the resolver
     brief must fetch and read the recovered head sha — it cannot fetch
     the retired ``release/r<N>`` ref."""
+    monkeypatch.delenv(run_as.RUN_AS_ENV, raising=False)
     root = rig["root"]
     mint = _cut(store, root)
     head = _commit(root, "release/r7", "app.py", "release\n", "release fix")
@@ -179,6 +181,58 @@ def test_a_deleted_release_branch_conflict_briefs_the_resolver_on_the_sha(
     assert "never substitute" in body
     ours = _ours_node(store, mint.root_id)
     assert f"-s ours {head}" in T._todo_body(store, ours["id"])
+
+
+def test_the_resolver_brief_without_run_as_is_the_same_account_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``PRECIS_RUN_AS`` unset the brief is word for word the text a
+    same-account launch always got (review td769880): the required fetch
+    of the recorded sha and the instruction against substituting the
+    release tip."""
+    monkeypatch.delenv(run_as.RUN_AS_ENV, raising=False)
+    head, cut = "h" * 40, "c" * 40
+    assert mb._resolver_body("r7", cut, head, ["app.py"]) == (
+        f"Release r7 deployed, but merging its head {head[:12]} back "
+        "into main conflicts in `app.py`. Make main carry the release "
+        "fixes' intent: on your slice branch (cut from origin/main), "
+        f"`git fetch origin {head}` — the recorded head sha, not "
+        "`release/r7`: round close retires that ref once the head is "
+        "on main, so the branch may already be gone — then read the fixes "
+        f"with `git log -p {cut[:12]}..{head[:12]}`, and apply each one's "
+        "change to main, resolving the conflicting hunks so BOTH sides' "
+        "intent survives (the release's fixes and main's later work). The "
+        "launch synced the recorded head into this clone's origin; if "
+        f"`git fetch origin {head}` still fails, STOP and report that the "
+        "recorded head is unfetchable — never substitute `release/r7`'s "
+        "tip or another commit: the ours-merge that follows records this "
+        "sha as ancestor, and a resolution made against a different "
+        "commit lands an incomplete carry (gr782614). Commit the resolved "
+        "changes. The lander merges current main into the slice before "
+        "squashing. Run the tests the conflicted files touch. A fix "
+        "main already carries needs nothing. Once this lands, the plan's "
+        "next merge-back node records release/r7 as merged into main "
+        "(an ours-merge on the same head, no content); the next release "
+        "is not cut before then."
+    )
+
+
+def test_the_resolver_brief_under_run_as_names_the_installed_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A vendor launch gets different wording (review td769880): the cut
+    installed the recorded head in the clone as the pinned ref, so the
+    brief verifies it there and never sends the session to fetch from
+    the vendor-owned origin."""
+    monkeypatch.setenv(run_as.RUN_AS_ENV, "agent")
+    head, cut = "h" * 40, "c" * 40
+    body = mb._resolver_body("r7", cut, head, ["app.py"])
+    assert f"refs/factory/resolver/{head}" in body
+    assert f"git cat-file -e {head}^{{commit}}" in body
+    assert "git fetch" not in body
+    assert f"git log -p {cut[:12]}..{head[:12]}" in body
+    # never substitute the branch's tip (gr782614's incomplete carry)
+    assert "never substitute" in body
 
 
 def _resolvers(store: Store, root_id: int) -> list[int]:

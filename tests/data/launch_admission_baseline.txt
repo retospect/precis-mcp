@@ -116,8 +116,9 @@ src/precis/render/sandbox.py::render_python 1
 src/precis/store/schema_dump.py::_run_pg_dump 1
 src/precis/structure/_xtb_isolated.py::IsolatedTBLite.__init__ 1
 src/precis/tts/encode.py::encode_mp3 1
-src/precis/utils/codex_exec.py::_probe_login_status 1
 src/precis/utils/compile_guard.py::check_workspace_compiles 1
+src/precis/utils/run_as.py::probe_run 1
+src/precis/utils/run_as.py::python_call 1
 src/precis/utils/stall_capture.py::maybe_capture 1
 src/precis/workers/child_compute.py::run_in_child 1
 src/precis/workers/conditions.py::_restart_worker_cmd 1
@@ -147,9 +148,7 @@ src/precis/workers/job_types/land_slice.py::_collected_count 1
 src/precis/workers/job_types/land_slice.py::_drift_preflight 1
 src/precis/workers/job_types/land_slice.py::_selector_stdout 1
 src/precis/workers/job_types/lane_health.py::_probe_claude_p 1
-src/precis/workers/job_types/lane_health.py::_probe_codex_exec 1
 src/precis/workers/job_types/pr_action.py::_gh 1
-src/precis/workers/job_types/run_slice.py::_devin_model_prices 1
 src/precis/workers/job_types/run_slice.py::_run 1
 src/precis/workers/job_types/struct_relax.py::_container_still_present 1
 src/precis/workers/job_types/struct_relax.py::_default_runner 1

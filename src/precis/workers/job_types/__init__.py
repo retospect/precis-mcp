@@ -95,12 +95,12 @@ fence with the attempt because governed skills can change during a run.
 The sweep resumes across watch budgets so slow parked locks cannot
 starve later ones.
 
-``_slice_ws`` gives ``run_slice`` and ``land_slice`` disposable hub clones
-(gr741695). Builders or finalizers push attempts and ``wip:`` snapshots to
-``refs/factory/build/<todo>/<job>``. The hub scans every commit for secrets
-because deleted credentials remain in history. Workers drop saved clones
-and resume via ``meta.build_ref.host``. Start-over deletes attempts. Clone
-setup copies the host venv and syncs locked paper and web extras after rebase.
+``_slice_ws`` cuts disposable build and land clones (gr741695).
+The hub scans commits and snapshots for secrets before saving them at
+``refs/factory/build/<todo>/<job>``. Resumption uses ``meta.build_ref.host``.
+With ``PRECIS_RUN_AS``, bundles carry Git objects across accounts, including
+the recorded merge-back head. Codex health probes use the vendor login.
+Descriptor-based directory checks prevent symlink substitution.
 A red deselect saves its verdict and IDs on the job before clone cleanup
 and probes fresh outside-diff failures before charging the branch.
 Mixed main probes save both failure lists; handoffs quote the branch's.

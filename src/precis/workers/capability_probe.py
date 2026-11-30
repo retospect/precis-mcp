@@ -891,6 +891,10 @@ def _probe_adapter_bin(adapter: str) -> int:
 
 def _probe_codex_bin() -> int:
     """Advertise ``codex_bin`` only with a binary and subscription login."""
+    from precis.utils import codex_exec, run_as
+
+    if run_as.run_as_account() is not None:
+        return int(codex_exec.codex_login_present(vendor=True))
     return int(codex_bin_present() and codex_login_present())
 
 
@@ -901,6 +905,18 @@ def _probe_claude_lane() -> int:
     executable alone spends slice retry budgets on unauthenticated launches.
     Keep the binary-only public seam for callers that check auth separately.
     """
+    from precis.utils import run_as
+    from precis.workers.job_types._slice_adapters import claude_bin
+
+    if run_as.run_as_account() is not None:
+        if not run_as.binary_present(claude_bin()):
+            return 0
+        try:
+            return int(
+                run_as.probe_run([claude_bin(), "auth", "status"]).returncode == 0
+            )
+        except (OSError, subprocess.SubprocessError):
+            return 0
     return int(claude_bin_present() and claude_auth_present())
 
 

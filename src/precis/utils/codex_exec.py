@@ -87,6 +87,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from precis.utils import run_as
 from precis.utils._claude_subprocess import (
     ClaudeProcessError,
     disarm_session_hooks,
@@ -178,7 +179,7 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def codex_bin_present() -> bool:
+def codex_bin_present(*, vendor: bool = False) -> bool:
     """Whether THIS host can exec ``codex`` — ``PRECIS_CODEX_BIN`` (a name
     on PATH or an absolute path, the escape hatch for a launchd daemon's
     thin PATH) else ``codex`` on PATH. An explicit path must be an
@@ -188,6 +189,8 @@ def codex_bin_present() -> bool:
     ``codex_bin`` nor leaves a codex lane pickable (gr676054). Mirrors
     :func:`precis.workers.capability_probe._probe_claude_bin`."""
     configured = resolve_codex_binary()
+    if vendor and (as_vendor := run_as.binary_present(configured)) is not None:
+        return as_vendor
     return bool(
         shutil.which(configured)
         or (
@@ -208,7 +211,9 @@ def codex_login_file_present() -> bool:
     return (codex_home() / "auth.json").is_file()
 
 
-def _probe_login_status(binary: str, *, timeout_s: float = 15.0) -> bool:
+def _probe_login_status(
+    binary: str, *, timeout_s: float = 15.0, vendor: bool = False
+) -> bool:
     """One ``codex login status`` subprocess → ``True`` on a ChatGPT login.
 
     The CLI's own credential check — works whether the login came from the
@@ -220,13 +225,10 @@ def _probe_login_status(binary: str, *, timeout_s: float = 15.0) -> bool:
     probe that can't tell must not advertise the capability.
     """
     try:
-        res = subprocess.run(
-            [binary, "login", "status"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=timeout_s,
-            check=False,
+        # As the vendor account when PRECIS_RUN_AS is set (gr562902): the
+        # login is in its home.
+        res = run_as.probe_run(
+            [binary, "login", "status"], timeout=timeout_s, vendor=vendor
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -249,7 +251,7 @@ _login_cache: tuple[float, bool] | None = None
 _run_lock = threading.Lock()
 
 
-def codex_login_present() -> bool:
+def codex_login_present(*, vendor: bool = False) -> bool:
     """Whether THIS host has the CLI logged in on the ChatGPT subscription.
 
     Binary probe first (a missing binary is never logged in), then a
@@ -257,6 +259,10 @@ def codex_login_present() -> bool:
     seam the router's rung gate and
     :func:`precis.workers.capability_probe.codex_login_present` share.
     """
+    if vendor and run_as.run_as_account() is not None:
+        return codex_bin_present(vendor=True) and _probe_login_status(
+            resolve_codex_binary(), vendor=True
+        )
     if not codex_bin_present():
         return False
     now = time.monotonic()

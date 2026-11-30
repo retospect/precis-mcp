@@ -50,9 +50,10 @@ holds for ``run_slice`` and ``land_slice``:
   (:func:`maintain_hub`) deletes only files an older file already
   replaces, so it needs no quiet moment either.
 
-The builder and the worker run as one account, so the hook guards
-against mistakes, not against a session that writes the hub's files
-directly. The worker records the commit id it verified
+With ``PRECIS_RUN_AS``, vendor Git uses a vendor-owned base cache and
+clone. A worker private copy of each result bundle is fetched with fsck
+before the normal leased push through the hub's hook. When the worker and
+builder share an account, the hook guards against mistakes. The worker records the commit id it verified
 (``meta.build_ref`` on the task) and :func:`resolve_start` refuses a ref
 that no longer holds it; the hub keeps a reflog, so a replaced tip can
 be found again.
@@ -73,8 +74,10 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from bisect import bisect_right
@@ -86,6 +89,7 @@ from pathlib import Path
 from typing import Any
 
 import precis
+from precis.utils import run_as
 from precis.workers import factory_git_mirror as _mirror
 from precis.workers import slice_stacks
 from precis.workers.job_types import _slice_park
@@ -248,7 +252,12 @@ def attempt_dir(root: Path, todo_id: int, job_id: int, role: str = ROLE_BUILD) -
         name = f"slice-td{todo_id}-land-j{job_id}"
     else:
         raise ValueError(f"unknown attempt role {role!r}")
-    return _rs().worktrees_dir(root) / name
+    folders = (
+        _rs().vendor_worktrees_dir(root)
+        if role == ROLE_BUILD
+        else _rs().worktrees_dir(root)
+    )
+    return folders / name
 
 
 def parse_attempt_dir(path: Path) -> tuple[int, int, str] | None:
@@ -463,6 +472,8 @@ def maintain_hub(hub: Path) -> str | None:
     operator may run ``git gc --prune=now`` on it. Leftover ops
     repositories of a fetch that died are removed. A note, or ``None``
     when it was not due. Never raises."""
+    if run_as.path_account(hub) is not None:
+        raise PermissionError("hub maintenance requires a worker repository")
     try:
         marker = hub / _MAINTAINED
         if not (hub / "HEAD").is_file():
@@ -528,7 +539,7 @@ def _drop_dead_ops(hub: Path) -> None:
         return
     for entry in entries:
         try:
-            if time.time() - entry.stat().st_mtime > CUT_TMP_MAX_AGE_S:
+            if time.time() - entry.lstat().st_mtime > CUT_TMP_MAX_AGE_S:
                 shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
@@ -633,6 +644,183 @@ def resolve_start(
     return Start(sha, build_ref(todo_id, job_id), _is_wip(hub, sha))
 
 
+def _vendor_transfer(
+    hub: Path, tree: Path, src: str, dest: str, *, boundary: str = ""
+) -> str:
+    """Send a named ref to vendor Git without exposing the worker repository."""
+    rs = _rs()
+    sha = _must(
+        _hub_git(hub, ["rev-parse", "--verify", f"{src}^{{commit}}"]), f"resolve {src}"
+    )
+    if _git(["cat-file", "-e", f"{sha}^{{commit}}"], tree).returncode != 0:
+        args = ["bundle", "create", "-", src]
+        if _SHA.fullmatch(boundary):
+            common = _out(_hub_git(hub, ["merge-base", boundary, sha]))
+            if _SHA.fullmatch(common):
+                args.append(f"^{common}")
+        (hub / "ops").mkdir(exist_ok=True)
+        with tempfile.TemporaryFile(dir=hub / "ops") as bundle:
+            packed = rs._git(args, hub, bundle_output=bundle)
+            _must(packed, f"bundle {src}")
+            bundle.seek(0)
+            # /dev/stdin, not ``-``: git before 2.40 opens ``-`` literally.
+            received = rs._git(
+                ["bundle", "unbundle", "/dev/stdin"], tree, bundle_input=bundle
+            )
+            _must(received, f"import {src}")
+    _must(_git(["update-ref", dest, sha], tree), f"install {dest}")
+    return sha
+
+
+def _vendor_cut(
+    hub: Path,
+    tree: Path,
+    *,
+    base: str,
+    branch: str,
+    start: Start | None,
+    release_head: str | None,
+) -> str:
+    account = run_as.path_account(tree)
+    assert account is not None
+    # A vendor-owned bare cache holds the base history. A fresh attempt
+    # copies it locally, so the hop normally carries only new base objects.
+    area = tree.parent.parent.parent
+    cache = area / ".git"
+    run_as.python_call(
+        account,
+        "from pathlib import Path; import sys; "
+        "Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)",
+        str(tree.parent),
+    )
+    _must(
+        _git(["init", "--bare", "--quiet", str(cache)], area),
+        "initialize vendor base cache",
+    )
+    base_ref = f"refs/heads/{base}"
+    previous = _out(_git(["rev-parse", "--verify", base_ref], cache))
+    base_sha = _vendor_transfer(hub, cache, base_ref, base_ref, boundary=previous)
+    if release_head is not None and not _SHA.fullmatch(release_head):
+        raise WorkspaceError(
+            "invalid recorded release head; next: check the resolver todo"
+        )
+    tmp = tree.with_name(f"{tree.name}.cut-{_uniq()}")
+    try:
+        _must(
+            _git(
+                [
+                    "clone",
+                    "--no-hardlinks",
+                    "--no-checkout",
+                    "--no-tags",
+                    "--quiet",
+                    "--branch",
+                    base,
+                    "--",
+                    str(cache),
+                    str(tmp),
+                ],
+                area,
+            ),
+            f"clone vendor base into {tree.name}",
+        )
+        # The cache is vendor-owned, so every ref the clone recorded is
+        # re-read and matched against the sha the worker resolved in the
+        # hub: a ref a vendor process moved between the transfer and the
+        # clone fails the cut, never stands in for the hub's tip.
+        seen_base = _out(
+            _git(
+                ["rev-parse", "--verify", f"refs/remotes/origin/{base}^{{commit}}"],
+                tmp,
+            )
+        )
+        if seen_base != base_sha:
+            raise WorkspaceError(
+                f"the vendor cache's {base} is "
+                f"{seen_base[:12] or 'missing'}, not the hub's "
+                f"{base_sha[:12]}; next: resync the vendor base cache "
+                "(docs/runbooks/dark-factory-arming.md step 10)"
+            )
+        if release_head is not None:
+            # Pin by object ID so another resolver syncing the same
+            # release branch cannot substitute its tip. The recorded head
+            # rides the worker's bundle into the clone, like the base and
+            # the continuation: a fetch from the vendor-owned origin could
+            # substitute the commit the resolver's brief pins.
+            pinned = f"refs/factory/resolver/{release_head}"
+            src = f"refs/factory/transfer/{_uniq()}"
+            write_ref(hub, src, release_head)
+            try:
+                _vendor_transfer(hub, tmp, src, pinned, boundary=base_sha)
+            finally:
+                _hub_git(hub, ["update-ref", "-d", src])
+            seen_pinned = _out(
+                _git(["rev-parse", "--verify", f"{pinned}^{{commit}}"], tmp)
+            )
+            if seen_pinned != release_head:
+                raise WorkspaceError(
+                    "the resolver clone's pinned release head does not hold "
+                    f"the recorded {release_head[:12]}; next: launch again — "
+                    "a vendor process moved the installed ref"
+                )
+        _must(
+            _git(["remote", "set-url", "--push", "origin", "/dev/null"], tmp),
+            "disable builder pushes",
+        )
+        _must(
+            _git(["config", "user.name", _slice_park.IDENT_NAME], tmp),
+            "set commit name",
+        )
+        _must(
+            _git(["config", "user.email", _slice_park.IDENT_EMAIL], tmp),
+            "set commit email",
+        )
+        rev = base_sha
+        if start is not None:
+            src = start.ref or f"refs/factory/transfer/{_uniq()}"
+            if start.ref is None:
+                write_ref(hub, src, start.sha)
+            try:
+                dest = "refs/remotes/origin/" + src.removeprefix("refs/")
+                rev = _vendor_transfer(hub, tmp, src, dest, boundary=base_sha)
+            finally:
+                if start.ref is None:
+                    _hub_git(hub, ["update-ref", "-d", src])
+            if rev != start.sha:
+                raise RefMoved(f"{src} moved; next: resolve the start again")
+        _must(
+            _git(["checkout", "--quiet", "--no-track", "-B", branch, rev], tmp),
+            "check out vendor branch",
+        )
+        run_as.python_call(
+            account,
+            "import os, sys; os.rename(sys.argv[1], sys.argv[2])",
+            str(tmp),
+            str(tree),
+        )
+    except BaseException:
+        _vendor_drop(tmp, account)
+        raise
+    return rev
+
+
+def _vendor_drop(tree: Path, account: str) -> None:
+    run_as.python_call(
+        account,
+        "from pathlib import Path; import shutil, sys; p = Path(sys.argv[1]); "
+        "p.unlink() if p.is_symlink() else shutil.rmtree(p) if p.exists() else None",
+        str(tree),
+    )
+
+
+def fetch_vendor_ref(
+    hub: Path, tree: Path, src: str, dest: str, base: str = "main"
+) -> None:
+    """Import a review or refreshed base ref through the same bundle boundary."""
+    tracked = _out(_git(["rev-parse", "--verify", f"refs/remotes/origin/{base}"], tree))
+    _vendor_transfer(hub, tree, src, dest, boundary=tracked)
+
+
 def cut(
     hub: Path,
     tree: Path,
@@ -642,6 +830,7 @@ def cut(
     start: Start | None = None,
     seed_from: Path | None = None,
     notes: list[str] | None = None,
+    release_head: str | None = None,
 ) -> str:
     """Make ``tree`` a fresh clone of ``hub`` on local branch ``branch``
     and return the commit it checked out.
@@ -663,7 +852,7 @@ def cut(
     seeds the clone's (:func:`seed_env`). ``notes`` collects what happened
     for the job's events."""
     notes = notes if notes is not None else []
-    if os.path.lexists(tree):
+    if run_as.lexists(tree):
         raise WorkspaceError(
             f"{tree} already exists, and a job never enters a folder that is "
             "already there; next: cut a new attempt (a new job) or drop the old "
@@ -676,6 +865,12 @@ def cut(
                 f"{start.ref} holds {tip[:12] if tip else 'nothing'}, not "
                 f"{start.sha[:12]}; next: resolve the start again from the hub"
             )
+    if run_as.path_account(tree) is not None:
+        sha = _vendor_cut(
+            hub, tree, base=base, branch=branch, start=start, release_head=release_head
+        )
+        notes.append(f"cut vendor clone {tree.name} at {sha[:12]}")
+        return sha
     tree.parent.mkdir(parents=True, exist_ok=True)
     tmp = tree.with_name(f"{tree.name}.cut-{_uniq()}")
     try:
@@ -748,7 +943,9 @@ def rebase_start(
     gitdir = tree / ".git"
 
     def midway() -> bool:
-        return (gitdir / "rebase-merge").exists() or (gitdir / "rebase-apply").exists()
+        return run_as.exists(gitdir / "rebase-merge") or run_as.exists(
+            gitdir / "rebase-apply"
+        )
 
     def at() -> str:
         return _out(_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], tree))
@@ -942,6 +1139,10 @@ def finalize(
 ) -> Pushed:
     """Make sure the hub holds everything ``tree`` holds. Never raises.
 
+    Vendor clones export selected tips as a bundle into worker-owned ops
+    Git. The ordinary leased push and its receive hook run from there.
+
+
     The caller guarantees no process of the session is alive. Nothing
     reachable only inside the folder is lost, and nothing the folder holds
     that cannot be established is guessed: a git step that fails gives
@@ -1086,6 +1287,14 @@ def drop(tree: Path, *, notes: list[str] | None = None) -> bool:
     executor's watch pass (the job's own poll, the host sweep), or its own
     job dropping a clone no session ever ran in. Nothing here arbitrates."""
     notes = notes if notes is not None else []
+    account = run_as.path_account(tree)
+    if account is not None:
+        try:
+            _vendor_drop(tree, account)
+        except OSError as exc:
+            notes.append(str(exc))
+            return False
+        return True
     try:
         project = slice_stacks.project_for_tree(tree)
     except Exception:
@@ -1155,7 +1364,13 @@ def sweep(
     try:
         folders = _rs().worktrees_dir(root)
         began = time.monotonic()
-        entries = sorted(folders.iterdir()) if folders.is_dir() else []
+        vendor = _rs().vendor_worktrees_dir(root)
+        # run_as.iterdir bounds a vendor-side listing to the account's
+        # home: a symlinked component can never redirect the sweep's walk
+        # into a directory the vendor substituted.
+        entries = sorted(
+            entry for parent in {folders, vendor} for entry in run_as.iterdir(parent)
+        )
         previous = _SWEEP_AFTER.get(folders) if budget_s is not None else None
         start = bisect_right(entries, previous) if previous is not None else 0
         for seen in range(start, len(entries)):
@@ -1397,6 +1612,11 @@ def _fetch_via_ops(
     remote, read successfully, holds no ``src_ref``. Raises
     :class:`HubUnreadable` when the remote cannot be read or a step
     fails."""
+    if (
+        run_as.path_account(hub) is not None
+        or run_as.path_account(Path(url.removeprefix("file://"))) is not None
+    ):
+        raise PermissionError("worker fetch requires a worker-owned source")
     unreadable = f"could not read {src_ref} from {url}"
     remote = _mirror.ls_remote(url, (src_ref,), env=env, namespace="")
     if remote is None:
@@ -1548,6 +1768,16 @@ _LOCKS = ("index.lock", "HEAD.lock", "packed-refs.lock", "config.lock", "shallow
 def _clear_locks(gitdir: Path) -> None:
     """Remove the lock files a killed git left in ``gitdir``. The folder has
     one owner and it is dead."""
+    if account := run_as.path_account(gitdir):
+        run_as.python_call(
+            account,
+            "import sys; from pathlib import Path; root = Path(sys.argv[1]); "
+            "[p.unlink(missing_ok=True) for p in "
+            "[*(root / name for name in sys.argv[2:]), *(root / 'refs').rglob('*.lock')]]",
+            str(gitdir),
+            *_LOCKS,
+        )
+        return
     for name in _LOCKS:
         (gitdir / name).unlink(missing_ok=True)
     refs = gitdir / "refs"
@@ -1590,8 +1820,12 @@ def _undo_inflight(
     # it (gr742505): its locks and its in-flight rebase are not ours. A
     # ``.git`` symlink (a clone's is always a real directory) resolves
     # identically on both sides — refuse it on the link itself.
-    if (tree / ".git").is_symlink() or os.path.realpath(gitdir) != os.path.realpath(
-        tree / ".git"
+    vendor = run_as.path_account(tree) is not None
+    dotgit = run_as.lstat(tree / ".git")
+    if (dotgit is not None and stat.S_ISLNK(dotgit.st_mode)) or (
+        gitdir != tree / ".git"
+        if vendor
+        else gitdir.resolve() != (tree / ".git").resolve()
     ):
         return (
             f"{tree} has no repository of its own (git resolved {gitdir}); "
@@ -1599,20 +1833,24 @@ def _undo_inflight(
         )
     _clear_locks(gitdir)
     steps: list[tuple[str, list[str]]] = []
-    if (gitdir / "rebase-merge").exists():
+    if run_as.exists(gitdir / "rebase-merge"):
         steps.append(("rebase", ["rebase", "--abort"]))
-    if (gitdir / "rebase-apply").exists():
-        if (gitdir / "rebase-apply" / "applying").exists():
+    if run_as.exists(gitdir / "rebase-apply"):
+        if run_as.exists(gitdir / "rebase-apply" / "applying"):
             steps.append(("am", ["am", "--abort"]))
         else:
             steps.append(("rebase", ["rebase", "--abort"]))
-    if (gitdir / "MERGE_HEAD").exists():
+    if run_as.exists(gitdir / "MERGE_HEAD"):
         steps.append(("merge", ["merge", "--abort"]))
-    if (gitdir / "CHERRY_PICK_HEAD").exists() or (gitdir / "sequencer").exists():
+    if run_as.exists(gitdir / "CHERRY_PICK_HEAD") or run_as.exists(
+        gitdir / "sequencer"
+    ):
         steps.append(("cherry-pick", ["cherry-pick", "--abort"]))
-    if (gitdir / "REVERT_HEAD").exists():
+    if run_as.exists(gitdir / "REVERT_HEAD"):
         steps.append(("revert", ["revert", "--abort"]))
-    bisecting = (gitdir / "BISECT_START").exists() or (gitdir / "BISECT_LOG").exists()
+    bisecting = run_as.exists(gitdir / "BISECT_START") or run_as.exists(
+        gitdir / "BISECT_LOG"
+    )
     if not steps and not bisecting:
         return None
     what = steps[0][0] if steps else "bisect"
@@ -1821,11 +2059,73 @@ def _push_env() -> dict[str, str]:
     return env
 
 
+def _bundle_ops(tree: Path, hub: Path, base: str, tips: Sequence[str]) -> Path | None:
+    """Import the vendor's selected tips into worker-owned Git with fsck."""
+    rs = _rs()
+    ops = _mirror._ops_repo(hub / "ops", hub / "objects", env=_push_env())
+    if ops is None:
+        return None
+    keep = False
+    refs: list[str] = []
+    try:
+        for sha in dict.fromkeys(tips):
+            if _ops_git(ops, ["cat-file", "-e", f"{sha}^{{commit}}"]).returncode == 0:
+                continue
+            ref = f"refs/factory/export/{_uniq()}"
+            _must(_git(["update-ref", ref, sha], tree), "name export tip")
+            refs.append(ref)
+        if refs:
+            boundary = _out(
+                _git(["rev-parse", "--verify", f"refs/remotes/origin/{base}"], tree)
+            )
+            revisions = list(refs)
+            if _SHA.fullmatch(boundary) and has_commit(hub, boundary):
+                revisions.append(f"^{boundary}")
+            with tempfile.TemporaryDirectory(dir=ops) as folder:
+                bundle = Path(folder) / "slice.bundle"
+                with bundle.open("wb") as stream:
+                    packed = rs._git(
+                        ["bundle", "create", "-", *revisions],
+                        tree,
+                        bundle_output=stream,
+                    )
+                if packed.returncode:
+                    return None
+                _must(
+                    _ops_git(
+                        ops,
+                        [
+                            "-c",
+                            "fetch.fsckObjects=true",
+                            "fetch",
+                            "--no-tags",
+                            str(bundle),
+                            "+refs/factory/export/*:refs/factory/export/*",
+                        ],
+                    ),
+                    "validate and import vendor bundle",
+                )
+            if any(
+                _ops_git(ops, ["cat-file", "-e", f"{sha}^{{commit}}"]).returncode
+                for sha in tips
+            ):
+                return None
+        keep = True
+        return ops
+    finally:
+        for ref in refs:
+            _git(["update-ref", "-d", ref], tree)
+        if not keep:
+            _mirror._drop_ops(ops)
+
+
 def _borrow_ops(tree: Path, hub: Path) -> Path | None:
     """A fresh ops repository that borrows the folder's and the hub's
     objects (the push and the checks around it never run in the folder's
     own gitdir). ``None`` when it cannot be made; the caller drops it with
     ``_mirror._drop_ops``."""
+    if run_as.path_account(tree) is not None:
+        raise WorkspaceError("vendor objects require a bundle")
     found = _out(
         _git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], tree)
     )
@@ -1839,6 +2139,8 @@ def _ops_git(
 ) -> subprocess.CompletedProcess[str]:
     """``git <args>`` in the ops repository under the worker's push
     environment; a failure to run is a failed result, never an exception."""
+    if run_as.path_account(ops) is not None:
+        raise PermissionError("ops Git requires a worker repository")
     argv = ["git", "--no-replace-objects", "-C", str(ops), *args]
     try:
         return _mirror._run(
@@ -1873,7 +2175,7 @@ def _finalize(
     branch: str | None,
     omitted: list[str],
 ) -> Pushed:
-    if not tree.is_dir():
+    if not run_as.is_dir(tree):
         return Pushed(
             FAILED,
             ref,
@@ -1960,7 +2262,10 @@ def _finalize(
         "look at the folder by hand",
     ).split()
     tips = _only_in_folder(tree, kept, top, remotes)
-    ops = _borrow_ops(tree, hub)
+    if run_as.path_account(tree) is not None:
+        ops = _bundle_ops(tree, hub, base, [top, *(tip.sha for tip in tips)])
+    else:
+        ops = _borrow_ops(tree, hub)
     if ops is None:
         return Pushed(FAILED, ref, head=line, note="could not make a push repository")
     try:
@@ -2087,7 +2392,10 @@ def _push_attempt(
     makes and drops its own."""
     own = ops is None
     if ops is None:
-        ops = _borrow_ops(tree, hub)
+        if run_as.path_account(tree) is not None:
+            ops = _bundle_ops(tree, hub, "main", [sha, *extra_parents])
+        else:
+            ops = _borrow_ops(tree, hub)
     if ops is None:
         return Pushed(
             FAILED, ref, head=head, wip=wip, note="could not make a push repository"
@@ -2229,23 +2537,29 @@ def _sweep_one(
     Failed cuts use host-side deletion only.
     """
     try:
-        if keep is not None and entry.resolve() == keep.resolve():
+        if keep is not None and _rs()._same_path(str(keep), entry):
             return []
         cut_tmp = _CUT_TMP.fullmatch(entry.name) is not None
         if cut_tmp or _DROP_TMP.fullmatch(entry.name):
             # Never judged: neither is an attempt folder. A young one may
-            # still be in its owner's hands.
-            if time.time() - entry.stat().st_mtime < CUT_TMP_MAX_AGE_S:
+            # still be in its owner's hands. The age and the entry's own
+            # kind are read without following links — on a vendor path a
+            # substituted component must not redirect a worker-side read
+            # (``run_as.lstat`` opens every parent ``O_NOFOLLOW``).
+            st = run_as.lstat(entry)
+            if st is None or time.time() - st.st_mtime < CUT_TMP_MAX_AGE_S:
                 return []
             what = "a failed cut" if cut_tmp else "a dropped folder"
             try:
-                if cut_tmp:
+                if account := run_as.path_account(entry):
+                    _vendor_drop(entry, account)
+                elif cut_tmp:
                     shutil.rmtree(entry, onexc=_make_writable_and_retry)
                 else:
                     _remove_dropped_folder(entry)
             except OSError:
                 log.warning("sweep: could not remove %s", entry, exc_info=True)
-            if os.path.lexists(entry):
+            if run_as.lexists(entry):
                 # The words are the same on every sweep, so the caller's
                 # alert is raised once.
                 return [
@@ -2256,9 +2570,15 @@ def _sweep_one(
         parsed = parse_attempt_dir(entry)
         if parsed is None and not _LEGACY_SLICE_DIR.fullmatch(entry.name):
             return []
-        if entry.is_symlink() or not entry.is_dir():
+        # One lstat covers the leaf-symlink and real-dir checks both: a
+        # linked leaf is not a directory here, and on a vendor path a
+        # linked component answers ``None``.
+        st = run_as.lstat(entry)
+        if st is None or not stat.S_ISDIR(st.st_mode):
             return []
-        notes = _sweep_index_lock(entry)
+        notes = (
+            [] if run_as.path_account(entry) is not None else _sweep_index_lock(entry)
+        )
         if parsed is None:
             return notes
         todo_id, job_id, role = parsed

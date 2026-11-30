@@ -342,12 +342,13 @@ def test_probe_codex_exec_classes(monkeypatch: pytest.MonkeyPatch) -> None:
     """B1+S3: a missing binary or a ``login status`` that times out or
     errors is ``unprobed`` — ``codex_login_present`` flattens those to
     False, so the probe runs the subprocess itself for the tri-state."""
-    from precis.utils import codex_exec
+    from precis.utils import codex_exec, run_as
 
-    monkeypatch.setattr(codex_exec, "codex_bin_present", lambda: False)
+    monkeypatch.delenv(run_as.RUN_AS_ENV, raising=False)
+    monkeypatch.setattr(codex_exec, "codex_bin_present", lambda *, vendor: False)
     assert lane_health._probe_codex_exec() == ("unprobed", "cli-missing")
 
-    monkeypatch.setattr(codex_exec, "codex_bin_present", lambda: True)
+    monkeypatch.setattr(codex_exec, "codex_bin_present", lambda *, vendor: True)
 
     def _hang(*a: Any, **k: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd="codex", timeout=15)
@@ -384,6 +385,27 @@ def test_probe_codex_exec_classes(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *a, **k: subprocess.CompletedProcess(a[0], 1, stdout="", stderr="x"),
     )
     assert lane_health._probe_codex_exec() == ("unprobed", "unverifiable")
+
+
+def test_codex_health_checks_the_vendor_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    from precis.utils import codex_exec, run_as
+
+    monkeypatch.setenv(run_as.RUN_AS_ENV, "agent")
+    monkeypatch.setattr(run_as, "account_home", lambda _: "/vendor")
+    monkeypatch.setattr(run_as, "_presence", {})
+    monkeypatch.setattr(codex_exec, "resolve_codex_binary", lambda: "codex")
+    monkeypatch.setenv("PRECIS_MCP_TOKEN", "worker-only")
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[:5] == ["/usr/bin/sudo", "-n", "-H", "-u", "agent"]
+        assert "PRECIS_MCP_TOKEN" not in kwargs["env"]
+        if argv[-2:] == ["-x", "/vendor/.local/bin/codex"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[-3:] == ["/vendor/.local/bin/codex", "login", "status"]
+        return subprocess.CompletedProcess(argv, 0, "", "Logged in using ChatGPT")
+
+    monkeypatch.setattr(run_as.subprocess, "run", run)
+    assert lane_health._probe_codex_exec() == ("ok", None)
 
 
 def test_lane_health_job_type_registered() -> None:
@@ -892,7 +914,7 @@ def test_probes_are_read_only_no_login_refresh_or_update(
     monkeypatch.setattr(run_slice, "_devin_bin_ok", lambda b: True)
     assert lane_health._probe_devin_tree() == ("ok", None)
     assert spawned[-1] == ["/vendor/devin", "auth", "status"]
-    monkeypatch.setattr(codex_exec, "codex_bin_present", lambda: True)
+    monkeypatch.setattr(codex_exec, "codex_bin_present", lambda *, vendor: True)
     monkeypatch.setattr(codex_exec, "resolve_codex_binary", lambda: "/vendor/codex")
     assert lane_health._probe_codex_exec() == ("unprobed", "unverifiable")
     assert spawned[-1] == ["/vendor/codex", "login", "status"]

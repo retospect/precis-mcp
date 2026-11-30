@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from precis.corpus_layout import host_name
-from precis.workers import factory_git_mirror as _factory_git_mirror
+from precis.utils import run_as
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +104,8 @@ def _snapshot_commit(
     """A commit of the whole working tree (tracked, modified and untracked,
     gitignore honoured) on top of ``HEAD``, or ``None`` when the tree holds
     nothing HEAD does not. Built in a private index file so the worktree's
-    own index and branch never move. ``subject`` replaces the default
+    own index and branch never move. With a vendor clone the scratch index
+    is created, used and removed across the same account hop. ``subject`` replaces the default
     ``wip: parked <why> (td<N>)`` subject; ``parent`` replaces ``HEAD`` as
     the commit the snapshot is built on (and compared with). The names of
     untracked files left out for their secret-shaped names are appended to
@@ -113,28 +114,21 @@ def _snapshot_commit(
     head = parent or _out(rs._git(["rev-parse", "HEAD"], tree))
     if not _HEX40.fullmatch(head):
         return None
-    tmp = Path(tempfile.mkdtemp(prefix="slice-park-"))
+    account = run_as.path_account(tree)
+    tmp = (
+        Path(
+            run_as.python_call(
+                account,
+                "import tempfile; print(tempfile.mkdtemp(prefix='slice-park-'))",
+            ).strip()
+        )
+        if account is not None
+        else Path(tempfile.mkdtemp(prefix="slice-park-"))
+    )
     try:
-        env = {**rs._git_env(), "GIT_INDEX_FILE": str(tmp / "index")}
-        ceiling = rs._attempt_ceiling(tree)
-        if ceiling is not None:
-            # gr742505: an attempt folder that lost its ``.git`` must be
-            # "not a git repository" to this plumbing too — never the host
-            # checkout above it.
-            env["GIT_CEILING_DIRECTORIES"] = ceiling
 
         def git(args: list[str], stdin: str | None = None) -> str:
-            proc = subprocess.run(
-                ["git", *_factory_git_mirror.TRUSTED_ARGS, *_IDENT, *args],
-                cwd=str(tree),
-                env=env,
-                input=stdin,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-                timeout=300,
-            )
+            proc = rs._git([*_IDENT, *args], tree, stdin=stdin, index=tmp / "index")
             if proc.returncode != 0:
                 raise RuntimeError(
                     f"git {args[0]} failed: {(proc.stderr or '').strip()[:200]}"
@@ -170,7 +164,14 @@ def _snapshot_commit(
         )
         return sha if _HEX40.fullmatch(sha) else None
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if account is None:
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            run_as.python_call(
+                account,
+                "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)",
+                str(tmp),
+            )
 
 
 def is_wip(root: Path, sha: str) -> bool:

@@ -277,7 +277,9 @@ that holds the lane's credentials with ``params.target_node``):
   ``won't-do`` while the session ran, gr663909) outranks the writeback
   entirely — no land mint, no verdict close, no reopen, no attempt
   burned; the run's result is discarded and one comment says so.
-* :func:`kill` SIGTERMs the session's process group. :func:`release`
+* :func:`kill` SIGTERMs the session's process group (with ``PRECIS_RUN_AS``
+  the signal, and the settle's liveness probe, hop as the vendor account:
+  :func:`_signal_group`, :func:`_group_alive`). :func:`release`
   revokes the MCP grant and releases the todo even when the poison
   guard cannot safely signal a process (poll may never run); it touches no
   folder, because it also runs from the executor's claim step.
@@ -390,6 +392,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import http.client
 import json
 import logging
@@ -411,7 +414,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from precis.alerts import (
     notify_critical_alert,
@@ -438,6 +441,7 @@ from precis.plans.todo_chain import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.utils import run_as as _run_as
 from precis.utils.container_limits import mem_limit_preexec
 from precis.utils.dispatch_score import (
     CLAIM_BAND_META_KEY as _CLAIM_BAND_KEY,
@@ -1282,6 +1286,15 @@ def worktrees_dir(root: Path) -> Path:
     return root / ".claude" / "worktrees"
 
 
+def vendor_worktrees_dir(root: Path) -> Path:
+    """Per-repository vendor area; land and the hub stay in the worker checkout."""
+    account = _run_as.run_as_account()
+    if account is None:
+        return worktrees_dir(root)
+    key = hashlib.sha256(os.fsencode(root)).hexdigest()[:20]
+    return _run_as.vendor_root(account) / key / ".claude" / "worktrees"
+
+
 def ops_root() -> Path:
     """The worker-owned dir slice run state lives under:
     ``<tempdir>/precis-slice-ops/`` (``PRECIS_SLICE_OPS_DIR`` overrides it —
@@ -1296,6 +1309,17 @@ def ops_root() -> Path:
     ladder. A worker that cannot write the default dir takes its own,
     ``precis-slice-ops-<uid>``, beside it."""
     base = os.environ.get("PRECIS_SLICE_OPS_DIR", "").strip()
+    if _run_as.run_as_account() is not None:
+        root = Path(base).absolute() if base else Path.home() / ".precis-slice-ops"
+        if _run_as.path_account(root) is not None:
+            raise PermissionError("slice operations require a worker-owned directory")
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = root.stat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise PermissionError(
+                "slice operations directory must be worker-owned and private"
+            )
+        return root
     if base:
         root = Path(base)
         root.mkdir(parents=True, exist_ok=True)
@@ -1474,7 +1498,8 @@ def slice_env(
     # host sweep drops them).
     env["PRECIS_NO_AUTOREAP"] = "1"
     # uv's cache under a dir this worker owns (see uv_cache_dir).
-    env["UV_CACHE_DIR"] = str(uv_cache_dir())
+    if _run_as.run_as_account() is None:
+        env["UV_CACHE_DIR"] = str(uv_cache_dir())
     return env
 
 
@@ -1613,7 +1638,16 @@ def _attempt_ceiling(cwd: Path) -> str | None:
     return None
 
 
-def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def _git(
+    args: list[str],
+    cwd: Path,
+    *,
+    stdin: str | None = None,
+    index: Path | None = None,
+    bundle_input: IO[bytes] | None = None,
+    bundle_output: IO[bytes] | None = None,
+    timeout: float = 300,
+) -> subprocess.CompletedProcess[str]:
     """Run ``git <args>`` in ``cwd``; never raises on a non-zero exit.
 
     Never the worker's ambient env (td659522, gr659929): the repos and
@@ -1631,26 +1665,53 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     A ``cwd`` that is gone (a folder deleted under a dead job) is a failed
     git, not an exception: ``subprocess.run`` raises before git starts, and
     a poll that raises is run again on every pass."""
-    if not Path(cwd).is_dir():
-        return subprocess.CompletedProcess(
-            ["git", *args],
-            128,
-            "",
-            f"fatal: cannot change to '{cwd}': No such file or directory",
-        )
+    account = _run_as.path_account(cwd)
     env = _git_env()
     ceiling = _attempt_ceiling(Path(cwd))
     if ceiling is not None:
         env["GIT_CEILING_DIRECTORIES"] = ceiling
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
+    cmd = ["git", *_factory_git_mirror.TRUSTED_ARGS, *args]
+    if account is None and _run_as.run_as_account() is not None:
+        # Worker Git must never open a vendor repo or fetch from one.
+        # Bundle imports use an ops path created by the worker.
+        for i, arg in enumerate(args):
+            value = arg.removeprefix("--git-dir=").removeprefix("--work-tree=")
+            value = value.removeprefix("file://")
+            path_option = arg.startswith(("--git-dir=", "--work-tree=")) or (
+                i > 0 and args[i - 1] in {"-C", "--git-dir", "--work-tree"}
+            )
+            if (path_option or "/" in value) and _run_as.path_account(
+                cwd / value
+            ) is not None:
+                raise PermissionError("Git path requires the vendor account")
+    if account is not None:
+        env = {
+            k: v
+            for k, v in env.items()
+            if k in {"LANG", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"}
+        }
+        cmd, wrapped = _run_as.wrap(["git", "-C", str(cwd), *cmd[1:]], account, env)
+        env = wrapped or {}
+    elif not Path(cwd).is_dir():
+        return subprocess.CompletedProcess(
+            cmd,
+            128,
+            "",
+            f"fatal: cannot change to '{cwd}': No such file or directory",
+        )
     return subprocess.run(
-        ["git", *_factory_git_mirror.TRUSTED_ARGS, *args],
-        cwd=str(cwd),
+        cmd,
+        cwd=None if account is not None else str(cwd),
         env=env,
-        capture_output=True,
-        text=True,
+        input=stdin,
+        stdin=bundle_input,
+        stdout=bundle_output if bundle_output is not None else subprocess.PIPE,
+        stderr=subprocess.PIPE,
         encoding="utf-8",
         check=False,
-        timeout=300,
+        timeout=timeout,
     )
 
 
@@ -1660,9 +1721,14 @@ def _run(
     """Run ``argv`` in ``cwd``; never raises on a non-zero exit — the
     non-git sibling of :func:`_git` (the moot fallback's ``uv run
     pytest`` on a clean ``origin/main`` tree, gr638658)."""
+    account = _run_as.path_account(cwd)
+    env = None
+    if account is not None:
+        argv, env = _run_as.wrap(argv, account, cwd=cwd)
     return subprocess.run(
         argv,
-        cwd=str(cwd),
+        cwd=None if account is not None else str(cwd),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1742,6 +1808,7 @@ def _launch(
     pid_file: Path | None = None,
     contain: _slice_limits.Containment | None = None,
     job_id: int | None = None,
+    run_as: str | None = None,
 ) -> int:
     """Start ``argv`` detached in its own session: stdin from ``stdin``,
     stdout+stderr to ``log``, its exit code written to ``exit_file`` by the
@@ -1768,8 +1835,28 @@ def _launch(
     ``job_id`` (the job the launch serves) makes the job, not this worker,
     own the holds: its poll renews and releases them, so a worker crash
     or restart neither leaks nor refunds them (gr762788).
+
+    ``run_as`` (gr562902, :mod:`precis.utils.run_as`) starts the argv as
+    that account through non-interactive sudo; ``None`` (nothing configured
+    for the host) is the launch exactly as before. The session group then
+    holds this worker's wrapper shell beside a root-owned sudo and a
+    vendor-uid CLI, and a direct ``killpg`` reports success once the shell
+    alone took the signal — so every stop (:func:`_signal_group`: wall-clock
+    and operator kill, budget TERM/KILL, the dead-job sweep) also repeats as
+    ``sudo -n -u <account> kill -<sig> -- -<pgid>``, and every liveness
+    probe (:func:`_group_alive`, whose EPERM otherwise reads "not ours")
+    asks again as the vendor account.
     """
     preexec: Callable[[], object] | None = mem_limit_preexec()
+    if _run_as.path_account(cwd) is not None and run_as is None:
+        raise PermissionError("launch in a vendor tree requires the vendor account")
+    if run_as is not None:
+        # gr562902: the lane CLI starts as the vendor account (sudo -n -u,
+        # never root) with the env cut to PATH/HOME/LANG and the lane's
+        # allowlist; the scope below then holds the sudo and its child.
+        argv, wrapped_env = _run_as.wrap(argv, run_as, env, cwd=cwd)
+        cwd = log.parent
+        env = wrapped_env if wrapped_env is not None else env
     if contain is not None:
         argv = contain.wrap(argv)
         preexec = contain.preexec(preexec)
@@ -1861,16 +1948,16 @@ def _handle_pgid(handle: dict[str, Any]) -> int:
 
 def _group_alive(pgid: int) -> bool:
     """Signal-0 on the group: a member still answers. ESRCH means gone;
-    EPERM names a group we cannot signal — not our session's survivors. A
+    EPERM names a group we cannot signal — not our session's survivors,
+    except with ``PRECIS_RUN_AS``, where it is the vendor's group and the
+    probe repeats as the vendor account. A
     group id cannot be recycled while any member lives, so an answering
     group is this session's — unless its leader pid was recycled into a
     NEW group's leader after ours emptied (``os.getpgid`` resolving the
     slot back to this group), in which case every member is foreign."""
     if pgid <= 1:
         return False
-    try:
-        os.killpg(pgid, 0)
-    except OSError:
+    if not _run_as.group_alive(pgid, _run_as.run_as_account()):
         return False
     try:
         if os.getpgid(pgid) == pgid:
@@ -2016,8 +2103,13 @@ def _may_signal(handle: dict[str, Any]) -> bool:
 
 
 def _signal_group(pgid: int, sig: int) -> None:
-    """Send ``sig`` to the process group ``pgid``."""
-    os.killpg(pgid, sig)
+    """Send ``sig`` to the process group ``pgid``. With ``PRECIS_RUN_AS``
+    the group mixes this worker's wrapper shell with a root sudo and a
+    vendor-uid CLI, and a direct ``killpg`` "success" only proves the shell
+    took it (``kill(2)`` succeeds on partial delivery): the vendor's members
+    are always signalled too, as the vendor
+    (:func:`precis.utils.run_as.signal_group`)."""
+    _run_as.signal_group(pgid, sig, _run_as.run_as_account())
 
 
 def _land_params(
@@ -2912,6 +3004,19 @@ def _fetch_review_branch(
     tracking ref then still holds whatever this clone last saw."""
     src = ref or f"refs/heads/{branch}"
     try:
+        if _run_as.path_account(tree) is not None:
+            hub = next(
+                (
+                    _slice_ws.hub_path(root)
+                    for root in _host_roots()
+                    if vendor_worktrees_dir(root) == tree.parent
+                ),
+                None,
+            )
+            if hub is None:
+                return "no worker hub for vendor clone"
+            _slice_ws.fetch_vendor_ref(hub, tree, src, f"refs/remotes/origin/{branch}")
+            return None
         proc = _git(
             ["fetch", "-q", "origin", f"+{src}:refs/remotes/origin/{branch}"], tree
         )
@@ -4005,7 +4110,7 @@ def _push_steps(
     ref back. The hub's refusal begins ``precis-hub: refused``
     (:data:`_slice_ws.HOOK_REFUSED`)."""
     ref = _attempt_ref(todo_id, job_id)
-    return [
+    steps = [
         f"{first}. Commit on `{slice_branch(todo_id)}` with a conventional "
         f"subject (`type(scope): what (td{todo_id})`, at most 72 bytes), "
         "message via `git commit -F scratch/commit-msg.txt`. One commit "
@@ -4037,6 +4142,17 @@ def _push_steps(
         "`wip: snapshot — <why>`, push it the same way, and say in your "
         "final message what is missing.",
     ]
+    if _run_as.run_as_account() is not None:
+        steps[2] = steps[2].replace("before the push", "before you exit")
+        steps[3:5] = [
+            f"{first + 3}. Leave the commits in this clone and report the HEAD "
+            "SHA in your final message. The worker collects the bundle when you exit.",
+            f"{first + 4}. Check that your last commit contains the finished work.",
+        ]
+        steps[-1] = (
+            "Cannot finish? Commit what exists as `wip: snapshot — <why>` and say what is missing."
+        )
+    return steps
 
 
 def _continuing_lines(
@@ -4258,6 +4374,7 @@ def render_brief(
             start=start,
         )
     pushes = _adapter_pushes(adapter)
+    vendor = _run_as.run_as_account() is not None
     lines = _brief_intro(
         todo_id, title, lane, model, effort, base, adapter, job_id=job_id
     )
@@ -4350,8 +4467,12 @@ def render_brief(
             _devin_clone_text() + " Our harness runs the available "
             "supplied tests with `scripts/test <test paths>` once you exit; a "
             "failing run fails this attempt. The separate land_slice job "
-            "lands what you push, with --checked, subject to review; "
-            "worker-run tests do not replace the lander's impacted-test "
+            + (
+                "lands the collected commits, with --checked, subject to review; "
+                if vendor
+                else "lands what you push, with --checked, subject to review; "
+            )
+            + "worker-run tests do not replace the lander's impacted-test "
             "rerun.",
             "",
             _devin_verdict_text(base),
@@ -4366,7 +4487,11 @@ def render_brief(
             f"you added to origin/{base}'s next free number (filename and its "
             "own header); never renumber or edit an already-landed migration.",
             "",
-            "## When done: commit, push and hand off",
+            (
+                "## When done: commit and hand off"
+                if vendor
+                else "## When done: commit, push and hand off"
+            ),
             "",
             *_push_steps(
                 todo_id,
@@ -4483,6 +4608,7 @@ def _repo_rules_lines(
     lander-conflict handoff is resolved by that rebase, not by a merge).
     A lane that cannot push keeps the earlier rules word for word."""
     base = f"origin/{profile.base}"
+    vendor = _run_as.run_as_account() is not None
     if pushes:
         finish = (
             f"Commit your work on this branch (`{slice_branch(todo_id)}`) and "
@@ -4492,6 +4618,9 @@ def _repo_rules_lines(
             f"- This clone is current with `{base}` (`origin` is a local hub "
             "on this host, not GitHub). "
         )
+        if vendor:
+            finish = f"Commit your work on `{slice_branch(todo_id)}`. The worker collects it."
+            hub = f"- This clone is current with `{base}` from the local vendor base cache. "
         if _lander_conflict(latest):
             sync = (
                 hub + "Do not `git pull`. The latest handoff says the lander "
@@ -4525,7 +4654,7 @@ def _repo_rules_lines(
         f"## Rules for this repo ({profile.name}); they win over the task text",
         "",
         sync,
-        *([] if pushes else ["- Do not push."]),
+        *([] if pushes and not vendor else ["- Do not push."]),
         "- Do not bump the version, edit the version line in `pyproject.toml`, "
         "tag or release: a mechanical release job does that.",
         "- Never open a pull request (`gh pr create` and friends).",
@@ -4607,6 +4736,7 @@ def _render_repo_brief(
     base = profile.base
     devin = adapter == "devin_tree"
     pushes = _adapter_pushes(adapter)
+    vendor = _run_as.run_as_account() is not None
     lines = _brief_intro(
         todo_id, title, lane, model, effort, base, adapter, foreign=True, job_id=job_id
     )
@@ -4643,12 +4773,21 @@ def _render_repo_brief(
             "",
             _devin_clone_text()
             + " Run lint and the tests you touched yourself; our harness runs "
-            "no tests here. The separate lander lands what you push and runs "
-            "the full suite, subject to review.",
+            "no tests here. "
+            + (
+                "The separate lander lands the collected commits and runs "
+                if vendor
+                else "The separate lander lands what you push and runs "
+            )
+            + "the full suite, subject to review.",
             "",
             _devin_verdict_text(base),
             "",
-            "## When done: commit, push and hand off",
+            (
+                "## When done: commit and hand off"
+                if vendor
+                else "## When done: commit, push and hand off"
+            ),
             "",
             *_push_steps(
                 todo_id,
@@ -4734,6 +4873,7 @@ def _render_conflict_brief(
     rebased = str((start or {}).get("rebased") or "")
     files = [str(f) for f in (conflict.get("files") or ()) if f][:40]
     pushes = _adapter_pushes(adapter)
+    vendor = _run_as.run_as_account() is not None
     lines = _brief_intro(
         todo_id,
         title,
@@ -4823,7 +4963,15 @@ def _render_conflict_brief(
         "- Build nothing new, fix no other problem and touch no file the "
         "conflict does not involve.",
     ]
-    lines += ["", "## When done: rebase, check, push", ""]
+    lines += [
+        "",
+        (
+            "## When done: rebase and check"
+            if vendor
+            else "## When done: rebase, check, push"
+        ),
+        "",
+    ]
     steps = [
         f"`git fetch origin {base}`, then `git rebase origin/{base}`. At "
         "each conflict: edit the files, `git add` them, `git rebase "
@@ -4858,7 +5006,18 @@ def _render_conflict_brief(
         ]
         n_steps += 1
         checks = "the lint and test commands above"
-    if pushes:
+    if pushes and vendor:
+        lines = [
+            line.replace("before the push", "before you exit").replace(
+                "to the checks and the push", "to the checks"
+            )
+            for line in lines
+        ]
+        lines += [
+            f"{n_steps + 1}. Leave the resolved commits in this clone. "
+            "The worker collects the bundle when you exit.",
+        ]
+    elif pushes:
         ref = _attempt_ref(todo_id, job_id)
         lines += [
             f"{n_steps + 1}. `git push origin +HEAD:{ref}`. A refused push "
@@ -5436,15 +5595,17 @@ def _ensure_info_exclude(root: Path, lines: tuple[str, ...]) -> None:
             f"{root} is not a git checkout (git: {proc.stderr.strip()[:200]}); "
             "next: point the repo's clone path at a git checkout"
         )
-    path = Path(proc.stdout.strip()) / "info" / "exclude"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    gitdir = root / ".git" if _run_as.path_account(root) else Path(proc.stdout.strip())
+    path = gitdir / "info" / "exclude"
+    if _run_as.path_account(path) is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    text = _run_as.read_file(path) if _run_as.exists(path) else ""
     have = {ln.strip() for ln in text.splitlines()}
     missing = [ln for ln in lines if ln.strip() not in have]
     if not missing:
         return
     sep = "" if not text or text.endswith("\n") else "\n"
-    path.write_text(text + sep + "\n".join(missing) + "\n", encoding="utf-8")
+    _run_as.write_file(path, text + sep + "\n".join(missing) + "\n")
 
 
 _HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -5886,7 +6047,7 @@ def _finalize_attempt(
     except RuntimeError:
         log.warning("run_slice: no host checkout for repo %s", repo, exc_info=True)
         return None, None
-    if not tree.is_dir():
+    if not _run_as.is_dir(tree):
         return None, hub
     pushed = _finalize_folder(
         tree,
@@ -6095,14 +6256,13 @@ def _host_roots() -> list[Path]:
 def _host_folder_names() -> set[str]:
     """The names of every attempt folder on this host, in the default
     checkout and in each second repository's: what keeps a kept-folder alert
-    open."""
+    open. On the vendor side the listing stays inside the account's slice
+    root and counts real directories only — a symlinked component or entry
+    is never followed into a worker listing (``_run_as.iterdir``)."""
     names: set[str] = set()
     for root in _host_roots():
-        folders = worktrees_dir(root)
-        try:
-            names |= {e.name for e in folders.iterdir() if e.is_dir()}
-        except OSError:
-            continue
+        for folder in {worktrees_dir(root), vendor_worktrees_dir(root)}:
+            names |= {e.name for e in _run_as.iterdir(folder) if _run_as.is_dir(e)}
     return names
 
 
@@ -6340,7 +6500,7 @@ def _settle_folder(
     task gets a comment naming the host and the folder, the job an event,
     and the returned note joins the job summary. Neither blocks the
     outcome. A folder that cannot be removed stays for the sweep."""
-    if push is None or not tree.is_dir():
+    if push is None or not _run_as.is_dir(tree):
         return None
     state = str(push.get("state") or "")
     if state in (_slice_ws.PUSHED, _slice_ws.EMPTY):
@@ -6423,20 +6583,29 @@ def _open_attempt(
     session is gone."""
     from precis.plans.templates import BUILD_FLOOR_KEY, BUILD_REF_KEY
 
+    if _run_as.path_account(root) is not None:
+        raise _slice_ws.WorkspaceError(
+            "the host checkout is in the vendor area; next: dark-factory-arming step 10"
+        )
     job_id = int(ctx.ref_id)
     tree = _slice_ws.attempt_dir(root, todo_id, job_id)
     hub = _slice_ws.ensure_hub(root, notes=notes)
     _sync_base(root, base, profile, notes)
+    release_head = None
     if profile is None:
         resolver = _merge_back_resolver_head(store, todo_id)
         if resolver is not None:
             _sync_resolver_release(root, hub, *resolver, notes)
-    if tree.exists() and not relaunch:
+            branch, recorded_head = resolver
+            release_head = recorded_head or _slice_ws.hub_tip(
+                hub, f"refs/heads/{branch}"
+            )
+    if _run_as.exists(tree) and not relaunch:
         raise _slice_ws.WorkspaceError(
             f"the folder {tree} of this job is already there and this is not "
             "a relaunch; next: leave it, the sweep settles it once the job ends"
         )
-    if tree.exists():
+    if _run_as.exists(tree):
         # The same job runs submit again with its folder still there. The
         # park ran only after the group was found gone, but a launch whose
         # new handle was never saved leaves a handle that names no pid
@@ -6466,7 +6635,7 @@ def _open_attempt(
         )
         if pushed.safe:
             _slice_ws.drop(tree, notes=notes)
-        if tree.exists():
+        if _run_as.exists(tree):
             # Nothing is written past this raise: say here, once, that the
             # folder stays — the job event, the task's comment naming host
             # and folder, the alert (the submit's handler writes the notes).
@@ -6546,6 +6715,7 @@ def _open_attempt(
         start=start,
         seed_from=root,
         notes=notes,
+        **({"release_head": release_head} if release_head else {}),
     )
     if profile is not None:
         # The excludes were written into the host checkout's common dir,
@@ -6990,7 +7160,7 @@ def _settle(
             return _pushed_from_meta(stored)
         else:
             tries = _push_tries(stored) + 1
-    if not tree.is_dir():
+    if not _run_as.is_dir(tree):
         return None
     start = _start_from_meta(meta)
     base = _job_base(meta, todo_id, store)
@@ -7082,7 +7252,7 @@ def _mcp_url(tree: Path) -> str | None:
     ``.mcp.json`` ``mcpServers.precis.url``. ``None`` when the checkout
     names no such server (nothing to preflight)."""
     try:
-        data = json.loads((tree / ".mcp.json").read_text(encoding="utf-8"))
+        data = json.loads(_run_as.read_file(tree / ".mcp.json"))
         url = data["mcpServers"]["precis"]["url"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -7293,25 +7463,25 @@ def _devin_mcp_config(tree: Path, url: str, token: str) -> Path:
     ``.devin/*``; unlinked wherever the grant is revoked, so the token
     never outlives it."""
     path = tree / ".devin" / "mcp_config.local.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(
-            json.dumps(
-                {
-                    "mcpServers": {
-                        "precis": {
-                            "type": "http",
-                            "url": url,
-                            "headers": {"Authorization": f"Bearer {token}"},
-                        }
-                    }
+    data = json.dumps(
+        {
+            "mcpServers": {
+                "precis": {
+                    "type": "http",
+                    "url": url,
+                    "headers": {"Authorization": f"Bearer {token}"},
                 }
-            )
-        )
-    # O_CREAT's mode applies only to a fresh file — pin it so a
-    # pre-existing wider-mode entry narrows too.
-    path.chmod(0o600)
+            },
+        }
+    )
+    if _run_as.path_account(path) is not None:
+        _run_as.write_file(path, data)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        path.chmod(0o600)
     return path
 
 
@@ -7370,7 +7540,11 @@ def _codex_writable_roots(gate_root: Path | None) -> tuple[Path, ...]:
 
 def _devin_bin_ok(bin: str) -> bool:
     """The devin binary resolves: an explicit ``PRECIS_DEVIN_BIN`` path is
-    an executable file; a bare name is on ``PATH``."""
+    an executable file; a bare name is on ``PATH``. With ``PRECIS_RUN_AS``
+    the vendor account's view decides (its home is not readable here)."""
+    as_vendor = _run_as.binary_present(bin)
+    if as_vendor is not None:
+        return as_vendor
     if os.sep in bin or (os.altsep and os.altsep in bin):
         return os.path.isfile(bin) and os.access(bin, os.X_OK)
     return shutil.which(bin) is not None
@@ -7387,14 +7561,7 @@ def _devin_model_prices() -> dict[str, tuple[float, float, float]] | None:
     USD rates — the price surface that makes the paid plan's token-only
     ATIF boundable (gr628944). ``None`` when the CLI cannot report."""
     try:
-        proc = subprocess.run(
-            [devin_bin(), "models", "list", "--format", "json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=15,
-            check=False,
-        )
+        proc = _run_as.probe_run([devin_bin(), "models", "list", "--format", "json"])
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:
@@ -7440,7 +7607,17 @@ def _devin_seed_trust(under: Path) -> str | None:
     from precis.utils import devin_trust
 
     try:
-        devin_trust.trust(str(under))
+        account = _run_as.path_account(under)
+        if account is None:
+            devin_trust.trust(str(under))
+        else:
+            source = Path(devin_trust.__file__).read_text(encoding="utf-8")
+            _run_as.python_call(
+                account,
+                "import sys; exec(compile(sys.stdin.read(), '<devin_trust>', 'exec'))",
+                str(under),
+                stdin=source + "\nraise SystemExit(main(sys.argv[1:]))\n",
+            )
     except Exception as e:
         return str(e)
     return None
@@ -7488,6 +7665,8 @@ def _kimi_bin_ok(bin: str) -> bool:
     """The kimi binary resolves — an explicit ``PRECIS_KIMI_BIN`` path is
     an executable file; a bare name is on ``PATH`` (same rule as
     :func:`_devin_bin_ok`, its own seam so tests patch each lane alone)."""
+    if (as_vendor := _run_as.binary_present(bin)) is not None:
+        return as_vendor
     if os.sep in bin or (os.altsep and os.altsep in bin):
         return os.path.isfile(bin) and os.access(bin, os.X_OK)
     return shutil.which(bin) is not None
@@ -7769,7 +7948,7 @@ def _revoke_slice_grant(ctx: Any, todo_id: int, grant: Any, status: str) -> None
         # wherever the grant is revoked (poll, kill, release, a failed
         # launch, a host refusal) so the token dies with its grant.
         try:
-            Path(str(devin_config)).unlink(missing_ok=True)
+            _run_as.unlink(Path(str(devin_config)))
         except OSError:  # pragma: no cover — best-effort
             pass
     agentlog.close_run(ctx.store, grant.get("agentlog_id"), status=status)
@@ -7805,9 +7984,17 @@ def _adapter_ready(adapter: str) -> bool:
     if not adapter_bin_present(adapter):
         return False
     if adapter == "codex_exec":
+        if _run_as.run_as_account() is not None:
+            from precis.utils import codex_exec
+
+            return codex_exec.codex_login_present(vendor=True)
         return capability_probe.codex_login_present()
     if adapter == "claude_p":
-        return capability_probe.claude_auth_present()
+        return (
+            bool(capability_probe._probe_claude_lane())
+            if _run_as.run_as_account()
+            else capability_probe.claude_auth_present()
+        )
     if adapter == "devin_tree":
         return capability_probe.devin_login_present()
     return True
@@ -7965,15 +8152,16 @@ def _unsettled_earlier_folder(
     the task. An unreadable row counts as unsettled."""
     from precis.workers._mint import JOB_TERMINAL_STATUSES
 
-    try:
-        entries = sorted(worktrees_dir(root).iterdir())
-    except OSError:
-        return None
+    entries = sorted(
+        entry
+        for folder in {worktrees_dir(root), vendor_worktrees_dir(root)}
+        for entry in _run_as.iterdir(folder)
+    )
     for entry in entries:
         parsed = _slice_ws.parse_attempt_dir(entry)
         if parsed is None or parsed[2] != _slice_ws.ROLE_BUILD:
             continue
-        if parsed[0] != todo_id or parsed[1] == job_id or not entry.is_dir():
+        if parsed[0] != todo_id or parsed[1] == job_id or not _run_as.is_dir(entry):
             continue
         got = _job_row(store, parsed[1])
         if got is None:
@@ -8083,6 +8271,21 @@ def submit(ctx: Any, spec: Any) -> Any:
     todo_id = params.get("todo_id")
     if factory_off():
         ctx.record_failure("run_slice: the factory is off (PRECIS_FACTORY=off)")
+        return None
+    try:
+        account = _run_as.run_as_account()
+        if (
+            account is not None
+            and _run_as.probe_run(["true"], account=account).returncode
+        ):
+            raise PermissionError("vendor sudo probe was refused")
+        if account is not None:
+            ops_root()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        ctx.set_meta(**{ATTEMPT_FREE_KEY: "vendor-hop"})
+        ctx.record_failure(
+            "run_slice: vendor hop unavailable; next: dark-factory-arming step 10"
+        )
         return None
     reason = _todo_rejection(store, todo_id)
     if reason is not None:
@@ -8920,13 +9123,19 @@ def submit(ctx: Any, spec: Any) -> Any:
         brief = render_brief(**brief_kwargs, read_mcp=read_scope)
         if not repo_review:
             _install_acceptance_tests(tree, artifacts, deny)
-        if profile is None and not is_generator and task_class == _DEFAULT_TASK_CLASS:
+        if (
+            account is None
+            and profile is None
+            and not is_generator
+            and task_class == _DEFAULT_TASK_CLASS
+        ):
             note = _slice_ws.sync_build_env(root, tree)
             ctx.append_chunk("job_event", f"run_slice: td{todo_id} {note}")
         scratch = tree / "scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
+        if account is None:
+            scratch.mkdir(parents=True, exist_ok=True)
         brief_path = scratch / "brief.md"
-        brief_path.write_text(brief, encoding="utf-8")
+        _run_as.write_file(brief_path, brief)
         acceptance_tests = _acceptance_paths(body, latest)
         missing_tests = [p for p in acceptance_tests if not _slice_test_exists(tree, p)]
         ops = run_dir(todo_id)
@@ -8970,17 +9179,19 @@ def submit(ctx: Any, spec: Any) -> Any:
                 read_url = None
                 mint_error = str(exc)[:200]
                 brief = render_brief(**brief_kwargs)
-                brief_path.write_text(brief, encoding="utf-8")
+                _run_as.write_file(brief_path, brief)
         if adapter.name == "codex_exec":
             # A retry reuses the tree: never accept a previous run's handoff.
-            (scratch / "last-message.md").unlink(missing_ok=True)
+            _run_as.unlink(scratch / "last-message.md")
         atif_path = None
         if adapter.name == "devin_tree":
             # Keep the usage feed inside the sandbox's writable workspace.
             # A retry must not read the previous run's export.
             atif_path = scratch / "devin.atif.json"
-            atif_path.unlink(missing_ok=True)
-        gate_root = gate_slot_root(repo_root or slice_root())
+            _run_as.unlink(atif_path)
+        gate_root = (
+            gate_slot_root(repo_root or slice_root()) if account is None else None
+        )
         if adapter.name == "codex_exec":
             # gr742453: the --add-dir root must exist at launch, and the
             # sandboxed session may only write INSIDE the gate dir — it
@@ -8993,10 +9204,10 @@ def submit(ctx: Any, spec: Any) -> Any:
             todo_id,
             effort,
             mcp_token=grant["token"] if grant else None,
-            mcp=adapter.mcp,
+            mcp=adapter.mcp and account is None,
             job_id=getattr(ctx, "ref_id", None),
             gate_slot_root=gate_root,
-            worktrees_root=worktrees_dir(repo_root or slice_root()),
+            worktrees_root=tree.parent,
         )
         if profile is not None:
             if not use_mcp:
@@ -9039,7 +9250,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             mint_error = "no precis bearer on this host"
             brief_kwargs["mcp"] = False
             brief = render_brief(**brief_kwargs)
-            brief_path.write_text(brief, encoding="utf-8")
+            _run_as.write_file(brief_path, brief)
         argv = adapter.argv(
             model=model,
             effort=effort,
@@ -9049,7 +9260,9 @@ def submit(ctx: Any, spec: Any) -> Any:
             max_turns=_max_turns(),
             models=lane.models,
             writable_roots=(
-                _codex_writable_roots(gate_root) if adapter.name == "codex_exec" else ()
+                _codex_writable_roots(gate_root)
+                if adapter.name == "codex_exec" and account is None
+                else ()
             ),
             read_mcp_url=read_url if grant else None,
             export_path=atif_path,
@@ -9116,10 +9329,14 @@ def submit(ctx: Any, spec: Any) -> Any:
             # Recovery must use the same finishing inputs as normal poll.
             # Persist these before the agent can edit the checkout.
             _write_launch_record(attempt_dir / "baseline", handle)
+        launch_input = adapter.stdin(brief_path)
+        if account is not None and launch_input is not None:
+            launch_input = exit_path.with_name("stdin")
+            _run_as.write_file(launch_input, brief)
         pid = _launch(
             argv,
             cwd=tree,
-            stdin=adapter.stdin(brief_path),
+            stdin=launch_input,
             log=log_path,
             exit_file=exit_path,
             pid_file=pid_path,
@@ -9128,6 +9345,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             work_class="slice",
             contain=contain,
             job_id=ctx.ref_id,
+            run_as=account,
         )
         _record_launched_process(handle, pid, attempt_dir)
     except _HostRefusal as exc:
@@ -9208,7 +9426,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             # here and the executor's handle persist leaves the group
             # named; kill it now while the pid is in hand.
             try:
-                os.killpg(pid, signal.SIGKILL)
+                _signal_group(pid, signal.SIGKILL)
             except OSError:
                 pass
         else:
@@ -9467,6 +9685,8 @@ def _same_path(recorded: str, tree: Path) -> bool:
     if not recorded:
         return False
     try:
+        if _run_as.path_account(tree) is not None:
+            return Path(os.path.abspath(recorded)) == Path(os.path.abspath(tree))
         return Path(recorded).resolve() == tree.resolve()
     except OSError:
         return Path(recorded) == tree
@@ -9522,9 +9742,7 @@ def _read_exit(handle: dict[str, Any]) -> int | None:
 
 def _read_log(handle: dict[str, Any]) -> str:
     try:
-        return Path(str(handle.get("log") or "")).read_text(
-            encoding="utf-8", errors="replace"
-        )
+        return _run_as.read_file(Path(str(handle.get("log") or "")), errors="replace")
     except OSError:
         return ""
 
@@ -9603,7 +9821,7 @@ def _commit_message(tree: Path, todo_id: int) -> str | None:
     word boundary: the lander squashes under that subject and refuses
     unprefixed ones."""
     try:
-        text = (tree / COMMIT_MSG_REL).read_text(encoding="utf-8", errors="replace")
+        text = _run_as.read_file(tree / COMMIT_MSG_REL, errors="replace")
     except OSError:
         return None
     lines = [ln.rstrip() for ln in text.strip().splitlines()]
@@ -9710,7 +9928,7 @@ def _commit_for_session(
     message = message or fallback_message
     if message is None:
         return None
-    (tree / ".git" / "index.lock").unlink(missing_ok=True)
+    _run_as.unlink(tree / ".git" / "index.lock")
     # scratch/ is gitignored on main, so the message file never rides along.
     add = _git(["add", "-A"], tree)
     if add.returncode != 0:
@@ -9720,15 +9938,18 @@ def _commit_for_session(
         return None
     # The normalised text, from a file outside the tree: the session's own
     # file keeps its bare or overlong subject, which the lander refuses.
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", suffix=".txt", prefix="slice-commit-", delete=False
-    ) as fh:
-        fh.write(message)
-        msg_path = Path(fh.name)
-    try:
-        commit = _git(["commit", "--quiet", "-F", str(msg_path)], tree)
-    finally:
-        msg_path.unlink(missing_ok=True)
+    if _run_as.path_account(tree) is not None:
+        commit = _git(["commit", "--quiet", "-F", "-"], tree, stdin=message)
+    else:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", suffix=".txt", prefix="slice-commit-", delete=False
+        ) as fh:
+            fh.write(message)
+            msg_path = Path(fh.name)
+        try:
+            commit = _git(["commit", "--quiet", "-F", str(msg_path)], tree)
+        finally:
+            msg_path.unlink(missing_ok=True)
     if commit.returncode != 0:
         return f"worker commit failed ({commit.stderr.strip()[:200]})"
     return f"{WORKER_COMMITTED} the session's working tree with {source}"
@@ -9782,19 +10003,38 @@ def _install_acceptance_tests(
     source in job params also makes retries independent of another tree.
     Validate every destination before writing, including symlink parents.
     """
-    root = tree.resolve()
+    account = _run_as.path_account(tree)
+    root = tree.resolve() if account is None else tree.absolute()
     for path in artifacts:
-        dest = root / path
-        if dest.resolve() != dest or deny_violations([path], deny_paths):
+        relative = Path(path)
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or deny_violations([path], deny_paths)
+            or (account is None and (root / path).resolve() != root / path)
+        ):
             raise ValueError(f"acceptance_tests path is symlinked or denied: {path}")
+    if account is not None and artifacts:
+        try:
+            _run_as.validate_vendor_files(account, root, list(artifacts))
+        except OSError as exc:
+            raise ValueError("acceptance_tests path is symlinked or denied") from exc
     for path, source in artifacts.items():
         dest = root / path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(source, encoding="utf-8")
+        owner = account or _run_as.path_account(dest)
+        if owner is None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        _run_as.write_file(dest, source, account=owner)
 
 
 def _slice_test_exists(tree: Path, path: str) -> bool:
     """Acceptance paths must be existing files inside this slice, not escapes."""
+    if _MOOT_TEST_RE.fullmatch(path) and _run_as.path_account(tree) is not None:
+        # The vendor-side probe stays inside the account's home
+        # (_run_as.is_file): a symlinked component never answers for an
+        # outside path.
+        return _run_as.is_file(tree / path)
     return (
         _MOOT_TEST_RE.fullmatch(path) is not None
         and (tree / path).resolve().is_relative_to(tree.resolve())
@@ -9852,14 +10092,25 @@ def _devin_acceptance_tests(
             "started": time.time(),
         }
         Path(test_handle["exit_file"]).unlink(missing_ok=True)
+        account = _run_as.path_account(tree)
+        command = ["scripts/test", *paths, "-m", "not nightly"]
+        if account is not None:
+            command = [
+                "python3",
+                "-I",
+                "-c",
+                "import os, sys; os.execv(sys.argv[1], sys.argv[1:])",
+                *command,
+            ]
         try:
             test_handle["pid"] = _launch(
-                ["scripts/test", *paths, "-m", "not nightly"],
+                command,
                 cwd=tree,
                 stdin=None,
                 log=Path(test_handle["log"]),
                 exit_file=Path(test_handle["exit_file"]),
-                env=_acceptance_env(handle),
+                env=_acceptance_env(handle) if account is None else {},
+                run_as=account,
                 store=ctx.store,
                 work_class="acceptance",
                 job_id=ctx.ref_id,
@@ -10027,15 +10278,12 @@ def _compile_gate(tree: Path, paths: list[str] | None) -> bool | None:
     other gates own those faults."""
     if not paths:
         return None
-    py = [p for p in paths if p.endswith(".py") and (tree / p).is_file()]
+    py = [p for p in paths if p.endswith(".py") and _run_as.is_file(tree / p)]
     if not py:
         return None
+    python = ["python3", "-I"] if _run_as.path_account(tree) else [sys.executable]
     try:
-        proc = _run(
-            [sys.executable, "-m", "compileall", "-q", "-f", *py],
-            tree,
-            timeout=60,
-        )
+        proc = _run([*python, "-m", "compileall", "-q", "-f", *py], tree, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.returncode == 0
@@ -10180,7 +10428,10 @@ def _fetch_main(tree: Path, base: str = "origin/main") -> None:
     branch = base.removeprefix("origin/")
     spec = "main" if branch == "main" else f"+refs/heads/{branch}:refs/remotes/{base}"
     try:
-        _git(["fetch", "origin", spec], tree)
+        if _run_as.path_account(tree) is not None:
+            _fetch_review_branch(tree, branch)
+        else:
+            _git(["fetch", "origin", spec], tree)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -10207,9 +10458,19 @@ def _tests_green_on_main(
     proof — without touching the job's attempt accounting."""
     if not tests:
         return False
-    scratch = Path(tempfile.mkdtemp(prefix="precis-moot-"))
+    account = _run_as.path_account(tree)
+    if account is None:
+        scratch = Path(tempfile.mkdtemp(prefix="precis-moot-"))
+    else:
+        scratch = Path(
+            _run_as.python_call(
+                account,
+                "import sys, tempfile; print(tempfile.mkdtemp(prefix='precis-moot-', dir=sys.argv[1]))",
+                str(_run_as.vendor_root(account)),
+            ).strip()
+        )
     probe = scratch / "tree"
-    uv = os.environ.get("PRECIS_UV_BIN") or "uv"
+    uv = (os.environ.get("PRECIS_UV_BIN") or "uv") if account is None else "uv"
     host = admission.local_host()
     footprint = admission.Footprint(
         cpu_milli=4000,
@@ -10251,7 +10512,10 @@ def _tests_green_on_main(
             _git(["worktree", "remove", "--force", str(probe)], tree)
         except (OSError, subprocess.TimeoutExpired):
             pass
-        shutil.rmtree(scratch, ignore_errors=True)
+        if account is None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        else:
+            _slice_ws._vendor_drop(scratch, account)
 
 
 def _verified_moot(
@@ -10548,7 +10812,13 @@ def _patch_id(diff_text: str, cwd: Path) -> subprocess.CompletedProcess[str]:
     """``git patch-id --stable`` reading ``diff_text`` on stdin — the
     consumer half of the ``git log -p``/``git diff`` pipes the carried
     check runs (:func:`_patch_id_table`, :func:`_diff_patch_id`). Never
-    raises on a non-zero exit."""
+    raises on a non-zero exit. A vendor ``cwd`` routes through :func:`_git`
+    so the filter runs as the account that owns the tree; anywhere else it
+    is the plain, full-environment subprocess it has always been —
+    ``_git``'s scrubbed environment is for repositories, not for what is
+    only a stdin filter here."""
+    if _run_as.path_account(cwd) is not None:
+        return _git(["patch-id", "--stable"], cwd, stdin=diff_text, timeout=120)
     return subprocess.run(
         ["git", "patch-id", "--stable"],
         input=diff_text,
@@ -12052,7 +12322,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         return _relaunch_when_due(ctx, handle)
     exit_code = _read_exit(handle)
     tree = Path(str(handle.get("worktree") or ""))
-    vanished = not tree.is_dir()
+    vanished = not _run_as.is_dir(tree)
     if not vanished and _session_alive(handle):
         if exit_code is not None and not _may_signal(handle):
             _note_unsignalled_group(ctx, handle)

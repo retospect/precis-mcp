@@ -300,20 +300,16 @@ def _probe_codex_exec() -> tuple[str, str | None]:
     S3). ``Logged in … ChatGPT`` is green — the subscription transport,
     matching the rung gate's rule; the definitive not-logged-in wording
     is ``auth``; anything else is ``unprobed``."""
-    from precis.utils import codex_exec
+    from precis.utils import codex_exec, run_as
 
-    if not codex_exec.codex_bin_present():
-        return "unprobed", "cli-missing"
     try:
-        res = subprocess.run(
+        if not codex_exec.codex_bin_present(vendor=True):
+            return "unprobed", "cli-missing"
+        res = run_as.probe_run(
             [codex_exec.resolve_codex_binary(), "login", "status"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
             timeout=15,
-            check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return "unprobed", "unverifiable"
     out = f"{res.stdout}\n{res.stderr}".lower()
     if res.returncode == 0 and "logged in using chatgpt" in out:

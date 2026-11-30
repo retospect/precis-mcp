@@ -38,6 +38,8 @@ interactive launches). No ``-m`` — it would rebind to the config's
 managed provider — and no UA or identity override: the subscription
 terms forbid tampering (td573681; autonomous lane sanctioned
 2026-11-07).
+
+Vendor probes and vendor-owned result files use the account hop when configured.
 """
 
 from __future__ import annotations
@@ -54,6 +56,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from precis.utils import run_as
 
 #: The Devin CLI's own terminal report of a retryable agent error
 #: (gr751832): a line ``Error: Agent error: <what>: {`` then a JSON
@@ -160,6 +164,9 @@ def adapter_bin_present(name: str) -> bool:
     run_slice's pick filter share it, so a host neither advertises nor
     picks a lane its preflight would refuse (gr676054)."""
     raw = _ADAPTER_BINS[name]()
+    as_vendor = run_as.binary_present(raw)
+    if as_vendor is not None:
+        return as_vendor
     if os.sep in raw or (os.altsep and os.altsep in raw):
         return os.path.isfile(raw) and os.access(raw, os.X_OK)
     return shutil.which(raw) is not None
@@ -167,15 +174,19 @@ def adapter_bin_present(name: str) -> bool:
 
 def devin_auth_status(bin: str) -> subprocess.CompletedProcess[str]:
     """``<bin> auth status``; never raises on a non-zero exit — a missing
-    or crashing binary answers rc 127, a hang answers rc 124."""
+    or crashing binary answers rc 127, a hang answers rc 124. With
+    ``PRECIS_RUN_AS`` it asks as the vendor account, whose home holds the
+    login (gr562902)."""
     try:
+        cmd, env = run_as.wrap([bin, "auth", "status"], run_as.run_as_account())
         return subprocess.run(
-            [bin, "auth", "status"],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=15,
             check=False,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
@@ -474,7 +485,7 @@ def _read_devin_atif(path: Path | None) -> dict[str, Any] | None:
     if path is None:
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = json.loads(run_as.read_file(path, errors="replace"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not str(
@@ -799,7 +810,7 @@ class Adapter:
             return [
                 kimi_bin(),
                 "-p",
-                brief_path.read_text(encoding="utf-8"),
+                run_as.read_file(brief_path),
                 "--output-format",
                 "stream-json",
             ]
@@ -834,11 +845,9 @@ class Adapter:
             return parse_kimi_result(log_text, exit_code=exit_code)
         if self.name == "codex_exec":
             try:
-                message = (
-                    (tree / "scratch" / "last-message.md")
-                    .read_text(encoding="utf-8", errors="replace")
-                    .strip()
-                )
+                message = run_as.read_file(
+                    tree / "scratch" / "last-message.md", errors="replace"
+                ).strip()
             except OSError:
                 message = ""
             if message:

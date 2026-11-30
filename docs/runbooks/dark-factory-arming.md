@@ -1495,7 +1495,9 @@ matters. Operator steps; the coordinator does not run them for a builder.
    current.
 6. Vendor logins as the builder, in a real terminal:
    `ssh -t <host> 'sudo -iu coder claude'` (then `/login`),
-   `... codex login --device-auth`, `... devin`. deploy's own logins stay.
+   `... codex login --device-auth`, `... devin`. deploy's own logins stay
+   until step 10. With a vendor account (`precis_vendor_user`, gr562902) the
+   codex and devin logins go under it instead — step 10.
 7. Smoke test as `coder`: `claude -p "reply ok"`,
    `codex exec --skip-git-repo-check "reply ok"`, `docker info`; and read
    `resource_slots` for `<host>-coder` (`builder`, `repo_checkout`, the lane
@@ -1509,6 +1511,54 @@ matters. Operator steps; the coordinator does not run them for a builder.
    `scripts/prod-psql --ro "SELECT ref_id FROM refs WHERE kind='todo' AND
    retired_at IS NULL AND meta->'build_ref'->>'host' = '<host>'"`. Then set
    `precis_deploy_claims_run_slice: false` on the host and redeploy 20b and 20g.
+10. Separate the worker and vendor accounts (gr562902). The worker account
+    `coder` owns the checkout, hub, job receipts and Python environment. Keep
+    its home mode 0700 and its database login and Git credentials mode 0600.
+    Create a locked-password vendor account `agent` with its own group,
+    regular shell and vendor logins. Install the relevant CLIs and `uv`
+    under `~agent/.local/bin`. Give it no database login, access to the
+    worker socket, or membership in sudo or Docker groups.
+
+    `agent` owns its home and `~agent/precis-slices` (0755 so the worker
+    can enumerate attempt directories). Each repository gets a vendor-owned
+    subdirectory, a bare base cache and `.claude/worktrees` (0755). Keep
+    worker-owned paths outside that area, with no vendor write access.
+    Set `PRECIS_SLICE_OPS_DIR` to a worker-owned directory under `~coder`
+    (0700) for receipts, logs and stdin copies. Scoped Devin config files inside attempts are 0600.
+
+    Install the following rule with `visudo` as the operator. This example
+    uses the Linux system paths and vendor home shown above. On each host use
+    the absolute paths selected by `run_as._binary` (system commands resolve
+    in `/usr/local/bin:/usr/bin:/bin`). List installed lane CLIs only.
+
+    ```sudoers
+    Host_Alias SLICE_HOST = <slice-host>
+    # home-path: allow — sudoers requires absolute executable paths
+    coder SLICE_HOST=(agent) CWD=* NOPASSWD: SETENV: /usr/bin/git, /usr/bin/kill, /usr/bin/test, /usr/bin/python3, /usr/bin/true, /home/agent/.local/bin/claude, /home/agent/.local/bin/codex, /home/agent/.local/bin/devin, /home/agent/.local/bin/kimi, /home/agent/.local/bin/uv
+    ```
+
+    Replace `<slice-host>` with the host name used by sudoers. The run-as
+    selector is exactly `agent` and each command has an absolute path. `CWD=*` permits the explicit attempt working directory. `SETENV`
+    permits the scrubbed PATH and scoped environment by name. Git runs in
+    the vendor clone; Python handles files, Devin trust, and supplied tests;
+    test and true check the setup; kill signals the vendor session. The
+    rule does not authorize commands as root.
+
+    Log in interactively as `agent` using `codex login --device-auth`,
+    `devin auth login`, or Claude's `/login` for each enabled lane. Verify
+    `sudo -u coder sudo -n -H -u agent /usr/bin/true` succeeds. Verify the
+    vendor cannot read the worker's database login. Drain outstanding
+    slices, then set `PRECIS_RUN_AS=agent` on the slices worker and restart
+    it. Keep that identity configured while vendor attempts are pending.
+    Check a smoke build and its hub ref, then remove the old Codex and
+    Devin logins from the worker and deploy accounts.
+
+    The worker sends base updates and parked commits as Git bundles.
+    The vendor's local cache keeps base history between attempts. The
+    worker imports result bundles into its own temporary Git directory
+    with object checking and publishes through the hub's receive hook.
+    The lander reads the hub ref. Vendor tests that require Docker need
+    their own rootless Docker setup.
 
 What the switch does, and does not: both deploy units render `run_slice` into
 `PRECIS_SUSPENDED_JOB_TYPES`, so the deploy identity claims no build, and its
