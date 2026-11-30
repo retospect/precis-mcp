@@ -42,7 +42,7 @@ for the suggest column:
 
 ```python
 edit(kind='draft', id='<slug>', meta={'covers': ['noxrr', 'nh3-synthesis']})
-edit(kind='draft', id='dc<heading>', covers=['noxrr'])  # per-section
+edit(kind='draft', id='dc<heading>', args={'covers': ['noxrr']})  # per-section
 ```
 
 An empty list clears either declaration and returns to derived coverage.
