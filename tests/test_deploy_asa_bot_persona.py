@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from jinja2 import Environment, StrictUndefined
 
 _ROLE = Path(__file__).resolve().parents[1] / "deploy" / "roles" / "asa_bot"
 
@@ -42,29 +44,53 @@ def test_cleanup_only_selects_files_stamped_by_the_retired_sync() -> None:
     }
 
 
-def test_missing_controller_persona_fails_before_deployed_soul_can_be_replaced() -> (
-    None
-):
-    defaults = yaml.safe_load((_ROLE / "defaults/main.yml").read_text(encoding="utf-8"))
-    assert (
-        defaults["asa_bot_soul_source"]
-        == "{{ lookup('env', 'HOME') }}/work/grimoire/agents/asa.md"
-    )
+@pytest.mark.parametrize(
+    ("source_stat", "target_stat", "expected"),
+    [
+        ({"isreg": True}, {}, "copy"),
+        ({"exists": False}, {"isreg": True}, "keep"),
+        ({"exists": False}, {"exists": False}, "fail"),
+        ({"isreg": False}, {"isreg": False}, "fail"),
+    ],
+)
+def test_persona_deploy_handles_missing_source(
+    source_stat: dict[str, bool], target_stat: dict[str, bool], expected: str
+) -> None:
     tasks = _tasks()
     check_name = "Check the SOUL.md source on the controller"
-    fail_name = "Require a SOUL.md source file before replacing the deployed persona"
+    fallback_name = (
+        "Keep the deployed persona when the controller has no SOUL.md source"
+    )
     deploy_name = "Deploy SOUL.md"
     order = list(tasks)
-    assert order.index(check_name) < order.index(fail_name) < order.index(deploy_name)
+    assert (
+        order.index(check_name) < order.index(fallback_name) < order.index(deploy_name)
+    )
     check = tasks[check_name]
     assert check["delegate_to"] == "localhost"
     assert check["become"] is False
-    assert check["ansible.builtin.stat"]["path"] == "{{ asa_bot_soul_source }}"
-    failure = tasks[fail_name]
-    assert failure["when"] == f"not ({check['register']}.stat.isreg | default(false))"
-    message = failure["ansible.builtin.fail"]["msg"]
-    assert "Set asa_bot_soul_source" in message
-    assert "\n" not in message
+    copy = tasks[deploy_name]
+    assert check["ansible.builtin.stat"]["path"] == copy["ansible.builtin.copy"]["src"]
+    assert copy["ansible.builtin.copy"]["src"] == "{{ asa_bot_soul_source }}"
+
+    fallback = tasks[fallback_name]
+    target_check, failure, note = fallback["block"]
+    assert "delegate_to" not in target_check
+    assert target_check["become"] is True
     assert (
-        tasks[deploy_name]["ansible.builtin.copy"]["src"] == "{{ asa_bot_soul_source }}"
+        target_check["ansible.builtin.stat"]["path"]
+        == copy["ansible.builtin.copy"]["dest"]
     )
+    assert "Set asa_bot_soul_source" in failure["ansible.builtin.fail"]["msg"]
+    assert "Keeping" in note["ansible.builtin.debug"]["msg"]
+    assert "when" not in note
+
+    evaluate = Environment(undefined=StrictUndefined).compile_expression
+    facts = {check["register"]: {"stat": source_stat}}
+    actions = []
+    if evaluate(fallback["when"])(**facts):
+        facts[target_check["register"]] = {"stat": target_stat}
+        actions.append("fail" if evaluate(failure["when"])(**facts) else "keep")
+    if evaluate(copy["when"])(**facts):
+        actions.append("copy")
+    assert actions == [expected]

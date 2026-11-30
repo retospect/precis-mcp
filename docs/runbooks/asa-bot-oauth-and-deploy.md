@@ -60,10 +60,10 @@ target differs from the gateway's verified config checkpoint in the role
 inputs. A gateway without a checkpoint renders both roles when the ASA play
 runs. The play records the checkpoint after the selected roles reload and
 verify their daemons. A manual role run invalidates the checkpoint.
-The grimoire-sourced files (`SOUL.md` + the specialist `~/.claude/agents`)
-still only refresh on a controller that has a grimoire checkout
-(`asa_bot_grimoire_dir`); on any other controller the role warns, skips
-them, and leaves the old files in place.
+The role refreshes `SOUL.md` from the controller file at
+`asa_bot_soul_source`. When that file is unavailable, the role reports
+that it is keeping the gateway's installed `SOUL.md`. A gateway without
+an installed persona requires a controller source.
 
 A manual render is still the tool when a config change must land BETWEEN
 deploys, or when a grimoire-less controller left `SOUL.md` stale — run the

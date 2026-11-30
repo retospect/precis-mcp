@@ -1121,10 +1121,9 @@
 # The refresh installs the same PINNED sha into /opt/asa and bounces com.asa.*,
 # and since gr636361 it also renders the full asa_bot/asa_slack roles when the
 # target differs from the gateway's verified checkpoint in those role inputs.
-# Without a checkpoint it renders both roles. Grimoire-sourced
-# files (SOUL.md, specialist agents) still refresh only where the controller
-# has a grimoire checkout — the role warns and skips them elsewhere. No-op on
-# a cluster without asa installed. See the playbook header for detail.
+# Without a checkpoint it renders both roles. When the controller has no
+# private persona source, the role preserves the gateway's installed SOUL.md.
+# No-op on a cluster without asa installed. See the playbook header for detail.
 - name: "Refresh asa bridges (code + daemon bounce)"
   # Tag `asa` lets deploy role scoping skip it on web-only / no-code diffs
   # (the asa daemons import none of precis_web).

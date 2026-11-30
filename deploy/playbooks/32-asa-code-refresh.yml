@@ -23,11 +23,9 @@
 #   verified config checkpoint with the target and renders the matching
 #   roles. A gateway without a usable checkpoint renders both.
 #
-#   The grimoire caveat stands but no longer blocks: SOUL.md and the
-#   specialist agents are copied from the controller's grimoire checkout
-#   (a plain /go controller has none), and the role now warns and SKIPS just
-#   those two tasks — leaving the old files in place — instead of failing,
-#   so the render is safe on any deploy controller.
+#   The asa_bot role copies SOUL.md when the controller has the private
+#   persona source. Otherwise it reports that it is keeping the installed
+#   persona, and requires a source if the gateway has no installed SOUL.md.
 #
 #   Installs the SAME pinned sha (precis_target_sha, frozen by redeploy-precis
 #   step 0) as the rest of the cluster, so asa can't drift onto a different

@@ -144,12 +144,27 @@
     follow: true
   register: asa_bot_soul_stat
 
-- name: Require a SOUL.md source file before replacing the deployed persona
+- name: Keep the deployed persona when the controller has no SOUL.md source
   when: not (asa_bot_soul_stat.stat.isreg | default(false))
-  ansible.builtin.fail:
-    msg: "Set asa_bot_soul_source to a persona file on the Ansible controller (checked {{ asa_bot_soul_source }})."
+  block:
+    - name: Check for SOUL.md on the gateway
+      ansible.builtin.stat:
+        path: /Users/hermes/.asa/SOUL.md
+        follow: true
+      become: true
+      register: asa_bot_deployed_soul_stat
+
+    - name: Require a SOUL.md source file when no persona is installed
+      when: not (asa_bot_deployed_soul_stat.stat.isreg | default(false))
+      ansible.builtin.fail:
+        msg: "Set asa_bot_soul_source to a persona file on the Ansible controller (checked {{ asa_bot_soul_source }})."
+
+    - name: Report that the installed SOUL.md is being kept
+      ansible.builtin.debug:
+        msg: "No persona source at {{ asa_bot_soul_source }} on the Ansible controller. Keeping the gateway's installed SOUL.md."
 
 - name: Deploy SOUL.md
+  when: asa_bot_soul_stat.stat.isreg | default(false)
   ansible.builtin.copy:
     src: "{{ asa_bot_soul_source }}"
     dest: /Users/hermes/.asa/SOUL.md

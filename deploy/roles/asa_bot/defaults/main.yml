@@ -26,7 +26,8 @@ precis_python_roots: ""
 # EPO OPS. Created (mode 0750, hermes-owned) by the asa_bot role.
 precis_patent_raw_root: "/Users/hermes/claudebot/patents-raw"
 
-# Private persona file on the Ansible controller. Override when it moves.
+# Private persona file on the Ansible controller. An existing gateway keeps
+# its installed SOUL.md if this source is unavailable.
 asa_bot_soul_source: "{{ lookup('env', 'HOME') }}/work/grimoire/agents/asa.md"
 
 # Comma-separated list of skill ids the precis MCP surfaces in its
