@@ -40,10 +40,6 @@ _UNITS = {
     / "precis_embedder"
     / "templates"
     / "precis-embedder.service.j2",
-    "precis_embedder_watchdog": _ROLES
-    / "precis_embedder_watchdog"
-    / "templates"
-    / "precis-embedder-watchdog.service.j2",
 }
 
 _REPOS = {"catpath": "/home/coder/catpath"}
@@ -104,14 +100,6 @@ _CONTEXT: dict[str, dict[str, object]] = {
         "precis_embedder_venv": _COMBO,
         "precis_embedder_hf_home": _COMBO,
     },
-    "precis_embedder_watchdog": {
-        "precis_embedder_watchdog_host": "h",
-        "precis_embedder_watchdog_port": 1,
-        "precis_embedder_watchdog_fail_threshold": _COMBO,
-        "precis_embedder_watchdog_statefile": _COMBO,
-        "precis_embedder_watchdog_curl_timeout": _COMBO,
-        "precis_embedder_watchdog_systemd_unit": _COMBO,
-    },
 }
 
 # env key -> expected delivered value, for the non-loop entries.
@@ -149,13 +137,6 @@ _EXPECTED_FIXED: dict[str, dict[str, str]] = {
     "precis_embedder": {
         "PATH": _COMBO + "/bin:/usr/local/bin:/usr/bin:/bin",
         "HF_HOME": _COMBO,
-    },
-    "precis_embedder_watchdog": {
-        "PRECIS_EMBEDDER_WATCHDOG_URL": "http://h:1/readyz",
-        "PRECIS_EMBEDDER_WATCHDOG_FAIL_THRESHOLD": _COMBO,
-        "PRECIS_EMBEDDER_WATCHDOG_STATEFILE": _COMBO,
-        "PRECIS_EMBEDDER_WATCHDOG_CURL_TIMEOUT": _COMBO,
-        "PRECIS_EMBEDDER_WATCHDOG_RESTART_CMD": "systemctl restart " + _COMBO,
     },
 }
 

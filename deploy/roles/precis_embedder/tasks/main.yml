@@ -1,6 +1,5 @@
 ---
-# precis_embedder — runs `precis serve-embeddings` as a daemon on every
-# cluster node, on loopback. The precis_worker daemon on the same node
+# precis_embedder — provisions the worker-owned local embedding service. The precis_worker daemon on the same node
 # embeds against it via PRECIS_EMBEDDER=remote. See ADR 0020/0021.
 #
 # Mirrors precis_worker's provisioning (uv + python.org python@3.12 on
@@ -232,82 +231,18 @@
   until: precis_embedder_hf_warm.rc == 0
   changed_when: true
 
-# launchd hits EX_CONFIG (78) when StandardOutPath can't be created.
-# /var/log on modern macOS only allows root writes — pre-create with
-# deploy ownership so the daemon can append.
-- name: Pre-create precis-embedder log file (macOS)
-  when: os_family == "darwin"
+- name: Provision the worker-owned embedder definition
+  ansible.builtin.template:
+    src: worker-embedder.json.j2
+    dest: /opt/precis/worker-embedder.json
+    owner: root
+    mode: "0644"
+
+- name: Provision the embedder ownership lock
   ansible.builtin.file:
-    path: /var/log/precis-embedder.log
+    path: /opt/precis/worker-embedder.lock
     state: touch
     owner: deploy
-    group: wheel
     mode: "0644"
-  become: true
-  changed_when: false
-
-# ── macOS: LaunchDaemon ──
-- name: Render precis-embedder LaunchDaemon (macOS)
-  when: os_family == "darwin"
-  ansible.builtin.template:
-    src: precis-embedder.plist.j2
-    dest: /Library/LaunchDaemons/com.precis.embedder.plist
-    mode: "0644"
-  become: true
-  notify: reload precis embedder (macos)
-
-# §L (gr176337): this used to be an unconditional raw bootout→bootstrap
-# pair (the exact racy pattern gr176223 fixed everywhere else), firing on
-# EVERY run regardless of whether the plist actually changed. The plist
-# template task above already `notify`s "reload precis embedder (macos)" —
-# which routes through the shared poll-until-gone `tasks/reload_launchd.yml`
-# (see handlers/main.yml) — so the real reload-with-new-env only needs to
-# happen there. This step is now just the idempotent "load if not already
-# loaded" no-op, mirroring the fixed precis_worker pattern (gripe #48481).
-- name: Load precis-embedder LaunchDaemon (macOS — idempotent)
-  when: os_family == "darwin"
-  ansible.builtin.command: >
-    launchctl load -w /Library/LaunchDaemons/com.precis.embedder.plist
-  become: true
-  changed_when: false
-  failed_when: false
-
-# ── Linux: systemd ──
-- name: Render precis-embedder systemd unit (Linux)
-  when: os_family == "linux"
-  ansible.builtin.template:
-    src: precis-embedder.service.j2
-    dest: /etc/systemd/system/precis-embedder.service
-    mode: "0644"
-  become: true
-  notify: reload precis embedder (linux)
-
-- name: Enable + start precis-embedder (Linux)
-  when: os_family == "linux"
-  ansible.builtin.systemd:
-    name: precis-embedder
-    daemon_reload: true
-    enabled: true
-    state: started
-  become: true
-
-# ── Verification ──
-# Give a fresh service a moment to bind, then probe /healthz. We do NOT
-# wait for /readyz — even with the HF cache pre-warmed above, loading the
-# weights into MPS/CUDA and JIT-compiling kernels can take a while, and
-# /healthz proves the listener is up and the deploy succeeded. The worker
-# tolerates a warming embedder (retries with backoff), so readiness is
-# not a deploy gate.
-- name: Probe precis-embedder /healthz
-  ansible.builtin.uri:
-    url: "http://{{ precis_embedder_host }}:{{ precis_embedder_port }}/healthz"
-    return_content: true
-  register: precis_embedder_health
-  # 20×3s ≈ 1 min: enough for the listener to bind after a restart without
-  # waiting on the (minutes-long) model warm, which /readyz — not /healthz —
-  # covers and which the worker tolerates.
-  retries: 20
-  delay: 3
-  until: precis_embedder_health.status == 200
-  changed_when: false
-  failed_when: false
+    access_time: preserve
+    modification_time: preserve

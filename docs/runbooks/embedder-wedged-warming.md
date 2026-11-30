@@ -1,45 +1,53 @@
-# Embedder wedged in "warming" — /healthz lies, /readyz tells
+# Worker-owned embedder downtime
 
-**Symptom.** Every `POST /embed` against the native `com.precis.embedder`
-launchd service (`precis serve-embeddings`, bge-m3, loopback `:8181`) returns
-500 with "embedder warming — bge-m3 weights are still loading; retry in ~30
-seconds", for hours or days. Search across the local Docker stack degrades to
-lexical or blocks (worker and watch embed against it via
-`host.docker.internal:8181`); the first `search(kind='skill')` of a session
-can stall the MCP server for ~20 min because the skill-index build embeds
-serially instead of fast-failing to lexical.
+The system worker admits and supervises the native embedder. It probes a
+one-text embedding every two minutes after a four-minute warm-up window.
+The worker logs the failed probe or exit, stops the service process group,
+and retries admission after 30 seconds. Nursery raises
+`worker-service-down:<host>:embedder` after ten minutes without a successful
+probe, including time spent waiting for admission.
 
-**Tell a wedge from a real warm-up** (a real warm-up is minutes, not hours):
+Check the owning worker's log for admission waits, process exit status, or
+failed probes. The worker's heartbeat records the service's reserved and
+measured CPU and memory in `meta.worker_services`. The service inherits the
+worker's standard output and error. Verify an embedding through the same
+local endpoint used by clients.
 
-- RSS of the process is ~30 MB — bge-m3 is ~2 GB, so the model never loaded.
-- `sample <pid>` shows one thread in `poll` (the accept loop); the
-  `embedder-warm` daemon thread is gone. No libtorch / safetensors in
-  `lsof -p <pid>`.
-- `~/Library/Logs/precis-embedder.log` fills with identical tracebacks. <!-- home-path: allow — macOS per-user log/cache dir -->
-- `/healthz` still answers `ok` — it is liveness only. `/readyz` answers 503,
-  which is correct, but nothing acts on it: launchd `KeepAlive` restarts only
-  on process *exit*, and a wedged process never exits.
-
-**Root cause, historical.** The warm thread cleared the warming gate by
-calling `embed("warmup")`, which is itself gated by `_raise_if_warming()`; it
-fast-failed on the gate it was meant to open, the `except` swallowed it and
-`_ready` was never set. Fixed 2026-06 in
-`src/precis/embedder_service.py::_warm` (it now calls the embedder's own
-`warmup()`). The wedge lived on for 13 days afterwards because the service
-runs editable from the working tree and was never restarted — a fix on disk
-is not a fix in the process.
-
-**Recovery.**
-
-```
-launchctl kickstart -k gui/$(id -u)/com.precis.embedder
-curl -s -d '{"texts":["x"]}' -H 'content-type: application/json' http://127.0.0.1:8181/embed | head -c 200
+```bash
+curl -fsS --max-time 15 -H 'content-type: application/json' \
+  -d '{"texts":["hello"]}' http://127.0.0.1:8181/embed
 ```
 
-Expect a 1024-dim vector, not the warming 500. Because the service runs
-editable from the main checkout, the restart deploys whatever is in the
-working tree. Watch `/readyz` (`{"status": "ready"}`), never `/healthz`; the
-per-host log table is in `cluster-logs.md`.
+The cluster redeploy provisions the model cache and
+`/opt/precis/worker-embedder.json`, retires the standalone embedder and
+watchdog units, and restarts the owning worker.
 
-**Related.** `search_embed_guard` (search must degrade to lexical, not 500);
-`restart-worker-and-watch.md` for the launchd restart idiom.
+## Coordinator with a per-user worker
+
+Run the system worker natively on the host that serves the loopback
+endpoint. It also reads `.config/precis/worker-embedder.json` relative to the
+worker user's home when the cluster definition is absent. Use the same
+fields as the cluster definition. Set `argv` to an absolute path to the
+embedding venv's `precis` executable followed by `serve-embeddings` and its
+options. Set `url` to that service's loopback endpoint, positive
+`cpu_milli` and `mem_mb` budgets, and `env` with the warmed local model cache
+and offline flags. See
+`deploy/roles/precis_embedder/templates/worker-embedder.json.j2`.
+
+For the macOS per-user cutover, run these commands as the user who
+installed the agents. Boot out each loaded job before removing its
+LaunchAgent definition. Skip the corresponding `bootout` if that job
+is already unloaded.
+
+```bash
+launchctl bootout "gui/$(id -u)/com.precis.embedder-reload"
+launchctl bootout "gui/$(id -u)/com.precis.embedder"
+rm -f "$HOME/Library/LaunchAgents/com.precis.embedder-reload.plist" \
+      "$HOME/Library/LaunchAgents/com.precis.embedder.plist"
+```
+
+The reload watcher is retired. Restart the owning worker after updating
+the embedder's code or service definition so it starts the new version
+through admission. Bring up the native worker with heartbeat enabled to
+publish available resources, then confirm the probe above and check the
+worker log for admission and liveness state.

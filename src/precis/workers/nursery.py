@@ -75,6 +75,8 @@ Worker-health detectors (daemon liveness, not the todo graph) — all
   heartbeat runs inside the per-host worker it reports on, a dead
   single-worker host's own heartbeat dies too and ``dead-worker``
   self-suppresses — a fleet-mate reports ``host-dark`` instead.
+* **worker-service-down** — a configured worker service has been without a
+  successful probe for ten minutes.
 * **embed-lane-stalled** — >= 1 ``embed_batch`` job ``STATUS:queued`` while
   zero succeeded in :data:`EMBED_LANE_STALL_WINDOW_MIN`
   (``docs/backlog/embedder-wedge-hardening.md``) — job *outcome* tags are
@@ -348,6 +350,7 @@ _SEVERITY: dict[str, str] = {
     "nas-denied": "critical",
     "host-dark": "critical",
     "embed-lane-stalled": "critical",
+    "worker-service-down": "critical",
     "lane-skipping": "warn",
     "kind-shrinkage": "critical",
     # gr647996 S7b: unadmitted load is a capacity-accounting gap (the
@@ -468,6 +471,7 @@ _DETECTORS: tuple[tuple[str, Callable[[Store], list[Symptom]]], ...] = (
     ("unattributed-claimant", lambda s: _detect_unattributed_claimants(s)),
     ("dispatch-stall", lambda s: _detect_dispatch_stalls(s)),
     ("embed-lane-stalled", lambda s: _detect_embed_lane_stalled(s)),
+    ("worker-service-down", lambda s: _detect_worker_services_down(s)),
     ("lane-skipping", lambda s: _detect_lane_skipping(s)),
     ("kind-shrinkage", lambda s: _detect_kind_shrinkage(s)),
     ("unadmitted-load", lambda s: _detect_unadmitted_load(s)),
@@ -2526,6 +2530,31 @@ def _detect_dispatch_stalls(store: Store) -> list[Symptom]:
     ]
 
 
+def _detect_worker_services_down(store: Store) -> list[Symptom]:
+    """Report a sustained local service outage even when its queue is idle."""
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT substr(key, length('worker_service_down:') + 1)
+              FROM app_state
+             WHERE starts_with(key, 'worker_service_down:')
+               AND updated_at < now() - interval '10 minutes'
+             ORDER BY updated_at
+             LIMIT 50
+            """
+        ).fetchall()
+    return [
+        Symptom(
+            category="worker-service-down",
+            ref_id=None,
+            fingerprint_key=f"worker-service-down:{service}",
+            title=f"Worker service {service} has been down for at least 10 minutes",
+            detail="Check the owning worker's admission and liveness probe logs.",
+        )
+        for (service,) in rows
+    ]
+
+
 def _detect_embed_lane_stalled(store: Store) -> list[Symptom]:
     """``embed_batch`` jobs queued with nothing completing — the embed
     lane is down (``docs/backlog/embedder-wedge-hardening.md``).
@@ -2586,8 +2615,8 @@ def _detect_embed_lane_stalled(store: Store) -> list[Symptom]:
                 f"{EMBED_LANE_STALL_WINDOW_MIN} minutes — the embed lane is "
                 "down even though the embedder process (and possibly "
                 "/readyz) can look fine, e.g. a load wedged dialing "
-                "HuggingFace Hub. Check com.precis.embedder / "
-                "precis-embedder's recent logs for a hung model load; "
+                "HuggingFace Hub. Check the owning worker's embedder logs for a "
+                "hung model load; "
                 "restart alone may not clear it if the network condition "
                 "persists."
             ),

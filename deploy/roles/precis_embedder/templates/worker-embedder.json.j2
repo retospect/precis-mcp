@@ -1,0 +1,24 @@
+{{ {
+  'url': 'http://' ~ precis_embedder_host ~ ':' ~ precis_embedder_port,
+  'argv': [
+    '/usr/bin/nice', '-n', precis_compute_nice | default(10) | string,
+    precis_embedder_venv ~ '/bin/precis', 'serve-embeddings',
+    '--host', precis_embedder_host,
+    '--port', precis_embedder_port | string,
+    '--embedder', precis_embedder_backend,
+    '--max-inflight', precis_embedder_max_inflight | string,
+    '--queue-wait-s', precis_embedder_queue_wait_s | string,
+    '--idle-s', '0'
+  ],
+  'env': {
+    'HF_HOME': precis_embedder_hf_home,
+    'HF_HUB_OFFLINE': '1',
+    'TRANSFORMERS_OFFLINE': '1',
+    'TOKENIZERS_PARALLELISM': 'false',
+    'OMP_NUM_THREADS': [1, (precis_embedder_cpu_milli | int) // 1000] | max | string,
+    'MKL_NUM_THREADS': [1, (precis_embedder_cpu_milli | int) // 1000] | max | string,
+    'TZ': 'UTC'
+  },
+  'mem_mb': precis_embedder_mem_mb | int,
+  'cpu_milli': precis_embedder_cpu_milli | int
+} | to_nice_json }}

@@ -11,6 +11,10 @@ probe) through them; the release and gate tooling and the claim path are
 deliberately still outside (S3 / Reto's patch). Fresh run_slice claims use
 :func:`launch_fits` as a preflight only; spawn retains hold ownership.
 
+:func:`hold_service` owns resident service processes and their renewable
+holds. It requires published capacity and gives the child its own process
+group so heartbeat can attribute measured load to the reservation.
+
 **Lock order.** Every multi-row writer of ``resource_slots`` (this
 reserve, the heartbeat's capability and capacity syncs, release) touches
 rows in :func:`precis.store._resource_slots_ops.lock_order`, sorted by
@@ -137,6 +141,7 @@ VRAM_MB = "vram_mb"
 #: stays out of :data:`_HOST_DIMENSIONS` and :class:`Footprint`.
 VRAM_CARD_MB = "vram_card_mb"
 GPU = "gpu"
+SERVICE_HOLDER = "worker-service"
 
 #: Host-local dimensions an ``off_host`` footprint does not reserve.
 _HOST_DIMENSIONS = (CPU_MILLI, MEM_MB, GPU, VRAM_MB)
@@ -784,6 +789,89 @@ def spawn(
             _release_quietly(store, adm)
             raise
     return int(proc.pid)
+
+
+def _run_service_child() -> None:
+    """Keep the service group tied to its worker even after a hard crash."""
+    parent = int(sys.argv[1])
+    # Keep watching the parent until the service handles group SIGTERM.
+    # Exec resets this handler for the service itself.
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    if os.getppid() != parent:
+        return
+    proc = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL)
+    while os.getppid() == parent:
+        try:
+            status = proc.wait(timeout=1)
+            raise SystemExit(status if status >= 0 else 128 - status)
+        except subprocess.TimeoutExpired:
+            continue
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+
+
+@contextlib.contextmanager
+def hold_service(
+    store: Any,
+    host: str,
+    name: str,
+    footprint: Footprint,
+    argv: Sequence[str],
+    env: Mapping[str, str],
+) -> Iterator[tuple[subprocess.Popen[bytes], Callable[[], None]] | None]:
+    """Run a worker-owned child with a renewable, fail-closed admission.
+
+    An independent process group lets the census attribute the service
+    load. Its lightweight leader stops it if the worker vanishes.
+    """
+    ttl_s = 180.0
+    with store.pool.connection() as conn, conn.transaction():
+        adm = admit(conn, host, footprint, f"{host}:{os.getpid()}", ttl_s=ttl_s)
+    if adm is None:
+        yield None
+        return
+    try:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "from precis.workers.admission import _run_service_child; _run_service_child()",
+                str(os.getpid()),
+                *argv,
+            ],
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            cwd="/",
+            process_group=0,
+        )
+        try:
+            ids = [hold.hold_id for hold in adm.holds]
+            with store.pool.connection() as conn, conn.transaction():
+                _ops.retag_slot_holds(
+                    conn, ids, f"{host}:{SERVICE_HOLDER}:{name}:{proc.pid}"
+                )
+
+            def renew() -> None:
+                with store.pool.connection() as conn, conn.transaction():
+                    if _ops.renew_slot_holds(conn, ids, ttl_s) != len(ids):
+                        raise RuntimeError("service admission expired")
+
+            yield proc, renew
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=5)
+    finally:
+        _release_quietly(store, adm)
 
 
 @contextlib.contextmanager

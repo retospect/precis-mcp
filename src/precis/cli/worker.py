@@ -709,6 +709,8 @@ def run(args: argparse.Namespace) -> None:
         log.warning("worker: boot_id advertise failed", exc_info=True)
     sched_thread: threading.Thread | None = None
     wake_thread: threading.Thread | None = None
+    service_threads: list[threading.Thread] = []
+    service_stop = threading.Event()
     stop_flag: dict[str, bool] = {"stop": False}
     try:
         if getattr(args, "dedicated", False):
@@ -920,6 +922,10 @@ def run(args: argparse.Namespace) -> None:
             )
 
         stop_flag = _install_signal_handlers()
+        if args.only is None and not args.once and args.profile in ("system", "all"):
+            from precis.workers.local_services import start_local_services
+
+            service_threads = start_local_services(store, host_name(), service_stop)
         # gr191264: the rotation above is strictly serial (handlers then
         # ref_passes) — a single long pass (observed: an ~8-min fetch_oa
         # markup-ingest batch) starves the in-rotation heartbeat pass past
@@ -992,6 +998,10 @@ def run(args: argparse.Namespace) -> None:
             pass_gate=_pass_gate,
         )
     finally:
+        stop_flag["stop"] = True
+        service_stop.set()
+        for service_thread in service_threads:
+            service_thread.join(timeout=45)
         _stop_and_join_scheduler(
             sched_thread,
             stop_flag,

@@ -103,6 +103,14 @@ exempt from the strategic invariant — they're scheduled work, not
 strategic work. The Watches umbrella itself doesn't appear in any
 detector.
 
+## `worker-service-down`
+
+A configured local service stays down for ten minutes across admission
+waits or failed probes. Each service and host gets one critical alert,
+even when its work queue is empty. Check the owning worker log for
+admission waits, exit status, or a failed liveness probe. A successful
+probe clears the outage.
+
 ## `lane-skipping` — a job_type whose runs are mostly cancelled
 
 `STATUS:cancelled` is a handler's *deliberate* skip (a refused run, not

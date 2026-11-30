@@ -160,7 +160,6 @@
    "tests/test_docker_entrypoint.py::_run::subprocess.run": 1,
    "tests/test_docs_docstring_lint.py::test_repo_docstring_layer_is_clean::subprocess.run": 1,
    "tests/test_draft_section_locks.py::__init__::psycopg.connect": 1,
-   "tests/test_embedder_reload_script.py::_git::subprocess.run": 1,
    "tests/test_env_pointers.py::_git::subprocess.run": 1,
    "tests/test_env_pointers.py::_move::subprocess.run": 1,
    "tests/test_env_pointers.py::_ref::subprocess.run": 1,

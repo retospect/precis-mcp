@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from precis.store import Store
 from precis.store._resource_slots_ops import insert_slot_hold
 from precis.store.types import Tag
 from precis.workers import capability_probe, nursery
@@ -822,3 +823,23 @@ def test_leaderless_group_has_no_owner() -> None:
     ]
     (g,) = hb._process_groups(rows)
     assert g["owner"] is None
+
+
+def test_worker_service_census_includes_budget_and_measured_load(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_census_io(monkeypatch, rows=[_row(410, 410, 1, rss_mb=80.0, cpu=5.0)])
+    _mint_hold(store, "maple", 4096, "maple:worker-service:embedder:410")
+
+    result = hb._admission_census(store, "maple")
+
+    assert result["unadmitted"] == []
+    assert result["worker_services"] == [
+        {
+            "name": "embedder",
+            "pgid": 410,
+            "mem_mb": 4096,
+            "measured_cpu_milli": 50,
+            "measured_mem_mb": 80.0,
+        }
+    ]

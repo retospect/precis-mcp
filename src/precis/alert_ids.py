@@ -589,8 +589,16 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         service="job_inproc",
         triage=(
             "Read watchdog:discovery/embed's detail for the stuck stage; "
-            "process presence is not the test (the embedder idle-unloads)."
+            "check the owning worker's embedder logs for admission or probe failures."
         ),
+    ),
+    _nursery(
+        "worker-service-down",
+        "worker-service-down:{host}:{service}",
+        "A worker-owned local service has been down for ten minutes.",
+        severity="critical",
+        budget="10 min",
+        triage="Check the owning worker's service admission and liveness logs.",
     ),
     _nursery(
         "lane-skipping",

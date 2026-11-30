@@ -6,11 +6,8 @@ Derived artifact tables are the queue. Chunks missing a ``bge-m3`` embedding
 remain claimable through outages, without a separate ``block_jobs`` table.
 
 Each :class:`WorkerHandler` owns one ``(output_table, model)`` pair.
-:meth:`claim_batch` locks chunks with ``FOR UPDATE OF c SKIP LOCKED``.
-:meth:`process` is pure. :meth:`write_ok`/:meth:`write_failed` persist results
-or failures. :meth:`status` reports ``(total, ok, failed, pending)``.
-:func:`run_handler_once` handles one batch. :func:`run_loop` rotates handlers
-and polls when idle.
+:meth:`claim_batch` uses ``FOR UPDATE OF c SKIP LOCKED``; pure :meth:`process`
+feeds :meth:`write_ok`/:meth:`write_failed`.
 
 Preprint upgrades retry oldest checks first; limiter refusals keep eligibility.
 
@@ -44,6 +41,9 @@ On overdue DB waits, the watchdog exits nonzero, bypassing logs that
 could stall restart (gr807861).
 Overdue rescue pauses Claude claims. :mod:`.factory_rescue` explains dispatch refusals.
 Gate placement withdraws stale dev images. Heartbeats expose both lock checksums.
+
+:mod:`.local_services` re-admits resident jobs on exit or probe failure.
+Separate process groups attribute measured load to reservations.
 
 Job digests
 -------------

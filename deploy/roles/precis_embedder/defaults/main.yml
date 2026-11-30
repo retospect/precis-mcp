@@ -45,16 +45,9 @@ precis_embedder_max_inflight: 4
 # old shed-immediately behaviour.
 precis_embedder_queue_wait_s: 10
 
-# Idle-unload (§F cycle b, elastic residency): release the model's
-# weights after this many seconds with no /embed activity, reloading
-# lazily on the next one. /readyz stays 200 while idle (state field
-# says so) so the daemon+watchdog and the capability-probe slot row are
-# unaffected. 0 disables (never unload). Override per-host/group: a
-# host that serves interactive search (precis serve / the MCP) pays a
-# cold bge-m3 load on the FIRST query after an idle window — a longer
-# value (or 0) there trades idle RAM for latency.
-precis_embedder_idle_s: 1800
-
+# Admission budget for the resident model and its host-side request work.
+precis_embedder_mem_mb: 4096
+precis_embedder_cpu_milli: 2000
 
 # Shared HF cache with precis_worker on the same host — local disk, off
 # NFS/NAS, so bge-m3 isn't dragged over the network on each load.

@@ -1031,7 +1031,6 @@ extend-exclude = [
     "scripts/devin-tree",
     "scripts/doilist",
     "scripts/dream-cleanup",
-    "scripts/embedder-reload",
     "scripts/enrich-paper-identifiers",
     "scripts/fda-grant-review",
     "scripts/find-citing-papers",

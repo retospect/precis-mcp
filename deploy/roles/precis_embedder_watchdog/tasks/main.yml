@@ -1,99 +1,66 @@
 ---
-# precis_embedder_watchdog — external health-kicker for precis_embedder
-# (gripe 51394 pt2). A single POSIX-sh probe script is templated onto
-# every host and fired on a timer by launchd (macOS) / systemd (Linux);
-# after precis_embedder_watchdog_fail_threshold consecutive /readyz
-# failures it restarts the embedder daemon.
-#
-# Coexists with precis_embedder on every host. Runs as root (unlike
-# precis_heartbeat/precis_embedder, which run as `deploy`) — the restart
-# command needs root to kickstart/restart a system-domain daemon.
-
-- name: Ensure /opt/precis/bin exists (probe script destination)
-  ansible.builtin.file:
-    path: /opt/precis/bin
-    state: directory
-    mode: "0755"
-  become: true
-
-- name: Render precis-embedder-watchdog probe script
-  ansible.builtin.template:
-    src: precis-embedder-watchdog.sh.j2
-    dest: "{{ precis_embedder_watchdog_script }}"
-    mode: "0755"
-    owner: root
-  become: true
-  notify:
-    - restart precis embedder watchdog (macos)
-    - restart precis embedder watchdog (linux)
-
-# ── macOS: launchd ─────────────────────────────────────────────────
-
-- name: Ensure precis-embedder-watchdog log file is writable
+# Retire the init-managed embedder and watchdog as a pair.
+- name: Retire the standalone embedding units on macOS
   when: os_family == "darwin"
-  ansible.builtin.file:
-    path: /var/log/precis-embedder-watchdog.log
-    state: touch
-    mode: "0664"
-    owner: deploy
-    group: staff
-    modification_time: preserve
-    access_time: preserve
-  become: true
+  vars:
+    _embedder_labels:
+      - com.precis.embedder-watchdog
+      - com.precis.embedder
+  block:
+    - name: Inspect legacy launchd jobs
+      ansible.builtin.command: "launchctl print system/{{ item }}"
+      loop: "{{ _embedder_labels }}"
+      register: _embedder_launchd
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
-- name: Ensure precis-embedder-watchdog LaunchDaemon plist
-  when: os_family == "darwin"
-  ansible.builtin.template:
-    src: precis-embedder-watchdog.plist.j2
-    dest: /Library/LaunchDaemons/com.precis.embedder-watchdog.plist
-    mode: "0644"
-    owner: root
-    group: wheel
-  become: true
-  notify: restart precis embedder watchdog (macos)
+    - name: Boot out legacy embedding jobs that are loaded
+      ansible.builtin.command: "launchctl bootout system/{{ item.item }}"
+      loop: "{{ _embedder_launchd.results }}"
+      when: item.rc == 0
 
-# §L (gr176337): this used to be an unconditional raw bootout→bootstrap
-# pair (the exact racy pattern gr176223 fixed everywhere else), firing on
-# EVERY run regardless of whether the plist actually changed. The plist
-# template task above already `notify`s "restart precis embedder watchdog
-# (macos)" — which routes through the shared poll-until-gone
-# `tasks/reload_launchd.yml` (see handlers/main.yml) — so the real
-# reload-with-new-env only needs to happen there. This step is now just
-# the idempotent "load if not already loaded" no-op, mirroring the fixed
-# precis_worker pattern (gripe #48481).
-- name: Load precis-embedder-watchdog LaunchDaemon (macOS — idempotent)
-  when: os_family == "darwin"
-  ansible.builtin.command: >
-    launchctl load -w /Library/LaunchDaemons/com.precis.embedder-watchdog.plist
-  become: true
-  changed_when: false
-  failed_when: false
+    - name: Remove retired launchd definitions
+      ansible.builtin.file:
+        path: "/Library/LaunchDaemons/{{ item }}.plist"
+        state: absent
+      loop: "{{ _embedder_labels }}"
 
-# ── Linux: systemd timer ───────────────────────────────────────────
-
-- name: Render precis-embedder-watchdog systemd service (Linux)
+- name: Retire the standalone embedding units on Linux
   when: os_family == "linux"
-  ansible.builtin.template:
-    src: precis-embedder-watchdog.service.j2
-    dest: /etc/systemd/system/precis-embedder-watchdog.service
-    mode: "0644"
-  become: true
-  notify: restart precis embedder watchdog (linux)
+  vars:
+    _embedder_units:
+      - precis-embedder-watchdog.timer
+      - precis-embedder-watchdog.service
+      - precis-embedder.service
+  block:
+    - name: List current service manager units
+      ansible.builtin.service_facts:
 
-- name: Render precis-embedder-watchdog systemd timer (Linux)
-  when: os_family == "linux"
-  ansible.builtin.template:
-    src: precis-embedder-watchdog.timer.j2
-    dest: /etc/systemd/system/precis-embedder-watchdog.timer
-    mode: "0644"
-  become: true
-  notify: restart precis embedder watchdog (linux)
+    # service_facts can omit timer units, so check the timer's installed file.
+    - name: Check for the installed watchdog timer
+      ansible.builtin.stat:
+        path: /etc/systemd/system/precis-embedder-watchdog.timer
+      register: _embedder_watchdog_timer
 
-- name: Enable + start precis-embedder-watchdog timer (Linux)
-  when: os_family == "linux"
-  ansible.builtin.systemd:
-    name: precis-embedder-watchdog.timer
-    state: started
-    enabled: true
-    daemon_reload: true
-  become: true
+    - name: Stop and disable legacy embedding units
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: "{{ _embedder_units }}"
+      when: >-
+        (item in ansible_facts.services and ansible_facts.services[item].status | default('') != 'not-found')
+        or (item == 'precis-embedder-watchdog.timer' and _embedder_watchdog_timer.stat.exists)
+
+    - name: Remove retired systemd definitions
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}"
+        state: absent
+      loop: "{{ _embedder_units }}"
+      register: _embedder_units_removed
+
+    - name: Reload systemd after removing retired definitions
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: _embedder_units_removed is changed

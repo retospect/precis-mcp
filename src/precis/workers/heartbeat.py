@@ -84,7 +84,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -782,7 +782,9 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
     return rows
 
 
-def _process_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _process_groups(
+    rows: list[dict[str, Any]], *, include: Collection[int] = ()
+) -> list[dict[str, Any]]:
     """Fold census rows into over-threshold process groups.
 
     A group counts when its summed memory exceeds :data:`CENSUS_RSS_MB`,
@@ -832,7 +834,8 @@ def _process_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for g in groups.values()
         if g["pgid"] > 1
         and (
-            g["rss_mb"] > CENSUS_RSS_MB
+            g["pgid"] in include
+            or g["rss_mb"] > CENSUS_RSS_MB
             or (g["cpu"] > CENSUS_CPU_PCT and g["age_s"] > CENSUS_CPU_MIN_AGE_S)
         )
     ]
@@ -1176,8 +1179,12 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     resolution) and ``meta.params`` subject refs (the other deterministic
     container ``--name`` prefixes — :data:`_JOB_CONTAINER_SUBJECT`).
     """
+    from precis.workers.admission import SERVICE_HOLDER
+
     hold_pids: set[int] = set()
     holder_mem: dict[str, int] = {}
+    services: dict[int, dict[str, str | int]] = {}
+    service_prefix = f"{host}:{SERVICE_HOLDER}:"
     admitted_mem_mb = 0
     job_pgids: set[int] = set()
     job_pids: set[int] = set()
@@ -1218,7 +1225,11 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
         if local:
             pid_str = holder.rsplit(":", 1)[-1]
             if pid_str.isdigit():
-                hold_pids.add(int(pid_str))
+                pid = int(pid_str)
+                hold_pids.add(pid)
+                if holder.startswith(service_prefix):
+                    name = holder.removeprefix(service_prefix).rsplit(":", 1)[0]
+                    services.setdefault(pid, {"name": name})[str(resource)] = units
             if str(resource) == "mem_mb" and str(row_host) == host:
                 holder_mem[holder] = holder_mem.get(holder, 0) + units
         if str(resource) == "mem_mb" and str(row_host) == host:
@@ -1258,6 +1269,7 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     return {
         "hold_pids": hold_pids,
         "holder_mem": holder_mem,
+        "services": services,
         "admitted_mem_mb": admitted_mem_mb,
         "job_pgids": job_pgids,
         "job_pids": job_pids,
@@ -1328,6 +1340,7 @@ def _admission_census(
     for pid, cname in container_pids.items():
         container_pid_names.setdefault(cname, set()).add(pid)
     drift: list[dict[str, Any]] = []
+    services: list[dict[str, Any]] = []
     unadmitted: dict[str, dict[str, Any]] = {}
 
     def _entry(key: str, comm: str, rss_mb: float, cpu: float) -> dict[str, Any]:
@@ -1340,8 +1353,17 @@ def _admission_census(
             "beats": beats,
         }
 
-    for g in _process_groups(rows):
+    for g in _process_groups(rows, include=admitted["services"]):
         pgid = int(g["pgid"])
+        if budget := admitted["services"].get(pgid):
+            services.append(
+                {
+                    **budget,
+                    "pgid": pgid,
+                    "measured_mem_mb": round(g["rss_mb"], 1),
+                    "measured_cpu_milli": round(g["cpu"] * 10),
+                }
+            )
         if pgid in own:
             continue  # the census process's own claimant ancestry
         if g["pids"] & container_member_pids:
@@ -1423,6 +1445,7 @@ def _admission_census(
     meta: dict[str, Any] = {
         "unadmitted": sorted(unadmitted.values(), key=lambda e: -e["rss_mb"]),
         "admitted_mem_mb": int(admitted["admitted_mem_mb"]),
+        "worker_services": services,
     }
     if used_mem_mb is not None:
         meta["used_mem_mb"] = used_mem_mb

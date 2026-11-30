@@ -514,14 +514,8 @@
   ansible.builtin.import_playbook: playbooks/07-precis-migrate.yml
 
 # ── 1. Reinstall from GitHub HEAD ──
-# Order matters: the embedder goes FIRST. The system worker calls the
-# embedder at boot (`_build_handlers` → `EmbedHandler` → GET /model) and
-# *crashes* — not retries — if the listener is refusing connections, so
-# launchd crash-loops it. Installing/health-checking the embedder before
-# the worker (and web) plays guarantees a live listener is already up
-# when those plays restart their daemons. See the gated bounce play below
-# for the same invariant at restart time.
-- name: "Refresh /opt/precis/embedder-venv (embedder) — FIRST, dependents need it"
+# Provision the embedder definition before bringing up its owning worker.
+- name: "Refresh /opt/precis/embedder-venv and provision the worker-owned embedder"
   ansible.builtin.import_playbook: playbooks/19a-precis-embedder.yml
 
 # gr191008: re-assert worker-log rotation every deploy. The copy-truncate
@@ -685,10 +679,7 @@
 # inline agent_rw password (gr171431). The host-var overrides it used to
 # carry ride the worker plists now.
 
-# External embedder health-kicker (gripe 51394 pt2) — probes /readyz and
-# restarts a wedged-but-alive embedder that KeepAlive/Restart=always would
-# never catch (those only fire on process exit).
-- name: "Re-render the embedder watchdog plist (all nodes — kicks a wedged embedder)"
+- name: "Retire the standalone embedder and watchdog units"
   ansible.builtin.import_playbook: playbooks/41-precis-embedder-watchdog.yml
 
 - name: "Refresh /opt/mcps/venv            (web; agent passes ride the collapsed worker since §L-b)"
@@ -705,7 +696,7 @@
 
 # ── 2. Force-bounce every precis daemon so fresh code is in memory ──
 # THE one restart per deploy (spine slice 2, gr51351 part 3): the
-# install-notify handlers in precis_worker / precis_embedder / precis_web
+# install-notify handlers in precis_worker / precis_web
 # skip when `precis_deploy_changed` is defined-and-true (this playbook's
 # pre-flight sets it), so a code deploy restarts each unit exactly ONCE —
 # here. Known, accepted exception: a deploy that also changes a
@@ -716,10 +707,8 @@
 # runs NO precis daemon (worker 20b, embedder 19a, watchdog 41 all exclude it
 # — DB node, RAM pressure). This play `find`s and bootstraps *any* leftover
 # `com.precis.*.plist`, which used to RESURRECT orphaned worker/embedder/
-# watchdog plists on the DB node every deploy (undoing the manual disable —
-# the whack-a-mole). Excluding it here is the durable fix; it also skips the
-# ~4 min embedder-/healthz wait this play would otherwise burn on a node with
-# no embedder. Do not re-add `data` unless the DB node is meant to run a
+# watchdog plists on the DB node every deploy. Excluding it here keeps
+# those units retired. Do not re-add `data` unless the DB node is meant to run a
 # precis daemon.
 - name: "Bounce all precis daemons"
   hosts:
@@ -850,54 +839,6 @@
           {{ 'no runtime change (bounce scope=none)' if (precis_bounce_scope | default('full')) == 'none'
              else 'web-only change (bounce scope=web) — worker/embedder untouched' }}
 
-    # ── Embedder FIRST, with a health gate ──
-    # The system worker (and anything else that embeds at boot) crashes
-    # rather than retries if the embedder listener is refusing
-    # connections, so launchd crash-loops it. Restart the embedder on its
-    # own and block until /healthz is 200 before bouncing any dependent
-    # daemon. `bootstrap` also re-loads it if a prior run left it
-    # *unloaded* — `kickstart` alone can't restart a service that isn't
-    # loaded (the failure mode that crash-looped the gateway's worker).
-    - name: Ensure embedder is loaded (macOS) — no-op if already loaded
-      when: os_family == "darwin"
-      ansible.builtin.command:
-        cmd: launchctl bootstrap system /Library/LaunchDaemons/com.precis.embedder.plist
-      changed_when: false
-      failed_when: false
-
-    - name: Restart embedder (macOS)
-      when:
-        - os_family == "darwin"
-        # scope=web bounces ONLY precis-web (its diff never touches the
-        # embedder venv), so this is `full`-only, not the broader
-        # `precis_any_bounce` the reload loop below uses.
-        - precis_full_bounce | bool
-      ansible.builtin.command:
-        cmd: launchctl kickstart -k system/com.precis.embedder
-      changed_when: true
-      failed_when: false
-
-    - name: Wait for embedder /healthz before bouncing dependents (macOS)
-      when:
-        - os_family == "darwin"
-        - precis_full_bounce | bool
-      ansible.builtin.uri:
-        url: >-
-          http://{{ precis_embedder_host | default('127.0.0.1') }}:{{
-          precis_embedder_port | default(8181) }}/healthz
-        status_code: 200
-      register: precis_embedder_gate
-      retries: 80
-      delay: 3
-      until: precis_embedder_gate.status == 200
-      # Don't abort the whole redeploy if it's still warming — the worker
-      # self-heals once the listener binds. The gate's job is to give it
-      # those ~4 minutes (80×3s) BEFORE we bounce the worker, not to be a
-      # tripwire. Widened from 40 after a cold bge-m3 warm exceeded 2 min on
-      # a slower Mac and left the worker bouncing against a not-yet-bound
-      # listener (2026-07-04).
-      failed_when: false
-
     - name: Find precis LaunchDaemons except embedder (macOS)
       when: os_family == "darwin"
       ansible.builtin.find:
@@ -916,8 +857,8 @@
     # worker (and other precis daemons) fully evicted; the kickstart then
     # silently no-ops and `failed_when: false` masks a dead worker as a green
     # deploy — a cluster-wide fetch_oa/dispatch/nursery outage on 2026-07-24
-    # (every macOS node in the sweep left dark). Mirror the embedder handling
-    # above: `bootstrap` (load-if-unloaded) each remaining daemon FIRST — and
+    # (every macOS node in the sweep left dark). Recover each daemon by
+    # running `bootstrap` (load-if-unloaded) FIRST — and
     # unconditionally (not gated on precis_deploy_changed) so a no-op deploy
     # still recovers a previously booted-out daemon — so the kickstart that
     # follows restarts a guaranteed-loaded service.
@@ -981,39 +922,6 @@
       loop_control:
         label: "{{ item.path | basename }}"
       changed_when: true
-      failed_when: false
-
-    # Linux/the GPU node: same invariant — embedder first + health gate, then
-    # every OTHER precis-*.service. (the GPU node also runs precis-watch, the
-    # inbox ingester; bouncing only the worker left the watcher on stale
-    # code, so we still restart all the rest — just not before the
-    # embedder is up.)
-    - name: Restart embedder first (Linux/the GPU node)
-      when:
-        - os_family == "linux"
-        # web-scope precis-web has no Linux presence at all (macOS-only
-        # role — see precis_web/tasks/main.yml's os_family=="darwin"
-        # gate); this branch never actually SEES scope=web in practice, but
-        # `full`-only keeps the invariant explicit rather than implicit.
-        - precis_full_bounce | bool
-      ansible.builtin.systemd:
-        name: precis-embedder
-        state: restarted
-      failed_when: false
-
-    - name: Wait for embedder /healthz before bouncing dependents (Linux/the GPU node)
-      when:
-        - os_family == "linux"
-        - precis_full_bounce | bool
-      ansible.builtin.uri:
-        url: >-
-          http://{{ precis_embedder_host | default('127.0.0.1') }}:{{
-          precis_embedder_port | default(8181) }}/healthz
-        status_code: 200
-      register: precis_embedder_gate_linux
-      retries: 80
-      delay: 3
-      until: precis_embedder_gate_linux.status == 200
       failed_when: false
 
     - name: Find precis systemd units except embedder (Linux/the GPU node)
