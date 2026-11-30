@@ -3,6 +3,7 @@ unknown-args hint, and todo details-body find-replace/insert."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -242,6 +243,95 @@ def test_todo_bare_get_comment_selector_reads_as_comments_view(
     assert "note-2" in out and "note-5" not in out
 
 
+def test_todo_missing_comment_selector_names_the_miss_and_reads(
+    todo: TodoHandler,
+) -> None:
+    """gr819217: a get naming a comment the todo lacks names the miss and
+    still reads — the card on a bare get, the whole timeline on an
+    explicit view='comments' (the refusal sent prod callers retrying with
+    the args dropped; the gripe mirror gr819216 shows the explicit-view
+    shape in the ledger)."""
+    rid = _todo_with_notes(todo)
+    out = todo.get(id=rid, comment=99).body
+    # the bare-get notice names the miss and the valid span (review
+    # td819532 — the skill promises it) and the card fallback still
+    # shows the newest-3 / one-liner comment summary
+    assert "names no comment" in out
+    assert "valid: 1..5" in out
+    assert "showing the card" in out
+    assert "comments: newest 3" in out and "note-5" in out
+    full = todo.get(id=rid, view="comments", comment=99).body
+    assert "names no comment" in full
+    assert "valid: 1..5" in full
+    assert full.index("note-1") < full.index("note-5")
+    # the commentless twin names the empty timeline instead of refusing
+    empty = _new(todo)
+    out = todo.get(id=empty, view="comments", comment=1).body
+    assert "names no comment" in out
+    assert "0 comments" in out
+    bare_empty = todo.get(id=empty, comment=1).body
+    assert "names no comment" in bare_empty
+    assert "0 comments" in bare_empty
+    assert "showing the card" in bare_empty
+
+
+def test_todo_bare_get_comment_miss_renders_the_checked_snapshot(
+    todo: TodoHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """review td819532: the bare-get miss must check and render against
+    ONE chunk read — the old code read twice, so a comment landing
+    between the two made the response call a number missing while the
+    card displayed that same comment."""
+    rid = _todo_with_notes(todo, 2)
+    real = todo.store.chunks.list_chunks_for_ref
+    calls = 0
+
+    def appends_after_check(ref_id: int, **kw: Any) -> list[Any]:
+        nonlocal calls
+        calls += 1
+        rows = real(ref_id, **kw)
+        # a comment appended between the selector check and the render
+        if calls > 1 and ref_id == rid and rows:
+            rows = [
+                *rows,
+                dataclasses.replace(rows[-1], ord=97, text="late-note"),
+            ]
+        return rows
+
+    monkeypatch.setattr(todo.store.chunks, "list_chunks_for_ref", appends_after_check)
+    out = todo.get(id=rid, comment=97).body
+    assert "names no comment" in out
+    assert "late-note" not in out
+
+
+def test_todo_bare_get_comment_hit_renders_the_checked_snapshot(
+    todo: TodoHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _todo_with_notes(todo, 2)
+    real = todo.store.chunks.list_chunks_for_ref
+    reads = 0
+
+    def deletes_after_check(ref_id: int, **kw: Any) -> list[Any]:
+        nonlocal reads
+        rows = real(ref_id, **kw)
+        if ref_id == rid:
+            reads += 1
+            if reads > 1:
+                return [
+                    row
+                    for row in rows
+                    if row.chunk_kind != "todo_comment" or row.ord != 2
+                ]
+        return rows
+
+    monkeypatch.setattr(todo.store.chunks, "list_chunks_for_ref", deletes_after_check)
+    out = todo.get(id=rid, comment=2).body
+    assert "note-2" in out
+    assert "note-1" not in out
+    assert "names no comment" not in out
+    assert reads == 1
+
+
 def test_todo_comments_view_window_and_single(todo: TodoHandler) -> None:
     rid = _todo_with_notes(todo)
     out = todo.get(id=rid, view="comments", comments="2-3").body
@@ -260,8 +350,10 @@ def test_todo_comment_selector_on_other_view_refuses(todo: TodoHandler) -> None:
 
 def test_todo_comment_selector_bad_values_refuse(todo: TodoHandler) -> None:
     rid = _todo_with_notes(todo)
-    with pytest.raises(BadInput, match="no comment 99"):
-        todo.get(id=rid, view="comments", comment=99)
+    # gr819217: a single missing comment number used to refuse with
+    # "has no comment 99" — it now names the miss and reads the whole
+    # timeline (pinned in
+    # test_todo_missing_comment_selector_names_the_miss_and_reads).
     with pytest.raises(BadInput, match="not both"):
         todo.get(id=rid, view="comments", comment=1, last=2)
     with pytest.raises(BadInput, match=">= 1"):
@@ -322,21 +414,27 @@ def _delete_comment_chunk(handler: TodoHandler, rid: int, ord_: int) -> None:
 def test_todo_comment_selector_gapped_numbers_list_what_exists(
     todo: TodoHandler,
 ) -> None:
-    """gr819216: a replaced comment leaves a hole in the numbering. The
-    refusal must not claim a contiguous valid range — two sessions
-    re-issued in-range numbers 89 times, getting out only by dropping
-    the selector. Gapped ords list the actual numbers and the next is
-    the whole-timeline read."""
+    """gr819216 + gr819217: a replaced comment leaves a hole in the
+    numbering, and a single missing number no longer refuses — it names
+    the miss and reads the whole timeline. The named miss must not
+    claim a contiguous valid range (two sessions re-issued in-range
+    numbers 89 times, getting out only by dropping the selector):
+    gapped ords list the actual numbers."""
     rid = _todo_with_notes(todo)  # notes 1..5
     _delete_comment_chunk(todo, rid, 3)
-    with pytest.raises(BadInput, match="no comment 3") as exc:
-        todo.get(id=rid, view="comments", comment=3)
-    assert "4 comments" in str(exc.value)
-    assert "valid numbers: 1, 2, 4, 5" in str(exc.value)
-    assert "valid: 1..5" not in str(exc.value)
-    assert str(exc.value.next) == f"get(kind='todo', id={rid}, view='comments')"
-    out = todo.get(id=rid, view="comments").body
+    out = todo.get(id=rid, view="comments", comment=3).body
+    assert "names no comment" in out
+    assert "4 comments" in out
+    assert "valid numbers: 1, 2, 4, 5" in out
+    assert "valid: 1..5" not in out
     assert "## comment 4" in out and "note-4" in out
+    # the bare get's card notice lists the real numbers too (review
+    # td819532) — never the span that claims the hole exists
+    bare = todo.get(id=rid, comment=3).body
+    assert "names no comment" in bare
+    assert "valid numbers: 1, 2, 4, 5" in bare
+    assert "valid: 1..5" not in bare
+    assert "note-5" in bare
 
 
 def test_todo_comment_range_gapped_numbers_list_what_exists(
@@ -354,19 +452,15 @@ def test_todo_comment_range_gapped_numbers_list_what_exists(
     )
 
 
-def test_todo_comment_selector_contiguous_keeps_span_and_newest_next(
-    todo: TodoHandler,
-) -> None:
-    """Contiguous numbering keeps the compact span and the newest-comment
-    next (gr547802's pin) — only a real hole changes the message."""
+def test_todo_missing_comment_contiguous_keeps_span(todo: TodoHandler) -> None:
+    """Contiguous numbering keeps the compact ``valid: A..B`` span in
+    the named miss (gr547802's span pin) — a single missing number
+    still reads the whole timeline rather than refusing (gr819217)."""
     rid = _todo_with_notes(todo)  # notes 1..5
-    with pytest.raises(BadInput, match="no comment 99") as exc:
-        todo.get(id=rid, view="comments", comment=99)
-    assert "5 comments" in str(exc.value)
-    assert "valid: 1..5" in str(exc.value)
-    assert str(exc.value.next) == (
-        f"get(kind='todo', id={rid}, view='comments', args={{'comment': 5}})"
-    )
+    out = todo.get(id=rid, view="comments", comment=99).body
+    assert "names no comment" in out
+    assert "5 comments" in out and "valid: 1..5" in out
+    assert out.index("note-1") < out.index("note-5")
 
 
 def test_todo_get_args_last_flows_through_dispatch(
@@ -385,6 +479,40 @@ def test_todo_get_args_last_flows_through_dispatch(
     )
     assert not is_error, body
     assert "dnote-2" in body and "dnote-1" in body and "dnote-0" not in body
+
+
+def test_todo_get_missing_comment_flows_through_dispatch(
+    runtime_with_store: Any,
+) -> None:
+    """gr819217 through the public door: the retry report shows the
+    failing call carried ``args=`` (removed on the retry that succeeded)
+    but not which view it named — the gripe mirror gr819216 shows the
+    shape in the prod ledger: ``view='comments'`` + ``args=``. Both
+    spellings now name the miss and read instead of refusing."""
+    rt = runtime_with_store
+    h = rt.hub.handler_for("todo")
+    h.put(text="dispatch fixture.")
+    rid = h.store.list_refs(kind="todo", limit=1)[0].id
+    for i in range(1, 4):
+        h.put(id=rid, text=f"dnote-{i}")
+    bare, is_error = rt.dispatch_with_status(
+        "get", {"kind": "todo", "id": rid, "__extras__": {"comment": 99}}
+    )
+    assert not is_error, bare
+    assert "names no comment" in bare
+    assert "dnote-3" in bare
+    explicit, is_error = rt.dispatch_with_status(
+        "get",
+        {"kind": "todo", "id": rid, "view": "comments", "__extras__": {"comment": 99}},
+    )
+    assert not is_error, explicit
+    assert "names no comment" in explicit
+    assert "valid: 1..3" in explicit
+    assert (
+        explicit.index("dnote-1")
+        < explicit.index("dnote-2")
+        < explicit.index("dnote-3")
+    )
 
 
 # ── todo details-body find-replace / insert (gr478556) ───────────────

@@ -157,7 +157,11 @@ Views via ``view='<name>'`` on search / get (the canonical surface):
 ``view='comments'`` is selectable: ``args={'comment': K}`` reads one
 comment, ``args={'comments': K}`` the newest K, ``args={'comments':
 'A-B'`` an ord window, ``args={'last': K}`` the newest K; on a bare get
-the same selectors read as ``view='comments'`` (gr567276).
+the same selectors read as ``view='comments'`` (gr567276). A missing
+single comment falls back to the card on a bare get and to the timeline
+on an explicit comments view (gr819217). Selector checks and comment
+rendering share one snapshot so concurrent appends or deletions cannot
+change which comments the response shows.
 
 ``view='work'`` (dark-factory step 1) is the cross-kind hierarchy: quest →
 the roots that ``serves`` it → subtrees, with lease and fleet agents per
@@ -250,7 +254,7 @@ from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store import Ref, Tag
 from precis.store._chunks_ops import ChunkLinkRehome
-from precis.store.types import TODO_BODY_KIND, ChunkInsert
+from precis.store.types import TODO_BODY_KIND, ChunkInsert, ChunkRow
 from precis.todo import (
     TERMINAL_TODO_STATUSES,
     asks_view,
@@ -406,6 +410,15 @@ class _PutState:
 _PUT_STATE: RequestState[_PutState] = RequestState("precis_todo_put", _PutState())
 #: Chunk kind of an appended comment (migration 0195; the gripe_comment shape).
 _COMMENT_KIND = "todo_comment"
+#: ``(ref.id, comment chunks)`` the bare-get comment-miss path hands the
+#: card render (gr819217, review td819532): the selector check and the
+#: card's comment section share one ``list_chunks_for_ref`` read, so a
+#: comment appended between them can't make the response name a number
+#: missing while the card shows that comment. Bound only around the
+#: card's ``super().get``; ``None`` on every other read.
+_CARD_COMMENT_CHUNKS: RequestState[tuple[int, list[ChunkRow]] | None] = RequestState(
+    "precis_todo_card_comment_chunks", None
+)
 
 #: ``get(kind='todo', id=N, args={'wait': <seconds>})``: poll cadence and
 #: the per-call cap of the one-shot wait a submitting session blocks on
@@ -936,7 +949,9 @@ class TodoHandler(NumericRefHandler):
         # ``args={'comment': K}`` / ``{'comments': K|'A-B'}`` /
         # ``{'last': K}`` — the timeline selectors inside
         # ``view='comments'``; on a bare get they read as
-        # ``view='comments'`` (gr567276 — same contract as gripe).
+        # ``view='comments'`` (gr567276 — same contract as gripe). A
+        # single ``comment`` number the todo does not have never refuses
+        # (gr819217): the miss is named and the read still happens.
         comment: int | str | None = None,
         comments: int | str | None = None,
         last: int | None = None,
@@ -965,6 +980,8 @@ class TodoHandler(NumericRefHandler):
                 )
             return super().get(id=id, view=view, q=q, **_kw)
         readings: list[str] = []
+        card_snapshot: tuple[int, list[ChunkRow]] | None = None
+        comment_snapshot: tuple[int, Ref, list[ChunkRow]] | None = None
         single = id is not None and not (isinstance(id, str) and id.startswith("/"))
         if wait is not None:
             if not single:
@@ -986,13 +1003,9 @@ class TodoHandler(NumericRefHandler):
             # one reading — view='comments' — so run it and name the
             # reading (the interpreted convention gr494831; prod kept
             # re-issuing the refused call, gr567276).
-            if view is None:
-                view = "comments"
-                readings.append(
-                    "args={'comment': K} / {'comments': K} / {'last': K} "
-                    "on a bare get read as view='comments'"
-                )
-            elif view != "comments":
+            if view is not None and view != "comments":
+                # Reject before touching the store (review td819532):
+                # an incompatible view never pays a chunk fetch.
                 raise BadInput(
                     "args={'comment': K} / {'comments': K} / {'last': K} "
                     "select inside view='comments'",
@@ -1001,6 +1014,33 @@ class TodoHandler(NumericRefHandler):
                         "args={'comments': 5})"
                     ),
                 )
+            if view is None:
+                comment_snapshot = self._bare_comment_snapshot(
+                    id, comment=comment, comments=comments, last=last
+                )
+                if comment_snapshot is not None:
+                    requested_number, comment_ref, comment_chunks = comment_snapshot
+                    ords = sorted(chunk.ord for chunk in comment_chunks)
+                    if requested_number not in ords:
+                        card_snapshot = (comment_ref.id, comment_chunks)
+                        readings.append(
+                            f"args={{'comment': {requested_number}}} names no comment on "
+                            "this todo"
+                            + tl.valid_numbers_note(ords)
+                            + "; showing the card"
+                        )
+                        comment = None
+                if card_snapshot is None:
+                    view = "comments"
+                    readings.append(
+                        "args={'comment': K} / {'comments': K} / {'last': K} "
+                        "on a bare get read as view='comments'"
+                    )
+            # ``view == 'comments'`` checks the miss inside the render
+            # block below — against the same chunk snapshot it renders
+            # (review td819532): one timeline read, so a concurrent
+            # append can't make the response call an ordinal missing
+            # while displaying that same comment.
         # Tree view is special: needs a numeric id, dispatches before
         # the base class can complain about unknown views.
         if view == "tree":
@@ -1022,13 +1062,52 @@ class TodoHandler(NumericRefHandler):
             ref = self._resolve_live_ref(self._coerce_id(id))
             return release_view.render_release(self.store, ref.id)
         if view == "comments":
-            ref = self._resolve_live_ref(self._coerce_id(id))
+            if comment_snapshot is None:
+                ref = self._resolve_live_ref(self._coerce_id(id))
+                chunks = self._comment_chunks(ref)
+            else:
+                _, ref, chunks = comment_snapshot
+            if comment is not None and comments is None and last is None:
+                # gr819217: a single comment number the todo does not
+                # have never refuses — the gripe mirror gr819216 shows
+                # view='comments' + args= in the prod ledger, and the
+                # refused call was retried with the args dropped. Name
+                # the miss on the same snapshot the render uses (review
+                # td819532) and read the timeline instead of refusing.
+                try:
+                    number = int(comment)
+                except (TypeError, ValueError):
+                    number = None  # parse_comment_selectors names the bad value
+                if number is not None:
+                    ords = sorted(c.ord for c in chunks)
+                    if number not in ords:
+                        # valid_numbers_note prints a span only when the
+                        # numbering is contiguous — a gapped timeline
+                        # lists real numbers (gr819216's sessions
+                        # re-issued in-range numbers a deleted comment
+                        # made "valid").
+                        readings.append(
+                            f"args={{'comment': {number}}} names no "
+                            "comment on this todo"
+                            + tl.valid_numbers_note(ords)
+                            + (
+                                "; the timeline follows (oldest first, "
+                                "whole comments paged)"
+                                if ords
+                                else "; the timeline is empty"
+                            )
+                        )
+                        comment = None
             return interpreted(
                 self._frame_response(
                     ref,
                     Response(
                         body=self._render_comments_view(
-                            ref, comment=comment, comments=comments, last=last
+                            ref,
+                            chunks,
+                            comment=comment,
+                            comments=comments,
+                            last=last,
                         )
                     ),
                 ),
@@ -1135,8 +1214,11 @@ class TodoHandler(NumericRefHandler):
         # log views and the soft-delete vs not-found split keep
         # working. The base class returns Response(body=...); we
         # post-pend the ancestry section when this is a single-ref
-        # read (id was numeric, view was None).
-        resp = super().get(id=id, view=view, q=q, **_kw)
+        # read (id was numeric, view was None). ``card_snapshot``
+        # carries the bare-get miss check's chunk read into the card's
+        # comment section (review td819532).
+        with _CARD_COMMENT_CHUNKS.bind(card_snapshot):
+            resp = super().get(id=id, view=view, q=q, **_kw)
         if (
             view is None
             and isinstance(id, (int, str))
@@ -3295,17 +3377,46 @@ class TodoHandler(NumericRefHandler):
 
     # ── comments: render + hide ───────────────────────────────────
 
-    def _render_comments(self, ref: Ref) -> str:
-        comments = [
-            b
-            for b in self.store.chunks.list_chunks_for_ref(ref.id)
-            if b.chunk_kind == _COMMENT_KIND
+    def _comment_chunks(self, ref: Ref) -> list[ChunkRow]:
+        return [
+            chunk
+            for chunk in self.store.chunks.list_chunks_for_ref(ref.id)
+            if chunk.chunk_kind == _COMMENT_KIND
         ]
+
+    def _render_comments(self, ref: Ref) -> str:
+        bound = _CARD_COMMENT_CHUNKS.get()
+        comments = (
+            bound[1]
+            if bound is not None and bound[0] == ref.id
+            else self._comment_chunks(ref)
+        )
         return tl.render_comments(ref, comments, kind=self.kind)
+
+    def _bare_comment_snapshot(
+        self,
+        id: str | int | None,
+        *,
+        comment: int | str | None,
+        comments: int | str | None,
+        last: int | None,
+    ) -> tuple[int, Ref, list[ChunkRow]] | None:
+        """Read the snapshot for a bare get with one numeric comment selector."""
+        if comment is None or comments is not None or last is not None:
+            return None
+        if id is None or (isinstance(id, str) and id.startswith("/")):
+            return None
+        try:
+            number = int(comment)
+            ref = self._resolve_live_ref(self._coerce_id(id))
+        except (TypeError, ValueError, PrecisError):
+            return None
+        return number, ref, self._comment_chunks(ref)
 
     def _render_comments_view(
         self,
         ref: Ref,
+        chunks: list[ChunkRow],
         *,
         comment: int | str | None = None,
         comments: int | str | None = None,
@@ -3313,16 +3424,13 @@ class TodoHandler(NumericRefHandler):
     ) -> str:
         """``view='comments'`` — the selectable, whole-comment-paged read.
 
-        No selectors: every comment oldest first under the shared page
-        budget, with the ``args={...}`` spellings in the footer. With
-        selectors (``comment`` / ``comments`` / ``last``): the matching
-        window only (gr567276).
+        ``chunks`` is the caller's already-fetched comment snapshot —
+        the selector check above and this render share one timeline
+        read (review td819532). No selectors: every comment oldest
+        first under the shared page budget, with the ``args={...}``
+        spellings in the footer. With selectors (``comment`` /
+        ``comments`` / ``last``): the matching window only (gr567276).
         """
-        chunks = [
-            b
-            for b in self.store.chunks.list_chunks_for_ref(ref.id)
-            if b.chunk_kind == _COMMENT_KIND
-        ]
         only, last_n, lo, hi = tl.parse_comment_selectors(
             kind=self.kind,
             ref_id=ref.id,
