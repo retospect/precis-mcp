@@ -367,8 +367,9 @@ old body for new — the old body survives any failure.
 `'pdf_sha256': '<sha>'` rides it with the same naming rule as
 `keep_pdf`; the job re-points `refs.pdf_sha256` to it (the ack names
 the pending switch). The job is idempotent on
-`reextract:<ref>:<sha>` — a repeat call reuses the queued job. Watch
-`get(kind='job', id=…)`; the outcome lands on `meta.reextract`, and a
+`reextract:<ref>:<sha>` — a repeat call reuses the queued job. The receipt
+offers `get(kind='job', id=…)` if you can read jobs. Otherwise it asks you
+to retry the paper read in a few minutes. The outcome lands on `meta.reextract`, and a
 non-extracted verdict (missing file, unreadable, preview,
 identity_mismatch) also logs `reextract_failed`.
 `move_body_to` gives body, pdf and content ids to a live ref holding
@@ -415,8 +416,10 @@ title words nor a DOI) refuses toward fixing the target's metadata
 first. On `doi`/`title` the write lands in one transaction — the
 donor's pointer clears, the `pdf_sha256` identifier row re-homes,
 `pdf_moved` ref_events journal on both refs — and `paper_reextract` is
-queued so the moved file becomes the target's body. Watch
-`get(kind='job', id=…)`; the outcome lands on `meta.pdf_attach` and a
+queued so the moved file becomes the target's body. When the move queues
+an identity check, the receipt offers `get(kind='job', id=…)` if you can
+read jobs. Otherwise it asks you to retry the paper read in a few minutes.
+The outcome lands on `meta.pdf_attach` and a
 failure also logs `pdf_attach_failed`.
 
 ## Adopt an orphaned PDF the corpus still holds
@@ -439,8 +442,9 @@ are read and checked against the target's title/DOI
 the target's metadata fixed first). On a
 `doi`/`title` verdict the job sets the pointer, re-homes the
 `pdf_sha256` identifier row, journals `pdf_moved` and queues
-`paper_reextract` so the adopted file becomes the target's body. Watch
-`get(kind='job', id=…)`; the outcome lands on `meta.pdf_attach` and a
+`paper_reextract` so the adopted file becomes the target's body. The receipt
+offers `get(kind='job', id=…)` if you can read jobs. Otherwise it asks you
+to retry the paper read in a few minutes. The outcome lands on `meta.pdf_attach` and a
 failure also logs `pdf_attach_failed`.
 
 ## The pdf pointer names the wrong file — how do I re-seat it?

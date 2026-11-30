@@ -1379,9 +1379,15 @@ class TestPutDoiBatch:
         )
         assert [job["meta"]["params"]["doi"] for job in _jobs(store)] == [DOI]
 
-    def test_queues_one_job_per_doi(self, store: Store, handler: PaperHandler) -> None:
+    @pytest.mark.parametrize("can_read_jobs", [False, True])
+    def test_queues_one_job_per_doi(
+        self, store: Store, handler: PaperHandler, can_read_jobs: bool
+    ) -> None:
         dois = ["10.1021/batchput0", "10.1021/batchput1"]
-        resp = handler.put(doi=dois)
+        scopes = ("write:paper", "read:job") if can_read_jobs else ("write:paper",)
+        with _capability_gate(scopes):
+            resp = handler.put(doi=dois)
+            reused = handler.put(doi=dois)
         jobs = _jobs(store)
         assert len(jobs) == 2
         assert {j["meta"]["params"]["doi"] for j in jobs} == set(dois)
@@ -1390,7 +1396,13 @@ class TestPutDoiBatch:
         assert "2 DOI(s): 2 queued" in resp.body
         for j in jobs:
             assert f"jo{j['id']}" in resp.body
-        assert f"get(kind='job', id={[j['id'] for j in jobs]})" in resp.body
+        assert "2 already queued" in reused.body
+        for body in (resp.body, reused.body):
+            if can_read_jobs:
+                assert f"get(kind='job', id={[j['id'] for j in jobs]})" in body
+            else:
+                assert "get(kind='job'" not in body
+                assert "Retry the paper read in a few minutes." in body
 
     def test_args_doi_list_is_the_same_door(
         self, store: Store, handler: PaperHandler

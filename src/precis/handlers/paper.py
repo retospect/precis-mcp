@@ -1785,22 +1785,16 @@ class PaperHandler(Handler):
             head += f", {n_held} already held"
         if n_skipped:
             head += f", {n_skipped} skipped"
-        return Response(
-            body=(
-                head
-                + "\n"
-                + "\n".join(lines)
-                + render_next_section(
-                    [
-                        (
-                            f"get(kind='job', id={job_ids})",
-                            "poll the ingest jobs",
-                        )
-                    ]
-                    if job_ids
-                    else []
+        follow_up = ""
+        if job_ids:
+            if _kind_read_permitted("job"):
+                follow_up = render_next_section(
+                    [(f"get(kind='job', id={job_ids})", "poll the ingest jobs")]
                 )
-            ),
+            else:
+                follow_up = "\nRetry the paper read in a few minutes."
+        return Response(
+            body=head + "\n" + "\n".join(lines) + follow_up,
             ref_id=job_ids[0] if job_ids else None,
         )
 
@@ -8766,9 +8760,9 @@ class PaperHandler(Handler):
                 f"{state}: re-extract {handle} from stored pdf {kept_sha}"
                 f"{switch_note} — the body swap happens inside job id="
                 f"{resp.ref_id} (the current body stays until the new "
-                "one lands). Watch: "
-                f"get(kind='job', id={resp.ref_id}); the outcome lands on "
-                "the paper's meta.reextract."
+                "one lands). "
+                f"{_paper_job_follow_up(resp.ref_id)} "
+                "The outcome lands on the paper's meta.reextract."
             )
         )
 
@@ -9310,8 +9304,8 @@ class PaperHandler(Handler):
                     f"identity-check and move pdf {sha} from {donor_h} "
                     f"to {tgt_h} — the file's leading pages are read on "
                     "a worker (no stored chunks on pages 1-3 here). "
-                    f"Watch: get(kind='job', id={resp.ref_id}); the "
-                    "outcome lands on the target's meta.pdf_attach."
+                    f"{_paper_job_follow_up(resp.ref_id)} "
+                    "The outcome lands on the target's meta.pdf_attach."
                 )
             )
         with _body_op_tx(self.store, "move_pdf_to") as conn:
@@ -9463,8 +9457,8 @@ class PaperHandler(Handler):
                 f"{state}: pdf_attach job id={resp.ref_id} to "
                 f"identity-check and attach pdf {sha} onto {tgt_h} — "
                 "the file's leading pages are read on a worker. "
-                f"Watch: get(kind='job', id={resp.ref_id}); the "
-                "outcome lands on the ref's meta.pdf_attach."
+                f"{_paper_job_follow_up(resp.ref_id)} "
+                "The outcome lands on the ref's meta.pdf_attach."
             )
         )
 
@@ -14152,6 +14146,13 @@ def _kind_read_permitted(kind: str) -> bool:
     except Denied:
         return False
     return True
+
+
+def _paper_job_follow_up(job_id: int | None) -> str:
+    """Gate the job link on job read permission (gr816119)."""
+    if job_id is not None and _kind_read_permitted("job"):
+        return f"Watch: get(kind='job', id={job_id})."
+    return "Retry the paper read in a few minutes."
 
 
 def _prepend_doi_queue_hint(

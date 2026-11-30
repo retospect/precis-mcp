@@ -932,8 +932,9 @@ Full contract + backlog view in `precis-stubs-help`.
 
 Submit up to 50 DOIs in one `doi=[...]` call. The server queues a
 `paper_ingest` job per eligible DOI and handles resolver backoff in the
-worker. The receipt names jobs to poll with `get(kind='job', id=…)` and
-reports DOIs already held, already queued, or failed within 24 hours.
+worker. The receipt reports DOIs already held, already queued, or failed
+within 24 hours. For queued jobs it offers `get(kind='job', id=…)` if
+you can read jobs. Otherwise it asks you to retry the paper read in a few minutes.
 Use single puts for `tags=`, `arxiv=`, or `verify=False`.
 
 ## Find the paper to request — walk a citation graph
