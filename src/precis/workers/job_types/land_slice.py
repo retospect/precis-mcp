@@ -6496,13 +6496,25 @@ def _defer_admission_refused(
     launch's refusal (:func:`_launch_ship`), not the red path: the job
     fails attempt-free (``red_class = "admission"``) so the tick re-mints
     the land when the host frees, and the branch is never charged for the
-    host's moment (review td702053)."""
+    host's moment (review td702053). Preserve the completed gate's
+    evidence in the todo handoff before the land folder is dropped
+    (gr818488)."""
     params = (ctx.meta or {}).get("params") or {}
     todo_id = int(params.get("todo_id") or 0)
+    deselect = handle.get("deselect_result")
+    output = _rs._read_log(deselect or handle)
+    gate = "Deselect gate" if deselect else "Checked selection"
+    main_ids = set(handle.get("main_red_ids", []))
+    ids = mask_secrets(
+        ", ".join(i for i in failed_test_ids(output) if i not in main_ids)
+    )
+    evidence = f"\n\n{gate} failing test IDs: {ids}." if ids else ""
+    evidence += _main_red_note(handle)
     handle.pop("verify", None)
     ctx.append_chunk(
         "job_summary",
-        f"land_slice td{todo_id}: {what} launch deferred — host at capacity ({exc})",
+        f"land_slice td{todo_id}: {what} launch deferred — host at capacity ({exc})"
+        f"{evidence}",
     )
     _fail(
         ctx,
@@ -6512,7 +6524,7 @@ def _defer_admission_refused(
         handoff=(
             "land DEFERRED (not red): the worker host could not admit the "
             f"{what} probe's footprint just now. The tick re-mints the land "
-            "attempt-free once capacity frees."
+            f"attempt-free once capacity frees.{evidence}"
         ),
         attempt_free=ADMISSION_RED_CLASS,
     )

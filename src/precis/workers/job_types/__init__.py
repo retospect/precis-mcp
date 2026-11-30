@@ -31,6 +31,9 @@ re-check; its before/after inventories are reporting only.
 
 Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispatch`.
 
+``land_slice`` preserves gate failures in the todo handoff before verify
+admission deferral drops the clone.
+
 Pre-land asks hold build and review. LAND covers unchanged heads. New
 resolutions need review. FIX on a clean resolution clears the conflict
 and spends fix budget. Hand-backs accompany newer briefs until launch.

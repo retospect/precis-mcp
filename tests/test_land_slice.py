@@ -8086,8 +8086,7 @@ def test_poll_checked_red_verify_launch_refused_is_attempt_free(
 ) -> None:
     """A verify launch refused for capacity defers attempt-free
     (``red_class = "admission"``): the tick re-mints the land when the
-    host frees — capacity is the host's moment, never the branch's red
-    (review td702053)."""
+    host frees. The todo keeps the gate's failed IDs (gr818488)."""
 
     def boom(*a: Any, **_kw: Any) -> int:
         raise run_slice.admission.Refused("host cannot fit the verify footprint")
@@ -8105,6 +8104,10 @@ def test_poll_checked_red_verify_launch_refused_is_attempt_free(
     assert pctx.meta_set["attempt_free"] == "infra-land"
     assert pctx.meta_set["red_class"] == "admission"
     assert "deferred" in (pctx.failure or "")
+    assert any(
+        f"Checked selection failing test IDs: {OUTSIDE_ID}." in comment
+        for comment in store.comments(42)
+    )
     assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
 
 
@@ -8134,6 +8137,10 @@ def test_main_verify_launch_refused_is_attempt_free(
     assert pctx.meta_set["attempt_free"] == "infra-land"
     assert pctx.meta_set["red_class"] == "admission"
     assert "verify" not in handle
+    assert any(
+        f"Checked selection failing test IDs: {OUTSIDE_ID}." in comment
+        for comment in store.comments(42)
+    )
     assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
     main_tree = _main_tree(seams)
     assert ["worktree", "remove", "--force", str(main_tree)] in [
@@ -8173,6 +8180,10 @@ def test_deselect_verify_launch_refused_is_attempt_free(
     assert pctx.meta_set["attempt_free"] == "infra-land"
     assert pctx.meta_set["red_class"] == "admission"
     assert "verify" not in handle
+    assert any(
+        f"Already red on origin/main: {OUTSIDE_ID}." in comment
+        for comment in store.comments(42)
+    )
     assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
     main_tree = _main_tree(seams)
     assert ["worktree", "remove", "--force", str(main_tree)] in [
