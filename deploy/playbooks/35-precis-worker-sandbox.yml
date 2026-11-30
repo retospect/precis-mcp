@@ -98,6 +98,32 @@
     _sb_venv: /opt/precis/venv
     _sb_build_check_script: /opt/precis/bin/assert-unit-build.py
     _sb_dsn: "postgresql://{{ 'precis_system' if ((precis_db_own_cutover_done | default(false)) in [true, 'true', 'True', 'yes', 1, '1']) else 'agent_rw' }}@{{ hostvars[postgres_host]['ansible_host'] }}:{{ pgbouncer_port }}/precis_prod"
+    # gr764816: the lane's container budget comes from THIS host's memory
+    # plan (the pre_task above), so the executor can never size a container
+    # past what the budget counted. The plan's "containers sandbox" item is
+    # the lane's container_reserve; it lands in the unit env as
+    # PRECIS_SANDBOX_MEMORY_RESERVE, at which the executor clamps every
+    # container — including a memory-kill retry's bumped footprint_req.
+    # A second in-flight container fits only when the plan's headroom
+    # covers another reserve: PRECIS_SANDBOX_CONCURRENCY pins to 1 where it
+    # does not (serving+sandbox+sglang), 2 where it does.
+    # tests/test_deploy_memory_budget.py renders these same vars for every
+    # lane-group combination. No plan (non-Linux): no reserve env, the
+    # conservative concurrency 1.
+    _sb_reserve_mib: >-
+      {{ ((host_memory_plan | default({})).get('items', [])
+          | selectattr(0, 'equalto', 'containers sandbox')
+          | map(attribute=1) | first | default(0)) | int }}
+    _sb_headroom_mib: >-
+      {{ (((host_memory_plan | default({})).limit_mib | default(0)) | int)
+         - (((host_memory_plan | default({})).total_mib | default(0)) | int) }}
+    _sb_concurrency: >-
+      {{ 2 if (_sb_reserve_mib | int > 0
+               and _sb_headroom_mib | int >= _sb_reserve_mib | int)
+         else 1 }}
+    _sb_reserve_env: >-
+      {{ {'PRECIS_SANDBOX_MEMORY_RESERVE': (_sb_reserve_mib | string) ~ 'm'}
+         if _sb_reserve_mib | int > 0 else {} }}
   tasks:
     # Rootless podman needs /run/user/<uid> (XDG_RUNTIME_DIR), which
     # systemd only provisions for lingering users when nobody is logged
@@ -132,8 +158,9 @@
         # --only job_claude_docker: exactly one pass (poll + claim +
         # launch). --batch-size 1: one NEW launch per tick;
         # PRECIS_SANDBOX_CONCURRENCY (executor-side, default 2) caps
-        # total in-flight regardless. Short idle so a freed slot refills
-        # in seconds.
+        # total in-flight regardless — pinned per host from the memory
+        # budget by the play's _sb_concurrency var (gr764816). Short idle
+        # so a freed slot refills in seconds.
         service_unit_exec: >-
           {{ _sb_venv }}/bin/precis worker --only job_claude_docker
           --batch-size 1
@@ -162,8 +189,9 @@
                'PRECIS_SOURCE': 'precis-worker-sandbox',
                'PRECIS_NODE': inventory_hostname,
                'PRECIS_SANDBOX_HOSTS': (groups['agent_sandbox_hosts'] | default([])) | join(','),
+               'PRECIS_SANDBOX_CONCURRENCY': _sb_concurrency | string,
                'PRECIS_ROOT': nas_root ~ '/precis_root',
-             }) }}
+             }) | combine(_sb_reserve_env) }}
 
     # Code-refresh bounce — the ONLY restart this unit gets on a redeploy.
     # service_unit above restarts on a UNIT-FILE change only, and

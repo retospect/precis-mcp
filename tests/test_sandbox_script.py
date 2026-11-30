@@ -42,6 +42,8 @@ def sf(name, ext="state"): return os.path.join(d, name + "." + ext)
 if cmd == "run":
     name = args[args.index("--name") + 1]
     json.dump(args, open(sf(name, "argv.json"), "w"))
+    if "--rm" in args:
+        sys.exit(1)  # preserve the cold-install coverage in this stub
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
     work = next(m.split(":")[0] for m in mounts if m.endswith(":/work"))
     wheels = next(m.split(":")[0] for m in mounts if ":/work/wheels" in m)
@@ -759,31 +761,49 @@ def test_stage_lease_expiry_reclaims_and_retries(
 
 
 @pytest.mark.db
-def test_running_stage_heartbeats_its_lease(
-    store: Store, script_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_running_stage_holds_slot_and_heartbeats_its_lease(
+    store: Store, script_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import threading
 
     from precis.workers.executors import _sandbox_stage
 
     release = threading.Event()
+    entered_build = threading.Event()
+    real_run = claude_docker.subprocess.run
 
-    def slow_stage(deps: list[str], *, cache_root: Path) -> Any:
-        release.wait(30)
-        return _sandbox_script.StagedDeps(_LOCK_TEXT, _LOCK_SHA, cache_root, False)
+    def hold_venv_build(argv: list[str], **kwargs: Any) -> Any:
+        if argv[1:3] == ["run", "--rm"]:
+            entered_build.set()
+            assert release.wait(30)
+        return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(_sandbox_script, "stage_deps", slow_stage)
+    monkeypatch.setattr(claude_docker.subprocess, "run", hold_venv_build)
+    monkeypatch.setenv("PRECIS_SANDBOX_CONCURRENCY", "1")
+    monkeypatch.setenv("PRECIS_SANDBOX_MEMORY_RESERVE", "8g")
+    monkeypatch.setenv("PRECIS_SANDBOX_MEMORY", "12g")
     state = _sandbox_stage.find_or_mint(store, "alder", ["numpy>=2"])
-    claude_docker.run_claude_docker_pass(store, limit=4)  # claims, thread blocks
-    first = _meta(store, state.ref_id)["lease_until"]
-    assert _status(store, state.ref_id) == "running"
+    claude_docker.run_claude_docker_pass(store, limit=4)
+    try:
+        assert entered_build.wait(5)
+        first = _meta(store, state.ref_id)["lease_until"]
+        assert _status(store, state.ref_id) == "running"
+        jid = _mk_queued_job(store, _script_params(deps=[]))
 
-    claude_docker.run_claude_docker_pass(store, limit=4)  # heartbeat
-    assert _meta(store, state.ref_id)["lease_until"] > first
+        assert claude_docker.run_claude_docker_pass(store, limit=4)["claimed"] == 0
+        assert _status(store, jid) == "queued"
+        assert _meta(store, state.ref_id)["lease_until"] > first
+    finally:
+        release.set()
+        claude_docker.join_stage_threads()
 
-    release.set()
-    claude_docker.join_stage_threads()
     assert _status(store, state.ref_id) == "succeeded"
+    (stage_argv,) = script_env.glob("sandbox-stage-*.argv.json")
+    argv = json.loads(stage_argv.read_text(encoding="utf-8"))
+    assert argv[argv.index("--memory") + 1] == "8192m"
+    assert argv[argv.index("--memory-swap") + 1] == "8192m"
+    assert claude_docker.run_claude_docker_pass(store, limit=4)["claimed"] == 1
+    assert _status(store, jid) == "running"
 
 
 @pytest.mark.db

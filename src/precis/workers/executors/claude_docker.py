@@ -24,7 +24,8 @@ Each pass does three things:
    operator ``meta.kill_requested`` (``precis jobs kill``) — the same
    ``_terminate`` path, at the next poll tick.
 3. **Claim + launch** queued jobs up to ``PRECIS_SANDBOX_CONCURRENCY``
-   (default 2), gated by ``target_node == PRECIS_NODE`` and an optional
+   (default 2; deploy pins it per host out of the memory budget —
+   gr764816), gated by ``target_node == PRECIS_NODE`` and an optional
    ``PRECIS_LOAD_CEILING`` load gate. Launch is detached
    (``podman run -d --name sandbox-<job_id>``); the container gets the
    OAuth token via ``--env`` (no ``--bare``, no ``ANTHROPIC_API_KEY``),
@@ -97,6 +98,7 @@ from typing import TYPE_CHECKING, Any
 from precis.utils.container_limits import (
     KILLED_FOR_MEMORY,
     container_size_mb,
+    job_estimate_mb,
     memory_cap_killed,
 )
 from precis.utils.llm.router import is_claude_model
@@ -162,6 +164,7 @@ log = logging.getLogger(__name__)
 
 _EXECUTOR_NAME = "claude_docker"
 _CONTAINER_PREFIX = "sandbox-"
+_STAGE_CONTAINER_PREFIX = f"{_CONTAINER_PREFIX}stage-"
 
 #: Heartbeat margin (seconds) added over ``wall_seconds`` when sizing the
 #: lease, so a run that's legitimately near its wall-clock ceiling can't
@@ -218,7 +221,11 @@ def _reap_bin() -> str:
 
 
 def _concurrency() -> int:
-    """Max in-flight container runs per host. Default 2; clamped [1, 16]."""
+    """Max in-flight container runs per host. Default 2; clamped [1, 16].
+
+    Deploy (play 35) pins this per host out of the memory budget
+    (gr764816): 2 only where a second reserve-sized container still fits
+    the lane-combination budget, else 1."""
     try:
         n = int(os.environ.get("PRECIS_SANDBOX_CONCURRENCY", "2"))
     except ValueError:
@@ -238,22 +245,34 @@ def _network_mode() -> str:
 
 
 def _cgroup_caps(meta: dict[str, Any] | None = None) -> tuple[str, str, int]:
-    """``(--memory, --cpus, --pids-limit)`` caps. Env-overridable.
+    """Resolve the memory, CPU and PID caps for a sandbox container.
 
-    ``PRECIS_SANDBOX_MEMORY`` stays the operator ceiling — when set it
-    wins verbatim, never raised. When unset, a bumped footprint estimate
-    on the job (``meta.footprint_req``, stamped by the memory-kill
-    requeue gr595538) sizes the sandbox's memory at ``max(8g, req)`` —
-    a retried attempt runs under the bigger cap the requeue asked for.
-    No estimate: the historical ``8g`` default, byte-identical."""
-    env_memory = os.environ.get("PRECIS_SANDBOX_MEMORY")
-    if env_memory:
-        memory = env_memory
-    else:
-        from precis.utils.container_limits import job_estimate_mb
-
+    An operator memory pin takes precedence over the job's footprint
+    estimate. Without a pin, the estimate can raise the 8 GiB default
+    (for example after an OOM retry). Play 35's reserve bounds the final
+    memory cap for both job and dependency staging containers.
+    """
+    memory = os.environ.get("PRECIS_SANDBOX_MEMORY")
+    if not memory:
         req = job_estimate_mb(meta)
         memory = f"{max(8192, math.ceil(req))}m" if req is not None else "8g"
+
+    raw_reserve = os.environ.get("PRECIS_SANDBOX_MEMORY_RESERVE", "").strip()
+    if raw_reserve:
+        reserve = container_size_mb(raw_reserve)
+        if reserve is None or not math.isfinite(reserve) or reserve <= 0:
+            log.warning(
+                "PRECIS_SANDBOX_MEMORY_RESERVE=%r unreadable — ignoring", raw_reserve
+            )
+        else:
+            requested = container_size_mb(memory)
+            if (
+                requested is None
+                or not math.isfinite(requested)
+                or requested <= 0
+                or requested >= reserve
+            ):
+                memory = f"{math.floor(reserve)}m" if reserve >= 1 else raw_reserve
     cpus = os.environ.get("PRECIS_SANDBOX_CPUS") or "2"
     try:
         pids = int(os.environ.get("PRECIS_SANDBOX_PIDS_LIMIT", "512"))
@@ -628,8 +647,9 @@ def reconcile_orphans(store: Store) -> int:
     """``rm -f`` every ``sandbox-*`` container with no live owning job.
 
     A container is an orphan when its job ref is gone / soft-deleted /
-    already terminal (``STATUS`` ∈ succeeded|failed|cancelled). Returns
-    the count reaped. Idempotent; safe to call repeatedly.
+    already terminal (``STATUS`` ∈ succeeded|failed|cancelled). On boot,
+    staging containers also belong to a prior worker and are removed so
+    they cannot occupy a slot alongside new work. Returns the count reaped.
 
     Also reaps that job's ``precis_access:read`` MCP callback child, if
     any (``meta.read_mcp_pid``) — a worker restart between the container
@@ -638,6 +658,13 @@ def reconcile_orphans(store: Store) -> int:
     """
     reaped = 0
     for name in _list_sandbox_containers():
+        if name.startswith(_STAGE_CONTAINER_PREFIX):
+            if not any(
+                thread.is_alive() for thread, _, _ in list(_STAGE_THREADS.values())
+            ):
+                _reap(name)
+                reaped += 1
+            continue
         job_id = _job_id_from_container(name)
         if job_id is None:
             continue
@@ -1313,6 +1340,8 @@ def _build_venv(
         return dest, image, None
     root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{staged.lock_sha[:12]}-", dir=root))
+    name = f"{_STAGE_CONTAINER_PREFIX}{tmp.name.lstrip('.')}"
+    memory, _, _ = _cgroup_caps()
     try:
         (tmp / "venv").mkdir()
         lock_dir = tmp / "lock"
@@ -1323,6 +1352,12 @@ def _build_venv(
                 _podman_bin(),
                 "run",
                 "--rm",
+                "--name",
+                name,
+                "--memory",
+                memory,
+                "--memory-swap",
+                memory,
                 "--network",
                 "none",
                 "-v",
@@ -1356,6 +1391,7 @@ def _build_venv(
                 return None, None, "venv rename lost the race and no winner landed"
         return dest, image, None
     except (OSError, subprocess.SubprocessError) as exc:
+        _reap(name)
         return None, None, f"venv build raised: {exc!r}"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1574,7 +1610,11 @@ def _running_jobs(store: Store, node: str | None) -> list[tuple[int, dict[str, A
 
 
 def _inflight_count(store: Store, node: str | None) -> int:
-    return len(_running_jobs(store, node))
+    # Reserve the slot for the full stage thread lifetime, including the
+    # wheel download before it starts Podman. Stage rows have no detached
+    # container to adopt or poll, and stale rows must remain claimable.
+    stages = sum(thread.is_alive() for thread, _, _ in list(_STAGE_THREADS.values()))
+    return len(_running_jobs(store, node)) + stages
 
 
 def _poll_job(store: Store, ref_id: int, meta: dict[str, Any]) -> str | None:

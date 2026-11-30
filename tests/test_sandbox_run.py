@@ -1037,6 +1037,42 @@ def test_poll_oom_killed_relaunches_with_bumped_cap(
     assert row is not None
 
 
+def test_poll_oom_killed_retry_clamps_at_the_lane_reserve(
+    store: Store, sandbox_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr764816: with the deploy reserve exported
+    (``PRECIS_SANDBOX_MEMORY_RESERVE``, play 35 renders it from the host
+    memory plan), the memory-kill retry's bumped estimate is clamped at
+    the reserve — the budget never counted more than one reserve-sized
+    container, so the retry runs at the reserve, not at 1.5× past it."""
+    monkeypatch.delenv("PRECIS_SANDBOX_MEMORY", raising=False)
+    monkeypatch.setenv("PRECIS_SANDBOX_MEMORY_RESERVE", "8g")
+    launched_caps: list[str] = []
+    real_run = claude_docker.subprocess.run
+
+    def capture_launch(argv: list[str], **kwargs: Any) -> Any:
+        if len(argv) > 1 and argv[1] == "run":
+            launched_caps.append(argv[argv.index("--memory") + 1])
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(claude_docker.subprocess, "run", capture_launch)
+    jid = _mk_queued_job(store, params=_valid_params())
+    claude_docker.run_claude_docker_pass(store, limit=4)  # launch
+    (sandbox_env / f"sandbox-{jid}.state").write_text(
+        "exited 137 true", encoding="utf-8"
+    )
+    # Poll requeues with the estimate bumped to 12288 MiB; this pass's
+    # claim phase immediately re-launches — clamped at the 8g reserve.
+    claude_docker.run_claude_docker_pass(store, limit=4)
+    assert _status(store, jid) == "running"
+    assert launched_caps == ["8192m", "8192m"]
+    meta = _meta(store, jid)
+    assert meta.get("memory_cap") == "8192m"
+    # The bumped estimate is still recorded (the clamp is the executor's,
+    # not the policy's) — the history shows what the retry asked for.
+    assert (meta.get("killed_memory") or [])[0]["bumped_req_mb"] == 12288
+
+
 def test_poll_sigkill_without_oom_flag_no_outcome(
     store: Store, sandbox_env: Path
 ) -> None:
@@ -1148,6 +1184,13 @@ def test_reconcile_reaps_orphan(store: Store, sandbox_env: Path) -> None:
     reaped = claude_docker.reconcile_orphans(store)
     assert reaped == 1
     assert not (sandbox_env / "sandbox-999999.state").exists()
+
+
+def test_reconcile_reaps_prior_worker_stage(store: Store, sandbox_env: Path) -> None:
+    stage = sandbox_env / "sandbox-stage-lock-previous.state"
+    stage.write_text("running 0", encoding="utf-8")
+    assert claude_docker.reconcile_orphans(store) == 1
+    assert not stage.exists()
 
 
 def test_reconcile_keeps_live_job(store: Store, sandbox_env: Path) -> None:

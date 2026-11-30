@@ -98,6 +98,13 @@ share (`vllm_gpu_memory_utilization` / `sglang_mem_fraction_static` x
 `host_memory_total` (121G), an LLM group joined with `compute`, or a placed
 lane with no MemoryMax fails 10-hardening and the lane plays 35/43/49/49a.
 `tests/test_deploy_memory_budget.py` checks every group combination from the
-defaults. Per-unit exceptions go in `precis_worker_memory_overrides`, which the
+defaults. Play 35 exports the sandbox reserve as
+`PRECIS_SANDBOX_MEMORY_RESERVE`, the per-container ceiling for jobs and
+dependency staging. It applies after `PRECIS_SANDBOX_MEMORY` or the
+footprint-based cap, so it also bounds memory-kill retries. Both job and
+staging launches share `PRECIS_SANDBOX_CONCURRENCY`. The plan already counts
+one reserve, so play 35 sets concurrency to two only if the remaining
+headroom covers another full reserve. On serving + sandbox + SGLang hosts
+the budget fits one slot. Per-unit exceptions go in `precis_worker_memory_overrides`, which the
 budget counts too. To retire lanes from a host that stays on duty:
 `playbooks/retire-worker-lanes.yml -e retire_host=<node> -e retire_lanes=compute,sandbox`.

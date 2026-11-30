@@ -1,13 +1,8 @@
 """Executors — runner classes for `job` work.
 
-A job_type declares what *needs* to happen (`fix_gripe` prepares a
-candidate fix branch); an executor declares *how* it can happen.
-
-The dispatcher matches the two at submit time: a `job_type`
-declares `COMPATIBLE_EXECUTORS` (which executors can run it) and
-`REQUIRES` (what the host must provide); each executor declares
-`PROVIDES`. A put is rejected if executor ∉ COMPATIBLE_EXECUTORS
-or REQUIRES \\ PROVIDES is non-empty.
+Job types declare work, executors run it. At submit time the dispatcher
+checks the job type's `COMPATIBLE_EXECUTORS` and verifies that the chosen
+executor's `PROVIDES` covers the job type's `REQUIRES`.
 
 The lanes
 ---------
@@ -71,10 +66,11 @@ The lanes
   Poison and operator/deadline failures also call the job type's idempotent
   ``release`` hook after commit, independently of process identity: refusing
   an unsafe kill must not strand a run_slice todo lease or MCP grant.
-* ``claude_docker`` — runs ``sandbox_run`` as a detached container on a
-  sandbox host: launch, poll by name, reap. A reclaimed row
-  carrying ``meta.container`` is re-adopted by name-match, never
-  relaunched.
+* ``claude_docker`` — runs detached ``sandbox_run`` containers and
+  re-adopts reclaimed ``meta.container`` handles by name. Dependency staging
+  holds a slot throughout download and venv build. Play 35 clamps both
+  container types to the reserve, including operator pins and OOM retries,
+  and opens a second slot only if another full reserve fits.
 * ``job_inproc`` — the generic bounded in-proc lane: one job per pass
   tick, synchronous ``dispatch(ctx, spec)``, no submit/poll, no kill
   hook. Exists for job_types that need a counted ``resource_slots``
@@ -140,13 +136,11 @@ system cores and inside a per-task ``--memory`` cap (gr595537) — a
 container does not inherit the worker's ``nice``, and a runaway job
 dies under its own ceiling rather than wedging the host into swap.
 
-The sandbox read callback uses one ``READ_KIND_ALLOWLIST`` in
-``_sandbox_read_mcp``, consulted by the serving process. Stored datasheets
-are included so PCB ``source=`` handles can resolve chunks and part identity;
-their live DOI health and signed image/PDF URL views are refused in read scope.
-Converted handles recheck the resolved kind against the same policy before
-dispatch rewrites the kind, so redirects cannot bypass it. Pulls and edits remain
-behind the removed write verbs and the callback's ``agent_ro`` database role.
+The sandbox callback's ``READ_KIND_ALLOWLIST`` (``_sandbox_read_mcp``)
+allows stored datasheets for PCB ``source=`` handles and refuses live DOI
+health and signed image/PDF views. The dispatcher checks conversions
+against the same policy. Write verbs are absent and the database uses
+``agent_ro``.
 
 Fresh claims rank score-stamped jobs past the class age threshold
 (age counted inside their current class) ahead of fresher jobs in the

@@ -20,6 +20,7 @@ from typing import Any
 import jinja2
 import pytest
 import yaml
+from jinja2.nativetypes import NativeEnvironment
 
 _DEPLOY = Path(__file__).resolve().parent.parent / "deploy"
 _ROLES = _DEPLOY / "roles"
@@ -220,13 +221,134 @@ def test_sandbox_container_reserve_covers_the_executor_default(
     source: since gr595538 the unset-env cap is a branch (8g, or a bumped
     ``meta.footprint_req``), not one ``or "8g"`` literal. This covers the
     first-attempt cap; the memory-kill retry's bumped cap and in-flight
-    concurrency are not budgeted yet (gr764816)."""
+    concurrency are budgeted by the two gr764816 tests below."""
+    from precis.workers.executors.claude_docker import _cgroup_caps
+
+    monkeypatch.delenv("PRECIS_SANDBOX_MEMORY", raising=False)
+    monkeypatch.delenv("PRECIS_SANDBOX_MEMORY_RESERVE", raising=False)
+    lanes = {lane["lane"]: lane for lane in _defaults()["precis_lane_memory"]}
+    memory = _cgroup_caps(None)[0]
+    assert _gib(memory) <= _gib(lanes["sandbox"]["container_reserve"])
+
+
+def test_sandbox_reserve_knob_clamps_the_memory_kill_bump(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr764816: the memory-kill retry's bumped ``meta.footprint_req``
+    (8192 × MEMORY_KILL_BUMP 1.5 = 12288, gr595538) sized the retry 4 GiB
+    past the lane's 8G container_reserve, with no ceiling. Play 35 now
+    exports the plan's reserve as PRECIS_SANDBOX_MEMORY_RESERVE and the
+    executor clamps at it: the bump escalates within the budgeted reserve,
+    never past it."""
+    from precis.utils.container_limits import container_size_mb
     from precis.workers.executors.claude_docker import _cgroup_caps
 
     monkeypatch.delenv("PRECIS_SANDBOX_MEMORY", raising=False)
     lanes = {lane["lane"]: lane for lane in _defaults()["precis_lane_memory"]}
-    memory = _cgroup_caps(None)[0]
-    assert _gib(memory) <= _gib(lanes["sandbox"]["container_reserve"])
+    reserve = str(lanes["sandbox"]["container_reserve"])
+    reserve_mb = container_size_mb(reserve)
+    assert reserve_mb is not None
+    bumped = {"footprint_req": 12288}
+
+    # Without the knob the bump sizes past the reserve — the gr764816 hole.
+    monkeypatch.delenv("PRECIS_SANDBOX_MEMORY_RESERVE", raising=False)
+    hole = container_size_mb(_cgroup_caps(bumped)[0])
+    assert hole is not None and hole > reserve_mb
+
+    # With the lane's deploy reserve exported, retry and first attempt
+    # both stay within it.
+    monkeypatch.setenv("PRECIS_SANDBOX_MEMORY_RESERVE", reserve)
+    retry_cap = container_size_mb(_cgroup_caps(bumped)[0])
+    first_cap = container_size_mb(_cgroup_caps(None)[0])
+    assert retry_cap is not None and retry_cap <= reserve_mb
+    assert first_cap is not None and first_cap <= reserve_mb
+
+    # The operator pin can tighten the cap, and the reserve also bounds
+    # pins that would exceed the host budget.
+    monkeypatch.setenv("PRECIS_SANDBOX_MEMORY", "12g")
+    assert container_size_mb(_cgroup_caps(bumped)[0]) == reserve_mb
+    monkeypatch.setenv("PRECIS_SANDBOX_MEMORY", "4g")
+    assert _cgroup_caps(bumped)[0] == "4g"
+
+
+_SANDBOX_LANE_GROUPS = ("agent_sandbox_hosts", "agent_sandbox_lane")
+
+
+def _sandbox_lane_play() -> dict[str, Any]:
+    doc = yaml.safe_load(
+        (_DEPLOY / "playbooks" / "35-precis-worker-sandbox.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    plays = [
+        p
+        for p in doc
+        if p.get("name") == "Deploy the sandbox_run worker lane (agent_sandbox_lane)"
+    ]
+    assert len(plays) == 1
+    return plays[0]
+
+
+def _play_sandbox_pin(plan: dict[str, Any]) -> dict[str, float]:
+    """Render the environment exported by play 35's service unit."""
+    play = _sandbox_lane_play()
+    env = NativeEnvironment(undefined=jinja2.StrictUndefined)
+    env.filters["combine"] = lambda left, right: {**left, **right}
+    ctx: dict[str, Any] = {
+        "host_memory_plan": plan,
+        "precis_shared_env": {},
+        "_sb_venv": "/opt/precis/venv",
+        "_sb_dsn": "postgresql:///precis",
+        "inventory_hostname": "maple",
+        "groups": {"agent_sandbox_hosts": ["maple"]},
+        "nas_root": "/mnt/nas",
+    }
+    for name in (
+        "_sb_reserve_mib",
+        "_sb_headroom_mib",
+        "_sb_concurrency",
+        "_sb_reserve_env",
+    ):
+        ctx[name] = env.from_string(play["vars"][name]).render(**ctx)
+    (unit_env,) = (
+        task["vars"]["service_unit_env"]
+        for task in play["tasks"]
+        if "service_unit_env" in task.get("vars", {})
+    )
+    exported: object = env.from_string(unit_env).render(**ctx)
+    assert isinstance(exported, dict)
+    return {
+        "reserve_mib": _gib(exported["PRECIS_SANDBOX_MEMORY_RESERVE"]) * 1024,
+        "concurrency": int(exported["PRECIS_SANDBOX_CONCURRENCY"]),
+    }
+
+
+@pytest.mark.parametrize("groups", _combos(), ids=lambda g: "+".join(g) or "none")
+def test_sandbox_concurrency_pin_matches_the_budget(
+    groups: tuple[str, ...],
+) -> None:
+    """gr764816: two 8g containers (PRECIS_SANDBOX_CONCURRENCY default 2)
+    ran under one 8G container_reserve. Play 35 now pins the concurrency
+    per host out of the memory plan — 2 only where a second
+    reserve-sized container fits the lane-combination budget (headroom ≥
+    reserve: compute+sandbox, serving+sandbox), else 1
+    (serving+sandbox+sglang) — and exports the plan's reserve as the
+    executor's per-container cap, so concurrency × cap fits the budget."""
+    if not set(groups) & set(_SANDBOX_LANE_GROUPS):
+        pytest.skip("no sandbox lane placed")
+    if _excluded(groups) or "inference" in groups:
+        pytest.skip("layout refused by the budget (see the combination test)")
+    plan = _plan(list(groups))
+    reserve_item = dict(plan["items"])["containers sandbox"]
+    pin = _play_sandbox_pin(plan)
+    # The executor's cap knob IS the budgeted reserve, not a copy that can
+    # drift from it.
+    assert pin["reserve_mib"] == reserve_item
+    headroom = plan["limit_mib"] - plan["total_mib"]
+    assert pin["concurrency"] == (2 if headroom >= reserve_item else 1)
+    # The plan counts one reserve; concurrency × cap must fit the budget.
+    total = plan["total_mib"] - reserve_item + pin["concurrency"] * pin["reserve_mib"]
+    assert total <= plan["limit_mib"], plan["items"]
 
 
 def test_lane_plays_run_the_budget_check() -> None:
