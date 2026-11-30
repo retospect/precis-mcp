@@ -24,8 +24,19 @@ from precis.utils.llm.router import (
     _route_features,
     _serialize_request,
 )
+from precis.workers.asks_triage import _LLM_SOURCE as ASKS_TRIAGE_SOURCE
 from precis.workers.auto_gripe import AUTO_SCORE
 from precis.workers.recipe_gap import run_recipe_gap
+
+
+def test_asks_triage_recipe_is_seeded(store: Store) -> None:
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT task_kind, lane_class, consequence, classify "
+            "FROM task_recipes WHERE source = %s",
+            (ASKS_TRIAGE_SOURCE,),
+        ).fetchone()
+    assert row == ("code.triage", "none", "medium", False)
 
 
 @pytest.fixture
