@@ -39,11 +39,17 @@
   become_user: "{{ precis_builder_user }}"
   environment: "{{ _builder_docker_env | default({}) }}"
 
+# An empty or unknown source host gives an empty repo, which the load task
+# below skips: `hostvars.get('')` raises instead of returning the default,
+# and that failed every builder in the r368 deploy before its bounce.
 - name: The source host's checkout for the distribution check
   ansible.builtin.set_fact:
     _gate_source_repo: >-
       {{ precis_builder_gate_image_source_repo
-         or hostvars.get(precis_builder_gate_image_source, {}).get('precis_fix_repo_dir', '') }}
+         or (hostvars[precis_builder_gate_image_source]['precis_fix_repo_dir'] | default(''))
+            if (precis_builder_gate_image_source | length > 0
+                and precis_builder_gate_image_source in hostvars)
+            else precis_builder_gate_image_source_repo }}
 
 - name: Load the missing or stale gate images from the source host
   when:
