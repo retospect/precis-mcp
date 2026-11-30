@@ -184,9 +184,11 @@ Two small page-now passes document against this skill:
 
 - `quota_check` refreshes each host's Claude OAuth utilisation snapshot
   and raises `quota_check:auth/<host>:claude-oauth` (critical) when a
-  host's `claude-oauth` credential is expired or unreadable — agent
-  ticks there fail until an operator replaces the vault token
-  `CLAUDE_CODE_OAUTH_TOKEN` (see the alert's triage line).
+  host's Claude Code subscription OAuth token (`sk-ant-oat…`) is expired
+  or unreadable — agent ticks there fail until an operator replaces the
+  vault token `CLAUDE_CODE_OAUTH_TOKEN` with a fresh `claude setup-token`
+  value (see the alert's triage line). An Anthropic API key
+  (`sk-ant-api…`) in that slot is refused on write.
 - `disk_check` raises `disk_check/<host>:<path>` when free disk on a
   watched path drops under threshold.
 

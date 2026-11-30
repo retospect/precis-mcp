@@ -79,9 +79,12 @@ override is active. Paid work resumes when the window rolls off, a human
 raises the cap, or a human resumes on the budget page; free local work
 keeps running.
 A related per-host check: `quota_check:auth/<host>:claude-oauth` fires
-when a host's Claude OAuth credential is expired or unreadable; agent
-ticks on that host fail until an operator replaces the vault token
-`CLAUDE_CODE_OAUTH_TOKEN` (see the alert's triage line).
+when a host's Claude Code subscription OAuth token (`sk-ant-oat…`) is
+expired or unreadable; agent ticks on that host fail until an operator
+replaces the vault token `CLAUDE_CODE_OAUTH_TOKEN` with a fresh
+`claude setup-token` value (see the alert's triage line). An Anthropic
+API key (`sk-ant-api…`, `ANTHROPIC_API_KEY`) is a different credential
+and is refused in that slot.
 
 ## Why is background Claude work paused? Pool pacing
 
