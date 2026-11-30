@@ -757,7 +757,7 @@ class DiagramHandler(Handler):
         box = self._parse_bounds_arg(viewbox)
         if box is None:
             box = lang.default_bounds()
-        source = self._validate_source(text or lang.default_source(box))
+        source = self._validate_source(text) if text else lang.default_source(box)
         # A supplied source's own bounds win (it's the content).
         from_src = lang.read_bounds(source)
         if from_src is not None:

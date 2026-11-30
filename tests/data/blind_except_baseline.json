@@ -691,8 +691,6 @@
     "src/precis/workers/job_types/conflict_sweep.py::_dispatch::Exception": 1,
     "src/precis/workers/job_types/datasheet_pull.py::_resolve_urls::Exception": 1,
     "src/precis/workers/job_types/diagram_propose.py::_dispatch::Exception": 1,
-    "src/precis/workers/job_types/diagram_propose.py::_resolve_ref::Exception": 1,
-    "src/precis/workers/job_types/diagram_propose.py::compose_message::Exception": 1,
     "src/precis/workers/job_types/draft_export.py::_resolve_doc_type::Exception": 1,
     "src/precis/workers/job_types/draft_refresh.py::_dispatch::Exception": 1,
     "src/precis/workers/job_types/fix_gripe.py::_restricted_env::Exception": 1,

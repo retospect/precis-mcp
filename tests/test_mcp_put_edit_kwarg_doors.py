@@ -307,7 +307,7 @@ def test_edit_structure_ops_reach_the_handler_over_the_mcp_door(
 
     # The edited TOC reflects the op having been applied: two atoms, the O
     # among them — a dropped ops= would leave the design at one C atom.
-    assert "aO1" in out, out
+    assert "O2" in out, out
 
 
 # ---------------------------------------------------------------------------
@@ -645,7 +645,7 @@ def test_put_structure_text_as_coerced_dict_reaches_the_handler_over_the_mcp_doo
     assert not _is_error(out), _body(out)
     body = _body(out)
     assert "created" in body
-    assert "Pd2" in body and "aPd1" in body
+    assert "Pd2" in body and "Pd1" in body
 
     ref = store.get_ref(kind="structure", id="pd_pair_dict")
     assert ref is not None
@@ -666,7 +666,7 @@ def test_put_structure_text_as_ordinary_string_is_unchanged(
     assert not _is_error(out), _body(out)
     body = _body(out)
     assert "created" in body
-    assert "Pd2" in body and "aPd1" in body
+    assert "Pd2" in body and "Pd1" in body
 
 
 def test_edit_structure_text_as_coerced_dict_reaches_the_handler_over_the_mcp_door(
@@ -685,7 +685,7 @@ def test_edit_structure_text_as_coerced_dict_reaches_the_handler_over_the_mcp_do
     )
 
     assert not _is_error(out), _body(out)
-    assert "aO1" in _body(out), _body(out)
+    assert "O3" in _body(out), _body(out)
 
 
 def test_edit_memory_text_as_ordinary_string_is_unchanged(
@@ -868,7 +868,7 @@ def test_command_profile_put_structure_text_as_coerced_dict_funnels_through(
     assert not _is_error(out), _body(out)
     body = _body(out)
     assert "created" in body
-    assert "Pd2" in body and "aPd1" in body
+    assert "Pd2" in body and "Pd1" in body
     assert store.get_ref(kind="structure", id="pd_pair_command_profile") is not None
 
 

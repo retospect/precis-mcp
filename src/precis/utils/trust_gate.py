@@ -185,12 +185,9 @@ def _ruling_float(key: str) -> float | None:
     the settings resolver coerces ``"nan"``/``"inf"`` strings to floats)
     reads as no override too, with one warning per key: a NaN tolerance
     would turn every comparison into a pass."""
-    try:
-        from precis import settings as _settings
+    from precis import settings as _settings
 
-        value, layer = _settings.resolve(key)
-    except Exception:
-        return None
+    value, layer = _settings.resolve(key)
     if layer != "db" or not isinstance(value, int | float) or isinstance(value, bool):
         return None
     result = float(value)
@@ -225,22 +222,17 @@ def gate_settings(*, store: Any = None) -> GateSettings:
     ruling — a genuine relaxation comes as a ruling plus a code change.
     ``store`` names the store to read rulings from (the default resolves
     the bound store)."""
-    min_seeds = 2
-    ruling = False
-    try:
-        from precis import settings as _settings
+    from precis import settings as _settings
 
-        value, layer = _settings.resolve(_GATE_SETTING_MIN_SEEDS, store=store)
-    except Exception:
-        value, layer = None, "default"
+    value, layer = _settings.resolve(_GATE_SETTING_MIN_SEEDS, store=store)
     if (
         layer == "db"
         and isinstance(value, int)
         and not isinstance(value, bool)
         and value >= 2
     ):
-        min_seeds, ruling = value, True
-    return GateSettings(min_seeds=min_seeds, min_seeds_ruling=ruling)
+        return GateSettings(min_seeds=value, min_seeds_ruling=True)
+    return GateSettings()
 
 
 #: The gate parameters a change request may name (gr593140) — the

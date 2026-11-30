@@ -16,6 +16,8 @@ synthetic regression, gr593141). ``workers.job_types.quest_tick`` coordinates
 the loop.
 `failure_class` (gr593138) splits untrusted barrier stamps:
 mechanical requeues under caps, science routes to the agent.
+`compute` preserves engine staleness ahead of seed shortfalls in barrier
+assurance because a rerun must replace the stale evidence.
 
 Package-level invariants (detail lives on the named module):
 

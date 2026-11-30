@@ -8862,7 +8862,8 @@ def _escalate(
         pick = conflict_attempt.meta
         previous_rung = _lanes.rung_index(rungs, pick.get("lane"), pick.get("model"))
         retry_start = min(
-            previous_rung + 1 if previous_rung is not None else attempts, len(rungs) - 1
+            previous_rung + 1 if previous_rung is not None else attempts,
+            len(rungs) - 1,
         )
     else:
         retry_start = _climb_start(
@@ -8888,16 +8889,19 @@ def _escalate(
         # spent rung never clears, so it does not count as runnable
         # there): pick unpinned.
         runs = None
-    idx = next(
-        (
-            i
-            for i in range(start, len(rungs))
-            if rungs[i].lane not in backed
-            and i not in spend_blocked
-            and (runs is None or rungs[i].lane in runs)
-        ),
-        None,
-    )
+    eligible = [
+        i
+        for i in range(start, len(rungs))
+        if rungs[i].lane not in backed
+        and i not in spend_blocked
+        and (runs is None or rungs[i].lane in runs)
+    ]
+    idx = next(iter(eligible), None)
+    if conflict_attempt is not None:
+        # Prefer a stronger model in the Git-writable lane that already
+        # ran the fix, while keeping intervening eligible rungs available.
+        lane = conflict_attempt.meta.get("lane")
+        idx = next((i for i in eligible if rungs[i].lane == lane), idx)
     if idx is None:
         blocked_lanes = sorted(
             {r.lane for r in rungs[start:] if runs is None or r.lane in runs}

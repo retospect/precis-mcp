@@ -341,7 +341,18 @@ def _ledger_warn_cause(lines: list[str], marker: int) -> str:
             break
         cause.append(s)
         j -= 1
-    return " | ".join(reversed(cause))[:_CAUSE_MAX_CHARS]
+    # The lines closest to the marker are the step's own diagnostics —
+    # keep them whole and drop older noise when the join runs long
+    # (a mid-line cut loses the message the operator needs).
+    keep: list[str] = []
+    total = 0
+    for s in cause:  # nearest the marker first
+        extra = len(s) + (3 if keep else 0)  # " | " separators
+        if keep and total + extra > _CAUSE_MAX_CHARS:
+            break
+        keep.append(s)
+        total += extra
+    return " | ".join(reversed(keep))[:_CAUSE_MAX_CHARS]
 
 
 def _fleet_ledger_warnings(log_text: str, sha: str) -> list[str]:

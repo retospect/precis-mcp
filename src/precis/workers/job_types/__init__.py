@@ -29,7 +29,7 @@ brick the worker.
 ``reap_worktrees`` uses the host's reaper for eligibility and the grace
 re-check; its before/after inventories are reporting only.
 
-Slice cleanup and Git-writable retries: :mod:`.run_slice`.
+Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispatch`.
 
 Pre-land asks hold build and review. LAND covers unchanged heads. New
 resolutions need review. FIX on a clean resolution clears the conflict
