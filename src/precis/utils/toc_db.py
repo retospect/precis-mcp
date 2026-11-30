@@ -919,10 +919,16 @@ def _empty_body(*, handle: str, kind: str, scope: tuple[int, int] | None) -> str
             f"# {handle} — no chunks in scope ~{scope[0]}..{scope[1]}\n\n"
             f"Try widening the range or omit scope= for the full TOC."
         )
-    return (
+    body = (
         f"# {handle} — no chunks yet\n\n"
         f"The chunker hasn't produced any body chunks for this {kind}."
     )
+    if kind == "paper":
+        # A stub/card-only paper — ``view='status'`` names the body
+        # state and the last fetch outcome (gr817805: the range-miss
+        # ``next=`` used to land callers on this dead end alone).
+        body += f"\n\ncheck the fetch state: get(id='{handle}', view='status')"
+    return body
 
 
 __all__ = ["build_toc_segments", "cluster_blocks", "render_from_store"]

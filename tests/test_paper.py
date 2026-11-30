@@ -892,6 +892,42 @@ class TestChunks:
             handler.get(id="wang2020state~70..79", q="nitrate")
         assert "3 blocks" in str(exc.value) and "valid: ~0..2" in str(exc.value)
 
+    def test_chunk_range_on_bodyless_stub_points_at_fetch_status(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """gr817805: ``get(id='pa<N>~0..5')`` on a stub (no body chunks)
+        sent callers to ``view='toc'`` — a "no chunks yet" dead end —
+        and four sessions re-probed the same range. The miss now names
+        ``view='status'``, which answers stub/card-only + last fetch
+        outcome."""
+        ref_id = _seed_paper(store, blocks=[])
+        pa = f"pa{ref_id}"
+        with pytest.raises(NotFound) as exc:
+            handler.get(id=f"{pa}~0..5")
+        assert "has no body blocks" in str(exc.value)
+        nxt = str(exc.value.next)
+        assert f"get(id='{pa}', view='status')" in nxt
+        assert "view='toc'" in nxt
+
+    def test_overview_on_bodyless_stub_advertises_status_not_a_dead_read(
+        self, store: Store, handler: PaperHandler
+    ) -> None:
+        """gr817805: the overview's Next block taught
+        ``get(id='pa<N>~0..5')`` even on a ref with no body chunks —
+        a call that deterministically ``NotFound``s. A stub gets the
+        fetch-state read instead, and the budget hint drops the range
+        recipe."""
+        ref_id = _seed_paper(store, blocks=[])
+        pa = f"pa{ref_id}"
+        body = handler.get(id=pa).body
+        assert "0 blocks" in body
+        assert f"{pa}~0..5" not in body
+        assert f"get(id='{pa}', view='status')" in body
+        assert "~<a>..<b>" not in (handler.get(id=pa).result_budget_hint or "")
+        # The advertised call answers on the stub — names the state.
+        status = handler.get(id=pa, view="status").body
+        assert "stub" in status
+
     def test_chunk_header_shows_the_ordinal(
         self, store: Store, handler: PaperHandler
     ) -> None:

@@ -201,6 +201,26 @@ def _pa(ref: Ref) -> str:
     return handle_registry.format_handle(ref.kind, ref.id)
 
 
+def _first_blocks_step(ref: Ref, n_blocks: int) -> tuple[str, str] | None:
+    """The Next-block row for "read the body" — ``~0..5`` when body
+    chunks exist, else the fetch-state read a body-less ref needs.
+
+    Advertising ``~0..5`` on a ref with no body chunks teaches a call
+    that deterministically ``NotFound``s; agents kept executing it and
+    re-probing (gr817805 — four sessions hit the same range on stubs).
+    ``view='status'`` names the stub/card-only state and the last fetch
+    outcome. That view is paper-only — other kinds sharing this handler
+    drop the row rather than name a call their view enum refuses."""
+    if n_blocks:
+        return (f"get(id='{_pa(ref)}~0..5')", "read the first 6 chunks")
+    if ref.kind == "paper":
+        return (
+            f"get(id='{_pa(ref)}', view='status')",
+            "check the fetch state — no body chunks yet",
+        )
+    return None
+
+
 def _blocks_range_not_found(store: Store, ref: Ref, lo: int, hi: int) -> NotFound:
     """``NotFound`` for a ``~LO..HI`` block read past the last block:
     name the paper's block count and its valid range so a probing
@@ -208,10 +228,19 @@ def _blocks_range_not_found(store: Store, ref: Ref, lo: int, hi: int) -> NotFoun
     walked ~70..79, ~80..89, ~90..99 on a shorter paper)."""
     total = store.chunks.count_chunks(ref.id)
     if not total:
+        # A stub/card-only ref: ``view='toc'`` renders only "no chunks
+        # yet" — a dead end the gr817805 callers re-probed ``~0..5``
+        # off. ``view='status'`` names the body state and the last
+        # fetch outcome; it is a paper-only view, other kinds keep the
+        # TOC pointer alone.
+        steps = []
+        if ref.kind == "paper":
+            steps.append(f"get(id='{_pa(ref)}', view='status')")
+        steps.append(f"get(id='{_pa(ref)}', view='toc')")
         return NotFound(
             f"no blocks in {ref.slug} for range ~{lo}..{hi} — "
             f"{ref.slug} has no body blocks",
-            next=f"get(id='{_pa(ref)}', view='toc')",
+            next=steps,
         )
     return NotFound(
         f"no blocks in {ref.slug} for range ~{lo}..{hi} — "
@@ -11414,11 +11443,10 @@ class PaperHandler(Handler):
                 f"get(id='{_pa(ref)}', view='toc')",
                 "see the TOC",
             ),
-            (
-                f"get(id='{_pa(ref)}~0..5')",
-                "read the first 6 chunks",
-            ),
         ]
+        first_blocks = _first_blocks_step(ref, n_blocks)
+        if first_blocks is not None:
+            next_steps.append(first_blocks)
         # BibTeX only makes sense for citable evidence; a spec-role doc
         # (a call-for-proposal) is never cited, so skip the hint.
         if self.spec.corpus_role == "evidence":
@@ -11466,8 +11494,8 @@ class PaperHandler(Handler):
         return Response(
             body=body,
             result_budget_hint=(
-                f"get(id='{_pa(ref)}', view='toc') maps this {ref.kind}; "
-                f"get(id='{_pa(ref)}~<a>..<b>') reads a range"
+                f"get(id='{_pa(ref)}', view='toc') maps this {ref.kind}"
+                + (f"; get(id='{_pa(ref)}~<a>..<b>') reads a range" if n_blocks else "")
             ),
         )
 
@@ -12035,18 +12063,25 @@ class PaperHandler(Handler):
                         f"# {slug} - abstract\n_{title_md(ref.title)}_\n\n"
                         f"_{GENERATED_LABEL}_\n\n{generated}"
                     )
-                    body += render_next_section(
-                        [
-                            (
-                                f"get(id='{_pa(ref)}', view='toc')",
-                                "see the TOC",
-                            ),
+                    abstract_steps = [
+                        (
+                            f"get(id='{_pa(ref)}', view='toc')",
+                            "see the TOC",
+                        ),
+                    ]
+                    n_blocks = self.store.chunks.count_chunks(ref.id)
+                    if n_blocks:
+                        abstract_steps.append(
                             (
                                 f"get(id='{_pa(ref)}~0..5')",
                                 "read the first 6 chunks to check the source text",
-                            ),
-                        ]
-                    )
+                            )
+                        )
+                    else:
+                        first_blocks = _first_blocks_step(ref, n_blocks)
+                        if first_blocks is not None:
+                            abstract_steps.append(first_blocks)
+                    body += render_next_section(abstract_steps)
                     return Response(body=body)
                 # Empty result still teaches the next call shape:
                 # the paper's body is reachable via TOC + chunk
@@ -12056,12 +12091,14 @@ class PaperHandler(Handler):
                 # MINOR-C 2026-05-02).
                 slug = ref.slug or "???"
                 body = f"no abstract on file for {slug}"
-                body += render_next_section(
-                    [
-                        (
-                            f"get(id='{_pa(ref)}', view='toc')",
-                            "see the TOC and pick a section",
-                        ),
+                no_abstract_steps = [
+                    (
+                        f"get(id='{_pa(ref)}', view='toc')",
+                        "see the TOC and pick a section",
+                    ),
+                ]
+                if self.store.chunks.count_chunks(ref.id):
+                    no_abstract_steps += [
                         (
                             f"get(id='{_pa(ref)}~0..5')",
                             "read the first 6 chunks (often include the abstract)",
@@ -12071,7 +12108,13 @@ class PaperHandler(Handler):
                             "search blocks within this paper",
                         ),
                     ]
-                )
+                else:
+                    # A body-less ref: every block scan is a dead end —
+                    # the fetch-state row is the honest pointer.
+                    first_blocks = _first_blocks_step(ref, 0)
+                    if first_blocks is not None:
+                        no_abstract_steps.append(first_blocks)
+                body += render_next_section(no_abstract_steps)
                 return Response(body=body)
             # Strip JATS XML namespace tags (<jats:title>, <jats:p>, …)
             # that some publishers leave in the metadata, then run the
