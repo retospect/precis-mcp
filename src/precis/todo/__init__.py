@@ -7,6 +7,8 @@ Neutral home for what used to be ``todo/views`` and
 Board reads apply ref visibility during recursive walks and before
 aggregation. A hidden intermediate ref ends the walk, so a visible
 descendant cannot reveal the path through it.
+Stale gripe hold counts apply the same fence before counting or limiting
+rows so the overflow count covers only holds the viewer can read.
 
 Flat todo listings apply tag and title filters before limiting results.
 An explicit STATUS filter in index or flat replaces the default live

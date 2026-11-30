@@ -682,7 +682,18 @@ put(kind="todo", mode="plan", args={"template": "gripe-fix", "gripe_id": 42})
 ```
 
 [[precis-factory-submit-help]] has the recipe and how to read the
-outcome. `hold:no-dispatch` keeps a gripe out of the intake.
+outcome. `hold:no-dispatch` keeps a gripe out of the intake. A hold
+needs its why and its until-when: `tag(kind='gripe', id=42,
+add=['hold:no-dispatch'], reason='<why, by whom, review by YYYY-MM-DD>')`.
+Without `reason=`, without a `YYYY-MM-DD` review date in it, or with a
+bare deadline and no why, the tag is refused, and
+`put(tags=['hold:no-dispatch'])` at filing is refused too (file first,
+then hold). Holds older than 14 days list oldest first, with reason,
+review date and setter, on `get(kind='gripe', id='/open')` page one, in
+the work view and at `get(kind='gripe', id='/holds')` (paged with
+`page` / `page_size`; an over-budget page prints an
+`args={'offset': N}` continuation naming the first unshown row; `sort`
+and closure bounds are refused there).
 
 **A session already working in that code** fixes it in its own tree:
 claim it (`tag(kind='gripe', id=42, add=['claimed-by:<you>'])` moves it

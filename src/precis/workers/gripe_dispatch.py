@@ -1882,6 +1882,21 @@ def _route_to_coordinator(
             set_by="system",
             conn=conn,
         )
+        store.append_event(
+            pick.gripe_id,
+            source="system",
+            event="hold",
+            payload={
+                "reason": f"gripe_dispatch routed to the coordinator: {why}"[:400],
+                # Its own field, not text appended after the explanation —
+                # the stale-hold listing displays it separately and must
+                # not lose it to the reason's display-width cut
+                # (td765975 review).
+                "review_by": f"{(datetime.now(UTC) + timedelta(days=14)):%Y-%m-%d}",
+                "tag": "hold:no-dispatch",
+            },
+            conn=conn,
+        )
         finish_mint(store, ref.id, conn=conn)
     ask_id = int(ref.id)
     _append_comment(

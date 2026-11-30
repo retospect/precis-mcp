@@ -313,6 +313,10 @@ class WorkModel:
     n_agents: int
     #: The "unplaced gripes" bucket (td540842 / td541980).
     unplaced_gripes: GripeBlock = field(default_factory=GripeBlock)
+    stale_holds: work_gripes.HoldBlock = field(default_factory=work_gripes.HoldBlock)
+    #: The review age the stale-hold listing applies (gr761331) — the
+    #: ``/work`` page renders it so the heading cannot drift.
+    stale_hold_days: int = work_gripes.HOLD_REVIEW_DAYS
     #: Live job lines with no quest path — the W5 unassigned bucket
     #: (td573299). Rendered lines, same shape as ``QuestBlock.jobs``.
     unassigned_jobs: tuple[str, ...] = ()
@@ -1282,6 +1286,7 @@ def work_model(
         ),
         n_agents=len(agents),
         unplaced_gripes=work_gripes.unplaced_gripes(store, served),
+        stale_holds=work_gripes.stale_holds(store),
         unassigned_jobs=tuple(_board_job_line(r) for r in split.unassigned),
         platform_jobs=len(split.platform),
         platform_summary=", ".join(
@@ -1402,6 +1407,7 @@ def render_work(store: Store, *, now: datetime | None = None) -> Response:
         ]
 
     out.extend(work_gripes.render_unplaced(model.unplaced_gripes))
+    out.extend(work_gripes.render_stale_holds(model.stale_holds))
 
     out += ["", "hosts"]
     if model.hosts:

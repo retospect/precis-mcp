@@ -264,6 +264,24 @@
 </section>
 {% endif %}
 
+{% if model.stale_holds.rows %}
+<section class="mb-6" data-kind="stale-holds">
+  <h2 class="text-sm font-semibold mb-2">Holds to review ({{ model.stale_holds.rows | length }} shown{% if model.stale_holds.hidden %}, +{{ model.stale_holds.hidden }} more{% endif %}) — <code>hold:no-dispatch</code> older than {{ model.stale_hold_days }}d, oldest first</h2>
+  <ul class="rounded-lg border border-line bg-surface divide-y divide-line">
+    {% for h in model.stale_holds.rows %}
+    <li class="px-3 py-1.5 text-sm" data-handle="{{ h.handle }}" data-kind="gripe" data-status="held">
+      <div class="flex items-baseline gap-2">
+        <a href="/eye/{{ h.handle }}" class="font-mono text-xs text-fg-subtle hover:underline">{{ h.handle }}</a>
+        <span class="truncate" title="{{ h.title }}">{{ h.title.split('\n', 1)[0] | truncate(120) }}</span>
+        <span class="ml-auto shrink-0 text-xs text-fg-faint" title="{{ h.since | abs_ts }}">held {{ h.since | ago }} · {{ h.set_by }}{% if h.review_by %} · review by {{ h.review_by }}{% endif %}</span>
+      </div>
+      <div class="text-xs text-fg-secondary truncate">{{ h.reason }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 <section class="mb-6">
   <h2 class="text-sm font-semibold mb-2">Hosts</h2>
   {% if model.hosts %}

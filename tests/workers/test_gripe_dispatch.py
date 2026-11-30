@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import pytest
@@ -11,7 +12,7 @@ from psycopg.types.json import Jsonb
 from precis import settings as psettings
 from precis.plans.lanes import ANY_CLASS, Lane
 from precis.store import Store
-from precis.store.types import Tag
+from precis.store.types import ChunkInsert, Tag
 from precis.workers import gripe_dispatch as gd
 from tests._lane_rows import use_lanes
 from tests._refs import insert_gripe
@@ -2571,3 +2572,48 @@ def test_pass_reports_parked_full_and_picked(
     _gripe(store, "c", prio=1)
     res = gd.run_gripe_dispatch_pass(store, host="h1")
     assert res.extra["parked_full"] is True and res.extra["picked"] == 0
+
+
+def test_prose_only_deny_path_mention_is_not_held(store: Store, two_lanes: Any) -> None:
+    """gr761331 (the gr734983 case): a report that only mentions a deny
+    path in prose mints its chain — no coordinator ask, no hold. The
+    mention rides a ``Goal:`` section — the report shape the classifier
+    actually inspects (td765975)."""
+    _light(store)
+    gid = _gripe(
+        store,
+        "The land step in scripts/ship prints a stale hint; the gripe intake "
+        "should word its refusal better. scripts/ship itself is fine.",
+    )
+    store.chunks.insert_chunks(
+        gid,
+        [
+            ChunkInsert(
+                ord=0,
+                text=(
+                    "Goal: a held gripe says who holds it, why and until "
+                    "when; the land step prints scripts/ship in its refusal "
+                    "hint when the tag is refused."
+                ),
+                meta={"chunk_kind": "gripe_body"},
+            )
+        ],
+    )
+    res = gd.run_gripe_dispatch_pass(store, host="h1")
+    assert "routed" not in res.extra
+    assert [m["gripe"] for m in res.extra["minted"]] == [gid]
+    tags = [str(t.value) for t in store.tags_for(gid) if t.namespace == "open"]
+    assert "hold:no-dispatch" not in tags
+
+
+def test_dispatcher_hold_carries_its_reason(store: Store, two_lanes: Any) -> None:
+    """gr761331: the route's own hold records why and until when, for the
+    stale listing — the review date is its own payload field so the
+    reason's display cut cannot hide it (td765975 review)."""
+    _light(store)
+    gid = _gripe(store, "Fix: add a --remote flag to scripts/ship")
+    gd.run_gripe_dispatch_pass(store, host="h1")
+    (ev,) = store.events_for(gid, event="hold")
+    assert ev.source == "system"
+    assert "scripts/ship" in ev.payload["reason"]
+    assert re.fullmatch(r"20\d{2}-\d{2}-\d{2}", ev.payload["review_by"])

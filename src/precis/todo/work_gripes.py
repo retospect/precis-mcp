@@ -28,8 +28,9 @@ HTML (``data-handle``, ``/eye`` link), so the two cannot drift.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from precis.store._secret_scope import secret_fence, secret_fence_for
@@ -295,6 +296,237 @@ def unplaced_gripes(store: Store, served: set[int]) -> GripeBlock:
     )
 
 
+#: A ``hold:no-dispatch`` older than this many days is listed for review.
+HOLD_REVIEW_DAYS = 14
+HOLD_TAG = "hold:no-dispatch"
+#: The ``ref_events`` row a hold's ``reason=`` rides on (payload ``reason``).
+HOLD_EVENT = "hold"
+
+#: A review date inside a hold reason: ``review by 2026-12-01``,
+#: ``until 2026-12-01``, … — word-bounded so version-looking prose
+#: (``fix-2026-12``) is not read as a date.
+_REVIEW_DATE = re.compile(
+    r"\b(?:review(?:\s+(?:by|on|at))?|until|till|by)\s*:?\s*"
+    r"(?<!\d)(20\d{2}-\d{2}-\d{2})(?!\d)",
+    re.IGNORECASE,
+)
+#: Longest rendered hold line, in UTF-8 bytes — bounds one row's cost so
+#: the budget fit below can reserve for the frame and still emit every
+#: selected row whole (td765975 review).
+HOLD_LINE_BYTES = 300
+HOLD_PAGE_MAX = 50
+#: Bytes of the hold section that are not rows — the leading blank, the
+#: header and the continuation line — reserved before rows are fitted so
+#: all three emit whole under the budget (td765975 review).
+HOLD_FRAME_BYTES = 320
+#: Slack a caller leaves under the effective result cap for the runtime's
+#: hint/cost suffix (mirrors memory's ``_PAGED_FOOTER_BYTES``): the fitted
+#: section plus that suffix stays under the cap, so the generic line cut
+#: never engages and the continuation is never the line it removes.
+HOLD_FIT_RESERVE = 400
+#: Alphabetic characters a hold reason must carry beyond its review-date
+#: expression — a bare deadline (``until 2026-12-01``) says when, not why
+#: (td765975 review).
+_HOLD_WHY_MIN_LETTERS = 3
+
+
+def hold_review_date(reason: str) -> str | None:
+    """The ``YYYY-MM-DD`` review date a hold reason must carry (td765975:
+    a hold without a date outlives its cause silently — the tag door
+    refuses those, and the listing displays the date as its own field so
+    a long reason cannot hide it)."""
+    for m in _REVIEW_DATE.finditer(reason):
+        try:
+            date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        return m.group(1)
+    return None
+
+
+def hold_reason_has_why(reason: str) -> bool:
+    """The reason says why the hold exists, not only until when — what
+    remains once every review-date expression is removed still carries
+    prose (td765975 review: ``until 2026-12-01`` alone is a deadline,
+    not a reason)."""
+    rest = _REVIEW_DATE.sub(" ", reason)
+    return sum(c.isalpha() for c in rest) >= _HOLD_WHY_MIN_LETTERS
+
+
+@dataclass(frozen=True)
+class HoldRow:
+    """One open gripe held ``hold:no-dispatch`` past the review age."""
+
+    handle: str
+    title: str
+    since: datetime
+    set_by: str
+    reason: str
+    #: The ``YYYY-MM-DD`` review date, as its own field — never cut by
+    #: the display-width truncation that bounds ``reason`` (td765975).
+    review_by: str | None = None
+
+
+@dataclass(frozen=True)
+class HoldBlock:
+    """Oldest visible holds and the number of newer visible holds omitted."""
+
+    rows: tuple[HoldRow, ...] = ()
+    hidden: int = 0
+
+
+HOLD_PAGE = 50
+
+
+def stale_holds(
+    store: Store,
+    *,
+    page: int = 1,
+    per_page: int = HOLD_PAGE,
+    offset: int | None = None,
+) -> HoldBlock:
+    """Visible open gripes whose ``hold:no-dispatch`` is older than 14 days,
+    oldest hold first, with the reason, who set it and the review date.
+    Who-set-it prefers the same hold event as the reason, then
+    ``ref_tags.principal`` (``slice:…``/``user:…``/``worker:…``, migration
+    0287) over the closed-actors ``set_by``; the reason is the newest
+    ``hold`` event at/after the tag row's ``created_at`` — a hold lifted
+    and re-set never inherits the earlier hold's reason — and reads
+    ``(none recorded)`` for a hold set before reasons were required. The
+    review date rides only the event's ``review_by`` field — an event
+    written before that field existed shows none, and the reason text is
+    never re-parsed for one (gr761331 review, td765975). ``offset``
+    resumes the oldest-first walk at an exact row — the continuation a
+    budget-fitted page prints — and wins over ``page`` (td765975 review)."""
+    terminal = _terminal_tags()
+    page = max(page, 1)
+    per_page = max(1, min(per_page, HOLD_PAGE_MAX))
+    off = (page - 1) * per_page if offset is None else max(0, offset)
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT r.ref_id, r.title, rt.created_at,
+                   COALESCE(
+                     (SELECT e.payload->>'set_by' FROM ref_events e
+                       WHERE e.ref_id = r.ref_id AND e.event = %s
+                         AND e.ts >= rt.created_at
+                       ORDER BY e.event_id DESC LIMIT 1),
+                     rt.principal, rt.set_by) AS set_by,
+                   (SELECT e.payload->>'reason' FROM ref_events e
+                     WHERE e.ref_id = r.ref_id AND e.event = %s
+                       AND e.ts >= rt.created_at
+                     ORDER BY e.event_id DESC LIMIT 1),
+                   (SELECT NULLIF(e.payload->>'review_by', '')
+                     FROM ref_events e
+                     WHERE e.ref_id = r.ref_id AND e.event = %s
+                       AND e.ts >= rt.created_at
+                     ORDER BY e.event_id DESC LIMIT 1),
+                   count(*) OVER () AS total
+            FROM refs r
+            JOIN ref_tags rt ON rt.ref_id = r.ref_id
+            JOIN tags t ON t.tag_id = rt.tag_id
+            WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+              AND {secret_fence("r", path="stale_holds")}
+              AND t.namespace = 'OPEN' AND t.value = %s
+              AND rt.created_at < now() - make_interval(days => %s)
+              AND NOT EXISTS (
+                SELECT 1 FROM ref_tags x JOIN tags xt ON xt.tag_id = x.tag_id
+                WHERE x.ref_id = r.ref_id
+                  AND xt.namespace || ':' || xt.value = ANY(%s))
+            ORDER BY rt.created_at, r.ref_id
+            LIMIT %s OFFSET %s
+            """,
+            (
+                HOLD_EVENT,
+                HOLD_EVENT,
+                HOLD_EVENT,
+                HOLD_TAG,
+                HOLD_REVIEW_DAYS,
+                terminal,
+                per_page,
+                off,
+            ),
+        ).fetchall()
+    return HoldBlock(
+        rows=tuple(
+            HoldRow(
+                handle=_handle(int(rid)),
+                title=title or "",
+                since=since,
+                set_by=str(set_by or "?"),
+                reason=str(reason or "(none recorded)"),
+                review_by=review_by,
+            )
+            for rid, title, since, set_by, reason, review_by, _ in rows
+        ),
+        hidden=max(rows[0][-1] - off - len(rows), 0) if rows else 0,
+    )
+
+
+def _hold_line(h: HoldRow) -> str:
+    review = f" — review by {h.review_by}" if h.review_by else ""
+    line = (
+        f"  {h.handle} since {h.since:%Y-%m-%d} by {h.set_by}{review} — "
+        f"{h.reason[:160]} — {_first_line(h.title, 60)}"
+    )
+    return (
+        line.encode()[:HOLD_LINE_BYTES].decode(errors="ignore")
+        if len(line.encode()) > HOLD_LINE_BYTES
+        else line
+    )
+
+
+def render_stale_holds(
+    holds: HoldBlock,
+    *,
+    offset: int = 0,
+    budget: int | None = None,
+    min_rows: int = 1,
+) -> list[str]:
+    """The stale-hold section as MCP text lines (empty for none).
+
+    ``offset`` is the walk row ``holds.rows[0]`` sits at; the continuation
+    names ``offset + shown`` so the next page starts at the first unshown
+    row. With ``budget`` (bytes for the whole section) the rows are fitted
+    so the frame — header and continuation — plus every emitted row lands
+    under it whole: the runtime's byte cut then never removes the
+    continuation, and no shown row is counted that the cut would drop
+    (td765975 review). ``min_rows=1`` keeps the first row even over budget
+    so a paged walk always advances; a caller appending the section to a
+    larger listing passes ``min_rows=0`` and may show none.
+    """
+    if not holds.rows:
+        return []
+    lines = [_hold_line(h) for h in holds.rows]
+    shown = len(lines)
+    if budget is not None:
+        room = budget - HOLD_FRAME_BYTES
+        used = 0
+        shown = 0
+        for line in lines:
+            cost = len(line.encode("utf-8")) + 1
+            if shown >= min_rows and used + cost > room:
+                break
+            used += cost
+            shown += 1
+    remaining = holds.hidden + (len(lines) - shown)
+    overflow = f", +{remaining} more" if remaining else ""
+    out = [
+        "",
+        f"holds to review ({shown} shown{overflow}) — {HOLD_TAG} older than "
+        f"{HOLD_REVIEW_DAYS}d, oldest first; lift one with "
+        "tag(kind='gripe', id=N, remove=['hold:no-dispatch'])",
+    ]
+    if remaining:
+        out.insert(
+            2,
+            f"  more holds: get(kind='gripe', id='/holds', "
+            f"args={{'offset': {offset + shown}}})",
+        )
+    out.extend(lines[:shown])
+    return out
+
+
 def render_unplaced(block: GripeBlock) -> list[str]:
     """The unplaced bucket as MCP text lines (empty for an empty block)."""
     if not block.rows:
@@ -308,15 +540,24 @@ def render_unplaced(block: GripeBlock) -> list[str]:
 
 
 __all__ = [
+    "HOLD_FIT_RESERVE",
+    "HOLD_PAGE",
+    "HOLD_PAGE_MAX",
     "MAX_GRIPES_PER_ROOT",
     "UNPLACED_SHOWN",
     "GripeBlock",
     "GripeRow",
+    "HoldBlock",
+    "HoldRow",
     "gripes_by_thread",
+    "hold_reason_has_why",
+    "hold_review_date",
     "render_gripe_rows",
     "render_root_gripes",
+    "render_stale_holds",
     "render_unplaced",
     "root_gripes",
+    "stale_holds",
     "thread_slugs",
     "unplaced_gripes",
 ]

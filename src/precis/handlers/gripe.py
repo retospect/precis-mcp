@@ -103,6 +103,17 @@ Surface (see ``precis-gripe-help``):
   a ``stale: unpicked Nd`` card line, an ``unpicked Nd`` column in lists
   and search hits, and an ``N unpicked ≥14d`` clause in the age summary
   (gr520909; derived per read, pickup clears it).
+- ``hold:no-dispatch`` needs ``reason=`` carrying the why and a review
+  date (``YYYY-MM-DD``) — a bare, dateless or deadline-only hold is
+  refused with the fix named, also at ``put`` time; the reason, review
+  date and setter ride a ``hold`` event. Holds older than 14d list
+  oldest first on ``/open`` page one, the work view and the paged
+  ``/holds`` view (``page`` / ``page_size`` / ``offset`` honored,
+  ``sort`` and closure bounds refused); each page is fitted to the
+  effective result budget, so its continuation names the first unshown
+  row exactly and the runtime's byte cut never removes it (gr761331,
+  td765975 review); the dispatcher's coordinator hold carries its
+  review date as its own field.
 """
 
 from __future__ import annotations
@@ -120,6 +131,8 @@ from typing import Any, ClassVar, NamedTuple
 
 import psycopg.errors
 
+from precis import principal
+from precis._result_budget import result_context_cap
 from precis.corrected_call import retry_call
 from precis.errors import (
     BadInput,
@@ -162,6 +175,16 @@ from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store import Store, Tag
 from precis.store.types import ChunkInsert, Ref
+from precis.todo.work_gripes import (
+    HOLD_FIT_RESERVE,
+    HOLD_PAGE,
+    HOLD_PAGE_MAX,
+    HOLD_TAG,
+    hold_reason_has_why,
+    hold_review_date,
+    render_stale_holds,
+    stale_holds,
+)
 from precis.utils import gripe_order, record_frame
 from precis.utils.db_retry import retry_locked
 from precis.utils.friction_reflect import RO_FRICTION_PREFIX
@@ -296,12 +319,29 @@ _PUT_UNTIL: RequestState[Any] = RequestState("precis_gripe_put_until", None)
 _PARK_UNTIL: RequestState[dict[str, Any] | None] = RequestState(
     "precis_gripe_park_until", None
 )
+#: The ``hold:no-dispatch`` ``reason=`` rides the tag call into
+#: ``_after_tag_mutation`` — request-scoped like ``_PARK_UNTIL`` — so the
+#: ``hold`` event commits inside the tag edit's own transaction.
+_HOLD_REASON: RequestState[str | None] = RequestState("precis_gripe_hold_reason", None)
 #: Chunk-meta a comment-append ``put`` stamps on the new comment —
 #: request-scoped like ``_PUT_UNTIL`` (gr673558: ``unpark_gripe`` binds
 #: ``_UNPARK_NOTICE_META`` so its wake line reads as a system notice).
 _PUT_COMMENT_META: RequestState[dict[str, Any] | None] = RequestState(
     "precis_gripe_put_comment_meta", None
 )
+
+
+def _is_hold_tag(spelling: str) -> bool:
+    """``hold:no-dispatch`` in any spelling ``Tag.parse_strict`` accepts:
+    the ``OPEN:`` display sentinel strips there and open values lowercase
+    on parse, so ``OPEN:hold:no-dispatch`` and ``hold:No-Dispatch`` land
+    the same canonical tag — the reason gate judges that, not the raw
+    string (gr761331 review, td765975)."""
+    s = spelling.strip()
+    if s.startswith("OPEN:"):
+        s = s[len("OPEN:") :]
+    return s.lower() == HOLD_TAG
+
 
 #: The 0176 deferred trigger's refusal text. ``gripe_status_check()``
 #: holds the *database's* STATUS vocabulary — a value this build's
@@ -768,12 +808,13 @@ class GripeHandler(NumericRefHandler):
             "batch",
             "parked",
             "held",
+            "holds",
             "done",
             "stats",
         )
 
     paged_list_views: ClassVar[frozenset[str]] = frozenset(
-        {"open", "wontfix", "parked", "done", "held"}
+        {"open", "wontfix", "parked", "done", "held", "holds"}
     )
 
     def _list_view(
@@ -785,19 +826,56 @@ class GripeHandler(NumericRefHandler):
         sort: str | None = None,
         closed_since: str | None = None,
         closed_until: str | None = None,
+        offset: int | None = None,
     ) -> Response | None:
         size = 20 if page_size is None else page_size
-        offset = (page - 1) * size
+        list_offset = (page - 1) * size
         closed_after = _parse_window_bound(closed_since, "closed_since")
         closed_before = _parse_window_bound(closed_until, "closed_until")
         closed_given = closed_after is not None or closed_before is not None
-        if closed_given and view in ("open", "parked", "recent"):
+        if closed_given and view in ("open", "parked", "recent", "holds"):
             raise BadInput(
                 f"args={{'closed_since'/'closed_until'}} bound a closure "
                 f"window — '/{view}' is the live shelf, not a closed list",
                 next="get(kind='gripe', id='/done', "
                 "args={'closed_since': '<ISO>', 'closed_until': '<ISO>'})",
             )
+        if view == "holds":
+            # gr761331: the stale-hold list /open shows page one of, paged
+            # oldest-first for the overflow. ``page_size`` is honored;
+            # ``offset`` resumes the walk at an exact row (the
+            # continuation a fitted page prints); ``sort`` is already
+            # refused at the get door (not a sortable view) and closure
+            # bounds are refused above with the other live shelves
+            # (td765975 review).
+            size = HOLD_PAGE if page_size is None else page_size
+            if size > HOLD_PAGE_MAX:
+                # Each page must fit the MCP byte cap whole, so the next
+                # page's offset is exactly the rows delivered.
+                raise BadInput(
+                    f"page_size={size} exceeds the /holds cap of {HOLD_PAGE_MAX}",
+                    next="get(kind='gripe', id='/holds', "
+                    f"args={{'page_size': {HOLD_PAGE_MAX}}})",
+                )
+            off = (page - 1) * size if offset is None else offset
+            block = stale_holds(self.store, per_page=size, offset=off)
+            if not block.rows:
+                if off > 0:
+                    return Response(
+                        body=f"no holds past offset {off} — "
+                        "get(kind='gripe', id='/holds') starts the list"
+                    )
+                return Response(body="no holds past the review age")
+            # Fit rows + continuation to the effective result budget
+            # (td765975 review): the runtime's byte cut then never removes
+            # the continuation, and the offset it names is exactly the
+            # first unshown row — a cut page can no longer skip holds.
+            lines = render_stale_holds(
+                block,
+                offset=off,
+                budget=max(700, result_context_cap() - HOLD_FIT_RESERVE),
+            )
+            return Response(body="\n".join(lines).strip("\n"))
         if view == "parked":
             if sort is not None:
                 raise BadInput(
@@ -838,7 +916,7 @@ class GripeHandler(NumericRefHandler):
             tags,
             page_size=size,
             page=page,
-            offset=offset,
+            offset=list_offset,
             sort=sort or ("drain" if view == "open" else "recency"),
             exclude_tags=exclude,
             more_call=f"get(kind='gripe', id='/{view}', args={{{{{more_args}}}}})",
@@ -866,11 +944,29 @@ class GripeHandler(NumericRefHandler):
                     fallback += f", sort={sort!r}"
                 fallback += ")"
             resp = replace(resp, body=resp.body + f"\nfallback: {fallback}")
+        trailer = (
+            "\nbatch-read: get(kind='gripe', id=[<ids>], view='body'|'full') · "
+            "cohort: search(kind='gripe', status='<status>', view='full')"
+        )
+        holds: list[str] = []
+        if view == "open" and page == 1:
+            # The appended holds section fits what the listing leaves of
+            # the effective budget (td765975 review): a runtime byte cut
+            # would otherwise decapitate the section, hiding its rows or
+            # its continuation. ``min_rows=0`` — the section may shrink to
+            # its header + the exact ``/holds`` offset continuation.
+            room = (
+                result_context_cap()
+                - HOLD_FIT_RESERVE
+                - len(resp.body.encode("utf-8"))
+                - len(trailer.encode("utf-8"))
+            )
+            holds = render_stale_holds(
+                stale_holds(self.store), offset=0, budget=room, min_rows=0
+            )
         return replace(
             resp,
-            body=resp.body
-            + "\nbatch-read: get(kind='gripe', id=[<ids>], view='body'|'full') · "
-            "cohort: search(kind='gripe', status='<status>', view='full')",
+            body=resp.body + "\n".join(["", *holds]).rstrip("\n") + trailer,
         )
 
     def _list_summary(
@@ -1859,6 +1955,44 @@ class GripeHandler(NumericRefHandler):
         add, status_readings = alias_status_tags(add, kind=self.kind)
         readings += status_readings
         readings = [*readings, *self._check_thread_tags(add, id=id)]
+        holding = any(_is_hold_tag(t) for t in add or ())
+        if holding and not (reason or "").strip():
+            raise BadInput(
+                "hold:no-dispatch needs a reason: who holds the gripe, why, "
+                "and until when — a bare hold outlives its cause",
+                next=(
+                    f"tag(kind={self.kind!r}, id={id}, add=['hold:no-dispatch'], "
+                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                ),
+            )
+        if holding and hold_review_date(reason or "") is None:
+            # td765975 review: a nonblank reason with no review date still
+            # lets a hold outlive its cause silently — the date is when the
+            # hold comes back up for review (lifting stays a manual tag
+            # remove), and the stale-hold listing displays it as its own
+            # field.
+            raise BadInput(
+                "hold:no-dispatch needs a review date (YYYY-MM-DD) in "
+                "reason= — the date is when the hold comes back up for "
+                "review; lifting it stays a manual tag remove",
+                next=(
+                    f"tag(kind={self.kind!r}, id={id}, add=['hold:no-dispatch'], "
+                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                ),
+            )
+        if holding and not hold_reason_has_why(reason or ""):
+            # td765975 review: a deadline alone ('until 2026-12-01') says
+            # when, not why — the reason must still explain the hold once
+            # the date expression is removed.
+            raise BadInput(
+                "hold:no-dispatch needs the why as well as the until-when "
+                "— reason= naming only a review date never says why the "
+                "gripe is held",
+                next=(
+                    f"tag(kind={self.kind!r}, id={id}, add=['hold:no-dispatch'], "
+                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                ),
+            )
         park_until = self._resolve_parked_until(id, add, until=until, meta=meta)
         if isinstance(id, list):
             with _translate_status_check():
@@ -1938,7 +2072,15 @@ class GripeHandler(NumericRefHandler):
             held = {str(t) for t in self.store.tags_for(self._coerce_id(id))}
             if {"STATUS:needs_spec", "reto:ask"} <= held:
                 remove = [*(remove or []), "reto:ask"]
-        with _PARK_UNTIL.bind(park_until), _translate_status_check():
+        # ``_HOLD_REASON`` lets ``_after_tag_mutation`` write the ``hold``
+        # event inside the tag edit's own transaction — a batch re-entry
+        # through ``_tag_batch`` writes it once per id, and a refusal
+        # deeper in the edit never leaves a reason row orphaned (td765975).
+        with (
+            _PARK_UNTIL.bind(park_until),
+            _HOLD_REASON.bind(reason),
+            _translate_status_check(),
+        ):
             return interpreted(
                 super().tag(id=id, add=add, remove=remove, reason=reason, **_kw),
                 readings,
@@ -2328,6 +2470,29 @@ class GripeHandler(NumericRefHandler):
         guards.stamp_claim_lease(conn, ref_id, added)
         if any(str(t) in _RESOLVED_REQUIRED_TAGS for t in added):
             guards.release_claims(conn, ref_id)
+        if any(t.namespace == "open" and t.value == HOLD_TAG for t in added):
+            # gr761331: the ``reason=`` the tag door required lands here,
+            # in the tag edit's own transaction — the stale-hold listing
+            # reads the newest ``hold`` event at/after the tag row's
+            # ``created_at``.
+            self.store.append_event(
+                ref_id,
+                source="agent",
+                event="hold",
+                payload={
+                    "reason": (_HOLD_REASON.get() or "").strip()[:400],
+                    # The review date is its own field so the listing
+                    # never loses it to the reason's display-width cut
+                    # (td765975 review).
+                    "review_by": hold_review_date(_HOLD_REASON.get() or ""),
+                    # The setter rides the same event as the reason, so the
+                    # listing never pairs one write's reason with another's
+                    # setter after concurrent hold writes (td765975).
+                    "set_by": principal.current(),
+                    "tag": HOLD_TAG,
+                },
+                conn=conn,
+            )
         terminal = next(
             (str(t).split(":", 1)[1] for t in added if str(t) in _TERMINAL_STATUS_TAGS),
             None,
@@ -2543,6 +2708,20 @@ class GripeHandler(NumericRefHandler):
                 "friction report filed STATUS:held for the friction grouping lane"
             )
         parsed_extra_tags = [Tag.parse_strict(t, kind=self.kind) for t in (tags or [])]
+        if any(
+            t.namespace == "open" and t.value == HOLD_TAG for t in parsed_extra_tags
+        ):
+            # gr761331: a hold needs its reason — ``put`` carries no
+            # ``reason=``, so a filed-held gripe is refused with the
+            # follow-up tag call that takes one.
+            raise BadInput(
+                f"hold:no-dispatch needs a reason — file the {self._sense()} "
+                "first, then hold it (a bare hold outlives its cause)",
+                next=(
+                    f"tag(kind={self.kind!r}, id=<new id>, add=['hold:no-dispatch'], "
+                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                ),
+            )
         # Capture the reader's replay evidence before opening the write
         # transaction, so a ledger outage cannot abort gripe creation.
         route: list[dict[str, Any]] | None = None
@@ -3175,6 +3354,10 @@ class GripeHandler(NumericRefHandler):
         # own-signature args= gate admits it, then forwarded to the base.
         tag_prefixes: Any = ...,
         block_offset: int | str | None = None,
+        # ``args={'offset': N}`` resumes the ``/holds`` stale-hold walk at
+        # an exact row — the continuation a budget-fitted page prints
+        # (gr761331, td765975 review).
+        offset: int | str | None = None,
         **_kw: Any,
     ) -> Response:
         export_start = None
@@ -3264,6 +3447,53 @@ class GripeHandler(NumericRefHandler):
                     next=(f"get(kind='gripe', id='/open', args={{'sort': {sort!r}}})"),
                 )
             _kw["sort"] = sort
+        if offset is not None:
+            # The ``/holds`` walk's exact resume row — page= can't express
+            # it once a budget-fitted page has shown fewer rows than it
+            # fetched (td765975 review: the page-2 link used to skip them).
+            if id != "/holds":
+                raise BadInput(
+                    "args={'offset': N} resumes the '/holds' stale-hold "
+                    f"walk only, not id={id!r}",
+                    next="get(kind='gripe', id='/holds', args={'offset': 0})",
+                )
+            self._check_list_id_view(id, view)
+            if page not in (None, 1):
+                raise BadInput(
+                    "args={'offset': N} already names the row to resume "
+                    "at — it takes no page=",
+                    next="get(kind='gripe', id='/holds', args={'offset': N})",
+                )
+            if q is not None:
+                raise BadInput(
+                    "args={'offset': N} resumes the '/holds' walk — it takes no q=",
+                    next="get(kind='gripe', id='/holds', args={'offset': N})",
+                )
+            try:
+                off = int(str(offset))
+            except (TypeError, ValueError):
+                off = -1
+            if off < 0:
+                raise BadInput(
+                    f"offset= must be a non-negative integer, got {offset!r}",
+                    next="get(kind='gripe', id='/holds', args={'offset': 0})",
+                )
+            # td765975 review: this intercept answers ahead of the base's
+            # paged route, so page/page_size never met the selectors gate
+            # — a string or non-integral page_size reached ``_list_view``
+            # raw (a TypeError at the cap compare) and page_size<=0
+            # silently clamped to 1. Parse and refuse exactly as the paged
+            # ``/holds`` route does.
+            _, ps = self._check_list_selectors("holds", page, page_size)
+            holds_resp = self._list_view(
+                "holds",
+                page_size=ps,
+                closed_since=closed_since,
+                closed_until=closed_until,
+                offset=off,
+            )
+            assert holds_resp is not None, "the /holds branch always answers"
+            return holds_resp
         raw_view = view
         view = plain_listing_view(view, ())
         if (r := self._route_find(id=id, view=view, q=q)) is not None:
