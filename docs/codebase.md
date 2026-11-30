@@ -87,8 +87,10 @@ Private study activity is a non-ref exception to the corpus model:
 study answers and synced Anki review timestamps in dedicated tables, outside chunks, embeddings and public graph
 search. `user_context` binds stable authenticated account IDs; `mcp_identity`
 stores revocable per-user bearer digests. Each `web_users` account points
-(via `web_user_key_memory`) to one key-memory ref shared by its MCP grants and tokens. The `learning` handler and web page
-share that store. `runtime.private` routes the kinds in the `private_kinds`
+(via `web_user_key_memory`) to one key-memory ref shared by its MCP grants and
+tokens. The authenticated `/settings` editor uses the same ref, startup
+instruction and audited body-write path. The `learning` handler and web page
+share the study activity store. `runtime.private` routes the kinds in the `private_kinds`
 registry (learning and gtd today) around shared payload ledgers and continuation
 caches; learning events record engagement, never concept mastery.
 

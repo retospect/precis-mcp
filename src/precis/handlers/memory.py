@@ -3913,6 +3913,44 @@ class MemoryHandler(AuditedRetirementHandler):
                 ),
             ) from exc
 
+    def editor_body(self, ref: Ref) -> tuple[str, str]:
+        """Return editable prose and a revision token for an interactive editor."""
+        raw = self._body_text(ref)
+        return self._display_body(ref, raw), self._body_display_policy(raw, "")[
+            "sha256"
+        ]
+
+    def save_editor_body(
+        self,
+        ref: Ref,
+        text: str,
+        *,
+        revision: str,
+        source: str,
+        reason: str | None = None,
+    ) -> None:
+        """Save the prose of an authorized ref against the editor's snapshot."""
+        raw = self._body_text(ref)
+        if self._body_display_policy(raw, "")["sha256"] != revision:
+            raise BadInput(
+                f"Memory me{ref.id} changed while you were editing.",
+                next="Review the current body and reapply your changes.",
+            )
+        clean = mask_secrets(text.replace("\r\n", "\n").replace("\r", "\n"))
+        if clean == self._display_body(ref, raw):
+            return
+        self._write_body(
+            ref.id,
+            clean,
+            new_title=None,
+            meta_patch={},
+            expected_body=raw,
+            exact_body=True,
+            source=source,
+            misses=self._attribution_misses(clean),
+            reason=reason,
+        )
+
     def _write_body(
         self,
         ref_id: int,
@@ -3930,6 +3968,7 @@ class MemoryHandler(AuditedRetirementHandler):
         deferred_out: list[int] | None = None,
         derived_title_out: list[str] | None = None,
         repointed_out: list[ChunkLinkRehome] | None = None,
+        source: str = "agent",
     ) -> str | None:
         """The one body-write path shared by every edit mode.
 
@@ -3981,7 +4020,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     ref_id,
                     new_text,
                     chunk_kind=_BODY_KIND,
-                    source="agent",
+                    source=source,
                     reason=reason.strip() if reason and reason.strip() else None,
                     op=op,
                     conn=conn,
