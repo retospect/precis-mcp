@@ -368,12 +368,18 @@ search(kind="todo", q="abstract draft")
 search(kind="todo", q="precis-v2 review", tags=["STATUS:open"])
 search(kind="todo", q="reviewer", tags=["STATUS:open", "project:precis-v2"])
 search(kind="todo", view="index", tags=["reto:ask"])
+search(kind="todo", q="verdict", scope="td777364")  # inside one todo's subtree
+search(kind="todo", view="index", q="verdict", scope="td777364", page_size=3)
 ```
 
 `tags=` filters with AND semantics. In ordinary search, combine with
 `q=` to rank inside the filtered set. In `index`, `flat`, `active`,
 `doing` and `done`, each whitespace-separated term in `q=` must occur
-in the title (case-insensitive).
+in the title (case-insensitive). `scope=` narrows ordinary search and the
+`count`, `index` and `flat` views to one todo's subtree — an int, a `td<N>`/`todo:N`
+handle, or a memory handle (`me<N>` unions its `plan-of` subtrees); on
+`view='doable'` it is the `under=` spelling, and the other tree views
+refuse it (see [[precis-todo-tree-help]]).
 
 A positive or negated `STATUS:` filter (e.g. `STATUS:done` or
 `!STATUS:done`) lifts the live-status default in `index` and `flat`.

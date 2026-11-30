@@ -239,10 +239,11 @@ tagged (e.g. `spec:<slug>`).
 
 | Todo search views | Accepted filters | Filters that raise `BadInput` |
 |---|---|---|
-| `index`, `flat`, `active`, `doing`, `done` | `tags=` and `q=` | |
-| `doable` | `tags=` | `q=` |
-| `reto-queue` | `q=` | `tags=` |
-| Other tree views | | `tags=` and `q=` |
+| `index`, `flat` | `tags=`, `q=` and `scope=` | |
+| `active`, `doing`, `done` | `tags=` and `q=` | `scope=` |
+| `doable` | `tags=` and `scope=` | `q=` |
+| `reto-queue` | `q=` | `tags=` and `scope=` |
+| Other tree views | | `tags=`, `q=` and `scope=` |
 
 `under=` scopes by subtree: a todo id/handle lists that subtree's
 leaves; a memory handle (`me<N>`) resolves the `plan-of` todos of the
@@ -250,6 +251,14 @@ memory and its `part-of` spec roots, then unions their subtrees — so
 `get(kind='memory', id='me<programme>')` plus this one search answers
 "next doable slice in programme X" when each spec root's plan todo is
 bound with `link(kind='todo', id=<td>, target='me<spec>', rel='plan-of')`.
+
+`scope=` is the same subtree narrowing on the default `q=`/`tags=`
+search and the `count`, `index` and `flat` views:
+`search(kind="todo", q="…", scope="td<todo>")`
+searches only that todo's subtree — a memory handle (`scope="me<N>"`)
+unions its `plan-of` subtrees, exactly as `under=` resolves them.
+Index and flat apply the subtree filter before the row limit.
+On `view='doable'` `scope=` is the `under=` spelling.
 
 "Doable" = leaf with no live children, status open / doing, no
 open blocked-by links, no `waiting-for:*` tag, no `ask-user`

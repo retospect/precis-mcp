@@ -481,9 +481,10 @@ class TodoView(StrEnum):
     COORDINATOR = "coordinator"
 
 
-def _doable_under_ids(store: Store, raw: Any) -> list[int]:
-    """Resolve ``view='doable'``'s ``under=`` to the todo roots whose
-    subtrees the leaf walk unions.
+def _doable_under_ids(store: Store, raw: Any, *, param: str = "under") -> list[int]:
+    """Resolve ``view='doable'``'s ``under=`` — or ``search``'s ``scope=``
+    (gr817804; ``param`` names the caller-facing knob the errors cite) —
+    to the todo roots whose subtrees the leaf walk unions.
 
     An integer (or ``td<N>``/``todo:N``) scopes one subtree as before.
     A memory handle (``me<N>``/``memory:N``) scopes the union of the
@@ -492,6 +493,12 @@ def _doable_under_ids(store: Store, raw: Any) -> list[int]:
     specs in memory, one ``get(kind='memory')`` plus this search
     answers it without the caller knowing a todo-root handle.
     """
+    example = (
+        "search(kind='todo', view='doable', "
+        "args={'under': 'me<spec-or-programme root>'})"
+        if param == "under"
+        else "search(kind='todo', q='…', scope='td<todo id>')"
+    )
     try:
         return [int(raw)]
     except (TypeError, ValueError):
@@ -502,18 +509,16 @@ def _doable_under_ids(store: Store, raw: Any) -> list[int]:
         target = parse_link_target(str(raw), store=store)
     except (BadInput, NotFound) as exc:
         raise BadInput(
-            f"under must be a todo id or a memory handle, got {raw!r}",
-            next="search(kind='todo', view='doable', "
-            "args={'under': 'me<spec-or-programme root>'})",
+            f"{param} must be a todo id or a memory handle, got {raw!r}",
+            next=example,
         ) from exc
     if target.kind == "todo":
         return [target.ref_id]
     if target.kind != "memory":
         raise BadInput(
-            f"under={raw!r} is a {target.kind} ref — a todo id or a "
+            f"{param}={raw!r} is a {target.kind} ref — a todo id or a "
             "memory handle is expected",
-            next="search(kind='todo', view='doable', "
-            "args={'under': 'me<spec-or-programme root>'})",
+            next=example,
         )
     members = {target.ref_id, *store.part_of_descendants(target.ref_id)}
     roots: set[int] = set()
@@ -622,6 +627,7 @@ def _view_flat(
     *,
     q: str | None = None,
     tags: list[str] | None = None,
+    include_ref_ids: list[int] | None = None,
 ) -> Response:
     """The ``_FLAT_FILTER_VIEWS`` dispatch — normalize ``tags=`` the way
     ``_view_doable`` does, then call the matching flat renderer."""
@@ -632,7 +638,13 @@ def _view_flat(
     )
     limit = page_size or 200
     if view in (TodoView.FLAT, TodoView.INDEX):
-        return views.render_flat(store, limit=limit, tags=normalized_tags, q=q)
+        return views.render_flat(
+            store,
+            limit=limit,
+            tags=normalized_tags,
+            q=q,
+            include_ref_ids=include_ref_ids,
+        )
     if view is TodoView.ACTIVE:
         statuses, label = views.ACTIVE_STATUSES, "active"
     elif view is TodoView.DOING:
@@ -796,7 +808,7 @@ class TodoHandler(NumericRefHandler):
     #: args= keys each verb reads out of ``args`` (gr475332); dispatch
     #: rejects any other key. Keep in step with the verb bodies.
     ARGS: ClassVar[dict[str, ArgsSpec]] = {
-        "search": ArgsSpec({"under", "ids"}),
+        "search": ArgsSpec({"under", "ids", "scope"}),
         "delete": ArgsSpec(tl.DELETE_ARGS_KEYS),
     }
     #: ``put(id=N, text=...)`` appends a comment; ``put(id=[...], text=...)``
@@ -1211,6 +1223,7 @@ class TodoHandler(NumericRefHandler):
         args: dict[str, Any] | None = None,
         under: str | int | None = None,
         ids: list[str | int] | None = None,
+        scope: str | int | None = None,
         **_kw: Any,
     ) -> Response:
         """Search todos or render a named view.
@@ -1219,6 +1232,9 @@ class TodoHandler(NumericRefHandler):
         ``q=`` and ``tags=``. Among these filters, doable accepts only
         ``tags=`` and reto-queue accepts only ``q=``. Unsupported filters
         on those views or any other tree view raise BadInput.
+        ``scope=`` narrows a search to one todo's ``parent_id`` subtree
+        (a memory handle unions its ``plan-of`` subtrees) — the spelling
+        the slim schema advertises on every kind (gr817804).
         """
         q = fold_match_all_q(q)
         readings: list[str] = []
@@ -1255,6 +1271,16 @@ class TodoHandler(NumericRefHandler):
                     "q={'under': …} and args={'under': …} disagree",
                     next="pass under= once, inside args=, with the same todo id",
                 )
+            if (
+                "scope" in q_args
+                and args is not None
+                and args.get("scope") is not None
+                and str(args["scope"]) != str(q_args["scope"])
+            ):
+                raise BadInput(
+                    "q={'scope': …} and args={'scope': …} disagree",
+                    next="pass scope= once, at the top level or inside args=",
+                )
             args = {**(args or {}), **q_args}
             q = None
             readings.append(f"q={q_args!r} read as args={q_args!r}")
@@ -1273,7 +1299,80 @@ class TodoHandler(NumericRefHandler):
                     "ids= filters ordinary todo search and view='count'",
                     next="search(kind='todo', ids=['td123'])",
                 )
+        # ``scope='td<N>'`` (int / td-handle / ``todo:N``; a memory handle
+        # unions its ``plan-of`` subtrees) narrows the search to that
+        # todo's ``parent_id`` subtree — the per-kind ``scope=<handle>``
+        # spelling the slim schema advertises on every kind, refused at
+        # dispatch until now (gr817804). Doable uses its existing under=
+        # channel. The other scoped views take the resolved ref IDs.
+        nested_scope = rest.pop("scope", None)
+        if nested_scope is not None:
+            if scope is not None and str(scope) != str(nested_scope):
+                raise BadInput(
+                    "scope= was passed twice and the values disagree",
+                    next="pass scope= once, at the top level or inside args=",
+                )
+            scope = nested_scope
         args = rest or None
+        scoped_ids: list[int] | None = None
+        if scope is not None:
+            if view == "doable":
+                if under is not None or (
+                    args is not None and args.get("under") is not None
+                ):
+                    raise BadInput(
+                        "scope= and under= both name a subtree on "
+                        "view='doable' — pass one",
+                        next="search(kind='todo', view='doable', "
+                        f"args={{'under': {scope!r}}})",
+                    )
+                args = {**(args or {}), "under": scope}
+            elif view in (None, "count", TodoView.FLAT, TodoView.INDEX):
+                if self.store is None:
+                    raise Unsupported(
+                        "scope= needs a store-backed deployment",
+                        next="retry on the store-backed server, or drop scope=",
+                    )
+                subtree: set[int] = set()
+                for root_id in _doable_under_ids(self.store, scope, param="scope"):
+                    if self.store.get_ref(kind="todo", id=root_id) is None:
+                        raise NotFound(
+                            f"scope={scope!r}: todo id={root_id} not found "
+                            "(or retired)",
+                            next="search(kind='todo', view='flat') lists live todos",
+                        )
+                    subtree |= self.store.folder_subtree_ids(root_id)
+                # Every include_ref_ids channel already in play (the
+                # ids= merge above, dispatch-resolved facets, the
+                # count-view's nested spelling) is a restriction like
+                # scope= — the scoped set is the intersection.
+                for v in (
+                    _kw.get("include_ref_ids"),
+                    rest.get("include_ref_ids"),
+                ):
+                    if v is not None:
+                        subtree &= {int(i) for i in v}
+                scoped_ids = sorted(subtree)
+                _kw["include_ref_ids"] = scoped_ids
+            else:
+                try:
+                    TodoView(view)
+                except ValueError:
+                    # An unknown view falls through to the view gate
+                    # below — its "unknown view" error names the real
+                    # problem.
+                    pass
+                else:
+                    raise BadInput(
+                        f"scope= is not supported with view={view!r} on "
+                        "todo search — that renderer has no subtree "
+                        "channel",
+                        next=[
+                            f"search(kind='todo', q='…', scope={scope!r})",
+                            "search(kind='todo', view='doable', "
+                            f"args={{'under': {scope!r}}})",
+                        ],
+                    )
         # ``view='count'`` is the shared numeric-ref aggregate (total +
         # group_by facets) — it takes no tree args, so under= (todo's
         # own subtree scope) is refused rather than silently dropped.
@@ -1426,7 +1525,14 @@ class TodoHandler(NumericRefHandler):
                 # q=/tags= — the table's 3-arg signature has no channel
                 # for them, so they dispatch here like DOABLE.
                 return interpreted(
-                    _view_flat(self.store, view_enum, page_size, q=q, tags=tags),
+                    _view_flat(
+                        self.store,
+                        view_enum,
+                        page_size,
+                        q=q,
+                        tags=tags,
+                        include_ref_ids=scoped_ids,
+                    ),
                     readings,
                 )
             if (q and q.strip()) or tags:

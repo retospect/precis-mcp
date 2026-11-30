@@ -167,12 +167,16 @@ def test_search_scope_refusal_names_accepting_kinds(
     accepted kwargs."""
     out = runtime_with_store.dispatch(
         "search",
-        {"kind": "todo", "q": "x", "scope": "td1"},
+        {"kind": "gripe", "q": "x", "scope": "gr1"},
     )
     assert "[error:BadInput]" in out
     assert "does not accept ['scope']" in out
     assert "kinds accepting scope=:" in out
-    assert "paper" in out
+    takers = out.split("kinds accepting scope=: ", 1)[1].partition(";")[0]
+    assert "paper" in takers.split(", ")
+    # gr817804: todo gained scope= (the td-handle subtree read) — the
+    # live-computed takers hint names it.
+    assert "todo" in takers.split(", ")
     assert "skill" in out
     # gr729755: scope= is not a typo of chunk_scope= (a title/body filter
     # that never scopes to a ref) — no corrected call may suggest it.

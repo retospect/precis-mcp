@@ -391,6 +391,174 @@ def test_doable_under_wrong_kind_refused(handler: TodoHandler, hub: Hub) -> None
         handler.search(view="doable", args={"under": f"gr{gid}"})
 
 
+# ── scope= subtree filter (gr817804) ──────────────────────────────
+
+
+def test_scope_narrows_q_search_to_the_todo_subtree(
+    handler: TodoHandler,
+) -> None:
+    """gr817804: ``scope='td<N>'`` narrows a q= search to that todo's
+    ``parent_id`` subtree — the per-kind ``scope=<handle>`` spelling the
+    slim schema advertises on every kind."""
+    root_a = _id_of(handler.put(text="Strategic A.").body)
+    handler.put(text="quokka needle A", parent_id=root_a)
+    root_b = _id_of(handler.put(text="Strategic B.").body)
+    handler.put(text="quokka needle B", parent_id=root_b)
+    out = handler.search(q="quokka needle", mode="lexical", scope=f"td{root_a}")
+    assert "needle A" in out.body
+    assert "needle B" not in out.body
+
+
+def test_scope_int_and_nested_args_spellings(handler: TodoHandler) -> None:
+    root = _id_of(handler.put(text="Strategic.").body)
+    handler.put(text="quokka leaf", parent_id=root)
+    other = _id_of(handler.put(text="Other.").body)
+    handler.put(text="quokka stray", parent_id=other)
+    for scope in (root, f"td{root}", f"todo:{root}"):
+        out = handler.search(q="quokka", mode="lexical", scope=scope)
+        assert "quokka leaf" in out.body, scope
+        assert "quokka stray" not in out.body, scope
+    out = handler.search(q="quokka", mode="lexical", args={"scope": root})
+    assert "quokka leaf" in out.body
+    assert "quokka stray" not in out.body
+
+
+def test_scope_memory_handle_unions_plan_of_subtrees(
+    handler: TodoHandler, hub: Hub, store: Store
+) -> None:
+    """A memory scope unions the ``plan-of`` todo subtrees hanging off
+    it — the same resolution ``view='doable'``'s ``under=`` runs."""
+    spec = _mem(hub, "Spec scope")
+    plan_id = _id_of(handler.put(text="Plan root.").body)
+    handler.put(text="quokka plan leaf", parent_id=plan_id)
+    store.add_link(src_ref_id=plan_id, dst_ref_id=spec, relation="plan-of")
+    stray = _id_of(handler.put(text="Stray root.").body)
+    handler.put(text="quokka stray leaf", parent_id=stray)
+    out = handler.search(q="quokka", mode="lexical", scope=f"me{spec}")
+    assert "quokka plan leaf" in out.body
+    assert "quokka stray leaf" not in out.body
+
+
+def test_scope_dead_or_non_todo_root_refused(handler: TodoHandler) -> None:
+    from precis.errors import NotFound
+
+    root = _id_of(handler.put(text="Strategic.").body)
+    handler.delete(id=root, reason="done")
+    with pytest.raises(NotFound):
+        handler.search(q="quokka", mode="lexical", scope=root)
+
+
+def test_scope_on_doable_folds_to_under(handler: TodoHandler) -> None:
+    """``view='doable'``'s own subtree scope is ``under=`` — ``scope=``
+    is the same narrowing spelled the slim-schema way."""
+    root_a = _id_of(handler.put(text="Strategic A.").body)
+    handler.put(text="A leaf.", parent_id=root_a)
+    root_b = _id_of(handler.put(text="Strategic B.").body)
+    handler.put(text="B leaf.", parent_id=root_b)
+    out = handler.search(view="doable", scope=f"td{root_a}")
+    assert "A leaf." in out.body
+    assert "B leaf." not in out.body
+
+
+def test_scope_and_under_together_refused(handler: TodoHandler) -> None:
+    from precis.errors import BadInput
+
+    root = _id_of(handler.put(text="Strategic.").body)
+    with pytest.raises(BadInput, match="pass one"):
+        handler.search(view="doable", scope=f"td{root}", under=root)
+
+
+def test_scope_on_a_view_without_a_subtree_channel_refused(
+    handler: TodoHandler,
+) -> None:
+    """The status renderers have no ref-id channel — refuse rather
+    than silently widening to every live todo."""
+    from precis.errors import BadInput
+
+    root = _id_of(handler.put(text="Strategic.").body)
+    with pytest.raises(BadInput, match="scope= is not supported"):
+        handler.search(view="active", scope=f"td{root}")
+
+
+def test_scope_conflict_between_dict_q_and_args(handler: TodoHandler) -> None:
+    from precis.errors import BadInput
+
+    with pytest.raises(BadInput, match="q=.*args=.*disagree"):
+        handler.search(q='{"scope": "td1"}', args={"scope": "td2"})
+
+
+def test_scope_wrong_kind_names_the_expected_refs(handler: TodoHandler) -> None:
+    from precis.errors import BadInput
+    from tests._refs import insert_gripe
+
+    gid = insert_gripe(handler.store, "Not a todo or memory").id
+    with pytest.raises(BadInput, match="scope='gr.*is a gripe ref"):
+        handler.search(q="quokka", mode="lexical", scope=f"gr{gid}")
+
+
+def test_scope_with_count_view_counts_only_the_subtree(
+    handler: TodoHandler,
+) -> None:
+    root_a = _id_of(handler.put(text="Strategic A.").body)
+    handler.put(text="Leaf A.", parent_id=root_a)
+    root_b = _id_of(handler.put(text="Strategic B.").body)
+    handler.put(text="Leaf B.", parent_id=root_b)
+    out = handler.search(view="count", scope=f"td{root_a}")
+    assert out.body.startswith("# 2 todo"), out.body
+
+
+def test_scope_survives_the_dispatch_gate(runtime_with_store: Any) -> None:
+    """The gripe's exact shape through the ``search`` verb: ``scope=``
+    is a slim-schema param, so dispatch used to refuse it before the
+    handler ever ran — now the subtree filter applies."""
+    rt = runtime_with_store
+    h = rt.hub.handler_for("todo")
+    root_a = _id_of(h.put(text="Strategic A.").body)
+    h.put(text="quokka needle A", parent_id=root_a)
+    root_b = _id_of(h.put(text="Strategic B.").body)
+    h.put(text="quokka needle B", parent_id=root_b)
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "todo",
+            "q": "quokka needle",
+            "mode": "lexical",
+            "scope": f"td{root_a}",
+            "page_size": 3,
+            "page": 1,
+        },
+    )
+    assert not is_error, body
+    assert "needle A" in body
+    assert "needle B" not in body
+
+
+@pytest.mark.parametrize("view", ["index", "flat"])
+def test_scope_filters_flat_rows_before_limit(
+    runtime_with_store: Any, view: str
+) -> None:
+    rt = runtime_with_store
+    handler = rt.hub.handler_for("todo")
+    root = _id_of(handler.put(text="Scoped root.").body)
+    handler.put(text="Reto ruling answer inside", parent_id=root)
+    handler.put(text="Reto ruling answer outside one")
+    handler.put(text="Reto ruling answer outside two")
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "todo",
+            "q": "Reto ruling answer",
+            "scope": f"td{root}",
+            "view": view,
+            "page_size": 2,
+            "page": 1,
+        },
+    )
+    assert not is_error, body
+    assert "answer inside" in body
+    assert "answer outside" not in body
+
+
 # ── q={'under': N} misroute (gr678249) ─────────────────────────────
 
 

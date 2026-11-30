@@ -1491,6 +1491,7 @@ def render_flat(
     limit: int = 200,
     tags: list[str] | None = None,
     q: str | None = None,
+    include_ref_ids: list[int] | None = None,
 ) -> Response:
     """``view='flat'`` / ``view='index'`` — the plain enumeration:
     every live todo, one row each with status + parent columns
@@ -1502,13 +1503,16 @@ def render_flat(
     in the title — the every-term-must-match reading
     ``view='reto-queue'`` gives its ``q=``. A ``STATUS:`` pin (either
     polarity) lifts the implicit live-status exclusion the way it does
-    the default search's."""
+    the default search's. Scoped ref IDs restrict the rows before the limit."""
     clauses = [
         "r.kind = 'todo'",
         "r.retired_at IS NULL",
         secret_fence("r", path="todo_views"),
     ]
     params: list[Any] = []
+    if include_ref_ids is not None:
+        clauses.append("r.ref_id = ANY(%s)")
+        params.append(include_ref_ids)
     if not _status_pinned(tags):
         clauses.append(
             "COALESCE("
