@@ -406,7 +406,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1678,7 +1678,6 @@ def work_footprint(conn: Any, work_class: str) -> admission.Footprint:
     ``app_state`` ``claim.footprint.<work_class>.cpu_milli`` (a positive
     int) replaces the code default's ``cpu_milli``; unset or unusable
     keeps :data:`_WORK_FOOTPRINTS` as is (the same object, no copy)."""
-    from dataclasses import replace
 
     from precis.workers.executors._common import footprint_cpu_milli_override
 
@@ -5697,7 +5696,7 @@ def _finalize_folder(
     (the module docstring has the rule). ``branch`` names the line
     the clone was cut on, so a session that ended on another branch or a
     detached HEAD still has its real tip judged as the attempt's head."""
-    return _slice_ws.finalize(
+    pushed = _slice_ws.finalize(
         tree,
         todo_id,
         job_id,
@@ -5707,6 +5706,15 @@ def _finalize_folder(
         reason=reason,
         branch=slice_branch(todo_id),
     )
+    if pushed.state != _slice_ws.PUSHED or not pushed.sha:
+        return pushed
+    # gr814959: the mergeability of the pushed head against the base tip
+    # the folder holds — plan_dispatch's evidence that a conflict
+    # resolution cleared the conflict (exit 0 clean, 1 conflicts).
+    merged = _git(["merge-tree", "--write-tree", f"origin/{base}", pushed.sha], tree)
+    if merged.returncode not in (0, 1):
+        return pushed
+    return replace(pushed, merges_clean=merged.returncode == 0)
 
 
 def _finalize_attempt(

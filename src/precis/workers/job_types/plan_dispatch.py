@@ -572,7 +572,9 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    ladder. A try fails when its job ends without pushed work, when the
    lander stamps the conflict again after it was minted, or when its
    resolution review says FIX (not a pre-land round: the tries are the
-   bound). A third failure files one coordinator ask. The pre-land review
+   bound) — unless the pushed head merges clean onto the base
+   (``meta.push.merges_clean``), where the FIX clears the conflict keys
+   and is an ordinary pre-land round (gr814959). A third failure files one coordinator ask. The pre-land review
    of a resolution is minted with ``params.resolution = {of: <the head
    that failed to land>, ref}`` (:func:`_resolution_param`). A pushed
    resolution lands first: its reviewer and land jobs take
@@ -4433,6 +4435,13 @@ def _park_preland_rounds(
     res.notes.append(f"td{t.id}: pre-land review loop stopped — ask td{ask_id} ({why})")
 
 
+def _merges_clean(job: _Node) -> bool:
+    """``True`` when ``job``'s push record says its head merges clean onto
+    the base (``meta.push.merges_clean``, gr814959); absent is unproven."""
+    push = job.meta.get("push")
+    return isinstance(push, dict) and push.get("merges_clean") is True
+
+
 def _review_back_to_builder(
     store: Any,
     plan: _Plan,
@@ -4518,7 +4527,25 @@ def _review_back_to_builder(
         if t.status != "open":
             w.set_status(t, "open")
         cstate, _ck, cjob = _conflict_view(plan, t)
-        if cstate == "wait" and cjob is not None and cjob.status == "succeeded":
+        resolved = (
+            cstate == "wait"
+            and cjob is not None
+            and cjob.status == "succeeded"
+            and _merges_clean(cjob)
+        )
+        if resolved:
+            # gr814959: the resolution's pushed head merges clean onto the
+            # base, so the conflict is cleared and this FIX is about the
+            # diff, not the conflict: no failed try, no coordinator ask.
+            # The conflict keys go and the verdict is an ordinary
+            # pre-land round, bounded by PRELAND_FIX_CAP. A head that
+            # still conflicts (or has no evidence) stays a failed try.
+            w.stamp_meta(t, {CONFLICT_KEY: None, CONFLICT_TRIES_KEY: None})
+            res.notes.append(
+                f"td{t.id}: resolution review {kind} on a head that merges "
+                "clean — conflict cleared, an ordinary fix round takes over"
+            )
+        elif cstate == "wait" and cjob is not None and cjob.status == "succeeded":
             # gr741695: the verdict judged a conflict resolution. It is a
             # failed try — the next conflict attempt mints from it — and
             # not a pre-land round: the tries are the bound

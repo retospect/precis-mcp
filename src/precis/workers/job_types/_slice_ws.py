@@ -897,6 +897,11 @@ class Pushed:
     #: ``"builder"`` when the hub already held ``sha``, else ``"worker"``.
     by: str = ""
     note: str = ""
+    #: Whether ``sha`` merges clean onto the base tip the folder holds
+    #: (``git merge-tree``; ``None``: not asked or git did not answer).
+    #: Stamped by run_slice's one finalize site, read by plan_dispatch to
+    #: tell a conflict resolution that cleared the conflict (gr814959).
+    merges_clean: bool | None = None
 
     @property
     def safe(self) -> bool:
@@ -906,8 +911,9 @@ class Pushed:
 
     def as_meta(self) -> dict[str, Any]:
         """The record for ``meta.build_ref`` on the task and ``meta.push``
-        on the job: ``{state, ref, sha, head, wip, by, note, host, at}``."""
-        return {
+        on the job: ``{state, ref, sha, head, wip, by, note, host, at}``,
+        plus ``merges_clean`` when set (including ``False``)."""
+        record: dict[str, Any] = {
             "state": self.state,
             "ref": self.ref,
             "sha": self.sha,
@@ -918,6 +924,9 @@ class Pushed:
             "host": _slice_park.node_name(),
             "at": _now(),
         }
+        if self.merges_clean is not None:
+            record["merges_clean"] = self.merges_clean
+        return record
 
 
 def finalize(

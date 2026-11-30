@@ -1074,7 +1074,7 @@ def test_there_is_exactly_one_finalize_call_site() -> None:
 
     src = inspect.getsource(run_slice)
     assert src.count("_slice_ws.finalize(") == 1
-    assert "return _slice_ws.finalize(" in inspect.getsource(run_slice._finalize_folder)
+    assert "_slice_ws.finalize(" in inspect.getsource(run_slice._finalize_folder)
 
 
 # ── conflict-only attempt ──────────────────────────────────────────

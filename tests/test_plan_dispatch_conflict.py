@@ -676,6 +676,46 @@ def test_the_minted_params_validate_against_the_real_run_slice_schema(
     assert pd._params_problem(run_slice.PARAMS_SCHEMA, meta["params"]) is None
 
 
+def _fix_on_resolution(store: Store, try_n: int, push_extra: dict[str, Any]) -> dict:
+    mint = _reviewed_pending(store, "review: FIX — where mode is dispatched")
+    build = mint.ids["build"]
+    _conflicted(store, build)
+    job = _slice_job(
+        store,
+        build,
+        "run_slice",
+        "succeeded",
+        params={"todo_id": build, "conflict": {"try": try_n}},
+        meta={"push": {"state": "pushed", "host": _HOST, "at": _ts(0), **push_extra}},
+    )
+    store.stamp_ref_meta(build, {"conflict_tries": {"n": try_n, "job": job}})
+    pd.run_pass(store)
+    return _meta(store, build)
+
+
+@pytest.mark.parametrize("try_n", [1, 3])
+def test_a_fix_on_a_clean_resolution_is_an_ordinary_round(
+    store: Store, try_n: int
+) -> None:
+    """gr814959: the resolution merges clean, so its review's FIX is about
+    the diff — the conflict keys go and it is a normal pre-land round."""
+    meta = _fix_on_resolution(store, try_n, {"merges_clean": True})
+    assert meta.get("conflict") is None and meta.get("conflict_tries") is None
+    assert meta["preland_fix_rounds"]["count"] == 1
+
+
+@pytest.mark.parametrize("push_extra", [{"merges_clean": False}, {}])
+def test_a_fix_on_a_conflicting_resolution_is_a_failed_try(
+    store: Store, push_extra: dict[str, Any]
+) -> None:
+    """A head that still conflicts (or has no evidence) is a failed try:
+    the conflict stands and no pre-land round is counted."""
+    meta = _fix_on_resolution(store, 3, push_extra)
+    assert meta["conflict"] is not None
+    assert meta["conflict_tries"]["sent_back"] is not None
+    assert meta.get("preland_fix_rounds") is None
+
+
 def test_an_ordinary_red_land_after_a_resolution_ends_the_episode(
     store: Store,
 ) -> None:
