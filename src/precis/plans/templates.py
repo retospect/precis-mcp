@@ -523,7 +523,10 @@ PRELAND_REVIEW_FORMAT = (
     "`blocking: <finding>` or `follow-up Fn: <finding>`, plus any required "
     "MISSING AFFORDANCE reports; FIX and REVERT also end with an "
     "`anchors:` line. Put the file and concrete problem inside each "
-    "finding line. Follow-up-only example (use the actual SHA and "
+    "finding line. Write nothing else after the verdict: any other "
+    'non-empty line, such as a closing "checked the diff" remark, '
+    "malforms a LAND WITH FOLLOW-UPS verdict under the strict tail "
+    "parse. Follow-up-only example (use the actual SHA and "
     "finding):\n\n"
     "```text\n"
     "review: LAND WITH FOLLOW-UPS — verified head "
