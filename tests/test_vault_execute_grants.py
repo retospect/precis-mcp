@@ -46,6 +46,9 @@ SECONDARY_FUNCS = (
     "public.refs_retire_event_trail()",
     "public.precis_revision_triggers_refresh()",
     "public.precis_kinds_refresh_guarded()",
+    # 0382: 0380's retirement-queue trigger function — the same definer +
+    # PUBLIC hole as the 0257 siblings; ro loses it, rw keeps the grant.
+    "public.queue_memory_retirement()",
 )
 #: Deliberate ro carve-outs / decided-PUBLIC verbs — must keep EXECUTE.
 KEPT_FUNCS = (
