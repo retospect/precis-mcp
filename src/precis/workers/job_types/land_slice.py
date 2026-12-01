@@ -278,7 +278,20 @@ Detached submit/poll pair under ``ssh_node``, like ``run_slice``:
   MINUS them (the ``deselect`` phase — ``scripts/test --selected
   --deselect``, engine or not) and ship relaunches ``--quick`` on its
   green — this run's lint already passed — with a ``handoff``-style note
-  on the todo. A red deselect reports its own failures and saves its
+  on the todo. A MIXED red — some failing ids inside the diff's files,
+  some outside — probes only the outside subset the same way
+  (``verify_partial``, gr823557): no outcome is attempt-free and no
+  ``--quick`` relaunch runs, but the probe attributes the outside ids so
+  the hand-off names the ones red on main as not the builder's to fix.
+  The hand-off asks for fixes to in-diff or main-green ids and lists
+  unverified ids separately for a main check. The lists are independent
+  of the capped diagnostics. The failure hand-off lists only ids the builder
+  can own under 'Fix these'; main's red ids and unverified ids get their own
+  lists (gr823557). Attempt-free outcomes carry no fix ask
+  (review td823623). The one attempt-free exception is a refused probe
+  admission: capacity, not the branch's red, defers the land
+  (``red_class = "admission"``).
+  A red deselect reports its own failures and saves its
   verdict and IDs as a job event before cleanup (gr817271). New
   outside-diff failures go through standalone and main probes too.
   When the selection IS the suite (FULL) no minus-them gate
@@ -1528,8 +1541,8 @@ def _summary_id(rest: str) -> str | None:
     return head or None
 
 
-def _test_failure_lines(log_text: str) -> Iterator[tuple[str | None, str]]:
-    """Yield IDs and their error lines from pytest's short summary."""
+def _short_test_summary(log_text: str) -> Iterator[str]:
+    """Yield the lines inside pytest's short summary."""
     in_summary = False
     for line in _lines(log_text):
         if _SUMMARY_START_RE.match(line):
@@ -1539,6 +1552,12 @@ def _test_failure_lines(log_text: str) -> Iterator[tuple[str | None, str]]:
             continue
         if line.startswith("="):
             break
+        yield line
+
+
+def _test_failure_lines(log_text: str) -> Iterator[tuple[str | None, str]]:
+    """Yield IDs and their error lines from pytest's short summary."""
+    for line in _short_test_summary(log_text):
         if match := _FAILED_ID_RE.match(line):
             yield _summary_id(match.group(1)), line
 
@@ -1554,14 +1573,24 @@ def failed_test_ids(log_text: str) -> list[str]:
     return out
 
 
+def _diff_names(tree: Path) -> set[str] | None:
+    """``git diff --name-only origin/main...HEAD``'s file set in ``tree``;
+    ``None`` when the read itself fails — the caller then cannot place a
+    test id inside or outside the diff at all (``outside_diff_ids``'s
+    ``[]`` cannot tell a failed read from all-inside, review td823623)."""
+    proc = _git(["diff", "--name-only", "origin/main...HEAD"], tree)
+    if proc.returncode != 0:
+        return None
+    return {ln.strip() for ln in proc.stdout.splitlines() if ln.strip()}
+
+
 def outside_diff_ids(tree: Path, ids: list[str]) -> list[str]:
     """The ids whose test file ``git diff --name-only origin/main...HEAD``
     in ``tree`` does not name. An unanswerable diff returns ``[]`` — an
     unverifiable red stays an ordinary red, never attempt-free."""
-    proc = _git(["diff", "--name-only", "origin/main...HEAD"], tree)
-    if proc.returncode != 0:
+    changed = _diff_names(tree)
+    if changed is None:
         return []
-    changed = {ln.strip() for ln in proc.stdout.splitlines() if ln.strip()}
     return [i for i in ids if i.split("::", 1)[0] not in changed]
 
 
@@ -6938,9 +6967,9 @@ def _ordinary_ship_red(ctx: Any, handle: dict[str, Any]) -> bool:
     return poll(ctx, handle)
 
 
-def _probe_failed_ids(v: dict[str, Any], ids: list[str]) -> set[str]:
+def _probe_failed_ids(log_text: str, ids: list[str]) -> set[str]:
     """Accept summary evidence only when every reported ID was probed."""
-    failed = set(failed_test_ids(_rs._read_log(v)))
+    failed = set(failed_test_ids(log_text))
     return failed if failed.issubset(ids) else set()
 
 
@@ -7016,12 +7045,14 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
         )
         ctx.set_meta(main_probe=None)
         return False
+    ids = [str(i) for i in (v.get("ids") or [])]
     try:
         verify = _launch_verify(
             tree,
-            [str(i) for i in (v.get("ids") or [])],
+            ids,
             phase="main",
             run_tree=main_tree,
+            argv=["-rap", *ids],
             store=ctx.store,
             job_id=ctx.ref_id,
         )
@@ -7144,26 +7175,34 @@ def _drop_main_verify(v: dict[str, Any]) -> list[str]:
 
 def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     """Detached verify half (gr573347 b): a ``checked selection is RED``
-    whose failing ids are ALL outside the diff is re-run before the branch
-    is charged — ``alone`` in the slice tree, then ``main`` on a
-    throwaway ``origin/main`` worktree:
+    re-runs its outside-the-diff failing ids before the branch is charged
+    — every id when ALL are outside the diff, only the outside subset of
+    a mixed red (``verify_partial``, gr823557) — ``alone`` in the slice
+    tree, then ``main`` on a throwaway ``origin/main`` worktree:
 
     * alone green → flaky or order-dependent: attempt-free
       (``red_class = "flaky outside the diff"``), the re-land tick takes
-      it from there;
+      it from there. Under ``verify_partial`` a green still charges the
+      branch — the unprobed in-diff ids stay red — as the ordinary red;
     * alone red + main red → not the branch's: the land gates on the
       checked selection MINUS the red-on-main ids (the ``deselect``
       phase — ``scripts/test --selected --deselect <id>…``, engine or
       not — skipped entirely when the selection IS the suite: the ids
       are then recorded as excluded instead, td602151) and relaunches
-      ``--quick`` — a ``handoff``-style note names the ids on the todo;
+      ``--quick`` — a ``handoff``-style note names the ids on the todo.
+      Under ``verify_partial`` the relaunch is unreachable: a fully
+      main-red probe lands on the ordinary red, its ids named in the
+      hand-off as not the builder's to fix;
     * alone red + main green → the branch's red after all: the ordinary
       red, attempt burned;
     * alone red + a subset red on main → charge the branch for the
       remaining failures and preserve the attribution on the job;
     * any launch or probe failure → the ordinary red — except a launch
       refused for capacity, which defers the land attempt-free (the
-      host's moment, not the branch's; review td702053)."""
+      host's moment, not the branch's; review td702053). The ids it
+      could not place ride the handle as ``unverified_ids`` so the
+      hand-off keeps them visible without claiming they are green on
+      main (review td823623)."""
     v = handle["verify"]
     exit_code = _rs._read_exit(v)
     if exit_code is None and _process_alive(int(v.get("pid") or 0)):
@@ -7195,6 +7234,12 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     ids = [str(i) for i in (v.get("ids") or [])]
     phase = str(v.get("phase") or "")
     if phase == "alone":
+        if exit_code == 0 and handle.get("verify_partial"):
+            # The branch's own ids are still red: nothing attempt-free.
+            # The probed ids passed standalone but never ran on main —
+            # their main status stays unverified (review td823623).
+            handle["unverified_ids"] = ids
+            return _ordinary_ship_red(ctx, handle)
         if exit_code == 0:
             number = _pr_param(params)
             default_branch = (
@@ -7212,6 +7257,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                 else cross_line(ship_log) or CHECKED_RED_MARK
             )
             cross = mask_secrets(cross) or ""
+            verdict = cross.partition(". Fix the failure above")[0]
             errors = (
                 gate_error_lines(_mask_gate_output(ship_log, handle, ids))
                 if deselect
@@ -7231,7 +7277,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                 params.get("lane"),
                 f"ship of td{todo_id} red: {cross} — outside-diff ids green standalone",
                 handoff=(
-                    f"land FAILED on {branch}: {cross}. The failing ids "
+                    f"land FAILED on {branch}: {verdict}. The failing ids "
                     f"({', '.join(ids)}) are outside the diff and passed "
                     "standalone — flaky or order-dependent. Nothing to "
                     f"rebuild; the lander re-lands.{main_note}"
@@ -7247,12 +7293,19 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
         # A non-zero exit is only "red alone" when the probe's own
         # summary shows the named ids failing — anything else is a probe
         # failure and stays the ordinary red.
-        if ids and exit_code is not None and _probe_failed_ids(v, ids) == set(ids):
+        if (
+            ids
+            and exit_code is not None
+            and _probe_failed_ids(_rs._read_log(v), ids) == set(ids)
+        ):
             try:
                 if _start_main_verify(ctx, handle, v):
                     return False
             except admission.Refused as exc:
                 return _defer_admission_refused(ctx, handle, "main probe", exc)
+        # The probe died or could not attribute its red to the named
+        # ids: their main status stays unverified (review td823623).
+        handle["unverified_ids"] = ids
         return _ordinary_ship_red(ctx, handle)
     if phase == "deselect":
         handle["main_red_ids"] = ids
@@ -7283,22 +7336,31 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     # Phase "main" finished (or the probe died): the throwaway worktree
     # and its stack go away on every exit path — and the job meta forgets
     # the probe, so a later kill does not remove a tree already gone.
-    main_failed = (
-        _probe_failed_ids(v, ids)
-        if phase == "main" and exit_code is not None and exit_code != 0
-        else set()
-    )
+    main_log = _rs._read_log(v) if phase == "main" and exit_code is not None else ""
+    main_failed = _probe_failed_ids(main_log, ids)
+    # -rap adds per-ID passes to the short summary. A zero exit also
+    # covers skips and xfails; a nonzero exit can still include passes.
+    main_passed = {
+        line.removeprefix("PASSED ")
+        for line in _short_test_summary(main_log)
+        if line.startswith("PASSED ")
+    }
     for note in _drop_main_verify(v):
         ctx.append_chunk("job_event", f"land_slice: {note}")
     ctx.set_meta(main_probe=None)
     if phase != "main" or exit_code is None:
+        # The probe died before a verdict: unverified vs main.
+        handle["unverified_ids"] = ids
         return _ordinary_ship_red(ctx, handle)
-    if exit_code == 0:
+    passed_ids = [i for i in ids if i in main_passed and i not in main_failed]
+    if passed_ids:
         handle["verify_note"] = (
-            f"Outside-diff verify: {', '.join(ids)} are GREEN on "
+            f"Outside-diff verify: {mask_secrets(', '.join(passed_ids))} passed on "
             "origin/main — the red is this branch's."
         )
-        return _ordinary_ship_red(ctx, handle)
+    handle["unverified_ids"] = [
+        i for i in ids if i not in main_failed and i not in main_passed
+    ]
     if not main_failed:
         return _ordinary_ship_red(ctx, handle)
     main_ids = list(
@@ -7307,7 +7369,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
         )
     )
     handle["main_red_ids"] = main_ids
-    if main_failed != set(ids):
+    if exit_code == 0 or main_failed != set(ids) or handle.get("verify_partial"):
         return _ordinary_ship_red(ctx, handle)
     ids = main_ids
     # gr598110 + td599058 + gr599427 + td602151: EVERY checked land whose
@@ -7445,12 +7507,12 @@ def _repo_handle(ctx: Any, handle: Any) -> bool:
 
 
 def _main_red_note(handle: dict[str, Any]) -> str:
+    """Attribution only — ``poll`` adds the fix ask on the handoffs that
+    still hold branch-side failing ids (gr823557, review td823623): a
+    deferred, flaky or all-main-red hand-off must not read as a rebuild
+    request."""
     ids = mask_secrets(", ".join(handle.get("main_red_ids", [])))
-    return (
-        f"\n\nAlready red on origin/main: {ids}. Main owns these failures."
-        if ids
-        else ""
-    )
+    return f"\n\nRed on main — not yours, do not fix: {ids}" if ids else ""
 
 
 def _deselect_verdict(output: str, exit_code: int | None) -> str:
@@ -7566,10 +7628,13 @@ def poll(ctx: Any, handle: Any) -> bool:
         )
         cross = mask_secrets(cross) or ""
         reason = f"ship of td{todo_id} red: {cross}"
-        handoff = (
-            f"land FAILED on {branch}: {cross}. Fix it on the branch, commit, "
-            "leave the tree clean; the lander re-runs scripts/ship."
-        )
+        verdict = cross.partition(". Fix the failure above")[0] if all_ids else cross
+        handoff = f"land FAILED on {branch}: {verdict}."
+        if not all_ids:
+            handoff += (
+                " Fix it on the branch, commit, leave the tree clean; "
+                "the lander re-runs scripts/ship."
+            )
         # Gate output can echo credentials (env dumps, request URLs): mask
         # FIRST, then cut — a secret spanning the cut boundary can
         # otherwise leak a fragment. What rides the todo comment and the
@@ -7629,42 +7694,77 @@ def poll(ctx: Any, handle: Any) -> bool:
         note = handle.pop("verify_note", None)
         if note:
             handoff += f"\n\n{note}"
-        # gr573347 b: a checked selection red only on test ids the diff
-        # does not touch may not be the branch's — verify standalone,
-        # then on origin/main, before charging an attempt. Any launch or
-        # probe trouble falls through to the ordinary red.
+        # gr573347 b: a checked selection red on test ids the diff does
+        # not touch may partly not be the branch's — verify the outside
+        # ids standalone, then on origin/main, before charging an
+        # attempt. Any launch or probe trouble falls through to the
+        # ordinary red — and leaves the ids it could not place recorded
+        # as ``unverified_ids`` for the fix ask (review td823623).
         if (
             handle.get("verify_done") is None
             and (deselect or CHECKED_RED_MARK in cross)
             and todo_id > 0
             and ids
-            and len(outside_diff_ids(tree, ids)) == len(ids)
         ):
-            try:
-                verify = _launch_verify(
-                    tree,
-                    ids,
-                    phase="alone",
-                    run_tree=tree,
-                    store=ctx.store,
-                    job_id=ctx.ref_id,
-                )
-            except admission.Refused as exc:
-                return _defer_admission_refused(ctx, handle, "verify", exc)
-            if verify is not None:
-                _promote_verify(handle, verify)
-                ctx.append_chunk(
-                    "job_event",
-                    "land_slice: checked selection red only on ids outside "
-                    f"the diff — re-running {', '.join(ids)} standalone "
-                    "before charging the branch",
-                )
-                ctx.set_meta(
-                    compute_handle=handle,
-                    compute_handle_released=False,
-                    deadline=verify["deadline"],
-                )
-                return False
+            changed = _diff_names(tree)
+            if changed is None:
+                # The diff read failed: no id can be placed inside or
+                # outside it, so the probe has no subset to aim at and
+                # every failing id's main status stays unverified.
+                handle["unverified_ids"] = list(ids)
+            elif probe_ids := [i for i in ids if i.split("::", 1)[0] not in changed]:
+                # A mixed red (some ids inside the diff's files, some
+                # outside) probes only the outside ids: main's reds are
+                # named in the hand-off as not the builder's, the rest
+                # stays the branch's (gr823557). The subset is computed
+                # once — a second Git read that failed or came back empty
+                # after a ref update would launch scripts/test with no
+                # ids (review td823623).
+                handle["verify_partial"] = len(probe_ids) != len(ids)
+                handle.pop("unverified_ids", None)
+                try:
+                    verify = _launch_verify(
+                        tree,
+                        probe_ids,
+                        phase="alone",
+                        run_tree=tree,
+                        store=ctx.store,
+                        job_id=ctx.ref_id,
+                    )
+                except admission.Refused as exc:
+                    return _defer_admission_refused(ctx, handle, "verify", exc)
+                if verify is not None:
+                    _promote_verify(handle, verify)
+                    ctx.append_chunk(
+                        "job_event",
+                        (
+                            "land_slice: checked selection red on ids inside "
+                            "and outside the diff — re-running the outside "
+                            f"ids {', '.join(probe_ids)} standalone to name "
+                            "main's reds"
+                            if handle.get("verify_partial")
+                            else "land_slice: checked selection red only on "
+                            "ids outside the diff — re-running "
+                            f"{', '.join(probe_ids)} standalone before "
+                            "charging the branch"
+                        ),
+                    )
+                    ctx.set_meta(
+                        compute_handle=handle,
+                        compute_handle_released=False,
+                        deadline=verify["deadline"],
+                    )
+                    return False
+                # The probe itself would not launch: the outside ids'
+                # main status stays unverified.
+                handle["unverified_ids"] = probe_ids
+        elif handle.get("verify_done") is None and ids:
+            # No probe ran for this verdict. Only ids in changed files
+            # can be assigned to the builder.
+            changed = _diff_names(tree) or set()
+            handle["unverified_ids"] = [
+                i for i in ids if i.split("::", 1)[0] not in changed
+            ]
         side = refusal_side(cross)
         if side is not None and RELEASE_BUSY_MARK in str(cross):
             # Another release push holds ship's round lock: run again
@@ -7765,12 +7865,25 @@ def poll(ctx: Any, handle: Any) -> bool:
         elif side is None and red_class is None:
             # Red on the diff: the build's validated failure (gr761723).
             _stamp_land_signal(ctx, params, "red")
+        main_note = _main_red_note(handle)
+        if ids and side is None and red_class is None:
+            # Keep the action lists disjoint even when the diagnostics
+            # above are capped or the main probe only has a partial result.
+            unverified = set(handle.get("unverified_ids") or ())
+            fix_ids = [i for i in ids if i not in unverified]
+            check_ids = [i for i in ids if i in unverified]
+            if fix_ids:
+                main_note += f"\n\nFix these: {mask_secrets(', '.join(fix_ids))}"
+            if check_ids:
+                main_note += (
+                    f"\n\nCheck on main first: {mask_secrets(', '.join(check_ids))}"
+                )
         _fail(
             ctx,
             todo_id,
             lane,
             reason + (f"\n--- log tail ---\n{tail}" if tail else ""),
-            handoff=handoff + _main_red_note(handle),
+            handoff=handoff + main_note,
             attempt_free=red_class if side is None else None,
         )
         return True

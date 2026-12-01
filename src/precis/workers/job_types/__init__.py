@@ -26,8 +26,9 @@ re-check; its before/after inventories are reporting only.
 
 Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispatch`.
 
-``land_slice`` records gate failures before verify deferral drops the
-clone. Quick lands run changed test files (gr817941).
+``land_slice`` preserves gate failures before clone cleanup. Quick lands run
+changed test files (gr817941). Main-probe passes require a named pytest
+result because skipped tests can exit zero.
 
 Pre-land asks hold build and review. Both approvals cover unchanged heads. New
 resolutions need review. FIX on a clean resolution clears the conflict

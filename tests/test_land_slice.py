@@ -7584,8 +7584,64 @@ def test_poll_checked_red_all_ids_in_diff_is_ordinary(
     assert "attempt:1" in store.tag_strings(42)
 
 
-def test_poll_checked_red_mixed_ids_is_ordinary(seams: dict[str, Any]) -> None:
-    """One outside, one inside: the in-diff failure is the branch's."""
+def test_poll_checked_red_failed_diff_read_launches_nothing(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed ``git diff`` read (``_diff_names`` → ``None``) launches
+    no probe — the red stays ordinary and the failing ids are recorded
+    unverified rather than claimed the branch's outright (review
+    td823623)."""
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_LOG)
+    monkeypatch.setattr(land_slice, "_diff_names", lambda tree: None)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert "verify" not in handle
+    assert len(seams["launch"]) == 1
+    assert handle["unverified_ids"] == [OUTSIDE_ID]
+    assert "attempt:1" in store.tag_strings(42)
+
+
+def test_poll_checked_red_second_diff_read_empty_never_launches_empty(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outside-diff subset is computed once (review td823623): a
+    ref update between two ``git diff`` reads used to pass an
+    empty id list to ``scripts/test`` — the probe launches with the
+    first read's ids or not at all."""
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_LOG)
+    answers = iter([{"src/precis/x.py"}, set()])
+    reads = 0
+
+    def diff_names(tree: Path) -> set[str] | None:
+        nonlocal reads
+        reads += 1
+        return next(answers, set())
+
+    monkeypatch.setattr(land_slice, "_diff_names", diff_names)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    assert reads == 1
+    assert handle["verify"]["phase"] == "alone"
+    assert handle["verify"]["ids"] == [OUTSIDE_ID]
+    argv, _ = seams["launch"][-1]
+    assert argv == [str(seams["tree"] / "scripts" / "test"), OUTSIDE_ID]
+
+
+def test_poll_checked_red_mixed_ids_probe_the_outside_ones(
+    seams: dict[str, Any],
+) -> None:
+    """One outside, one inside: only the outside id is probed, a green
+    standalone run is never attempt-free (the in-diff id is the
+    branch's), and the hand-off still asks for the in-diff fix (gr823557)."""
     seams["diff_names"] = "tests/touched.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -7600,9 +7656,20 @@ def test_poll_checked_red_mixed_ids_is_ordinary(seams: dict[str, Any]) -> None:
         "\x1b[31m✖ checked selection is RED — not shipping.\x1b[0m\n",
     )
     pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    assert handle["verify"]["phase"] == "alone"
+    assert handle["verify"]["ids"] == [OUTSIDE_ID]
+    _verify_finish(handle, 0)
     assert land_slice.poll(pctx, handle) is True
-    assert "verify" not in handle
+    assert pctx.meta_set.get("red_class") is None
+    # Green standalone but never probed on main: check before fixing.
+    assert handle["unverified_ids"] == [OUTSIDE_ID]
     assert "attempt:1" in store.tag_strings(42)
+    [handoff] = store.comments(42)
+    assert _red_handoff_actions(handoff) == {
+        "Fix these": "tests/touched.py::test_a",
+        "Check on main first": OUTSIDE_ID,
+    }
 
 
 def test_poll_checked_red_only_quoted_ids_is_ordinary(
@@ -7732,7 +7799,7 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     syncs = [a for a in _ws_args(seams, "sync_hub") if a["base"] == "main"]
     assert len(syncs) == 1 and syncs[0]["url"] == GITHUB_URL  # the folder was there
     argv, kw = seams["launch"][-1]
-    assert argv == [str(main_tree / "scripts" / "test"), OUTSIDE_ID]
+    assert argv == [str(main_tree / "scripts" / "test"), "-rap", OUTSIDE_ID]
     assert kw["cwd"] == main_tree
     _verify_finish(handle, 1)
     assert land_slice.poll(pctx, handle) is False
@@ -7765,6 +7832,20 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     assert any("red on origin/main too" in e and "--deselect" in e for e in events)
 
 
+def _red_handoff_actions(handoff: str) -> dict[str, str]:
+    actions = {}
+    for line in handoff.splitlines():
+        label, _, ids = line.partition(": ")
+        if label in (
+            "Fix these",
+            "Red on main — not yours, do not fix",
+            "Check on main first",
+        ):
+            assert label not in actions
+            actions[label] = ids
+    return actions
+
+
 @pytest.mark.parametrize("unexpected_id", [False, True])
 @pytest.mark.parametrize("main_exit", [1, 2])
 def test_poll_checked_red_mixed_main_probe(
@@ -7773,18 +7854,22 @@ def test_poll_checked_red_mixed_main_probe(
     unexpected_id: bool,
     main_exit: int,
 ) -> None:
-    seams["diff_names"] = "src/precis/x.py\n"
+    seams["diff_names"] = "tests/touched.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     handle = _checked_submit(store, seams)
     branch_id = "tests/test_branch_failure.py::test_example[Linux - case]"
     branch_error = f"FAILED {branch_id} - branch failure"
     summary = VERIFY_RED_LOG.replace("=== 1 failed", f"{branch_error}\n=== 2 failed")
+    touched_id = "tests/touched.py::test_a"
+    gate_summary = summary.replace(
+        "=== 2 failed", f"FAILED {touched_id} - boom\n=== 3 failed"
+    )
     _finish(
         handle,
         1,
         f"FAILED {branch_id} - quoted output\nE   unattributed traceback\n"
-        f"{summary}\n✖ checked selection is RED — not shipping.\n",
+        f"{gate_summary}\n✖ checked selection is RED — not shipping.\n",
     )
     ctx = _Ctx(store, _params(seams))
     assert land_slice.poll(ctx, handle) is False
@@ -7812,13 +7897,21 @@ def test_poll_checked_red_mixed_main_probe(
     assert len(seams["launch"]) == 3  # No deselect run or quick land.
     [handoff] = store.comments(42)
     assert branch_error in handoff
+    actions = _red_handoff_actions(handoff)
     if unexpected_id:
         assert "main_red_ids" not in ctx.meta_set
-        assert "Already red on origin/main" not in handoff
+        assert actions == {
+            "Fix these": touched_id,
+            "Check on main first": f"{OUTSIDE_ID}, {branch_id}",
+        }
         return
     assert ctx.meta_set["main_red_ids"] == [OUTSIDE_ID]
-    assert ctx.meta_set["branch_red_ids"] == [branch_id]
-    assert f"Already red on origin/main: {OUTSIDE_ID}" in handoff
+    assert ctx.meta_set["branch_red_ids"] == [branch_id, touched_id]
+    assert actions == {
+        "Red on main — not yours, do not fix": OUTSIDE_ID,
+        "Fix these": touched_id,
+        "Check on main first": branch_id,
+    }
     assert "assert 1 == 2" not in handoff
     assert "unattributed traceback" not in handoff
     assert "quoted output" not in handoff
@@ -7872,13 +7965,18 @@ def test_poll_red_deselect_reports_its_own_failures(
             assert handle["flag"] == "--quick"
             assert "attempt:1" not in store.tag_strings(42)
             return
-        _verify_finish(handle, 0, "=== 1 passed ===")
+        _verify_finish(
+            handle,
+            0,
+            f"=== short test summary info ===\nPASSED {new_id}\n=== 1 passed ===\n",
+        )
     assert land_slice.poll(ctx, handle) is True
     assert ctx.status == "failed"
     assert "attempt:1" in store.tag_strings(42)
     [handoff] = store.comments(42)
     assert f"FAILED {new_id} - new failure" in handoff
-    assert f"Already red on origin/main: {OUTSIDE_ID}" in handoff
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
+    assert f"Fix these: {new_id}" in handoff
     assert "assert 1 == 2" not in handoff
     assert "excluded failure" not in handoff
     deselect_log.unlink(missing_ok=True)
@@ -8119,15 +8217,205 @@ def test_poll_checked_red_main_red_deselect_note_failure_is_ordinary(
     assert "verify" not in handle and handle.get("verify_done") is True
     assert "attempt:1" in store.tag_strings(42)
     [handoff] = store.comments(42)
-    assert f"Already red on origin/main: {OUTSIDE_ID}" in handoff
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
     assert "Fix it on the branch" not in handoff
+    assert "Fix these:" not in handoff
 
 
-def test_poll_checked_red_outside_alone_red_main_green_is_ordinary(
+def test_poll_flaky_red_after_deselect_asks_for_no_fix(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A flaky red on top of a red deselect: the hand-off names main's
+    reds but stays "Nothing to rebuild" — no fix ask rides an
+    attempt-free re-land (gr823557, review td823623)."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_LOG)
+    ctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(ctx, handle) is False  # alone probe
+    _verify_finish(handle, 1)
+    assert land_slice.poll(ctx, handle) is False  # main probe
+    _verify_finish(handle, 1)
+    assert land_slice.poll(ctx, handle) is False  # deselect gate launched
+    assert handle["verify"]["phase"] == "deselect"
+    new_id = "tests/test_new_failure.py::test_example[Linux - test case]"
+    _verify_finish(
+        handle,
+        1,
+        "=== short test summary info ===\n"
+        f"FAILED {new_id} - new failure\n"
+        "=== pytest counts ===\n"
+        "scripts/test: FAIL (rc 1) — 1 failed, 20 passed\n",
+    )
+    # The red deselect keeps main_red_ids; its new red re-verifies alone.
+    assert land_slice.poll(ctx, handle) is False
+    assert handle["verify"]["phase"] == "alone"
+    assert handle["verify"]["ids"] == [new_id]
+    _verify_finish(handle, 0, "=== 1 passed ===")
+    assert land_slice.poll(ctx, handle) is True
+    assert ctx.status == "failed"
+    assert ctx.meta_set["red_class"] == "flaky outside the diff"
+    assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
+    [handoff] = store.comments(42)
+    assert "Nothing to rebuild; the lander re-lands" in handoff
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
+    assert "Fix it on the branch" not in handoff
+    assert "Fix these:" not in handoff
+
+
+def _red_deselect_setup(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    new_ids: list[str],
+) -> tuple[_Store, _Ctx, Any]:
+    """Drive a checked land to the red-deselect cycle: the outside-diff
+    id proves red on main, the deselect gate fails on ``new_ids`` — the
+    next poll re-probes (or fails to) with ``main_red_ids`` retained."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_LOG)
+    ctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(ctx, handle) is False  # alone probe
+    _verify_finish(handle, 1)
+    assert land_slice.poll(ctx, handle) is False  # main probe
+    _verify_finish(handle, 1)
+    assert land_slice.poll(ctx, handle) is False  # deselect gate launched
+    assert handle["verify"]["phase"] == "deselect"
+    _verify_finish(
+        handle,
+        1,
+        "=== short test summary info ===\n"
+        + "".join(f"FAILED {i} - new failure\n" for i in new_ids)
+        + "=== pytest counts ===\n"
+        f"scripts/test: FAIL (rc 1) — {len(new_ids)} failed, 20 passed\n",
+    )
+    return store, ctx, handle
+
+
+def test_poll_red_deselect_failed_diff_read_leaves_ids_unverified(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a red deselect retains main's reds, a failed ``git diff``
+    read leaves the new failing ids unverified (review td823623): the
+    hand-off keeps them visible but does not claim them green on main
+    or inside the diff."""
+    new_id = "tests/test_new_failure.py::test_example[Linux - test case]"
+    store, ctx, handle = _red_deselect_setup(seams, monkeypatch, [new_id])
+    monkeypatch.setattr(land_slice, "_diff_names", lambda tree: None)
+    assert land_slice.poll(ctx, handle) is True
+    assert ctx.status == "failed"
+    assert "attempt:1" in store.tag_strings(42)
+    [handoff] = store.comments(42)
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
+    assert _red_handoff_actions(handoff)["Check on main first"] == new_id
+    assert "Fix these:" not in handoff
+
+
+def test_poll_red_deselect_inconclusive_probe_leaves_ids_unverified(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deselect red's new ids are re-probed, but an alone probe that
+    cannot attribute its red to them is inconclusive (review td823623):
+    the ids stay listed as unverified, not claimed green on main or
+    inside the diff."""
+    new_id = "tests/test_new_failure.py::test_example[Linux - test case]"
+    store, ctx, handle = _red_deselect_setup(seams, monkeypatch, [new_id])
+    # new_id's file is outside the diff: the alone probe launches.
+    assert land_slice.poll(ctx, handle) is False
+    assert handle["verify"]["phase"] == "alone"
+    assert handle["verify"]["ids"] == [new_id]
+    _verify_finish(handle, 1, "scripts/test: FAIL (rc 1) — collection error\n")
+    assert land_slice.poll(ctx, handle) is True
+    assert ctx.status == "failed"
+    assert "attempt:1" in store.tag_strings(42)
+    [handoff] = store.comments(42)
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
+    assert _red_handoff_actions(handoff)["Check on main first"] == new_id
+    assert "Fix these:" not in handoff
+
+
+def test_poll_red_deselect_fix_ask_names_ids_past_the_error_cap(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate's error lines cap at 20 — the fix ask still names every
+    branch-side failing id (review td823623): a builder must not have
+    to guess which ids the truncated diagnostics hid."""
+    new_ids = [f"tests/test_new_failure.py::test_case_{i:02d}" for i in range(25)]
+    store, ctx, handle = _red_deselect_setup(seams, monkeypatch, new_ids)
+    # Every new id's file is inside the diff: nothing re-probes.
+    seams["diff_names"] = "tests/test_new_failure.py\n"
+    assert land_slice.poll(ctx, handle) is True
+    assert ctx.status == "failed"
+    assert "attempt:1" in store.tag_strings(42)
+    [handoff] = store.comments(42)
+    errors = handoff.split("The gate's error lines:", 1)[-1]
+    assert errors.count("FAILED tests/test_new_failure.py") == 20
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
+    assert "Fix these:" in handoff
+    for i in new_ids:
+        assert i in handoff
+
+
+def test_poll_capped_gate_kill_with_main_reds_asks_for_no_test_fix(
     seams: dict[str, Any],
 ) -> None:
-    """Red standalone but green on origin/main: the red IS the branch's —
-    ordinary red, attempt burned, the probe worktree still removed."""
+    """A capped gate kill is attempt-free (review td823623): parsed
+    failures plus retained main-red ids get the blocked handoff and the
+    main-red attribution, but no test-fix instruction."""
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    _ctx, handle = _submit(store, seams)
+    handle["gate_kills"] = land_slice.MAX_GATE_KILL_RETRIES
+    handle["main_red_ids"] = [OUTSIDE_ID]
+    _finish(
+        handle,
+        137,
+        "=== short test summary info ===\n"
+        "FAILED tests/test_branch.py::test_a - boom\n"
+        "=== 1 failed in 30.00s ===\n"
+        "\x1b[31m✖ the gate container (checked mode) exited 137 (SIGKILL) — "
+        "almost always the OOM killer on its mem_limit (24 GiB, "
+        "docker/dev/compose.yaml), not a verdict on the diff.\x1b[0m\n",
+    )
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set["attempt_free"] == "infra-land"
+    assert pctx.meta_set["red_class"] == "gate infrastructure"
+    assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
+    [handoff] = store.comments(42)
+    assert "land BLOCKED on slice/42" in handoff
+    assert f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in handoff
+    assert "Fix these:" not in handoff
+
+
+@pytest.mark.parametrize(
+    ("main_log", "action"),
+    [
+        (
+            f"=== short test summary info ===\nPASSED {OUTSIDE_ID}\n=== 1 passed ===\n",
+            "Fix these",
+        ),
+        (
+            "=== short test summary info ===\nSKIPPED [1] fixture unavailable\n"
+            "=== 1 skipped ===\n",
+            "Check on main first",
+        ),
+        (f"PASSED {OUTSIDE_ID}\n=== 1 passed ===\n", "Check on main first"),
+    ],
+)
+def test_poll_checked_red_outside_main_zero_requires_pass_evidence(
+    seams: dict[str, Any], main_log: str, action: str
+) -> None:
+    """Only a named pass in the short summary establishes main coverage."""
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -8137,7 +8425,7 @@ def test_poll_checked_red_outside_alone_red_main_green_is_ordinary(
     assert land_slice.poll(pctx, handle) is False
     _verify_finish(handle, 1)
     assert land_slice.poll(pctx, handle) is False
-    _verify_finish(handle, 0)
+    _verify_finish(handle, 0, main_log)
     assert land_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"
     assert "attempt:1" in store.tag_strings(42)
@@ -8147,7 +8435,7 @@ def test_poll_checked_red_outside_alone_red_main_green_is_ordinary(
     ]
     assert ("precis-test-slice-main-td42", True) in seams["evict"]
     handoff = store.comments(42)[-1]
-    assert "GREEN on origin/main" in handoff and OUTSIDE_ID in handoff
+    assert _red_handoff_actions(handoff) == {action: OUTSIDE_ID}
 
 
 def test_poll_checked_red_verify_launch_failure_is_ordinary(
@@ -8272,7 +8560,7 @@ def test_deselect_verify_launch_refused_is_attempt_free(
     assert pctx.meta_set["red_class"] == "admission"
     assert "verify" not in handle
     assert any(
-        f"Already red on origin/main: {OUTSIDE_ID}." in comment
+        f"Red on main — not yours, do not fix: {OUTSIDE_ID}" in comment
         for comment in store.comments(42)
     )
     assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
@@ -8363,6 +8651,56 @@ def test_poll_checked_red_alone_probe_subset_ids_is_ordinary(
     assert not any(a[:2] == ["worktree", "add"] for a, _ in seams["git"])
     argv, _kw = seams["launch"][-1]
     assert argv[0].endswith("scripts/test")
+
+
+def test_poll_checked_red_main_probe_subset_marks_rest_unverified(
+    seams: dict[str, Any],
+) -> None:
+    """A nonzero main probe can establish both passes and failures.
+    A requested ID absent from the summary stays unverified."""
+    other = "tests/test_other_outside.py::test_b"
+    passed = "tests/test_other_outside.py::test_c"
+    failures = (
+        "=== short test summary info ===\n"
+        f"FAILED {OUTSIDE_ID} - assert 1 == 2\n"
+        f"FAILED {other} - boom\n"
+        f"FAILED {passed} - boom\n"
+        "=== 3 failed in 30.00s ===\n"
+    )
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(
+        handle,
+        1,
+        "checked ship (--checked)\n"
+        + failures
+        + "\x1b[31m✖ checked selection is RED — not shipping. Fix the failure "
+        "above and re-run scripts/ship --checked.\x1b[0m\n",
+    )
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1, failures)  # red alone
+    assert land_slice.poll(pctx, handle) is False  # phase main launched
+    _verify_finish(
+        handle,
+        1,
+        "=== short test summary info ===\n"
+        f"PASSED {passed}\n"
+        f"FAILED {OUTSIDE_ID} - assert 1 == 2\n"
+        "=== 1 failed, 1 passed in 30.00s ===\n",
+    )
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    handoff = store.comments(42)[-1]
+    assert "Fix the failure above" not in handoff
+    assert "Fix it on the branch" not in handoff
+    assert _red_handoff_actions(handoff) == {
+        "Red on main — not yours, do not fix": OUTSIDE_ID,
+        "Fix these": passed,
+        "Check on main first": other,
+    }
 
 
 def test_poll_checked_red_main_probe_without_evidence_is_ordinary(
