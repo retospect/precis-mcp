@@ -1096,6 +1096,24 @@ def test_grab_bag_homes_tie_breaks_on_the_lower_ref_id(
     assert [h["home"] for h in candidate.evidence["homes"]] == [f"me{min(homes)}"]
 
 
+def test_grab_bag_homes_skip_cross_referenced_memories(
+    store: Store, embedder: _StubEmbedder
+) -> None:
+    """gr827695: a memory the target links to (or names by handle) is a
+    cross-reference by design, not a home for its claims."""
+    hub, home_hub = _hub(store), _hub(store)
+    _topic_vectors(embedder)
+    home = _home(store, embedder, embedder.vectors[TOPIC_C.rstrip()], hub=home_hub)
+    target = _grab_bag(store, hub=hub)
+    assert [h["home"] for h in _candidate(store, target).evidence["homes"]] == [
+        f"me{home}"
+    ]
+
+    store.add_link(src_ref_id=target, dst_ref_id=home, relation="cites")
+
+    assert _candidate(store, target).evidence["homes"] == []
+
+
 def test_grab_bag_rejection_re_asks_under_its_own_prompt_version(
     store: Store, embedder: _StubEmbedder, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -3236,6 +3236,10 @@ GRAB_BAG_SCAN_CAP = 64
 #: A span's home (gr674663) is the nearest other live memory at least this
 #: similar — the cluster leg's same-topic bar, restated as a similarity.
 GRAB_BAG_HOME_MIN_SIMILARITY = 1.0 - GRAB_BAG_MAX_DISTANCE
+#: A home is stricter than a cluster: a 0.6-0.7 neighbour is mostly topical
+#: noise (gr827695), so a span names a home only at this similarity.
+GRAB_BAG_HOME_FLOOR = 0.75
+_GRAB_BAG_HANDLE = re.compile(r"\bme(\d+)\b")
 #: Rows each span's ANN probe fetches before the ref-id tie-break picks one:
 #: a LIMIT-1 probe already answers "the nearest", the extra rows exist only
 #: so an exact-distance tie across refs can still resolve on the lower
@@ -3283,6 +3287,25 @@ def _memory_parents(store: Store, ids: list[int]) -> dict[int, list[int]]:
     return out
 
 
+def _grab_bag_known_refs(store: Store, target: int, body: str) -> set[int]:
+    """Memories the target already relates to by design (gr827695).
+
+    Its ``part-of`` parents, any linked memory in either direction, and
+    every ``me<N>`` handle its body names: a cross-reference is not a
+    duplicate claim, so none of them is a split home.
+    """
+    known = {int(m) for m in _GRAB_BAG_HANDLE.findall(body)}
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT dst_ref_id FROM links WHERE src_ref_id = %(t)s "
+            "UNION SELECT src_ref_id FROM links WHERE dst_ref_id = %(t)s",
+            {"t": target},
+        ).fetchall()
+    known.update(int(r[0]) for r in rows)
+    known.discard(target)
+    return known
+
+
 def _grab_bag_clusters(vectors: list[list[float]]) -> list[list[int]]:
     """Sentence-index groups: single-linkage components under the distance bar."""
     parent = list(range(len(vectors)))
@@ -3310,8 +3333,12 @@ def _grab_bag_homes(
     target: int,
     spans: list[tuple[str, list[int]]],
     vectors: list[list[float]],
+    exclude: set[int] | frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Per sentence span, the nearest other live memory above the floor.
+
+    ``exclude`` drops memories the target already cross-references or hangs
+    under (gr827695): the span then lists no home — inconclusive, not owned.
 
     A home is where the claim's subject already lives (gr674663), so the
     evaluator links it or parents the child on its hub instead of copying
@@ -3369,7 +3396,8 @@ def _grab_bag_homes(
     near = [
         (int(ordinal) - 1, int(rid), 1.0 - float(dist))
         for ordinal, rid, dist in rows
-        if 1.0 - float(dist) >= GRAB_BAG_HOME_MIN_SIMILARITY
+        if 1.0 - float(dist) >= max(GRAB_BAG_HOME_MIN_SIMILARITY, GRAB_BAG_HOME_FLOOR)
+        and int(rid) not in exclude
     ]
     hubs = _memory_parents(store, sorted({rid for _, rid, _ in near}))
     return [
@@ -3497,8 +3525,18 @@ def grab_bag_candidates(
         evaluated_last = rid
         if not reasons and len(clusters or ()) < GRAB_BAG_MIN_CLUSTERS:
             continue
-        homes = _grab_bag_homes(store, rid, spans, vectors) if vectors else []
         parent_ids = parents.get(rid, [])
+        homes = (
+            _grab_bag_homes(
+                store,
+                rid,
+                spans,
+                vectors,
+                _grab_bag_known_refs(store, rid, body) | set(parent_ids),
+            )
+            if vectors
+            else []
+        )
         supporting = _memory_supporting_shas(store, [f"me{p}" for p in parent_ids])
         out.append(
             GardenCandidate(
