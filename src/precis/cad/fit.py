@@ -120,6 +120,7 @@ def default_rules() -> dict[str, Rule]:
         "cable": Rule("skip", 0.0, "cable"),
         "tensioner": Rule("skip", 0.0, "tensioner"),
         "magnet": Rule("skip", 0.0, "magnet"),
+        "spring": Rule("skip", 0.0, "spring"),
         # class fallbacks (no mechanism declared)
         "prismatic": Rule("slide", 0.0, "prismatic"),
         "cylindrical": Rule("slide", 0.0, "cylindrical"),

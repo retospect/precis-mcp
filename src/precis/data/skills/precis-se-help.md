@@ -163,9 +163,14 @@ Read one block with `get(kind='se', id='<design>', view='block', args={'block': 
   `{"class": rigid|revolute|prismatic|cylindrical|screw|planar|ball|
   compliant|captive|axial, "axis"?: [x,y,z], "mechanism"?: snap|screw|
   press|clamp|key|magnet|bearing|bond|integral|fuse|adhesive|rivet|pin|
-  cable|tensioner, "params"?: {…}}` — nested, never flat. `view='joints'`
+  cable|tensioner|spring, "params"?: {…}}` — nested, never flat. `view='joints'`
   (no design id) lists the vocabulary from `precis_se.joints` — class
   glosses, which classes take `axis`, each mechanism's DRC/BOM demands.
+  `mechanism: spring` takes `params.spring={kind, stiffness, preload?,
+  travel: [min,max]}` (kind compression|extension|torsion|flexure; axial,
+  prismatic or revolute class). Stiffness N/m or N·m/rad, preload N or
+  N·m, travel from the authored pose in m or rad; axial preload is
+  tension-positive. `stability` and `drc` flag travel-limit violations.
 
 ## Ops — loads, prose, measures
 

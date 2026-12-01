@@ -58,7 +58,11 @@ level *k* leaves a valid level-*k* object):
   reused verbatim, metres) + rough pose.
 - **L2 — declared invariants.** Joints (kinematic class × mechanism),
   tolerances as relations between named measures, loads as objective vectors
-  — stored explicitly, never derived from L3 geometry.
+  — stored explicitly, never derived from L3 geometry. Two-terminal spring
+  parts live on connects so the same assembly joint carries their kinematic
+  class and constitutive law. Compression and extension use the axial
+  load-path solve; torsion and flexures use local joint equilibrium. Travel
+  bounds flag invalid operating points without assuming hard-stop stiffness.
 - **L3 — realized solids.** Per block: cad node sets, instanced templates,
   ``component``/``part`` bindings (``set_binding``), or (atomic mode) a bound
   ``structure`` design via ``bind_structure``/``generate``.

@@ -115,6 +115,7 @@ from precis.structsolve import (
 )
 from precis_se import joints as se_joints
 from precis_se.ops import ConnectSpec, SeTree, effective_ports
+from precis_se.springs import AXIAL_ROLES, Spring
 
 #: The verbatim tripwire line (see module docstring) — kept as one
 #: constant so the contract's wording cannot drift between emitters.
@@ -138,6 +139,7 @@ class MemberRow:
     role: str  # tie | strut | rod | undeclared
     params: dict[str, float]
     self_stress: float | None = None  # coefficient in the reported state
+    spring: Spring | None = None
     skipped: str | None = None
     #: World-frame attachment points (block pose ∘ port pose) of the a and
     #: b ends; ``None`` while the member is skipped before they exist.
@@ -203,7 +205,12 @@ def axial_connects(tree: SeTree) -> list[tuple[ConnectSpec, dict[str, float], st
             for k, v in (joint.get("params") or {}).items()
             if isinstance(v, (int, float))
         }
-        out.append((conn, params, _member_role(params)))
+        role = _member_role(params)
+        if joint.get("mechanism") == "spring":
+            spring = Spring.parse(joint["params"]["spring"], "axial")
+            role = AXIAL_ROLES[spring.kind]
+            params.update(rate=spring.stiffness, preload=spring.preload)
+        out.append((conn, params, role))
     return out
 
 
@@ -235,6 +242,8 @@ def _axial_members(tree: SeTree) -> list[MemberRow]:
             role=role,
             params=params,
         )
+        if conn.joint and conn.joint.get("mechanism") == "spring":
+            row.spring = Spring.parse(conn.joint["params"]["spring"], "axial")
         if conn.a_block == conn.b_block:
             row.skipped = "both ends on the same block — no line of action"
         elif conn.a_block not in tree.blocks or conn.b_block not in tree.blocks:
@@ -1247,7 +1256,7 @@ def preload_findings(tree: SeTree) -> list[CheckFinding]:
     ∘ port pose; a pose-less port sits at the block origin)."""
     findings: list[CheckFinding] = []
     for row in _axial_members(tree):
-        if row.skipped is not None:
+        if row.skipped is not None or row.spring is not None:
             continue
         preload = row.params.get("preload")
         if preload is None or preload == 0.0:
@@ -1322,6 +1331,12 @@ def capacity_findings(tree: SeTree) -> list[CheckFinding]:
             continue
         tension = row.params.get("tension_capacity")
         compression = row.params.get("compression_capacity")
+        if row.spring is not None:
+            # Direction is intrinsic to the spring; peak strength is optional.
+            if tension is None:
+                tension = math.inf if row.role == "tie" else 0.0
+            if compression is None:
+                compression = math.inf if row.role == "strut" else 0.0
         if tension is None or compression is None:
             missing = [
                 name
@@ -1707,6 +1722,7 @@ class LoadPathMember:
     idiom: str
     force: float  # N, tension-positive
     status: str  # taut | slack | bearing | separated | seated | unseated
+    travel_issue: str | None = None
 
 
 @dataclass
@@ -1732,6 +1748,19 @@ class LoadPathReport:
     #: True when at least one member entered the solve — False means the
     #: report is a "not checked" posture, never an empty success.
     checked: bool = False
+
+
+def _spring_travel_issue(
+    bridge: _Bridge, member: int, displacements: np.ndarray
+) -> str | None:
+    spring = bridge.rows[member].spring
+    if spring is None:
+        return None
+    a, b = bridge.members[member]
+    direction = bridge.coords[b] - bridge.coords[a]
+    direction /= np.linalg.norm(direction)
+    travel = float(direction @ (displacements[b] - displacements[a]))
+    return spring.travel_issue(travel, "m")
 
 
 def load_path_report(
@@ -1780,6 +1809,7 @@ def load_path_report(
                         idiom=str(bridge.idiom[k]),
                         force=float(res.forces[k]),
                         status=str(res.status[k]),
+                        travel_issue=_spring_travel_issue(bridge, k, res.displacements),
                     )
                     for k, row in enumerate(bridge.rows)
                 ]
@@ -1864,6 +1894,13 @@ def completeness_findings(
         findings.append(("info", "sign-aware completeness", note))
     for case in rep.cases:
         name = names[case.case]
+        if case.result is not None:
+            for k, row in enumerate(bridge.rows):
+                issue = _spring_travel_issue(bridge, k, case.result.displacements)
+                if issue:
+                    findings.append(
+                        ("warn", row.subject, f"load case {name!r}: {issue}")
+                    )
         if case.verdict == "incomplete":
             for k in case.culprits:
                 row = bridge.rows[k]

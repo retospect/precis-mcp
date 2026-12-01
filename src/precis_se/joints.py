@@ -57,6 +57,7 @@ from typing import Any
 from precis import design_tree as core_design_tree
 from precis import fit_classes as core_fit_classes
 from precis import thread_forming as core_thread_forming
+from precis_se.springs import AXIAL_ROLES, Spring
 
 #: What motion the connection permits. ``compliant`` is a DOF with
 #: stiffness rather than freedom (TPU living hinge, flexure); ``captive``
@@ -145,6 +146,9 @@ MECHANISMS: dict[str, dict[str, Any]] = {
     # cross-pin), 'revolute' when it IS the hinge axis (pin hinge,
     # pin-and-clip). Bought hardware.
     "pin": {"demands_relation": None, "demands_bom": "the pin(s)"},
+    # a spring part (compression/extension/torsion/flexure): typed
+    # params.spring carries stiffness, preload and travel.
+    "spring": {"demands_relation": None},
     # the article realizing an axial tie — a cable joint with nothing to
     # buy is a drawing, not rigging (two-axis rule: the mechanism names
     # the physical article, the class names what it does).
@@ -209,7 +213,15 @@ def render_vocabulary() -> str:
         "tension_capacity/compression_capacity/preload/thread_pitch; "
         "a screw joint's load sharing takes rate/member_rate/preload/"
         "tension_capacity/shear_capacity; "
-        "the rest of 'params' is open and descriptive"
+        "spring mechanism takes params.spring={kind, stiffness, preload?, "
+        "travel: [min,max]}; the rest of 'params' is open and descriptive"
+    )
+    out.append(
+        "spring: stiffness in N/m (axial/prismatic) or N·m/rad (revolute); "
+        "preload in N or N·m respectively. Travel is measured from the "
+        "authored pose in m or rad. Axial preload is tension-positive; "
+        "prismatic/revolute preload and joint force/torque use the world-axis sign. "
+        "Stability checks the equilibrium travel; the bounds do not add stop reactions."
     )
     out.append(
         "write: connect/set_joint joint={'class': <class>, 'axis'?: "
@@ -283,8 +295,36 @@ def validate_joint(raw: dict[str, Any]) -> dict[str, Any]:
             f"joint param 'range' needs the joint's 'axis' — a {klass} joint "
             "with no axis has no direction to sweep along/about"
         )
+    params = out.get("params", {})
+    if out.get("mechanism") == "spring":
+        try:
+            spring = Spring.parse(params.get("spring"), klass)
+        except ValueError as exc:
+            raise JointError(str(exc)) from exc
+        for key in ("rate", "preload", "free_length"):
+            if key in params:
+                raise JointError(
+                    f"spring parameters replace the separate joint param {key!r}"
+                )
+        if klass != "axial" and not all(math.isfinite(x) for x in out.get("axis", ())):
+            raise JointError("spring joint needs a finite axis")
+        if klass != "axial" and not any(out.get("axis", ())):
+            raise JointError("spring joint needs a nonzero axis")
+        if spring.kind in AXIAL_ROLES:
+            inactive = (
+                "tension_capacity"
+                if spring.kind == "compression"
+                else "compression_capacity"
+            )
+            active = (
+                "compression_capacity"
+                if spring.kind == "compression"
+                else "tension_capacity"
+            )
+            if params.get(inactive) not in (0, None) or params.get(active) == 0:
+                raise JointError(f"capacity pair conflicts with {spring.kind} spring")
+        params["spring"] = spring.payload()
     if klass == "axial":
-        params = out.get("params", {})
         tension = params.get("tension_capacity")
         compression = params.get("compression_capacity")
         if tension == 0.0 and compression == 0.0:

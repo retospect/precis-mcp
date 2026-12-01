@@ -178,6 +178,26 @@ def test_min_clearance_pair_rule() -> None:
     assert "min_clearance" in rep.errors[0].rule
 
 
+@pytest.mark.parametrize(
+    ("klass", "x_m"),
+    [("axial", 0.015), ("revolute", 0.007)],
+)
+def test_spring_connect_is_not_fit_checked(klass: str, x_m: float) -> None:
+    """A `spring` connect declares a spanning member, not a block-block
+    interface — the cable/tensioner/magnet precedent. An axial spring
+    spans a gap (class fallback `rigid` would demand contact); a torsion
+    spring's blocks can touch at the pivot (`revolute` would demand a
+    positive gap)."""
+    rep = fit(
+        [_box("a", 0.0), _box("b", x_m)],
+        [Connect("a", "b", joint={"class": klass, "mechanism": "spring"})],
+        default_rules(),
+    )
+    assert rep.errors == []
+    assert rep.n_pairs == 0
+    assert any(r.rule == "spring" and "not fit-checked" in r.measure for r in rep.rows)
+
+
 def test_multi_connect_strictest_wins() -> None:
     """prismatic+press on one pair: press fires on the +0.24 mm gap and
     both connects are named."""

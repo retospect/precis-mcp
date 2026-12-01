@@ -33,7 +33,7 @@ positive gap beyond tolerance is the finding),
 `bearing`/`key`/`clamp`/`snap`/`rigid` expect contact (gap ≈ 0; overlap
 thicker than tolerance is the finding, reported as volume + thickness),
 `screw` is contact plus a thread-depth overlap allowance,
-`prismatic`/`cylindrical`/`revolute` expect a positive gap, `integral`/`bond`/`cable`/`tensioner`/`magnet`
+`prismatic`/`cylindrical`/`revolute` expect a positive gap, `integral`/`bond`/`cable`/`tensioner`/`magnet`/`spring`
 are listed "not fit-checked". The strictest rule wins on multi-connect
 pairs and names every connect's endpoints. Unconnected pairs that touch
 or overlap are findings; a result inside the mesh's chord band is

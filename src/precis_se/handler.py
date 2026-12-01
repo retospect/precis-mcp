@@ -220,6 +220,7 @@ from precis_se.ops import (
 from precis_se.pocket_realize import PocketRealizeRequest
 from precis_se.pockets import region_measures as se_region_measures
 from precis_se.properties import COMPUTERS, is_checked
+from precis_se.springs import solve_joint_springs
 from precis_se.state_arg import merged_occupancy, resolve_state_arg
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -499,11 +500,15 @@ class SeHandler(Handler):
             "joint= is {'class': rigid|revolute|prismatic|cylindrical|"
             "screw|planar|ball|compliant|captive|axial, 'axis'?, 'mechanism'?: "
             "snap|screw|press|clamp|key|magnet|bearing|bond|integral|fuse|"
-            "adhesive|rivet|pin|cable|tensioner, "
+            "adhesive|rivet|pin|cable|tensioner|spring, "
             "'params'?}. 'axial' is a pin-ended member whose params "
             "capacity pair decides tie/strut/rod (tension_capacity/"
             "compression_capacity N, free_length m, rate N/m, preload N "
-            "tension-positive); view='stability' runs Maxwell/Calladine "
+            "tension-positive). Spring connects take params.spring with kind "
+            "(compression/extension on axial, torsion on revolute, flexure "
+            "on prismatic or revolute), stiffness, preload (default zero) "
+            "and travel [min,max] relative to the authored pose. "
+            "See view='joints' for units. view='stability' runs Maxwell/Calladine "
             "over the axial members (rigid / mechanism / "
             "prestress-stabilized, self-stress state reported), a "
             "taut/slack load-path section from the active-set "
@@ -8154,6 +8159,11 @@ def _render_stability(tree: SeTree, args: dict[str, Any] | None = None) -> str:
                         schema=["member", "role", "idiom", "force", "status"],
                     )
                 )
+            for solved_member in case.members:
+                if solved_member.travel_issue:
+                    lines.append(
+                        f"finding: {solved_member.subject} — {solved_member.travel_issue}"
+                    )
             if case.note:
                 lines.append(f"note: {case.note}")
         if load_path.skipped:
@@ -8165,6 +8175,22 @@ def _render_stability(tree: SeTree, args: dict[str, Any] | None = None) -> str:
             )
         for note in load_path.notes:
             lines.append(f"note: {note}")
+
+    joint_springs = solve_joint_springs(tree)
+    if joint_springs:
+        lines.extend(
+            (
+                "",
+                "## Joint springs — single-axis equilibrium under declared joint loads",
+            )
+        )
+        for spring in joint_springs:
+            lines.append(
+                f"{spring.subject} ({spring.kind}): {spring.load:g} {spring.load_unit} "
+                f"at {spring.displacement:g} {spring.travel_unit}"
+            )
+            if spring.issue:
+                lines.append(f"finding: {spring.subject} — {spring.issue}")
 
     bistable = _bistable_arg(args)
     if bistable is not None:

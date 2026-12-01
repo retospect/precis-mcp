@@ -98,6 +98,7 @@ from precis_se.ops import (
     template_names,
 )
 from precis_se.properties import COMPUTERS, is_checked
+from precis_se.springs import solve_joint_springs
 from precis_se.validate import (
     _KERNEL_BAND,
     _KERNEL_TARGET,
@@ -797,6 +798,17 @@ def drc(
                 severity=severity,
             )
         )
+
+    for spring in solve_joint_springs(tree):
+        if spring.issue:
+            findings.append(
+                ValidationIssue(
+                    rule="spring_travel",
+                    subject=spring.subject,
+                    detail=spring.issue,
+                    severity="warn",
+                )
+            )
 
     # 5. measures graph: a measure on a block that doesn't exist, and the
     # stack-up problems (dangling/cyclic relation = error; declared-vs-

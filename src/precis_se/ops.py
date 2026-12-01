@@ -2016,7 +2016,7 @@ def _op_set_joint(tree: SeTree, op: dict[str, Any]) -> None:
     joint — the slice-3 schema: ``{'class': rigid|revolute|prismatic|
     cylindrical|screw|planar|ball|compliant|captive|axial,
     'axis'?: [x,y,z], 'mechanism'?: snap|screw|press|clamp|key|magnet|
-    bearing|bond|integral|fuse|adhesive|rivet|pin|cable|tensioner,
+    bearing|bond|integral|fuse|adhesive|rivet|pin|cable|tensioner|spring,
     'params'?: {...}}``."""
     c = _find_connect(tree, op, opname="set_joint")
     if "joint" not in op:

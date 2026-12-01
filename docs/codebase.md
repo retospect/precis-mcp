@@ -574,6 +574,14 @@ with `link(kind="draft", id="dc123", target="pres:pr456", rel="derived-from")`.
 Use the section's live chunk handle from the draft's TOC and the talk's
 presentation handle.
 
+SE spring parts carry their constitutive law in a connect's
+`joint.params.spring`. `src/precis_se/joints.py::validate_joint` validates
+the part against its kinematic class. The axial load-path solve couples
+compression and extension springs to other axial members. The single-axis
+joint solve reads declared connect forces or torques for flexures and torsion
+springs. Both report equilibrium outside declared travel as an invalid
+operating point.
+
 Most work lands at one of these. Each has a convention that bites:
 
 - **Add a kind** → handler in `src/precis/handlers/` + forward migration +
