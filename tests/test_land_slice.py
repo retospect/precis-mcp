@@ -32,6 +32,7 @@ pytestmark = pytest.mark.skipif(
 from precis.plans import lanes, nodes
 from precis.plans.templates import PENDING_SHA
 from precis.store.types import ChunkInsert, Tag
+from precis.workers import admission
 from precis.workers.executors import ssh_node
 from precis.workers.job_types import (
     Reconcile,
@@ -188,6 +189,7 @@ def _proc(stdout: str = "", rc: int = 0) -> subprocess.CompletedProcess[str]:
 @pytest.fixture
 def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     calls: dict[str, Any] = {
+        "real_launch": land_slice._launch,
         "git": [],
         "launch": [],
         "alive": True,
@@ -10802,3 +10804,119 @@ def test_run_scripts_test_start_failures_raise(
     monkeypatch.setattr(land_slice.admission, "hold", refusing_hold)
     with pytest.raises(run_slice.admission.Refused):
         land_slice._run_scripts_test(ctx, tmp_path, ["tests/test_a.py"], 5)
+
+
+def test_run_scripts_test_names_child_group_on_the_hold(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr822654 review: the verify run's ``scripts/test`` leads its own
+    session, so its ``job:<id>`` hold must name the child's process
+    group once Popen returns — the same stamp ``admission.spawn``
+    applies — else the census cannot attribute the run's group to this
+    land and the gone-child reaper cannot refund on its exit."""
+    adm = SimpleNamespace(holder="job:901")
+    named: list[str] = []
+
+    @contextmanager
+    def fake_hold(*_a: Any, **_kw: Any) -> Any:
+        yield adm
+
+    def fake_name(_store: Any, a: Any, holder: str) -> Any:
+        named.append(holder)
+        return a
+
+    monkeypatch.setattr(land_slice.admission, "hold", fake_hold)
+    monkeypatch.setattr(land_slice.admission, "_name_child", fake_name)
+    monkeypatch.setattr(land_slice.subprocess, "Popen", lambda argv, **kw: _PassProc())
+    ctx = _Ctx(_Store(), {"todo_id": 42})
+    result = land_slice._run_scripts_test(ctx, tmp_path, ["tests/test_a.py"], 5)
+    assert result == ("pass", [], "")
+    (holder,) = named
+    # ``job:<ref_id>:<proc.pid>:<ttl_s>`` — the named child shape
+    # tend_job_holds / reap_gone_job_child_holds / the census read.
+    bare, job_id, pgid, ttl = holder.split(":")
+    assert f"{bare}:{job_id}" == land_slice.admission.job_holder(ctx.ref_id)
+    assert int(pgid) == _PassProc.pid
+    assert int(ttl) > 0
+
+
+def test_run_scripts_test_unheld_names_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unheld run (``admission.hold`` yields ``None``) has no holds
+    to stamp — ``_name_child`` must not fire."""
+    called: list[str] = []
+    seen = _fake_test_launch(monkeypatch, _PassProc())  # hold yields None
+    monkeypatch.setattr(
+        land_slice.admission,
+        "_name_child",
+        lambda _s, _a, holder: called.append(holder),
+    )
+    ctx = _Ctx(_Store(), {"todo_id": 42})
+    assert land_slice._run_scripts_test(ctx, tmp_path, ["tests/test_a.py"], 5) == (
+        "pass",
+        [],
+        "",
+    )
+    assert called == []
+    assert seen["argv"][0].endswith("scripts/test")
+
+
+def test_the_ship_process_group_is_admitted_to_the_land_job(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A checked ship starts a new session under the land job's holds."""
+    spawn = admission.spawn
+    named: list[str] = []
+    checked: list[admission.Footprint] = []
+    launched: list[list[str]] = []
+
+    def reserve(
+        store: _Store,
+        host: str,
+        footprint: admission.Footprint,
+        holder: str,
+        *,
+        detached: bool,
+    ) -> admission.Admission:
+        assert detached
+        assert holder == admission.job_holder(ctx_id)
+        checked.append(footprint)
+        return admission.Admission(host, holder, footprint, ())
+
+    def popen(argv: list[str], *, start_new_session: bool, **kw: Any) -> Any:
+        assert start_new_session
+        launched.append(argv)
+        return SimpleNamespace(pid=5151)
+
+    def name_child(
+        store: _Store, adm: admission.Admission, holder: str
+    ) -> admission.Admission:
+        named.append(holder)
+        return adm
+
+    def launch(argv: list[str], **kw: Any) -> int:
+        with monkeypatch.context() as patch:
+            patch.setattr(kw["store"], "pool", object(), raising=False)
+            return seams["real_launch"](argv, **kw)
+
+    monkeypatch.setattr(land_slice, "_launch", launch)
+    monkeypatch.setattr(admission, "_try_admit", reserve)
+    monkeypatch.setattr(admission, "_name_child", name_child)
+    monkeypatch.setattr(admission, "_babysit", lambda *_: None)
+    monkeypatch.setattr(
+        admission, "spawn", lambda *args, **kw: spawn(*args, **kw, popen=popen)
+    )
+    store = _Store()
+    store.add_todo(42, meta={"op": "run_slice"})
+    ctx = _Ctx(store, _params(seams))
+    ctx_id = ctx.ref_id
+    handle = land_slice._launch_ship(ctx, seams["tree"], "--checked", SUBJECT)
+    assert handle is not None and ctx.failure is None, ctx.failure
+    (argv,) = launched
+    assert argv[-3:] == [land_slice.ship_bin(seams["tree"]), "--checked", SUBJECT]
+    (footprint,) = checked
+    assert footprint.mem_mb == 12288
+    assert named == [admission.job_holder(ctx.ref_id, 5151, footprint.hold_ttl_s())]
+    assert handle["pgid"] == 5151

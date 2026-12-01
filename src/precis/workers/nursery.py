@@ -97,9 +97,11 @@ Worker-health detectors (daemon liveness, not the todo graph) — all
 * **unadmitted-load** (``warn``) — a fresh ``host_heartbeat`` census
   reports a process group or container over the load threshold
   (512 MiB memory or 50% CPU) with no
-  admitted holder (no live ``resource_slot_holds`` local pid, no running
+  admitted holder (no live ``resource_slot_holds`` local pid or named
+  ``job:<id>:<pgid>`` child group, no running
   job's ``compute_handle``/``meta.container``/container ``--name``, not
-  an init-managed service) for two
+  an init-managed service, and no admitted launch ancestor or
+  reservation-backed ``scripts/test --bg`` receipt) for two
   consecutive beats (gr647996 S7b — the live admission check).
 * **footprint-drift** (``info``) — measured usage outrunning what was
   admitted: the census's per-host ``meta.footprint_drift`` rows, and
@@ -2173,11 +2175,20 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
     The live complement of the S7a static ratchets: the heartbeat census
     (:func:`precis.workers.heartbeat._admission_census`) matches every
     over-threshold process group / container to a live
-    ``resource_slot_holds`` row (a *local* holder pid — a remote client's
+    ``resource_slot_holds`` row (a *local* holder pid or a
+    ``job:<id>:<pgid>`` hold's named child group — a remote client's
     hold on this host's slots names no pid here), a running job's
     ``compute_handle`` / ``meta.container`` / deterministic container
-    ``--name``, or an init-managed service (``ppid == 1`` alone doesn't
-    declare one — reparented orphans face the match too). A declared
+    ``--name``, an init-managed service (``ppid == 1`` alone doesn't
+    declare one — reparented orphans face the match too), descent
+    from a running job's launch group — an agent CLI runs each tool
+    command in its own process group inside the admitted session, while
+    a synchronous ``host:<pid>`` hold covers only the group holding its
+    pid, never that worker's detached children — or a live
+    ``scripts/test --bg`` receipt whose detached supervisor reparents
+    to init by design, keyed by a live reservation (the run's group or a
+    recorded pid — a bare receipt is a tracker, not an admission;
+    gr822654). A declared
     resident — a ``census.resident.<host>:<owner>:<name>`` setting whose
     owner ('*' = any) and name match, or a ``PRECIS_CENSUS_EXEMPT``
     regex — suppresses the entry before it lands; what matches nothing

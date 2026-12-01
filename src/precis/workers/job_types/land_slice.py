@@ -3557,7 +3557,9 @@ def _run_scripts_test(
     host = admission.local_host()
     footprint = _rs._launch_footprint(ctx.store, "land")
     with (
-        admission.hold(ctx.store, host, footprint, admission.job_holder(ctx.ref_id)),
+        admission.hold(
+            ctx.store, host, footprint, admission.job_holder(ctx.ref_id)
+        ) as adm,
         subprocess.Popen(
             [str(tree / "scripts" / "test"), "-rfE", *targets],
             cwd=tree,
@@ -3578,6 +3580,17 @@ def _run_scripts_test(
             start_new_session=True,
         ) as proc,
     ):
+        # The run leads its own session, so stamp its process group on
+        # the holds (``admission.spawn``'s ``_name_child`` step): the
+        # census attributes the group to this land, and the gone-child
+        # reaper refunds on the run's exit instead of the hold TTL —
+        # a bare ``job:<id>`` names no pid (gr822654 review).
+        if adm is not None:
+            admission._name_child(
+                ctx.store,
+                adm,
+                admission.job_holder(ctx.ref_id, int(proc.pid), footprint.hold_ttl_s()),
+            )
         try:
             stdout, _ = proc.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -5940,6 +5953,8 @@ def _launch_ship(
                 # finds it held even after this worker dies (gr650484).
                 # Nothing else rides pass_fds: the credential never does.
                 pass_fds=tuple(fd for fd in (ship_fd,) if fd is not None),
+                # The claim measures the worker. Reserve the gate's own
+                # footprint here so spawn names the ship's PGID on its holds.
                 store=ctx.store,
                 work_class="land",
                 pid_file=attempt_dir / "pid" if attempt_dir is not None else None,

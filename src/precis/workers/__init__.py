@@ -74,11 +74,11 @@ seeds remain for ``axis:<id>``/``topic:<slug>``. Same table controls in-pass
 checked inside heavy-executor claims.
 
 :func:`.admission.admit` atomically reserves ``resource_slots`` (gr647996).
-:mod:`.heartbeat` reconciles load using Darwin physical footprint from
-``top``, since fallback ``ps`` RSS overstates compressed VM memory;
-``meta`` holds the latest snapshot, ``host_heartbeat_log`` the series.
-Cgroups lack service identity. Residents: ``census.resident``
-settings, ``PRECIS_CENSUS_EXEMPT``.
+:mod:`.heartbeat` uses Darwin ``top`` footprint because ``ps`` RSS
+overstates compressed VM memory. Snapshots: ``meta``, ``host_heartbeat_log``.
+Cgroups lack service identity. Residents: ``census.resident``,
+``PRECIS_CENSUS_EXEMPT``. Ship's job-owned PGID attributes descendant
+memory to the gate's reservation (gr822654).
 
 Scheduler cadences
 ------------------

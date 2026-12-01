@@ -68,6 +68,9 @@ receive attestations — logged once per process; (iii) several stdio
 ``precis serve`` processes on one host without distinct ``PRECIS_PROCESS``
 share one key, latest write wins, so one serve's denial can be overwritten by
 another's success within the window.
+
+A land job's ``scripts/ship`` process group is admitted to that job
+(gr822654); a codex-lane restore of ignored files needs gr823553.
 """
 
 from __future__ import annotations
@@ -84,7 +87,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -464,6 +467,35 @@ def collect_top_cpu(n: int = 3) -> list[dict[str, Any]]:
 # evade a bare-parentage test, so the init system itself must vouch
 # (:func:`_declared_service_group`).
 #
+# A child process group of an admitted launch counts the launch's
+# footprint. A gate command may start a fresh process group within
+# the ship's process tree (gr822654). A group whose member roots climb
+# to a member of a running job's launch group is admitted work; a
+# reparented orphan's chain ends at init and faces the match as before.
+# The launch groups descent credits are a job's ``compute_handle``
+# groups and a ``job:<id>:<pgid>`` hold's named child group (the land
+# verify run's ``scripts/test`` session, gr822654) — never a
+# ``host:<pid>`` hold's: a synchronous hold names the worker's own pid
+# (dep_check's resolve step), so a hold-derived group would mask every
+# detached command that worker spawned outside admission — the gap this
+# census hunts. The hold still covers the group its pid sits in (the
+# ``hold_pids`` arm), which is where the held step runs.
+#
+# Two edges of descent get their own handling (gr822654 review). A
+# ``scripts/test --bg`` run reparents to init BY DESIGN — the forked
+# supervisor ``setsid``s and the helper exits — so no chain reaches the
+# admitted session that launched it; the run's ``precis-test-runs``
+# ``<run id>.pid`` receipt is the tracker this launch class has. A
+# tracker is not an admission — ``scripts/test`` writes one for EVERY
+# ``--bg`` launch — so the receipt admits the run's group only when a
+# live reservation keys it (the run's group or a recorded pid;
+# :func:`_detached_test_run_pgids`), keeping an unreserved background
+# run visible. And a descent-credited group's memory is the launch's:
+# EVERY descendant group's RSS charges onto the covering hold's drift
+# measurement — under-threshold ones included — or a heavy detached
+# descendant under an under-margin hold would slip between
+# unadmitted-load and footprint-drift and show on neither.
+#
 # ``docker``/``podman`` containers on a macOS gate host live inside the
 # colima VM — host ``ps`` never sees them, so containers are their own
 # census half via ``docker ps`` + ``docker stats``; on Linux a container's
@@ -783,19 +815,25 @@ def _collect_process_rows() -> list[dict[str, Any]] | None:
 
 
 def _process_groups(
-    rows: list[dict[str, Any]], *, include: Collection[int] = ()
+    rows: list[dict[str, Any]], *, include: Collection[int] = (), over_only: bool = True
 ) -> list[dict[str, Any]]:
     """Fold census rows into over-threshold process groups.
 
     A group counts when its summed memory exceeds :data:`CENSUS_RSS_MB`,
     or its summed CPU exceeds :data:`CENSUS_CPU_PCT` sustained past
-    :data:`CENSUS_CPU_MIN_AGE_S`. ``leader_pid``/``leader_ppid`` name the
+    :data:`CENSUS_CPU_MIN_AGE_S` — each returned group carries that
+    verdict in ``over``. ``include`` pgids count regardless (hold-covered
+    seats for the drift arm). ``leader_pid``/``leader_ppid`` name the
     surviving leader (the member whose pid is the pgid) and its parentage;
     ``members`` maps each pid to its ppid. A group with no surviving
     leader still returns, using the oldest surviving member's age for
     the CPU threshold — its member roots carry the parentage
     :func:`_declared_service_group` judges, so an orphaned workload can't
-    evade by outliving its leader.
+    evade by outliving its leader. ``over_only=False`` returns every
+    group with ``pgid > 1`` — the census needs under-threshold groups
+    because a descent-credited child's memory charges onto the covering
+    hold's drift measurement regardless of the child's own size
+    (gr822654 review).
     """
     groups: dict[int, dict[str, Any]] = {}
     for r in rows:
@@ -829,15 +867,13 @@ def _process_groups(
             # No surviving leader: the first-listed member's owner/name
             # are arbitrary, so an owner-specific rule must not match.
             g["owner"] = None
-    return [
-        g
-        for g in groups.values()
-        if g["pgid"] > 1
-        and (
+        g["over"] = (
             g["pgid"] in include
             or g["rss_mb"] > CENSUS_RSS_MB
             or (g["cpu"] > CENSUS_CPU_PCT and g["age_s"] > CENSUS_CPU_MIN_AGE_S)
         )
+    return [
+        g for g in groups.values() if g["pgid"] > 1 and (g["over"] or not over_only)
     ]
 
 
@@ -954,6 +990,153 @@ def _declared_service_group(g: dict[str, Any], launchd: set[int] | None) -> bool
     return bool(roots) and all(
         ppid == 1 and _init_service(pid, launchd) is not False for pid, ppid in roots
     )
+
+
+def _holder_covers_group(holder: str, pgid: int, member_pids: set[int]) -> bool:
+    """Whether a hold's ``holder`` keys its budget on this process group
+    — the footprint-drift arm's seat test. A ``host:<pid>``-style holder
+    covers the group its named pid sits in; a
+    ``job:<id>:<pgid>[:<ttl_s>]`` holder covers the group it NAMES —
+    matched on the group id, not on the leader's membership, so the
+    budget still attributes after the group leader exits (the group
+    keeps the id; gr822654 review). A bare ``job:<id>`` names nothing."""
+    from precis.workers.admission import JOB_HOLDER_PREFIX, _holder_pgid
+
+    if holder.startswith(JOB_HOLDER_PREFIX):
+        return _holder_pgid(holder) == pgid
+    tail = holder.rsplit(":", 1)[-1]
+    return tail.isdigit() and int(tail) in member_pids
+
+
+def _descends_from_admitted(
+    g: dict[str, Any], by_pid: dict[int, dict[str, Any]], admitted_pgids: set[int]
+) -> int | None:
+    """The admitted launch group a group's ancestry climbs to, else
+    ``None``.
+
+    A gate command can have a pgid distinct from its admitted ship
+    (gr822654). Walk every member root (a member whose parent is
+    outside the group, exactly :func:`_declared_service_group`'s roots)
+    up the ppid chain and admit the group when an ancestor's own group is
+    in ``admitted_pgids`` — a running job's launch groups: its
+    ``compute_handle`` groups and a ``job:<id>:<pgid>`` hold's named
+    child group, never a ``host:<pid>`` hold's: that hold names the
+    worker itself, and crediting its group would hide the detached
+    unadmitted launches this census exists to flag. The walk never stops
+    at an intermediate group, so a grandchild of the launch attributes
+    through it. Returns the first admitted pgid reached — the nearest
+    launch in the chain — so the caller can charge the group's memory to
+    that launch's hold for footprint drift (a credited descendant is the
+    launch's usage, not free headroom; gr822654 review). A chain
+    ends at init, a pid the census didn't see, or a cycle — a reparented
+    orphan, a detached child of a holding worker, and a child of an
+    unadmitted parent all face the match."""
+    seen: set[int] = set()
+    stack = [int(ppid) for pid, ppid in g["members"].items() if ppid not in g["pids"]]
+    while stack:
+        ppid = stack.pop()
+        if ppid <= 1 or ppid in seen:
+            continue
+        seen.add(ppid)
+        row = by_pid.get(ppid)
+        if row is None:
+            continue
+        pgid = int(row["pgid"])
+        if pgid in admitted_pgids:
+            return pgid
+        stack.append(int(row["ppid"]))
+    return None
+
+
+def _detached_test_run_pgids(
+    by_pid: dict[int, dict[str, Any]],
+    admitted_pgids: Collection[int],
+    admitted_pids: Collection[int],
+    runs_dirs: Iterable[Path] | None = None,
+) -> set[int]:
+    """Process groups a live ``scripts/test --bg`` receipt vouches for —
+    and only when a live reservation stands behind the run.
+
+    ``--bg`` forks a supervisor that ``setsid``s and then the helper
+    exits, so the run's session is deliberately reparented to init — the
+    descent walk can never reach the session that launched it. The supervisor
+    writes ``<runs dir>/<run id>.pid`` holding ``<run pid> <supervisor
+    pid>`` before it starts the run, ``<run id>.exit`` at its end. That
+    receipt is this launch class's tracker — but a tracker is not an
+    admission: ``scripts/test`` writes one for EVERY ``--bg`` launch,
+    including runs started outside any admitted job. A receipt admits
+    the run's process group only when a live reservation keys the run —
+    a ``job:<id>:<pgid>`` hold or a running job's launch group naming
+    the supervisor's group, or a pid-arm hold naming the recorded run or
+    supervisor pid (gr822654 review). A receipt with no live reservation
+    behind it admits nothing, so an unreserved background run stays
+    visible to ``unadmitted-load``.
+
+    The supervisor's ``setsid`` makes its own pid the session's process
+    group, so the receipt names exactly the run's group — the
+    supervisor, the run and every child still inside it. A receipt whose
+    ``.exit`` sibling exists is spent; a receipt whose recorded pids are
+    all dead is stale. Both guards keep a recycled pid from inheriting
+    the claim: the named supervisor must still LEAD the group (its row's
+    pgid is its own pid and its comm is the forked ``python3`` helper),
+    or the recorded run pid must still sit in it as ``test`` (the
+    script's comm). ``runs_dirs`` is the test seam; the default is the
+    two places ``scripts/test``'s ``${TMPDIR:-/tmp}`` lands — the
+    caller's ``TMPDIR`` and the shared ``/tmp`` (a macOS per-user
+    ``TMPDIR`` another account ran under stays out of reach, the known
+    bound of a host-local receipt). A receipt the scan cannot read or
+    parse is skipped — a host-local file is not the census's own data,
+    so a corrupt one must never raise into the beat (gr822654 review)."""
+    if runs_dirs is None:
+        tmpdir = os.environ.get("TMPDIR") or "/tmp"
+        runs_dirs = {Path(tmpdir) / "precis-test-runs", Path("/tmp/precis-test-runs")}
+    pgids: set[int] = set()
+    for runs_dir in runs_dirs:
+        try:
+            names = os.listdir(runs_dir)
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith(".pid"):
+                continue
+            base = runs_dir / name[: -len(".pid")]
+            try:
+                if Path(f"{base}.exit").exists():
+                    continue
+                parts = (runs_dir / name).read_text(encoding="utf-8").split()
+                if len(parts) < 2:
+                    continue
+                run_pid, sup_pid = int(parts[0]), int(parts[1])
+            except (OSError, ValueError):
+                # ValueError covers invalid integers and invalid UTF-8.
+                continue
+            if run_pid <= 1 or sup_pid <= 1:
+                continue
+            live = False
+            sup = by_pid.get(sup_pid)
+            if (
+                sup is not None
+                and int(sup["pgid"]) == sup_pid
+                and str(sup["comm"]).startswith("python")
+            ):
+                live = True
+            else:
+                run = by_pid.get(run_pid)
+                if (
+                    run is not None
+                    and int(run["pgid"]) == sup_pid
+                    and str(run["comm"]) == "test"
+                ):
+                    # the supervisor is gone but the run still leads its group on
+                    live = True
+            if not live:
+                continue
+            # A live receipt names the run's group; a live reservation
+            # must still stand behind it — the group itself, or one of
+            # the receipt's pids (gr822654 review).
+            if sup_pid in admitted_pgids or ({run_pid, sup_pid} & set(admitted_pids)):
+                pgids.add(sup_pid)
+    return pgids
 
 
 _CONTAINER_PS_FMT = (
@@ -1171,7 +1354,17 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     attributing it here would let a same-numbered local pid hide
     unadmitted load. A remote hold's ``mem_mb`` units still count in
     ``admitted_mem_mb`` — this host's ledger owes them — but never in
-    ``holder_mem``, the drift arm's local pid→holder map. Jobs match
+    ``holder_mem``, the drift arm's local pid→holder map. A ``job:``
+    hold's row arrives with no ``host:`` prefix and usually no stamped
+    ``holder_host`` (``spawn`` never mints one, an unadvertised
+    worker's ``hold`` can't) — on this host's own slot row it is local
+    work: every job-hold site reserves on ``local_host()``. The hold is
+    parsed by :func:`admission.job_holder`'s own shape: the
+    second field of ``job:<id>:<pgid>[:<ttl_s>]`` is the child's process
+    GROUP (``hold_pgids`` — matched on the group id, so a leaderless
+    group still attributes); a bare ``job:<id>`` reserves capacity for
+    a child not yet launched and names no pid, and the trailing field
+    is the TTL — never a pid (gr822654 review). Jobs match
     pid/pgid on ``meta.lease_host`` (the claimant minted them) and
     container identities on the execution host (``params.target_node``,
     else ``lease_host``) — ``meta.compute_handle`` ``pid``/``pgid``,
@@ -1179,9 +1372,14 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     resolution) and ``meta.params`` subject refs (the other deterministic
     container ``--name`` prefixes — :data:`_JOB_CONTAINER_SUBJECT`).
     """
-    from precis.workers.admission import SERVICE_HOLDER
+    from precis.workers.admission import (
+        JOB_HOLDER_PREFIX,
+        SERVICE_HOLDER,
+        _holder_pgid,
+    )
 
     hold_pids: set[int] = set()
+    hold_pgids: set[int] = set()
     holder_mem: dict[str, int] = {}
     services: dict[int, dict[str, str | int]] = {}
     service_prefix = f"{host}:{SERVICE_HOLDER}:"
@@ -1219,17 +1417,38 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     for holder, resource, units, row_host, holder_host in hold_rows:
         holder = str(holder)
         units = int(units)
+        # A ``job:<id>[...]`` holder carries no ``host:`` prefix and its
+        # makers stamp no ``holder_host`` — ``spawn`` admits detached
+        # children with no identity by design (the child outlives the
+        # worker), and an unadvertised worker's synchronous ``hold``
+        # mints none either (``worker_identity``). Every job-hold site
+        # reserves on ``local_host()``, so a job hold on THIS host's
+        # slot row names a child launched here; the stamped column
+        # still decides when present, keeping explicit remote
+        # ownership remote (gr822654 review).
         local = (
-            str(holder_host) == host if holder_host else holder.startswith(f"{host}:")
+            str(holder_host) == host
+            if holder_host
+            else holder.startswith(f"{host}:")
+            or (holder.startswith(JOB_HOLDER_PREFIX) and str(row_host) == host)
         )
         if local:
-            pid_str = holder.rsplit(":", 1)[-1]
-            if pid_str.isdigit():
-                pid = int(pid_str)
-                hold_pids.add(pid)
-                if holder.startswith(service_prefix):
-                    name = holder.removeprefix(service_prefix).rsplit(":", 1)[0]
-                    services.setdefault(pid, {"name": name})[str(resource)] = units
+            if holder.startswith(JOB_HOLDER_PREFIX):
+                # ``job:<id>:<pgid>[:<ttl_s>]`` names the child's process
+                # group — the last field is the TTL, never a pid; a bare
+                # ``job:<id>`` reserves capacity only and names no pid
+                # either (gr822654: parsing the last field as a pid both
+                # missed the child and could mask a same-numbered one).
+                if (pgid := _holder_pgid(holder)) is not None:
+                    hold_pgids.add(pgid)
+            else:
+                pid_str = holder.rsplit(":", 1)[-1]
+                if pid_str.isdigit():
+                    pid = int(pid_str)
+                    hold_pids.add(pid)
+                    if holder.startswith(service_prefix):
+                        name = holder.removeprefix(service_prefix).rsplit(":", 1)[0]
+                        services.setdefault(pid, {"name": name})[str(resource)] = units
             if str(resource) == "mem_mb" and str(row_host) == host:
                 holder_mem[holder] = holder_mem.get(holder, 0) + units
         if str(resource) == "mem_mb" and str(row_host) == host:
@@ -1268,6 +1487,7 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
                     job_subjects.setdefault(param_key, set()).add(sid)
     return {
         "hold_pids": hold_pids,
+        "hold_pgids": hold_pgids,
         "holder_mem": holder_mem,
         "services": services,
         "admitted_mem_mb": admitted_mem_mb,
@@ -1309,8 +1529,21 @@ def _admission_census(
     ledger read skips the census (``{}``) so a DB hiccup can't flag every
     daemon; a failed resident lookup (:func:`_declared_residents`) does
     not skip it: the census runs with no audited exemptions, so it
-    over-flags rather than under-flags. A process group is exempt when
-    the audited ``census.resident.<host>:<owner>:<name>`` setting
+    over-flags rather than under-flags. A child process group of a
+    running job's launch — a ``compute_handle`` group or a
+    ``job:<id>:<pgid>`` hold's named child group — is admitted work,
+    not a gap (:func:`_descends_from_admitted`, gr822654); its memory
+    still charges onto the covering hold's footprint-drift measurement,
+    and the charge sums EVERY descendant group — under-threshold ones
+    included (a launch with many small children would otherwise read
+    under-margin, gr822654 review). A group a live ``scripts/test --bg``
+    receipt names is tracked work only when a live reservation keys the
+    run — the detached supervisor reparents to init by design, so the
+    ``precis-test-runs`` ``.pid`` file is its tracker, and a bare
+    receipt is not an admission
+    (:func:`_detached_test_run_pgids`). A process
+    group is exempt when the audited
+    ``census.resident.<host>:<owner>:<name>`` setting
     matches its launching user and exact name (``*`` for any owner); a
     container declaration requires owner ``*`` and matches either the
     exact container name or the exact image. ``PRECIS_CENSUS_EXEMPT``
@@ -1333,6 +1566,29 @@ def _admission_census(
         containers = _collect_containers()
     residents = _declared_residents(store, host)
     own = _own_group_chain(rows)
+    by_pid = {int(r["pid"]): r for r in rows}
+    #: Groups a running job's launch sits inside — the launches a
+    #: descendant group attributes to (:func:`_descends_from_admitted`):
+    #: ``compute_handle`` groups and ``job:<id>:<pgid>`` holds' named
+    #: child groups. ``host:<pid>`` hold pids stay out on purpose: a
+    #: synchronous hold names the worker itself, so its group would
+    #: admit every detached command that worker spawned outside
+    #: admission (gr822654 review).
+    admitted_pgids: set[int] = set(admitted["job_pgids"]) | admitted["hold_pgids"]
+    for pid in admitted["job_pids"]:
+        row = by_pid.get(pid)
+        if row is not None:
+            admitted_pgids.add(int(row["pgid"]))
+    #: Groups a ``scripts/test --bg`` receipt names — admitted only when
+    #: the run's group or a recorded pid is keyed by a live reservation
+    #: (a detached supervisor reparents to init by design, so the
+    #: ``precis-test-runs`` ``.pid`` file is this launch class's tracker
+    #: but never itself an admission — gr822654 review).
+    run_pgids = _detached_test_run_pgids(
+        by_pid,
+        admitted_pgids,
+        admitted["hold_pids"] | admitted["job_pids"],
+    )
     launchd = _launchd_service_pids() if platform.system() == "Darwin" else None
     container_pids = _collect_container_pids()
     container_member_pids = set(container_pids)
@@ -1342,6 +1598,8 @@ def _admission_census(
     drift: list[dict[str, Any]] = []
     services: list[dict[str, Any]] = []
     unadmitted: dict[str, dict[str, Any]] = {}
+    held: list[dict[str, Any]] = []
+    descendant_mem: dict[int, float] = {}
 
     def _entry(key: str, comm: str, rss_mb: float, cpu: float) -> dict[str, Any]:
         beats = int(prev.get(key, {}).get("beats") or 0) + 1
@@ -1353,7 +1611,7 @@ def _admission_census(
             "beats": beats,
         }
 
-    for g in _process_groups(rows, include=admitted["services"]):
+    for g in _process_groups(rows, over_only=False):
         pgid = int(g["pgid"])
         if budget := admitted["services"].get(pgid):
             services.append(
@@ -1368,30 +1626,43 @@ def _admission_census(
             continue  # the census process's own claimant ancestry
         if g["pids"] & container_member_pids:
             continue  # a container member's group — the container entry decides
+        if not g["over"]:
+            # Below the load threshold a group is invisible to the
+            # unadmitted arm, but its memory is still the launch's when
+            # it descends from an admitted launch — a hold's measured
+            # memory is the group PLUS EVERY descent-credited child, so
+            # under-threshold descendants must be charged before the
+            # drift arm measures, else a launch with many small children
+            # reads as under-margin (gr822654 review). Hold-covered
+            # groups keep their drift seat in the same arm order as the
+            # over-threshold path.
+            if g["pids"] & admitted["hold_pids"] or pgid in admitted["hold_pgids"]:
+                held.append(g)
+            elif pgid in admitted["job_pgids"] or g["pids"] & admitted["job_pids"]:
+                pass
+            elif (
+                root := _descends_from_admitted(g, by_pid, admitted_pgids)
+            ) is not None:
+                descendant_mem[root] = descendant_mem.get(root, 0.0) + float(
+                    g["rss_mb"]
+                )
+            continue
         if _declared_service_group(g, launchd):
             continue  # init-managed standing service, not a reparented orphan
-        if g["pids"] & admitted["hold_pids"]:
-            holder_mem = admitted["holder_mem"]
-            # Drift: summed mem_mb held by any holder whose pid sits in
-            # this group vs the group's measured memory.
-            admitted_mb = sum(
-                holder_mem.get(h, 0)
-                for h in holder_mem
-                if h.rsplit(":", 1)[-1].isdigit()
-                and int(h.rsplit(":", 1)[-1]) in g["pids"]
-            )
-            if admitted_mb > 0 and g["rss_mb"] > admitted_mb * _DRIFT_MARGIN:
-                drift.append(
-                    {
-                        "key": f"pgid:{pgid}",
-                        "comm": g["comm"][:60],
-                        "admitted_mb": admitted_mb,
-                        "measured_mb": round(g["rss_mb"], 1),
-                    }
-                )
+        if g["pids"] & admitted["hold_pids"] or pgid in admitted["hold_pgids"]:
+            held.append(g)  # drift judged once descent memory has accrued
             continue
         if pgid in admitted["job_pgids"] or g["pids"] & admitted["job_pids"]:
             continue  # a running job's detached tree
+        if (root := _descends_from_admitted(g, by_pid, admitted_pgids)) is not None:
+            # a child group an admitted launch spawned (gr822654) — its
+            # memory is the launch's: charge it to the covering hold's
+            # drift measurement, else an over-threshold descendant under
+            # an under-margin launch vanishes from both alerts.
+            descendant_mem[root] = descendant_mem.get(root, 0.0) + float(g["rss_mb"])
+            continue
+        if pgid in run_pgids:
+            continue  # a detached scripts/test run a live reservation keys (gr822654)
         if _census_exempt(str(g["comm"])) or _resident_declared(
             residents, g.get("owner"), str(g["comm"])
         ):
@@ -1400,13 +1671,39 @@ def _admission_census(
         unadmitted[key] = _entry(key, str(g["comm"]), g["rss_mb"], g["cpu"])
         unadmitted[key]["pgid"] = pgid
 
+    holder_mem = admitted["holder_mem"]
+    for g in held:
+        pgid = int(g["pgid"])
+        # Drift: summed mem_mb held by any holder covering this group —
+        # a member pid it names, or a ``job:<id>:<pgid>`` hold naming the
+        # group itself — vs the group's measured memory plus the descent-
+        # credited child groups its launch spawned (gr822654 review).
+        admitted_mb = sum(
+            holder_mem.get(h, 0)
+            for h in holder_mem
+            if _holder_covers_group(h, pgid, g["pids"])
+        )
+        measured_mb = float(g["rss_mb"]) + descendant_mem.get(pgid, 0.0)
+        if admitted_mb > 0 and measured_mb > admitted_mb * _DRIFT_MARGIN:
+            drift.append(
+                {
+                    "key": f"pgid:{pgid}",
+                    "comm": g["comm"][:60],
+                    "admitted_mb": admitted_mb,
+                    "measured_mb": round(measured_mb, 1),
+                }
+            )
+
     for c in containers:
         name = str(c["name"])
         if name in admitted["job_containers"]:
             continue
         member_pids = container_pid_names.get(name)
         if member_pids and member_pids & (
-            admitted["hold_pids"] | admitted["job_pids"] | admitted["job_pgids"]
+            admitted["hold_pids"]
+            | admitted["hold_pgids"]
+            | admitted["job_pids"]
+            | admitted["job_pgids"]
         ):
             continue  # a live hold or job handle names a pid inside it
         m = _JOB_CONTAINER_RE.search(name)

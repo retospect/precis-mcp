@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import platform
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -45,19 +46,37 @@ def _row(
 
 
 def _stub_census_io(
-    monkeypatch, *, rows=None, containers=None, container_pids=None, services=()
+    monkeypatch,
+    *,
+    rows=None,
+    containers=None,
+    container_pids=None,
+    services=(),
+    runs_dirs=None,
 ):
     """Fake the probe halves; DB reads stay real.
 
     ``services`` is the set of pids the init system vouches for — the
     ``_init_service`` verdict the declared-service test reads (anything
     else resolves False: definitively not a managed service).
+    ``runs_dirs`` bounds the ``scripts/test --bg`` receipt scan
+    (:func:`heartbeat._detached_test_run_pgids`) to test-owned dirs —
+    the default ``()`` keeps a real ``/tmp/precis-test-runs`` from
+    leaking into the census.
     """
     declared = set(services)
+    real_run_pgids = hb._detached_test_run_pgids
     monkeypatch.setattr(hb, "_collect_process_rows", lambda: rows or [])
     monkeypatch.setattr(hb, "_collect_containers", lambda: containers or [])
     monkeypatch.setattr(
         hb, "_collect_container_pids", lambda: dict(container_pids or {})
+    )
+    monkeypatch.setattr(
+        hb,
+        "_detached_test_run_pgids",
+        lambda by_pid, a_pgids, a_pids, _dirs=None: real_run_pgids(
+            by_pid, a_pgids, a_pids, runs_dirs or ()
+        ),
     )
     monkeypatch.setattr(hb, "_own_group_chain", lambda r: set())
     monkeypatch.setattr(hb, "_launchd_service_pids", lambda: set())
@@ -332,6 +351,212 @@ def test_census_matches_running_job_handles(store, monkeypatch):
         rows=[_row(940, 940, 7, rss_mb=900.0), _row(941, 940, 940)],
     )
     assert hb._admission_census(store, host)["unadmitted"] == []
+
+
+def test_census_matches_named_job_child_group(store, monkeypatch):
+    """gr822654: a synchronous job hold that names its child's process
+    group — ``job:<id>:<pgid>[:<ttl_s>]``, the stamp land_slice's
+    ``scripts/test`` verify run applies — admits the whole group, even
+    leaderless (the match is on the group id, not a member pid)."""
+    host = "census-h3b"
+    _mint_hold(
+        store,
+        host,
+        2048,
+        "job:9901:955:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            # leader 955 reaped: members survive in the named group
+            _row(956, 955, 1, rss_mb=900.0, comm="pytest"),
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+    assert meta["admitted_mem_mb"] == 2048
+
+
+def test_census_bare_job_holder_names_no_pid(store, monkeypatch):
+    """gr822654: a bare ``job:<id>`` hold reserves capacity for a child
+    not yet launched — its id is NOT a pid, so a process that happens to
+    share the number keeps facing the match."""
+    host = "census-h3c"
+    _mint_hold(store, host, 2048, "job:930", holder_identity=("boot-1", "proc", host))
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(930, 930, 7, rss_mb=900.0, comm="rogue")],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["admitted_mem_mb"] == 2048  # the units still owe
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:930"}
+
+
+def test_census_job_hold_ttl_field_is_not_a_pid(store, monkeypatch):
+    """gr822654: ``job:<id>:<pgid>:<ttl_s>`` — the last field is the hold
+    TTL; the named pgid in field two is what attributes."""
+    host = "census-h3d"
+    _mint_hold(
+        store,
+        host,
+        2048,
+        "job:9902:955:930",
+        holder_identity=("boot-1", "proc", host),
+    )
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(930, 930, 7, rss_mb=900.0, comm="rogue"),  # pid == ttl
+            _row(956, 955, 1, rss_mb=800.0),  # leaderless named group
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:930"}
+
+
+def test_census_named_job_child_without_holder_host(store, monkeypatch):
+    """gr822654 review: ``admission.spawn`` stamps no worker identity on
+    a job's holds — the detached child outlives the worker — and
+    ``land_slice``'s verify ``hold`` stamps none on an unadvertised
+    worker, so the row's ``holder_host`` is NULL. A job hold on this
+    host's own slot row still names a child launched here (every
+    job-hold site reserves on ``local_host()``): the group attributes
+    and the units owe, exactly like an identity-stamped one."""
+    host = "census-h3f"
+    _mint_hold(store, host, 2048, "job:9904:955:1800")  # holder_host NULL
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(955, 955, 7),  # the named child (scripts/test)
+            _row(960, 960, 955, rss_mb=900.0, comm="uv"),  # detached exec
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+    assert meta["admitted_mem_mb"] == 2048
+
+
+def test_census_job_hold_stamped_remote_stays_remote(store, monkeypatch):
+    """gr822654 review: the stamped ``holder_host`` still decides when
+    present — a ``job:`` hold on this host's rows stamped to another
+    host names a group that lives there, so a same-numbered local
+    group keeps facing the match. The units still owe in the ledger."""
+    host = "census-h3g"
+    _mint_hold(
+        store,
+        host,
+        2048,
+        "job:9905:955:1800",
+        holder_identity=("boot-1", "proc", "otherhost"),
+    )
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(956, 955, 1, rss_mb=900.0, comm="rogue")],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["admitted_mem_mb"] == 2048
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:955"}
+
+
+def test_census_admits_descendants_of_a_named_job_child(store, monkeypatch):
+    """gr822654: a ``job:<id>:<pgid>`` hold's named child group is an
+    admitted launch — a detached grandchild inside the run attributes
+    through it, exactly like a job handle's group."""
+    host = "census-h3e"
+    _mint_hold(
+        store,
+        host,
+        2048,
+        "job:9903:955:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(955, 955, 7),  # the named child (scripts/test)
+            _row(960, 960, 955, rss_mb=900.0, comm="uv"),  # detached grandchild
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+
+
+def test_census_admits_descendant_groups_of_a_job_launch(store, monkeypatch):
+    """gr822654: an agent CLI runs each tool command in its own process
+    group — a fresh session, even — so a heavy ``bash``/``uv`` exec inside
+    an admitted slice session shows a pgid no hold or handle names. Its
+    ancestry climbs to a member of the launch's group, so the footprint is
+    the session's. A grandchild group attributes through the child's."""
+    host = "census-h4d"
+    _mint_running_job(store, host, handle={"pid": 940, "pgid": 940})
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(940, 940, 7),  # the admitted session leader
+            _row(941, 940, 940),  # the agent CLI, in-session
+            _row(950, 950, 941, rss_mb=900.0, comm="bash"),  # exec group
+            _row(951, 950, 950),
+            _row(960, 960, 951, rss_mb=800.0, comm="uv"),  # grandchild group
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+
+
+def test_census_flags_detached_child_during_a_worker_hold(store, monkeypatch):
+    """gr822654 review: a synchronous ``admission.hold`` names the
+    worker's own pid (``host:<pid>``, dep_check's resolve step). The
+    hold covers the group that pid sits in — where the held step's own
+    children run — but never a DETACHED group the same worker spawned
+    outside admission: crediting descent through a worker's own group
+    would mask the unadmitted launches this census exists to flag."""
+    host = "census-h4e"
+    _mint_hold(store, host, 2048, f"{host}:930")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(930, 930, 7),  # the holding worker
+            _row(931, 930, 930),  # the held step, in the worker's group
+            _row(955, 955, 931, rss_mb=900.0, comm="bash"),  # detached
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:955"}
+
+
+def test_census_flags_descendant_of_an_unadmitted_group(store, monkeypatch):
+    """Descent credits only an ADMITTED ancestor: an unadmitted parent's
+    child groups face the match too — the flag does not stop at the
+    first unadmitted boundary."""
+    host = "census-h4f"
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(970, 970, 7, rss_mb=900.0, comm="rogue"),
+            _row(971, 971, 970, rss_mb=800.0, comm="child"),
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:970", "pgid:971"}
+
+
+def test_census_still_flags_detached_child_of_own_chain(store, monkeypatch):
+    """Own ancestry is not admission: a detached process group the
+    census's own worker spawns outside ``admission.spawn`` keeps facing
+    the match — otherwise a worker's unadmitted launches would mask
+    themselves (the exact gap this detector exists for)."""
+    host = "census-h4g"
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(980, 980, 1, rss_mb=900.0),
+            _row(981, 981, 980, rss_mb=800.0, comm="rogue"),
+        ],
+    )
+    monkeypatch.setattr(hb, "_own_group_chain", lambda r: {980})
+    meta = hb._admission_census(store, host)
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:981"}
 
 
 def test_census_remote_holder_pid_stays_remote(store, monkeypatch):
@@ -702,6 +927,286 @@ def test_census_footprint_drift(store, monkeypatch):
     )
     meta = hb._admission_census(store, host)
     assert "footprint_drift" not in meta
+
+
+def test_census_drift_on_a_named_job_child_group(store, monkeypatch):
+    """gr822654 review: a group covered only by a ``job:<id>:<pgid>``
+    hold still gets footprint-drift accounting — the budget matches on
+    the group id, so drift measures even after the group leader exits
+    (a member-pid match would drop the budget the moment the leader
+    reaped, exactly when the surviving children could run hot)."""
+    host = "census-h8b"
+    _mint_hold(
+        store,
+        host,
+        512,
+        "job:9906:955:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    _stub_census_io(
+        monkeypatch,
+        # leader 955 reaped; the surviving member holds the group's id
+        rows=[_row(956, 955, 1, rss_mb=900.0)],  # 900 > 512 * 1.25
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []  # the named hold admits the group
+    (d,) = meta["footprint_drift"]
+    assert d["key"] == "pgid:955"
+    assert d["admitted_mb"] == 512 and d["measured_mb"] == 900.0
+    # within margin → no drift
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(956, 955, 1, rss_mb=600.0)],
+    )
+    meta = hb._admission_census(store, host)
+    assert "footprint_drift" not in meta
+
+
+def test_census_drift_counts_a_descendant_group(store, monkeypatch):
+    """gr822654 review: descent credits a detached child group to the
+    launch, but the launch's hold still OWNS that memory — a named group
+    under the drift margin whose detached descendant runs hot must not
+    slip between unadmitted-load and footprint-drift. The named group is
+    under the census threshold here, so the hold's drift seat only exists
+    because hold-covered groups join the census list by inclusion."""
+    host = "census-h8c"
+    _mint_hold(
+        store,
+        host,
+        512,
+        "job:9907:955:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(955, 955, 7, rss_mb=400.0, comm="test"),  # named child
+            _row(960, 960, 955, rss_mb=900.0, comm="uv"),  # detached descendant
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []  # the descendant is credited, not a gap
+    (d,) = meta["footprint_drift"]
+    assert d["key"] == "pgid:955"
+    assert d["admitted_mb"] == 512
+    assert d["measured_mb"] == 1300.0  # 400 + the descendant's 900
+    # descendant + group within margin → no drift
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(955, 955, 7, rss_mb=400.0, comm="test"),
+            _row(960, 960, 955, rss_mb=200.0, comm="uv"),
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+    assert "footprint_drift" not in meta
+
+
+def test_census_drift_charges_every_descendant_group(store, monkeypatch):
+    """gr822654 review: the drift charge is the SUM of every descendant
+    group attributed to the hold — not only groups that individually
+    pass the census threshold. A 400 MiB launch with two low-CPU 200 MiB
+    descendant groups measures 800 MiB against the 512 MiB hold and
+    emits drift; measuring only the over-threshold launch would read as
+    under-margin."""
+    host = "census-h8d"
+    _mint_hold(
+        store,
+        host,
+        512,
+        "job:9908:955:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(955, 955, 7, rss_mb=400.0, comm="test"),  # named child
+            _row(960, 960, 955, rss_mb=200.0, comm="uv"),  # detached exec
+            _row(961, 961, 960, rss_mb=200.0, comm="bash"),  # grandchild
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+    (d,) = meta["footprint_drift"]
+    assert d["key"] == "pgid:955"
+    assert d["admitted_mb"] == 512
+    assert d["measured_mb"] == 800.0  # 400 + 200 + 200 — not 400
+
+
+def test_census_admits_a_detached_test_run_receipt_under_a_held_job(
+    store, monkeypatch, tmp_path
+):
+    """gr822654 review: a ``scripts/test --bg`` run reparents to init by
+    design — the forked supervisor ``setsid``s and the helper exits — so
+    no ancestry reaches the admitted session that launched it. The run's
+    ``precis-test-runs/<run id>.pid`` receipt is its tracker, and the
+    tracked group is admitted when a live reservation keys it — here a
+    ``job:<id>:<pgid>`` hold naming the supervisor's session group."""
+    host = "census-h10"
+    _mint_hold(
+        store,
+        host,
+        2048,
+        "job:9910:700:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "run-1.pid").write_text("701 700\n", encoding="utf-8")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(700, 700, 1, comm="python3"),  # detached supervisor
+            _row(701, 700, 700, comm="test"),  # scripts/test
+            _row(702, 700, 701, rss_mb=900.0, comm="uv"),
+        ],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+
+
+def test_census_flags_an_unreserved_detached_test_run_receipt(
+    store, monkeypatch, tmp_path
+):
+    """gr822654 review: the same receipt with an empty admission ledger
+    admits nothing — a tracker is not an admission, so a ``--bg`` run
+    launched outside any admitted job stays visible to
+    ``unadmitted-load``."""
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "run-1.pid").write_text("701 700\n", encoding="utf-8")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(700, 700, 1, comm="python3"),
+            _row(701, 700, 700, comm="test"),
+            _row(702, 700, 701, rss_mb=900.0, comm="uv"),
+        ],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, "census-h10u")
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:700"}
+
+
+def test_census_admits_a_receipt_run_pid_under_a_pid_hold(store, monkeypatch, tmp_path):
+    """gr822654 review: the pid arm of the reservation — a live hold
+    naming the receipt's recorded run pid keys the run's group the same
+    way a named job child group does."""
+    host = "census-h10p"
+    _mint_hold(store, host, 2048, f"{host}:701")
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "run-1.pid").write_text("701 700\n", encoding="utf-8")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(700, 700, 1, comm="python3"),
+            _row(701, 700, 700, comm="test"),
+            _row(702, 700, 701, rss_mb=900.0, comm="uv"),
+        ],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+
+
+def test_census_admits_a_test_run_after_the_supervisor_exits(
+    store, monkeypatch, tmp_path
+):
+    """A killed supervisor leaves the run leading its group on; the
+    receipt's recorded run pid (``test``) still vouches for it — under
+    the same live reservation."""
+    host = "census-h10b"
+    _mint_hold(
+        store,
+        host,
+        2048,
+        "job:9911:700:1800",
+        holder_identity=("boot-1", "proc", host),
+    )
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "run-2.pid").write_text("701 700\n", encoding="utf-8")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(701, 700, 1, comm="test"),  # supervisor gone
+            _row(702, 700, 701, rss_mb=900.0, comm="uv"),
+        ],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+
+
+def test_census_flags_a_test_run_receipt_after_exit(store, monkeypatch, tmp_path):
+    """The ``.exit`` receipt ends the claim: a group still over threshold
+    once the run reported itself done faces the match — a wedged
+    leftover, not a supported run."""
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "run-3.pid").write_text("701 700\n", encoding="utf-8")
+    (runs / "run-3.exit").write_text("0\n", encoding="utf-8")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(700, 700, 1, comm="python3"),
+            _row(702, 700, 700, rss_mb=900.0, comm="uv"),
+        ],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, "census-h10c")
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:700"}
+
+
+def test_census_flags_a_recycled_pgid_on_a_stale_receipt(store, monkeypatch, tmp_path):
+    """A receipt whose recorded pids are all dead is stale: an unrelated
+    live group that happens to carry the recorded pgid number keeps
+    facing the match — the claim binds to the supervisor or run ROW, not
+    the bare number (the same pid-reuse rule the ``job:<id>`` parse
+    holds)."""
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "run-4.pid").write_text("701 700\n", encoding="utf-8")
+    _stub_census_io(
+        monkeypatch,
+        # neither 700 nor 701 is alive; the group leader is someone else
+        rows=[_row(703, 700, 1, rss_mb=900.0, comm="rogue")],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, "census-h10d")
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:700"}
+
+
+def test_census_skips_a_binary_run_receipt(
+    store: Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr822654 review: an invalid-UTF-8 ``.pid`` receipt raised
+    ``UnicodeDecodeError`` — a ``ValueError``, outside the ``OSError``
+    handler — and the whole beat's census went missing. The scan skips a
+    receipt it cannot read, keeps reading the rest, and the beat still
+    reports: the live receipt below still admits its run and the rogue
+    group still flags."""
+    host = "census-h10x"
+    _mint_hold(store, host, 2048, f"{host}:701")
+    runs = tmp_path / "precis-test-runs"
+    runs.mkdir()
+    (runs / "binary.pid").write_bytes(b"\xff\xfe\x00\x01binary")
+    (runs / "valid.pid").write_text("701 700\n", encoding="utf-8")
+    monkeypatch.setattr(hb.os, "listdir", lambda _: ["binary.pid", "valid.pid"])
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(700, 700, 1, comm="python3"),  # live supervisor
+            _row(702, 700, 700, rss_mb=900.0, comm="uv"),  # the held run
+            _row(703, 703, 1, rss_mb=900.0, comm="rogue"),  # unadmitted
+        ],
+        runs_dirs=[runs],
+    )
+    meta = hb._admission_census(store, host)
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:703"}
 
 
 def test_census_ps_failure_writes_nothing(store, monkeypatch):
