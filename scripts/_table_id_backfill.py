@@ -44,13 +44,12 @@ _BATCH = 500
 #: ``meta->'table'` is a jsonb object for canonical tables; the ``?``
 #: existence check on ``columns`` is the idempotency guard.
 _CANDIDATES_SQL = """
-SELECT c.chunk_id, c.handle, c.meta
+SELECT c.chunk_id, c.meta
 FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
 WHERE c.chunk_id > %s
   AND c.retired_at IS NULL
   AND c.chunk_kind = 'table'
   AND r.kind = 'draft'
-  AND c.handle IS NOT NULL
   AND c.meta ? 'table'
   AND jsonb_typeof(c.meta -> 'table') = 'object'
   AND NOT (c.meta -> 'table' ? 'columns')
@@ -68,6 +67,7 @@ def backfill_table_ids(
     ``errors`` and skipped — it will refuse honestly on its next write,
     which is better than forcing a malformed grid through. Returns
     ``{scanned, changed, errors}``."""
+    from precis.utils import handle_registry
     from precis.utils.table_data import normalize_table
 
     scanned = changed = errors = 0
@@ -78,8 +78,9 @@ def backfill_table_ids(
         if not rows:
             break
         after = int(rows[-1][0])
-        for cid, handle, _meta in rows:
+        for cid, _meta in rows:
             scanned += 1
+            handle = handle_registry.format_handle("draft", int(cid), chunk=True)
 
             # Compute INSIDE the write tx (transform re-reads the live
             # meta under FOR UPDATE): the batch snapshot's meta is stale
@@ -103,7 +104,7 @@ def backfill_table_ids(
             except Exception as e:  # report and continue
                 errors += 1
                 if report:
-                    print(f"  chunk {cid} (¶{handle}): normalize refused — {e}")
+                    print(f"  chunk {cid} ({handle}): normalize refused — {e}")
                 continue
             changed += 1
     if report:

@@ -185,8 +185,10 @@ def render_fisheye_span(
     :func:`render_fisheye`, skill H2 sections from the adapter in
     ``utils.eye_render`` (gr568475) — one graduated-span renderer for every
     H2-tree kind instead of a per-kind copy. ``views`` maps a chunk's
-    ``handle`` to its optional ``summary``/``keywords`` gloss; absent views
-    degrade to the chunk's first text line. ``ring`` renders the
+    ``dc`` (its printed address — ``dc<N>`` for a draft chunk, ``~N`` for a
+    skill section; equal to ``handle`` on ``DraftChunk``) to its optional
+    ``summary``/``keywords`` gloss; absent views degrade to the chunk's
+    first text line. ``ring`` renders the
     ``fisheye+1hop`` neighbourhood (a draft's reference ring, a skill's
     wikilink ring) and is appended whenever the rung asks for it and it
     returns text. ``inline`` maps attachment chunk ids to rendered links;

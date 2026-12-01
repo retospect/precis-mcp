@@ -9,7 +9,7 @@ from precis.utils.section_keywords import rollup_keywords, rollup_label
 
 
 def _chunks(*handles: str) -> list[Any]:
-    return [NS(handle=h) for h in handles]
+    return [NS(dc=h) for h in handles]
 
 
 def _views(**kw: str) -> dict[str, dict[str, str]]:

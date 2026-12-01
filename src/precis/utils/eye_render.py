@@ -885,7 +885,7 @@ def _render_skill_eye(
             )
             for i, c in enumerate(chunks)
         ]
-        views = {s.handle: {"summary": _section_synopsis(s.text)} for s in sections}
+        views = {s.dc: {"summary": _section_synopsis(s.text)} for s in sections}
         target = sections[idx]
         heading = strip_heading_mark(chunks[idx].heading)
         head = f"{handle} [skill] {heading or title}".rstrip()
