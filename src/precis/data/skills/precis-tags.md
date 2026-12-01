@@ -79,7 +79,12 @@ tag(
 against a `STATUS:done` ref is a silent no-op. To switch axes, prefer
 the overwrite form `tag(add=['STATUS:open'])` — atomic, no separate
 remove needed. `remove=` runs the same canonical-form validation as
-`add=` (so `remove=['urgent']` raises the bare-flag-collision error).
+`add=` — `remove=['urgent']` still raises (guarded `PRIO:` axis),
+while `remove=['speculative']` on a memory removes the
+`DREAM:speculative` row it resolves to. A bare flag removes *every*
+stored shape it names — `remove=['unknown']` clears a `MOVE:unknown`
+row and any older plain `unknown` row; a displayed `OPEN:x` spelling
+removes exactly the stored open row it names.
 
 ## How do I filter search results by tag?
 ## Restrict search to refs that carry tag X
@@ -101,8 +106,14 @@ search(kind="todo", q="write", tags=["STATUS:open", "project:precis-v2"])
 search(kind="memory", q="kwargs vs modes", tags=["confidence-strong"])
 ```
 
-`tags=` runs the same canonical-form validation as `tag(add=)` — an
-`urgent` filter raises the bare-flag-collision error.
+`tags=` runs canonical-form validation. A flag that resolves to one plain
+axis filters on its closed spelling (`tags=['speculative']` on memory →
+`DREAM:speculative`) and matching legacy OPEN/FLAG rows. On sorted or dated
+source searches, a bare flag that collides and cannot resolve to a closed
+spelling still matches its legacy OPEN/FLAG rows. This covers unscoped
+multi-kind reads, ambiguous flags, and guarded axes such as `PRIO:urgent`.
+Other search paths raise the collision error. Use the displayed sentinel
+form (`tags=['OPEN:unknown']`) to match only the stored open row.
 
 Prefix an entry with `!` to exclude instead of require —
 `tags=['topic:x', '!STATUS:done']` matches `topic:x` refs that are not
@@ -131,7 +142,8 @@ The `view='tags'` listing shows raw values under `OPEN`. Copying
 an open value such as `studytype:review` into `tags=` also matches
 the uppercase facet. Use `STUDYTYPE:review` to match only that
 facet. The Drive UI uses `=OPEN:studytype:review` in its tag links
-to match only the open row.
+to match only the open row. Sorted and dated source searches also accept
+this exact filter, including its negated form `!=OPEN:studytype:review`.
 
 ## List every tag in use
 ## Browse the tag vocabulary
@@ -183,8 +195,15 @@ in the same prefix. To enumerate **every** ref carrying a tag, use
 ## Which UPPERCASE prefixes does the runtime know?
 ## Where do STATUS, PRIO, SRC, CACHE come from?
 
-The runtime rejects unknown values inside a registered closed prefix
-and rejects bare flags that collide with a closed value. Pick from
+The runtime rejects unknown values inside a registered closed prefix.
+A bare flag colliding with a closed value is **read as the closed
+spelling** when the kind pins it to exactly one plain axis
+(`speculative` on a memory → `DREAM:speculative`, `personal` →
+`SPACE:personal`); it is refused when the kind can't disambiguate it
+(several usable axes, or no kind in scope), or when the reading is a
+guarded axis — `STATUS:`/`PRIO:` (lifecycle/prio-column machinery),
+`WATCH:` (a scheduled re-fetch) or `CACHE:` (rendered state, not a
+settable flag). Pick from
 the canonical list:
 
 | Prefix | Values | Writer |
@@ -371,8 +390,11 @@ value on the same kind): `wip`, `star`, `draft`, `private`, `pinned`.
 
 The collision check is kind-scoped: `tag(kind='memory', add=['pinned'])`
 works (memory has no `CACHE:` axis), but `tag(kind='paper', add=['pinned'])`
-is rejected (paper allows `CACHE:` and the bare flag would shadow the
-closed form).
+is rejected — a `CACHE:` row is rendered cache state, not a knob. When the
+kind narrows a colliding flag to one plain axis the spelling is *read as
+the closed form* rather than refused:
+`put(kind='memory', tags=['speculative'])` stores `DREAM:speculative`,
+`tags=['personal']` stores `SPACE:personal`.
 
 ## See also
 

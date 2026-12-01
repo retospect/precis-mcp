@@ -1221,7 +1221,7 @@ unaddressed caveat). Full workflow: `precis-argument-help`.
 
 ## Tag axes available on memory
 
-Memory accepts four closed UPPERCASE axes:
+Memory accepts five closed UPPERCASE axes:
 
 - `SPACE:` (`research` / `repo-dev` / `personal` / `scratch`) —
   author-selected scope; `research` is the default, `repo-dev` isolates
@@ -1230,6 +1230,10 @@ Memory accepts four closed UPPERCASE axes:
 - `DREAM:` (`consolidated` / `speculative` / `acquire`) — provenance;
   `consolidated` and `acquire` are system-set: `tag()` refuses to add
   them. `speculative` remains author-writable for low-confidence hunches.
+- `MOVE:` (`analogy` / `contradiction` / `critique` / `extension` /
+  `transfer` / `other` / `unknown` / `n-a`) — the argument-move
+  classification; the `axis:move` pass writes it on
+  `DREAM:speculative` hunches, an author-set value survives it.
 - `STALE:retracted-premise` — system-set when an inference's source
   carries `retracts` / `raises-concern-about`; recomputed as edges change.
   `tag()` refuses to add or remove `STALE:` tags.
@@ -1264,6 +1268,12 @@ counts every live memory per space; untagged nodes land in an
 `(untagged)` bucket so the buckets sum to the total. `group_by:
 'touched'` instead splits counts by last-touched — `<=7d` / `<=30d` /
 `>30d`.
+
+A bare flag colliding with one of those values is read as the closed
+spelling when memory pins it to one axis — `tags=['speculative']`
+lands `DREAM:speculative`, `tags=['personal']` lands `SPACE:personal`
+— except the system-set targets (`consolidated`, `acquire`,
+`retracted-premise`), which stay refused in both spellings.
 
 Every other closed axis (`STATUS:`, `PRIO:`, `SRC:`, `CACHE:`,
 `WATCH:`) is rejected. Express the same intent with open tags:

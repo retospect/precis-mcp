@@ -16,7 +16,7 @@ from precis.errors import BadInput
 from precis.format import render_agent_table
 from precis.response import Response
 from precis.store import Store, Tag
-from precis.store._tag_filter import split_tag_polarity
+from precis.store._tag_filter import PAPER_ACCESS_FILTERS, build_tag_filter
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
 
@@ -123,16 +123,26 @@ def _reads_where(
         params.append(space)
     normalized = Tag.normalize_filter(tags, kind="memory")
     if normalized:
-        # ``'!<tag>'`` entries (gr568354) exclude: the row must carry
-        # every positive tag and none of the negated ones — same split
-        # ``build_tag_filter`` applies on the SQL search paths.
-        positive, negated = split_tag_polarity(normalized)
-        if positive:
-            where.append("tag_values @> %s::text[]")
-            params.append(positive)
-        for tag in negated:
-            where.append("NOT (tag_values @> %s::text[])")
-            params.append([tag])
+        # ``build_tag_filter`` — the same expansion the SQL search
+        # paths apply — runs the tag leg off ``ref_tags`` directly:
+        # the flattened ``tag_values`` spelling array can't express a
+        # ``~MOVE:unknown`` stored-shape marker or an ``=OPEN:x``
+        # exact-axis escape, so a literal ``@>`` dropped every
+        # positive row and kept every negated one (gr802627 review).
+        # ``ACCESS:`` markers derive from paper metadata — a memory
+        # never carries one: a positive marker matches nothing and a
+        # negated one excludes nothing (the ``@>`` check answered the
+        # same), while the paper predicate would need columns this
+        # inventory doesn't select.
+        stored = [
+            t for t in normalized if t.removeprefix("!") not in PAPER_ACCESS_FILTERS
+        ]
+        if any(t in PAPER_ACCESS_FILTERS for t in normalized):
+            where.append("FALSE")
+        fragment, fragment_params = build_tag_filter(stored, ref_alias="inventory")
+        if fragment:
+            where.append(fragment)
+            params.extend(fragment_params)
     if include_ref_ids is not None:
         where.append("ref_id = ANY(%s::bigint[])")
         params.append(include_ref_ids)

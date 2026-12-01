@@ -1381,8 +1381,28 @@ def test_put_scratch_for_refuses_a_stored_second_owner(
 def test_put_scratch_for_refuses_a_stored_foreign_space(
     handler: MemoryHandler,
 ) -> None:
+    # ``personal`` canonicalises to ``SPACE:personal`` (gr802627) — a
+    # foreign space under a spelling the raw-string check would miss.
     with pytest.raises(BadInput, match="SPACE"):
-        handler.put(text="x", tags=["OPEN:SPACE:repo-dev"], scratch_for="td575121")
+        handler.put(text="x", tags=["personal"], scratch_for="td575121")
+
+
+def test_put_scratch_for_open_space_spelling_is_not_a_space(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """``OPEN:SPACE:repo-dev`` resolves to the stored open tag
+    ``space:repo-dev`` (gr802627 review) — it pins no ``SPACE:`` axis,
+    so it writes through beside the scratch pair rather than reading
+    as a foreign space."""
+    mid = id_of(
+        handler.put(text="x", tags=["OPEN:SPACE:repo-dev"], scratch_for="td575121").body
+    )
+    stored = {(t.namespace, t.prefix, t.value) for t in store.tags_for(mid)}
+    assert ("open", None, "space:repo-dev") in stored
+    assert ("closed", "SPACE", "scratch") in stored
+    assert not any(
+        ns == "closed" and p == "SPACE" and v != "scratch" for ns, p, v in stored
+    )
 
 
 def test_put_scratch_for_refuses_an_untags_clash_stored(
@@ -1399,13 +1419,14 @@ def test_put_scratch_for_refuses_an_untags_clash_stored(
 def test_put_scratch_for_idempotent_with_stored_pair_spellings(
     handler: MemoryHandler, store: Store
 ) -> None:
-    """The same owner under another spelling — ``OPEN:`` sentinel or a
-    case-folded open tag — dedupes to the pair, never a refusal or a
-    second stored owner."""
+    """The pair under canonicalising spellings — a bare ``scratch``
+    flag resolves to ``SPACE:scratch`` on this kind (gr802627) and a
+    case-folded owner folds to the same ``scratch-for:`` row — dedupes
+    to the pair, never a refusal or a second stored row."""
     mid = id_of(
         handler.put(
             text="x",
-            tags=["OPEN:SPACE:scratch", "scratch-for:TD575121"],
+            tags=["scratch", "scratch-for:TD575121"],
             scratch_for="td575121",
         ).body
     )

@@ -230,7 +230,6 @@ from precis.handlers._numeric_ref import (
     _id_batch_next,
     _parse_id_range,
     _parse_window_bound,
-    _tag_names_axis,
     batch_view_page_cap,
 )
 from precis.handlers._tag_redirect import redirect_long_tag_values
@@ -448,16 +447,56 @@ def _refuse_system_dream(tags: list[str] | None, *, verb: str) -> None:
     for t in tags or []:
         if not isinstance(t, str):
             continue
-        prefix, _, value = t.partition(":")
-        if prefix == "DREAM" and value in _DREAM_SYSTEM_VALUES:
+        # The *resolved* closed namespace and value decide (gr802627
+        # review): the closed ``DREAM:<value>`` spelling and a bare
+        # flag ``Tag.parse_strict`` canonicalises into it on this
+        # kind (``consolidated`` lands as ``DREAM:consolidated`` at
+        # the parser) both refuse — while an ``OPEN:``-sentinel
+        # spelling resolves to the stored open row it names, never
+        # the closed axis, and writes through.
+        stored = _stored_tag_form(t.strip())
+        prefix, sep, value = stored.partition(":")
+        if sep and prefix == "DREAM" and value in _DREAM_SYSTEM_VALUES:
             raise BadInput(
                 f"{verb}(kind='memory') cannot write {t!r} -- "
-                f"DREAM:{value} is system-set provenance, not author-writable",
+                f"DREAM:{value} is system-set provenance, "
+                "not author-writable",
                 next=(
                     "DREAM:consolidated is stamped by "
                     "supersede merges; DREAM:acquire only by paper "
                     "stubs. Mark a low-confidence hunch with "
                     "tags=['DREAM:speculative'] instead"
+                ),
+            )
+
+
+def _refuse_system_stale(tags: list[str] | None, *, verb: str) -> None:
+    """``STALE:`` is system-set, not author-writable — the
+    retraction-ripple hook recomputes and sets/clears it on every
+    retraction-edge add or remove, so an author write would fight the
+    recompute (the next ripple silently overwrites it anyway).
+
+    The *resolved* closed namespace decides (gr802627 review): the
+    closed ``STALE:<value>`` spelling and a bare flag
+    ``Tag.parse_strict`` canonicalises into the axis on this kind
+    (``retracted-premise`` lands as ``STALE:retracted-premise`` at
+    the parser) both refuse — while an ``OPEN:``-sentinel spelling
+    resolves to the stored open row it names and passes."""
+    for t in tags or []:
+        if not isinstance(t, str):
+            continue
+        stored = _stored_tag_form(t.strip())
+        head, sep, _ = stored.partition(":")
+        if sep and head == "STALE":
+            raise BadInput(
+                f"{verb}(kind='memory') cannot write {t!r} — "
+                "STALE: is system-set, not author-writable",
+                next=(
+                    "STALE:retracted-premise is derived and recomputed "
+                    "automatically by the retraction-ripple hook "
+                    " whenever a retracts/raises-concern-about "
+                    "edge is added or removed — see get(kind='memory', "
+                    "id=N, view='argument') to read it, not tag() to set it"
                 ),
             )
 
@@ -524,15 +563,23 @@ def _dream_stamp_defaults(tags: list[str] | None) -> tuple[int | None, bool]:
     """``(auto_refresh_days, add_space_research)`` a DREAM-tagged create
     should default to. ``add_space_research`` is True when the tag list
     carries a ``DREAM:*`` but no ``SPACE:*`` — system writers pass
-    ``default_tags=False`` and would otherwise land a dream unspaced."""
-    if not tags or not any(t.startswith("DREAM:") for t in tags):
+    ``default_tags=False`` and would otherwise land a dream unspaced.
+
+    The scan reads each tag's *stored* form, not its raw spelling: a
+    bare ``speculative`` parses to ``DREAM:speculative`` on this kind
+    (gr802627), so a raw ``startswith`` check would skip the refresh
+    default the write's own ``parse_strict`` is about to engage (and a
+    bare ``personal`` — stored ``SPACE:personal`` — would wrongly
+    trigger the ``SPACE:research`` stamp)."""
+    canon = [_stored_tag_form(t) for t in tags or []]
+    if not canon or not any(t.startswith("DREAM:") for t in canon):
         return None, False
     days = (
         _DREAM_THREAD_REFRESH_DAYS
-        if any(t in tags for t in _THREAD_TAGS)
+        if any(t in canon for t in _THREAD_TAGS)
         else _DREAM_REFRESH_DAYS
     )
-    has_space = any(t.startswith("SPACE:") for t in tags)
+    has_space = any(t.startswith("SPACE:") for t in canon)
     return days, not has_space
 
 
@@ -2473,6 +2520,7 @@ class MemoryHandler(AuditedRetirementHandler):
         # Automated writers cannot rephrase: mask here. Agent verb calls are
         # refused at the dispatch boundary (runtime/dispatch.py) first.
         _refuse_system_dream(tags, verb="put")
+        _refuse_system_stale(tags, verb="put")
         refuse_unregistered_sections(
             self.store, tags, space=self.default_tags_on_create[0]
         )
@@ -5130,19 +5178,7 @@ class MemoryHandler(AuditedRetirementHandler):
         elsewhere in the corpus.
         """
         _refuse_system_dream(add, verb="tag")
-        for t in (*(add or []), *(remove or [])):
-            if isinstance(t, str) and t.split(":", 1)[0] == "STALE":
-                raise BadInput(
-                    f"tag(kind='memory') cannot add/remove {t!r} — "
-                    "STALE: is system-set, not author-writable",
-                    next=(
-                        "STALE:retracted-premise is derived and recomputed "
-                        "automatically by the retraction-ripple hook "
-                        " whenever a retracts/raises-concern-about "
-                        "edge is added or removed — see get(kind='memory', "
-                        "id=N, view='argument') to read it, not tag() to set it"
-                    ),
-                )
+        _refuse_system_stale([*(add or []), *(remove or [])], verb="tag")
         if not isinstance(id, list) and any(
             isinstance(t, str)
             and t.strip().removeprefix("OPEN:").lower().startswith("section:")
@@ -5879,14 +5915,25 @@ class MemoryHandler(AuditedRetirementHandler):
         open (``'all'``), when the caller already named ``SPACE:`` in
         ``tags=`` — a caller-supplied ``SPACE:`` tag wins, either
         polarity — or when the reads view's ``space=`` named one.
+
+        The ``tags=`` scan reads the *stored* form of each entry: a
+        bare flag that parses to a ``SPACE:`` value on this kind
+        (``personal`` → ``SPACE:personal``, gr802627) engages the axis
+        exactly like the spelled-out form — without it the domain's
+        ``SPACE:`` filter would AND on top of the canonicalised tag
+        and demand both spaces at once.
         """
         from precis.runtime.scope import current_domain
 
         domain = current_domain()
         if domain.spaces is None or space is not None:
             return None
-        if any(_tag_names_axis(str(t), "SPACE") for t in tags or []):
-            return None
+        for t in tags or []:
+            body = str(t).strip()
+            if body.startswith("!"):
+                body = body[1:].lstrip()
+            if _stored_tag_form(body).startswith("SPACE:"):
+                return None
         return domain
 
     def _memory_ids_in_spaces(self, spaces: frozenset[str]) -> set[int]:
@@ -6394,7 +6441,11 @@ class MemoryHandler(AuditedRetirementHandler):
                 args_echo.append(
                     f"'exclude_ref_ids': {sorted({int(i) for i in exclude_ref_ids})}"
                 )
-            tags_echo = f", tags={[str(t) for t in normalized]!r}" if normalized else ""
+            # Echo the caller's tag spellings, not the normalized
+            # filter — ``~``/``=OPEN:`` emissions don't parse back, so
+            # replaying them changed the filter and dropped the rest
+            # of the results (gr802627 review).
+            tags_echo = f", tags={tags!r}" if tags else ""
             body += (
                 f"\n… {more} more — next: search(kind='memory'{tags_echo}, "
                 f"view='index', args={{{', '.join(args_echo)}}})"
@@ -6503,6 +6554,7 @@ class MemoryHandler(AuditedRetirementHandler):
         # always carries DREAM:consolidated.
         if new_tags is not None:
             _refuse_system_dream(new_tags, verb="supersede")
+            _refuse_system_stale(new_tags, verb="supersede")
             tag_objs = [Tag.parse_strict(t, kind="memory") for t in new_tags]
         else:
             tag_objs = []

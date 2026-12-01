@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.eye_render import (
     _HUB_TAG,
@@ -541,12 +542,23 @@ def refuse_unregistered_sections(
     """Raise ``BadInput`` when ``tags`` carry
     a ``section:`` value the node's space does not register. ``space`` is
     the fallback when ``tags`` names no ``SPACE:`` itself (the node's own
-    space on ``tag``, the create default on ``put``)."""
+    space on ``tag``, the create default on ``put``).
+
+    Each entry's space read uses its *stored* form: a bare flag that
+    parses to a ``SPACE:`` value on ``memory`` (``repo-dev`` →
+    ``SPACE:repo-dev``, gr802627) wins over the fallback exactly like
+    the spelled-out axis — a raw-string scan would validate the
+    section against the wrong space's root while the write stores the
+    canonicalised one."""
     wanted: list[str] = []
     for raw in tags or []:
         if not isinstance(raw, str):
             continue
-        t = raw.strip().removeprefix("OPEN:")
+        t = raw.strip()
+        try:
+            t = str(Tag.parse_strict(t, kind="memory"))
+        except BadInput:
+            t = t.removeprefix("OPEN:")
         if t.startswith("SPACE:"):
             space = t
         elif t.lower().startswith("section:"):

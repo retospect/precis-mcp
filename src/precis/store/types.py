@@ -800,7 +800,9 @@ class Tag:
         return cls.open(s)
 
     @classmethod
-    def parse_strict(cls, s: str, *, kind: str | None = None) -> Tag:
+    def parse_strict(
+        cls, s: str, *, kind: str | None = None, _allow_legacy_flag: bool = False
+    ) -> Tag:
         """Parse + validate against the documented tag vocabulary.
 
         Raises ``BadInput`` for:
@@ -808,7 +810,17 @@ class Tag:
             (e.g. ``STATUS:bogus`` when STATUS is restricted to
             ``open|doing|blocked|done|won't-do``)
           * bare flags that collide with a closed-vocab value
-            (e.g. ``'urgent'`` must be written as ``'PRIO:urgent'``)
+            (e.g. ``'urgent'`` must be written as ``'PRIO:urgent'``) —
+            except when ``kind`` is listed in ``_KIND_ALLOWED_AXES``
+            and exactly one usable, non-machinery axis carries the
+            value: then the flag canonicalises to that closed
+            spelling (``'speculative'`` on ``memory`` parses to
+            ``DREAM:speculative``, gr802627). Several usable axes, a
+            ``STATUS``/``PRIO``/``CACHE``/``WATCH`` winner, and
+            unscoped or unrestricted-kind parses still refuse. An
+            ``OPEN:``-prefixed spelling always resolves to the stored
+            open tag it names — it never canonicalises (gr802627
+            review).
           * closed-axis tags on kinds that don't use that axis
             (e.g. ``STATUS:`` on a ``memory`` — memories have no
             workflow state; see ``_KIND_ALLOWED_AXES``)
@@ -839,8 +851,14 @@ class Tag:
         # ``tag(remove=[...])`` used to misparse as an unregistered
         # closed axis ("unknown closed-prefix axis: 'OPEN'") — strip the
         # sentinel and reparse the remainder as the open tag it actually
-        # names (gr192827 item 10a).
-        if s.startswith("OPEN:") and len(s) > len("OPEN:"):
+        # names (gr192827 item 10a). A bare remainder skips the
+        # closed-collision machinery below entirely (gr802627 review):
+        # ``OPEN:`` explicitly names the stored open row, so
+        # ``OPEN:unknown`` resolves to the open tag even where the bare
+        # flag would canonicalise to ``MOVE:unknown`` — without this the
+        # displayed spelling couldn't reach pre-change rows either.
+        explicit_open = s.startswith("OPEN:") and len(s) > len("OPEN:")
+        if explicit_open:
             s = s[len("OPEN:") :]
         # Hard length cap. Tags are short structured labels that the
         # `tags` table indexes — a 600-char "ask-user:<paragraph of
@@ -930,6 +948,17 @@ class Tag:
                 "— replace <...> with a real value",
                 next="e.g. add=['claimed-by:your-agent-name'], not add=['claimed-by:<self>']",
             )
+
+        if explicit_open:
+            # ``OPEN:`` names the stored open row verbatim — the
+            # remainder resolves to the open tag it names, never a
+            # closed axis and never the collision machinery below
+            # (gr802627 review): ``OPEN:SPACE:personal`` is the open
+            # tag ``space:personal``, not the closed ``SPACE:`` row,
+            # and ``OPEN:unknown`` is the only spelling that reaches a
+            # legacy ``(OPEN, 'unknown')`` row now that the bare flag
+            # canonicalises to ``MOVE:unknown``.
+            return cls.open(s)
 
         if ":" in s:
             prefix, _, value = s.partition(":")
@@ -1093,24 +1122,70 @@ class Tag:
         # callers (no ``kind=``) keep the strict-rejection behaviour
         # so the type-error surface stays unambiguous for unscoped
         # writes.
-        canonical = _RESERVED_FLAGS.get(s)
-        if canonical is not None:
-            colliding_prefix = canonical.split(":", 1)[0]
-            kind_blocks_collision = True
-            if kind is not None:
-                kind_allowed = _KIND_ALLOWED_AXES.get(kind)
-                if kind_allowed is not None and colliding_prefix not in kind_allowed:
-                    # The axis isn't usable on this kind — no future
-                    # ``tags=[canonical]`` filter could ever match here,
-                    # so the bare flag does not actually shadow the
-                    # closed form. Accept as an open tag.
-                    kind_blocks_collision = False
-            if kind_blocks_collision:
-                raise BadInput(
-                    f"bare flag {s!r} collides with closed value {canonical!r}",
-                    next=f"use tags=[{canonical!r}] instead of tags=[{s!r}]",
-                )
-        return cls.parse(s)
+        # The collision set (:func:`_flag_collisions`) is *every* axis
+        # carrying the value usable on this kind, not the single
+        # ``_RESERVED_FLAGS`` winner — that map keeps only its last
+        # write per value, so a multi-axis value (``unknown`` spans
+        # ten) let an axis the kind can't carry mask a real collision
+        # on one it can: ``TRANSPORT:unknown`` hid ``MOVE:unknown`` on
+        # ``memory`` and the flag stayed open (gr802627 review).
+        # An ``OPEN:``-prefixed input never reaches here — it resolved
+        # to the stored open row it names above.
+        usable = _flag_collisions(s, kind)
+        if not usable:
+            # No collision at all, or none of the colliding axes is
+            # usable on this kind — no future ``tags=[AXIS:s]`` filter
+            # could ever match here, so the bare flag does not
+            # actually shadow a closed form. Accept as an open tag.
+            return cls.parse(s)
+        if len(usable) > 1:
+            if _allow_legacy_flag:
+                return cls.parse(s)
+            on_kind = f" on kind {kind!r}" if kind is not None else ""
+            raise BadInput(
+                f"bare flag {s!r} is ambiguous{on_kind} — "
+                "it collides with several closed values",
+                options=[f"{p}:{s}" for p in usable],
+                next=f"spell the axis, e.g. tags=['{usable[0]}:{s}']",
+            )
+        canonical = f"{usable[0]}:{s}"
+        # Canonicalise over bounce (gr802627): when the kind's
+        # allowed axes pin the flag to exactly one plain tag
+        # reading — ``speculative`` on ``memory`` can only be
+        # ``DREAM:speculative``, ``personal`` only
+        # ``SPACE:personal`` — the rejection's recovery was
+        # always that same rewrite, so emit it directly and
+        # spare the round-trip. The rewrite stays off for:
+        #   * unscoped parses and kinds absent from
+        #     ``_KIND_ALLOWED_AXES`` — every registered axis is a
+        #     candidate, so the single-axis collision still
+        #     refuses (the kind might restrict the axis away);
+        #   * ``STATUS``/``PRIO``/``CACHE``/``WATCH``
+        #     (``_FLAG_NO_REWRITE_AXES``) — their spellings
+        #     route through lifecycle, prio-column and
+        #     re-fetch machinery that reads the raw tag list
+        #     or renders state from elsewhere (``split_prio``,
+        #     gripe's resolved-comment and claim guards, the
+        #     watch sweep); a silently-minted tag row would
+        #     bypass or fake all of it.
+        if (
+            kind is not None
+            and kind in _KIND_ALLOWED_AXES
+            and usable[0] not in _FLAG_NO_REWRITE_AXES
+        ):
+            # Re-parse the closed spelling so per-kind value
+            # rules still gate the rewrite; a value the kind
+            # can't carry falls back to the strict rejection.
+            try:
+                return cls.parse_strict(canonical, kind=kind)
+            except BadInput:
+                pass
+        if _allow_legacy_flag:
+            return cls.parse(s)
+        raise BadInput(
+            f"bare flag {s!r} collides with closed value {canonical!r}",
+            next=f"use tags=[{canonical!r}] instead of tags=[{s!r}]",
+        )
 
     @classmethod
     def normalize_filter(
@@ -1119,6 +1194,7 @@ class Tag:
         *,
         kind: str | None = None,
         axis_in_use: Callable[[str], bool] | None = None,
+        legacy_source_tags: bool = False,
     ) -> list[str] | None:
         """Validate and canonicalise a tag-filter list at the agent boundary.
 
@@ -1134,6 +1210,16 @@ class Tag:
         the canonical string — ``'!STATUS:open'`` — so downstream
         consumers split polarity without re-parsing; a bare ``'!'`` or
         ``'!!x'`` raises ``BadInput``.
+
+        A bare flag that canonicalises to a closed spelling is emitted
+        with a ``~`` marker (``'~MOVE:unknown'``, gr802627 review): the
+        flag names the *token*, so the filter reaches every stored
+        shape — the closed row AND ``OPEN``/``FLAG`` rows written
+        before the flag had a closed home. ``~`` is emission-only
+        syntax for :func:`build_tag_filter`'s expansion, never a
+        caller spelling; an explicit ``OPEN:x`` input names the stored
+        open row *only* — emitted as the ``=OPEN:x`` exact-axis escape
+        so the filter stays off ``FLAG`` rows carrying the same value.
 
         ``kind=`` is forwarded to ``parse_strict`` for per-kind axis
         enforcement. Callers that filter across kinds should pass
@@ -1151,6 +1237,10 @@ class Tag:
         Paper access markers also pass through on reads. The store
         evaluates them against metadata and identifiers.
 
+        Sorted and dated source reads set ``legacy_source_tags`` to keep
+        existing exact namespace filters and match OPEN/FLAG rows when a
+        bare flag collides and cannot canonicalise to one closed spelling.
+
         Returns ``None`` for ``None`` or empty input so callers can
         forward to the store's ``tags=`` kwarg unchanged — the
         downstream :func:`build_tag_filter` treats ``None``/``[]`` as
@@ -1160,9 +1250,40 @@ class Tag:
             return None
         # gr492995: ``tags=['DREAM:speculative', 'speculative']`` — the bare
         # flag restates a closed value already in the filter; drop it
-        # instead of rejecting the call.
+        # instead of rejecting the call. The dedup reads the same
+        # collision set parsing does (:func:`_flag_collisions`, gr802627
+        # review): a bare flag drops only when the kind pins it to one
+        # closed spelling that is already given — the last-wins
+        # ``_RESERVED_FLAGS`` map used to let ``TRANSPORT:unknown``
+        # swallow the genuinely ambiguous ``unknown``.
         given = {t.strip() for t in tags}
-        tags = [t for t in tags if _RESERVED_FLAGS.get(t.strip()) not in given]
+
+        def _restates_closed(t: str) -> bool:
+            s = t.strip()
+            if ":" in s:
+                return False
+            usable = _flag_collisions(s, kind)
+            if len(usable) != 1 or f"{usable[0]}:{s}" not in given:
+                return False
+            if legacy_source_tags:
+                # Source mode keeps an unrewritten flag as its own
+                # predicate (gr802627 review, td802978): a flag the
+                # kind won't canonicalise — a machinery axis like
+                # STATUS, an unrestricted kind, an unscoped parse —
+                # stays a literal OPEN/FLAG filter, a second predicate
+                # the closed spelling never implied
+                # (``tags=['STATUS:done', 'done']`` demanded both).
+                # Only a flag the kind would rewrite — where the ``~``
+                # expansion already reaches the closed row — is a
+                # real restatement.
+                return (
+                    kind is not None
+                    and kind in _KIND_ALLOWED_AXES
+                    and usable[0] not in _FLAG_NO_REWRITE_AXES
+                )
+            return True
+
+        tags = [t for t in tags if not _restates_closed(t)]
         out: list[str] = []
         for t in tags:
             s = t.strip()
@@ -1191,7 +1312,12 @@ class Tag:
             # entries keep the historical ``s`` probe.
             probe = body.strip() if negated else s
             prefix, _, value = probe.partition(":")
-            if probe in PAPER_ACCESS_FILTERS:
+            if probe in PAPER_ACCESS_FILTERS or (
+                legacy_source_tags
+                and prefix.startswith("=")
+                and len(prefix) > 1
+                and value
+            ):
                 out.append(f"!{probe}" if negated else probe)
                 continue
             if (
@@ -1199,6 +1325,16 @@ class Tag:
                 and prefix.isupper()
                 and value
                 and prefix not in _CLOSED_VOCAB
+                # ``OPEN:`` is the stored-open sentinel, not an axis
+                # the fallback may consume — it routes through
+                # :meth:`parse_strict` (which resolves the remainder to
+                # the stored open row, lowercased) and emits the
+                # ``=OPEN:`` escape below. Left to the fallback,
+                # ``OPEN:SPACE:personal`` looked up the uppercase
+                # remainder while writes store ``space:personal``
+                # (gr802627 review — whenever the tag table holds the
+                # ``OPEN`` namespace, which is always).
+                and prefix != "OPEN"
                 and axis_in_use is not None
                 and axis_in_use(prefix)
             ):
@@ -1207,7 +1343,29 @@ class Tag:
                 # :func:`build_tag_filter` parses it identically.
                 canon = f"{prefix}:{value}"
             else:
-                canon = str(cls.parse_strict(body, kind=kind))
+                parsed = cls.parse_strict(
+                    body, kind=kind, _allow_legacy_flag=legacy_source_tags
+                )
+                canon = str(parsed)
+                if parsed.namespace == "closed" and ":" not in body:
+                    # A bare flag the kind pinned to one closed
+                    # spelling — mark it ``~`` so the stored-shape
+                    # expansion reaches the closed row AND legacy
+                    # OPEN/FLAG rows with the same token (gr802627
+                    # review). An explicit ``AXIS:v``/``OPEN:v``
+                    # spelling stays single-shape.
+                    canon = f"~{canon}"
+                elif body.startswith("OPEN:"):
+                    # An explicit ``OPEN:x`` names the stored open row
+                    # *only* — the ``=OPEN:`` exact-axis escape keeps
+                    # the filter off ``FLAG`` rows carrying the same
+                    # value (gr802627 review).
+                    canon = f"=OPEN:{parsed.value}"
+                elif canon.startswith("~"):
+                    # A stored open ``~foo`` row is only reachable via
+                    # the ``=OPEN:`` exact-axis escape — a bare
+                    # ``~foo`` now reads as the expansion marker.
+                    canon = f"=OPEN:{canon}"
             out.append(f"!{canon}" if negated else canon)
         return out
 
@@ -1652,6 +1810,39 @@ _CLOSED_VOCAB: dict[str, frozenset[str]] = {
 _RESERVED_FLAGS: dict[str, str] = {
     v: f"{prefix}:{v}" for prefix, vals in _CLOSED_VOCAB.items() for v in vals
 }
+
+#: Closed axes a colliding bare flag never silently rewrites into
+#: (gr802627): ``STATUS:``/``PRIO:`` spellings on a write run guarded
+#: machinery — lifecycle transitions, claim and resolved-comment checks,
+#: ``split_prio``'s column translation — that reads the raw tag list
+#: before ``parse_strict`` sees it, so only an explicit ``AXIS:value``
+#: may run it. ``WATCH:`` likewise *does* something — the watch worker
+#: scans the axis and re-fetches each hit — so a stray ``daily`` must
+#: not silently schedule a fetch. ``CACHE:`` rows are rendered cache
+#: state (freshness reads the cache row's ``fresh_until``, never the
+#: tag — ``precis-cache``), so a rewritten row would be inert. Other
+#: single-reading axes rewrite the flag to the closed spelling (see
+#: the bare-flag branch of :meth:`Tag.parse_strict`).
+_FLAG_NO_REWRITE_AXES: frozenset[str] = frozenset({"STATUS", "PRIO", "CACHE", "WATCH"})
+
+
+def _flag_collisions(s: str, kind: str | None) -> list[str]:
+    """Sorted closed axes usable on ``kind`` that carry the bare-flag
+    value ``s`` — the collision set a bare flag is judged against.
+
+    Kinds listed in ``_KIND_ALLOWED_AXES`` collide only with axes they
+    may carry (an axis the kind can't use can never shadow a closed
+    spelling there); unscoped parses (``kind=None``) and unlisted
+    kinds keep every registered axis a candidate, so the bare form is
+    ambiguous wherever the value lives on several axes. Both
+    :meth:`Tag.parse_strict` and :meth:`Tag.normalize_filter`'s dedup
+    judge the flag by this one set (gr802627 review).
+    """
+    colliding = sorted(p for p, vals in _CLOSED_VOCAB.items() if s in vals)
+    if kind is not None and (allowed := _KIND_ALLOWED_AXES.get(kind)) is not None:
+        colliding = [p for p in colliding if p in allowed]
+    return colliding
+
 
 # Per-kind closed-axis whitelist. Kinds absent from this map accept
 # every registered axis (backwards-compatible with existing corpora).

@@ -82,7 +82,7 @@ from precis.store._chunks_ops import (
     ANN_STATEMENT_TIMEOUT_MS,
 )
 from precis.store._mappers import SEMANTIC_DISTANCE_FLOOR
-from precis.store._tag_filter import PAPER_ACCESS_FILTERS, _parse_tag_string
+from precis.store._tag_filter import PAPER_ACCESS_FILTERS, tag_filter_match
 from precis.store._tags_ops import _tag_to_namespace_value
 from precis.store.types import Tag
 from precis.utils import handle_registry, search_trace
@@ -1868,8 +1868,17 @@ class SearchMixin(RuntimeShape):
                     .startswith("STATUS:")
                 ]
                 tags.append(f"STATUS:{status.strip().lower()}")
-            if tags:
-                tags = Tag.normalize_filter(tags, kind=None)
+        # Canonicalise on every path (not just ``status=``): a bare flag
+        # the call's kind pins to one closed spelling (``speculative`` on
+        # ``memory``) reaches the store as the ``~`` stored-shape
+        # expansion, so the sorted/dated search matches
+        # ``DREAM:speculative`` AND legacy OPEN/FLAG rows.
+        # ``args['tags']`` keeps the caller's own spelling for the
+        # ``next:`` echoes.
+        if tags:
+            if isinstance(tags, str):
+                tags = [tags]
+            tags = self._canonical_source_tags(tags, kinds=kinds, store=store)
         mode = args.get("mode")
         mode_lexical = isinstance(mode, str) and mode.strip().lower() == "lexical"
 
@@ -2241,6 +2250,52 @@ class SearchMixin(RuntimeShape):
                 else None
             ),
         )
+
+    def _canonical_source_tags(
+        self, tags: list[str], *, kinds: list[str], store: Any
+    ) -> list[str]:
+        """Canonicalise the sorted/dated path's ``tags=`` filter.
+
+        Kind-scoped when the call names one kind: a bare flag the kind
+        pins to one closed spelling emits the ``~`` stored-shape
+        expansion (gr802627). Preserve the source store's exact namespace
+        filters and its legacy OPEN/FLAG matches for collisions that
+        cannot canonicalise (gr802627 review).
+
+        * a colon spelling the kind scope refuses — ``STATUS:open``
+          desugared from ``status=`` on a kind with no STATUS axis —
+          retries unscoped, the pre-change ``status=`` behaviour;
+        * ``axis_in_use`` passes a stored uppercase namespace the
+          ``_CLOSED_VOCAB`` registry never lists (gr504808); a truly
+          unknown axis still refuses with the registered list.
+        """
+        scope = kinds[0] if len(kinds) == 1 else None
+
+        def axis_in_use(prefix: str) -> bool:
+            return prefix in store.tag_namespaces()
+
+        def normalize(values: list[str], kind: str | None) -> list[str]:
+            return (
+                Tag.normalize_filter(
+                    values, kind=kind, axis_in_use=axis_in_use, legacy_source_tags=True
+                )
+                or []
+            )
+
+        try:
+            return normalize(tags, scope)
+        except BadInput:
+            if scope is None:
+                raise
+        out: list[str] = []
+        for t in tags:
+            try:
+                out.extend(normalize([t], scope))
+            except BadInput:
+                if ":" not in t:
+                    raise
+                out.extend(normalize([t], None))
+        return out
 
     def _source_filtered_listing(
         self,
@@ -4135,10 +4190,6 @@ class SearchMixin(RuntimeShape):
             # (namespace, value) projection — the same namespaces
             # ``_parse_tag_string`` emits for a filter spelling.
             have = {_tag_to_namespace_value(t) for t in tags_have}
-            if all(
-                any(pair in have for pair in _parse_tag_string(t)) for t in required
-            ) and not any(
-                pair in have for t in excluded for pair in _parse_tag_string(t)
-            ):
+            if tag_filter_match(have, required, excluded):
                 kept.append(hit)
         return kept

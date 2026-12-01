@@ -49,6 +49,10 @@ frame limit. The tool ledger already stores only call metadata, not content.
 Wildcard best-effort searches share the priority harvest window so queueing
 behind slow kinds does not consume the entire per-kind execution budget.
 
+Sorted and dated source searches accept exact stored namespace filters for
+Drive tag links. Unresolved bare-flag collisions still match legacy OPEN
+and FLAG rows, while malformed filters retain their validation errors.
+
 Labelled memory search batches expand before shared subtree filters resolve.
 Each child uses ordinary dispatch and keeps its own ranking and error envelope;
 shared tags are ANDed with item tags so a batch cannot drop its SPACE scope.

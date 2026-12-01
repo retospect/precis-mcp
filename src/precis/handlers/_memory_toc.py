@@ -99,11 +99,13 @@ def _compile_tags(
     tags: list[str] | None,
     *,
     axis_in_use: Any,
-) -> tuple[list[list[_Cond]], list[list[_Cond]], list[str]]:
+) -> tuple[list[list[_Cond]], list[list[_Cond]]]:
     """Validate + compile ``tags=`` into ``(positive, negated)``
-    condition groups (each group OR'ed, groups AND'ed) plus the
-    canonical spellings for echo. Mirrors the SQL tag filter's polarity
-    split with the added ``*``-glob form this view needs."""
+    condition groups (each group OR'ed, groups AND'ed). Mirrors the
+    SQL tag filter's polarity split with the added ``*``-glob form
+    this view needs. Display/next-page echoes take the caller's
+    ``tags`` spellings — the normalized ``~``/``=OPEN:`` emissions
+    don't parse back (gr802627 review)."""
     normalized = Tag.normalize_filter(tags, kind="memory", axis_in_use=axis_in_use)
     pos_raw, neg_raw = split_tag_polarity(normalized)
     pos = [_conds_for(body) for body in pos_raw]
@@ -118,7 +120,7 @@ def _compile_tags(
                 "search(kind='memory', tags=['spec:*'], view='toc') — one tag's forest",
             ],
         )
-    return pos, neg, normalized or []
+    return pos, neg
 
 
 def _tag_clause(groups: list[list[_Cond]], *, negate: bool) -> tuple[str, list[Any]]:
@@ -332,9 +334,7 @@ def count_tag_toc(
     """Forest-root count under this scope — the domain space footer's
     corpus size for ``view='toc'``. Apply the same root-only query
     filter as the listing so unrelated roots never count as hidden hits."""
-    pos, neg, _canon = _compile_tags(
-        tags, axis_in_use=lambda p: p in store.tag_namespaces()
-    )
+    pos, neg = _compile_tags(tags, axis_in_use=lambda p: p in store.tag_namespaces())
     forest = _forest(
         store,
         pos,
@@ -437,9 +437,7 @@ def render_tag_toc(
     ``q=`` (already match-all-folded by the caller) keeps only roots
     whose own chunks match; member counts stay full subtree sizes.
     """
-    pos, neg, canon = _compile_tags(
-        tags, axis_in_use=lambda p: p in store.tag_namespaces()
-    )
+    pos, neg = _compile_tags(tags, axis_in_use=lambda p: p in store.tag_namespaces())
     try:
         page = max(int(page or 1), 1)
         page_size = max(int(page_size or 1), 1)
@@ -475,11 +473,11 @@ def render_tag_toc(
         args_echo.append(
             f"'exclude_ref_ids': {sorted({int(i) for i in exclude_ref_ids})}"
         )
-    label = f" tagged {canon}"
-    empty = f"no memory entries tagged {canon} start a tree"
+    label = f" tagged {list(tags or [])}"
+    empty = f"no memory entries tagged {list(tags or [])} start a tree"
     if active_q:
         label += f" matching {q!r}"
-        empty = f"no memory entries tagged {canon} match {q!r}"
+        empty = f"no memory entries tagged {list(tags or [])} match {q!r}"
     return _forest_page(
         store,
         forest,
@@ -488,7 +486,11 @@ def render_tag_toc(
         page=page,
         page_size=page_size,
         more=(
-            f"search(kind='memory', tags={canon!r}, view='toc', "
+            # Echo the caller's tag spellings, not the normalized
+            # filter — ``~``/``=OPEN:`` emissions don't parse back,
+            # so replaying them changed the filter and dropped the
+            # rest of the results (gr802627 review).
+            f"search(kind='memory', tags={list(tags or [])!r}, view='toc', "
             f"args={{{', '.join(args_echo)}}})"
         ),
     )

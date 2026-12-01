@@ -49,6 +49,7 @@ Why this is a perf win, not a regression:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from precis.store._stub_predicate import arxiv_fallback_sql
@@ -101,6 +102,15 @@ def _parse_tag_string(s: str) -> list[tuple[str, str]]:
       manual ``tag(add=)`` writes. Only the paper-facet axes alias —
       see :data:`_PAPER_FACET_AXES`; a lowercase spelling of any other axis
       (``status:open``, ``junk:junk``) stays an open-tag filter.
+    - ``"~PREFIX:value"``                    → the closed ``(prefix,
+      value)`` row *plus* ``(OPEN, value)`` and ``(FLAG, value)`` —
+      the stored-shape expansion ``Tag.normalize_filter`` emits when
+      a bare flag canonicalised to the closed spelling (gr802627
+      review): the flag names the token, so its filter reaches the
+      closed row AND legacy OPEN/FLAG rows written before the flag
+      had a closed home. ``~`` is emission-only, never a caller
+      spelling; other ``~`` inputs parse the inner spelling and add
+      nothing.
     - bare string ``"workspace"``            → both ``(OPEN, "workspace")``
                                                and ``(FLAG, "workspace")``
 
@@ -112,6 +122,13 @@ def _parse_tag_string(s: str) -> list[tuple[str, str]]:
     the VALUES leg), so a tag still counts once whichever spelling
     matched.
     """
+    if s.startswith("~"):
+        inner = s[1:]
+        pairs = _parse_tag_string(inner)
+        prefix, sep, v = inner.partition(":")
+        if sep and prefix.isupper() and v:
+            return [*pairs, ("OPEN", v), ("FLAG", v)]
+        return pairs
     if s.startswith("="):
         ns, sep, v = s[1:].partition(":")
         if sep and ns and v:
@@ -133,7 +150,8 @@ def tag_filter_string(ns: str, value: str) -> str:
 
     ``OPEN`` rides bare unless its value would not parse back to the
     exact stored pair — then ``=OPEN:value`` preserves it literally.
-    That covers values resembling filter syntax (``!``, ``=``, an
+    That covers values resembling filter syntax (``!``, ``=``, ``~`` —
+    the stored-shape marker — an
     uppercase ``NS:`` prefix — an uppercase prefix parses as the
     closed pair, never the OPEN row) and, since the facet alias
     (gr718845), values whose lowercase ``ns:`` prefix names an
@@ -153,7 +171,7 @@ def tag_filter_string(ns: str, value: str) -> str:
         # those before polarity splitting or namespace parsing sees them.
         head = value.partition(":")[0] if ":" in value else ""
         if (
-            value.startswith(("!", "="))
+            value.startswith(("!", "=", "~"))
             or head.isupper()
             or head.upper() in _PAPER_FACET_AXES
         ):
@@ -162,6 +180,57 @@ def tag_filter_string(ns: str, value: str) -> str:
     if ns.isupper():
         return f"{ns}:{value}"
     return f"={ns}:{value}"
+
+
+def tag_filter_echo(canon: str) -> str:
+    """Re-spell a :meth:`Tag.normalize_filter` emission as a caller
+    spelling that re-normalises to the same filter — for ``next:`` /
+    ``narrow:`` calls that echo the resolved tag list (gr802627
+    review). The emission-only ``~``/``=`` markers do not parse back:
+    replayed, ``~MOVE:unknown`` reads as an unknown closed axis and
+    ``=OPEN:x`` refuses outright, so a next-page call carrying them
+    loses the rest of the results.
+
+    ``~AXIS:v`` replays as the bare flag ``v`` — the same kind's
+    collision set re-pins it to that stored-shape expansion.
+    ``=OPEN:v`` replays as ``OPEN:v`` — the sentinel spelling names
+    the same stored open row. A ``!`` polarity prefix survives;
+    every other entry is already a caller spelling and replays
+    verbatim.
+    """
+    negated = canon.startswith("!")
+    body = canon[1:] if negated else canon
+    if body.startswith("~"):
+        respelled = body[1:].partition(":")[2] or body[1:]
+    elif body.startswith("=OPEN:"):
+        respelled = f"OPEN:{body[len('=OPEN:') :]}"
+    else:
+        respelled = body
+    return f"!{respelled}" if negated else respelled
+
+
+def tag_filter_match(
+    stored: Iterable[tuple[str, str]],
+    positive: Iterable[str],
+    negated: Iterable[str],
+) -> bool:
+    """Python-side mirror of :func:`build_tag_filter`'s AND/NOT
+    semantics over a ref's stored ``(namespace, value)`` rows — for
+    callers that hold the pairs already (``ref_tags_bulk``) and can't
+    splice the SQL fragment.
+
+    Every canonical filter spelling expands through
+    :func:`_parse_tag_string` — the same expansion the SQL ``want``
+    VALUES leg applies — so ``~MOVE:unknown`` reaches the closed row
+    AND legacy ``OPEN``/``FLAG`` rows, ``=OPEN:x`` pins the open row
+    only, and a bare ``workspace`` still matches either sentinel
+    (gr802627 review). The ref passes when every positive spelling
+    has at least one pair present and no negated spelling has any.
+    """
+    have = set(stored)
+    return all(
+        any(pair in have for pair in _parse_tag_string(t)) for t in positive
+    ) and not any(pair in have for t in negated for pair in _parse_tag_string(t))
 
 
 def split_tag_polarity(
@@ -363,9 +432,11 @@ def is_speculative_tag(tag: str) -> bool:
     Used to detect an *explicit* opt-in: a caller that lists this tag in
     ``tags=`` is asking to see fenced inspirations, so the fence lifts
     for that query (gr690614 §Inspire — "surface on
-    explicit ask").
+    explicit ask"). The ``~``-spelling counts too: a bare
+    ``tags=['speculative']`` canonicalises to ``'~DREAM:speculative'``
+    (gr802627) and is the same explicit opt-in.
     """
-    return tag.strip() == SPECULATIVE_TAG
+    return tag.strip().removeprefix("~") == SPECULATIVE_TAG
 
 
 def speculative_fence(ref_alias: str = "r") -> str:
@@ -408,9 +479,10 @@ def is_wiki_tag(tag: str) -> bool:
 
     Used to detect an *explicit* opt-in: a caller listing this tag in
     ``tags=`` is asking to include Wikipedia content, so the fence lifts
-    for that query (mirrors :func:`is_speculative_tag`).
+    for that query (mirrors :func:`is_speculative_tag` — the ``~``
+    stored-shape spelling counts the same way).
     """
-    return tag.strip() == WIKI_TAG
+    return tag.strip().removeprefix("~") == WIKI_TAG
 
 
 def wiki_fence(ref_alias: str = "r") -> str:
@@ -454,9 +526,11 @@ def is_refuted_tag(tag: str) -> bool:
     ``tags=`` is asking to see refuted findings, so the fence lifts for
     that query (mirrors :func:`is_speculative_tag` / :func:`is_wiki_tag`).
     ``search(kind='finding', status='refuted')`` desugars to exactly this
-    tag, so the fence lifts automatically for that shorthand too.
+    tag, so the fence lifts automatically for that shorthand too. The
+    ``~`` stored-shape spelling counts (mirrors
+    :func:`is_speculative_tag`).
     """
-    return tag.strip() == REFUTED_TAG
+    return tag.strip().removeprefix("~") == REFUTED_TAG
 
 
 def refuted_fence(ref_alias: str = "r") -> str:

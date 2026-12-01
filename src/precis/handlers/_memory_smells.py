@@ -25,7 +25,7 @@ from precis.graph.garden.smells import RECENT_DAYS, MemorySmell, memory_smells
 from precis.handlers._value_entity import coerce_bool
 from precis.response import Response
 from precis.store import Tag
-from precis.store._tag_filter import split_tag_polarity
+from precis.store._tag_filter import split_tag_polarity, tag_filter_match
 from precis.utils.match_all import fold_match_all_q
 from precis.utils.next_block import render_next_section
 
@@ -96,18 +96,22 @@ def _scoped_proposals(
     wanted: list[str] = Tag.normalize_filter(tags, kind="memory") or []
     # ``'!<tag>'`` entries (gr568354) exclude — every positive tag must
     # be present and no negated one, the same polarity split
-    # ``build_tag_filter`` applies on the SQL search paths.
+    # ``build_tag_filter`` applies on the SQL search paths. The match
+    # runs on stored ``(namespace, value)`` pairs, not the flattened
+    # spellings: ``~MOVE:unknown`` (the stored-shape emission for a
+    # canonicalised bare flag) and ``=OPEN:x`` have no tag-string
+    # form, so a literal compare dropped the positive rows and kept
+    # the negated ones (gr802627 review).
     wanted_pos, wanted_neg = split_tag_polarity(wanted)
     tag_map = store.ref_tags_bulk(sorted({p.ref_id for p in proposals}))
     scoped: list[tuple[MemorySmell, set[str]]] = []
     for p in proposals:
+        stored = tag_map.get(p.ref_id, [])
         tag_strings = {
             value if namespace in ("OPEN", "FLAG") else f"{namespace}:{value}"
-            for namespace, value in tag_map.get(p.ref_id, [])
+            for namespace, value in stored
         }
-        if not all(tag in tag_strings for tag in wanted_pos) or any(
-            tag in tag_strings for tag in wanted_neg
-        ):
+        if not tag_filter_match(stored, wanted_pos, wanted_neg):
             continue
         scoped.append((p, tag_strings))
     return scoped

@@ -105,6 +105,7 @@ from precis.store._search_cut import (
     fold_enabled,
     semantic_fold_distance,
 )
+from precis.store._tag_filter import tag_filter_echo
 from precis.store.types import _KIND_STATUS_VALUES, EdgeProposal
 from precis.utils import handle_registry, record_frame, search_trace, tag_chips
 from precis.utils.embed_query import query_vec_for
@@ -2568,8 +2569,12 @@ class NumericRefHandler(Handler):
         )
         if scope_total <= matched_total:
             return fallback_note
-        scope = f" tagged {tags}" if tags else ""
-        args = f"tags={tags!r}" if tags else ""
+        # Re-spell the normalized filter as caller spellings — the
+        # ``~``/``=OPEN:`` emissions don't parse back, so a replayed
+        # call carrying them filters a different set (gr802627 review).
+        echo = [tag_filter_echo(t) for t in tags or []]
+        scope = f" tagged {echo}" if echo else ""
+        args = f"tags={echo!r}" if echo else ""
         if exclude_tags and set(exclude_tags) != set(_live_excluded_tags(self.kind)):
             # An exclusion the plain browse doesn't already apply (a
             # caller's status='!v' — even a subset of the terminals —
@@ -2932,7 +2937,11 @@ class NumericRefHandler(Handler):
             top["q"] = q
         if status is not None:
             top["status"] = status
-        replay_tags = list(tags or [])
+        # ``tags`` arrives normalized — re-spell each entry back to a
+        # caller spelling (:func:`tag_filter_echo`): ``~``/``=OPEN:``
+        # emissions don't parse back, so a replayed page carrying
+        # them filters a different set (gr802627 review).
+        replay_tags = [tag_filter_echo(t) for t in tags or []]
         replay_tags += [f"!{t}" for t in exclude_tags or []]
         if replay_tags:
             top["tags"] = replay_tags
@@ -3285,17 +3294,22 @@ class NumericRefHandler(Handler):
             kept = [
                 t for t in tags if not (prio_pin and t.startswith(("PRIO:", "!PRIO:")))
             ]
-            if kept:
+            # ``tags`` arrives normalized — the suggestions replay
+            # caller spellings only (:func:`tag_filter_echo`;
+            # ``~``/``=OPEN:`` emissions don't parse back, gr802627
+            # review).
+            kept_echo = [tag_filter_echo(t) for t in kept]
+            if kept_echo:
                 nav.append(
                     (
-                        f"search(kind={self.kind!r}, q='topic', tags={kept!r})",
+                        f"search(kind={self.kind!r}, q='topic', tags={kept_echo!r})",
                         "start a fresh ranked search with the remaining tags"
                         if prio_pin
                         else "rank within the tagged set",
                     )
                 )
             if prio_pin:
-                tag_arg = f"tags={kept!r}, " if kept else ""
+                tag_arg = f"tags={kept_echo!r}, " if kept_echo else ""
                 nav.append(
                     (
                         f"search(kind={self.kind!r}, {tag_arg}args={{'sort': 'prio'}})",
@@ -3501,7 +3515,12 @@ class NumericRefHandler(Handler):
             narrow = f"search(kind={self.kind!r}"
             if q and q.strip():
                 narrow += f", q={q!r}"
-            replay_tags = [*tags, *(f"!{t}" for t in exclude_tags or [])]
+            replay_tags = [
+                # ``tags`` arrives normalized — caller spellings only
+                # replay (:func:`tag_filter_echo`, gr802627 review).
+                *(tag_filter_echo(t) for t in tags),
+                *(f"!{t}" for t in exclude_tags or []),
+            ]
             if replay_tags:
                 narrow += f", tags={replay_tags!r}"
             narrow_args: dict[str, Any] = {}
@@ -3520,7 +3539,7 @@ class NumericRefHandler(Handler):
             narrow_args[meta_key] = named[0][0]
             narrow += f", args={narrow_args!r})"
         else:
-            narrow = f"tags={[*tags, named[0][0]]!r}"
+            narrow = f"tags={[*(tag_filter_echo(t) for t in tags), named[0][0]]!r}"
         return f"{header}: {' · '.join(cells)} — narrow: {narrow}"
 
     def _list_row_marks(self, refs: list[Ref]) -> dict[int, str]:
@@ -4641,6 +4660,25 @@ class NumericRefHandler(Handler):
         parsed_remove: list[Tag] = (
             [Tag.parse_strict(s, kind=self.kind) for s in remove] if remove else []
         )
+        # A bare flag that canonicalised to a closed spelling names
+        # every stored shape the token can take (gr802627 review):
+        # ``unknown`` on a memory stored ``OPEN:unknown`` before it
+        # gained a ``MOVE:unknown`` home, so ``remove=['unknown']``
+        # must still clear the pre-change row — each group deletes
+        # whichever of the closed + legacy OPEN/FLAG forms is present.
+        # Explicit ``AXIS:v`` / ``OPEN:v`` spellings stay single-form.
+        remove_forms: list[list[Tag]] = (
+            [
+                (
+                    [t, Tag.flag(t.value), Tag.open(t.value)]
+                    if t.namespace == "closed" and ":" not in s
+                    else [t]
+                )
+                for s, t in zip(remove, parsed_remove)
+            ]
+            if remove
+            else []
+        )
         removed_ok: list[Tag] = []
         removed_noop: list[Tag] = []
         removed_subsumed: list[Tag] = []
@@ -4678,13 +4716,16 @@ class NumericRefHandler(Handler):
                     replace_prefix=(t.namespace == "closed"),
                     conn=conn,
                 )
-            for t in parsed_remove:
-                if self.store.remove_tag(ref_id, t, conn=conn):
-                    removed_ok.append(t)
-                elif t in pre_tags:
-                    removed_subsumed.append(t)
+            for forms in remove_forms:
+                hit = [t for t in forms if self.store.remove_tag(ref_id, t, conn=conn)]
+                if hit:
+                    removed_ok.extend(hit)
+                    continue
+                subsumed = next((t for t in forms if t in pre_tags), None)
+                if subsumed is not None:
+                    removed_subsumed.append(subsumed)
                 else:
-                    removed_noop.append(t)
+                    removed_noop.append(forms[0])
             self._after_tag_mutation(ref_id, parsed_add, parsed_remove, conn=conn)
             self._record_tag_reason(ref_id, reason, conn=conn)
         return Response(

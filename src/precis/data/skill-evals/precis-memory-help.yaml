@@ -207,7 +207,11 @@ cases:
 
   # source: tool_calls search|memory tags=['DREAM:speculative',
   # 'speculative'] BadInput x37 (calls 407274, 407310) — a bare flag that
-  # collides with a closed value is refused; pass the qualified tag.
+  # collides with a closed value used to be refused; gr802627 now
+  # canonicalises it, but to the *widened* stored-shape form
+  # (~DREAM:speculative — the closed row plus legacy OPEN/FLAG rows).
+  # The prompt names the closed tag, so the qualified spelling stays
+  # the required filter.
   - id: closed-tag-qualified
     prompt: |
       List my memories tagged DREAM:speculative — five is enough.
@@ -225,8 +229,10 @@ cases:
       record: null
       answer: >
         search(kind='memory', tags=['DREAM:speculative'], page_size=5) —
-        DREAM: is a closed axis, so the qualified tag is the filter; the
-        bare 'speculative' flag collides with it and is refused.
+        DREAM: is a closed axis, so the qualified tag is the exact
+        filter; a bare 'speculative' filter canonicalises to it but its
+        stored-shape expansion also matches legacy open rows carrying
+        the token.
 
   # source: gripe 486840 — agents detoured to prod-psql to grep a memory
   # because they didn't know q= on a single id is find-in-ref.

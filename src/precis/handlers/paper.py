@@ -131,7 +131,7 @@ from precis.store._identifiers_ops import (
 )
 from precis.store._review_ops import trust_refusal
 from precis.store._stub_predicate import ACQUIRE_RESTAMP_MIN_HOURS
-from precis.store._tag_filter import build_tag_filter
+from precis.store._tag_filter import build_tag_filter, tag_filter_echo
 from precis.store._venue_ops import ISSN_NORMALISE_SQL, VenueMetrics
 from precis.store.types import ONE_PAGE_COVERAGE_NOTE, ChunkRow
 from precis.utils import handle_registry, record_frame
@@ -389,6 +389,47 @@ def _refuse_oversized_body(probe: Any, door: str, handle: str) -> None:
         next="a body this size needs a batched path the body doors do "
         "not have yet — file a gripe naming the ref",
     )
+
+
+#: ``DREAM:`` values only system code mints on a paper — ``acquire``
+#: (the stub stamp :meth:`PaperHandler.acquire` writes on a fresh
+#: mint) and ``consolidated`` (a supersede merge's provenance).
+#: ``speculative`` stays agent-writable.
+_DREAM_SYSTEM_VALUES = frozenset({"consolidated", "acquire"})
+
+
+def _refuse_system_dream(tags: list[str] | None, *, kind: str, verb: str) -> None:
+    """Refuse author writes of the system-set ``DREAM:`` values —
+    on either spelling (gr802627 review).
+
+    The *resolved* closed namespace and value decide: the bare-flag
+    canonicalisation (:meth:`Tag.parse_strict`) lands ``acquire`` as
+    ``DREAM:acquire`` on this kind, so the bare flag and the explicit
+    ``DREAM:acquire`` refuse alike — while an ``OPEN:``-sentinel
+    spelling resolves to the stored open row it names and writes
+    through. Mirrors ``MemoryHandler``'s write-boundary guard; the
+    acquisition workflow stamps via ``store.add_tag`` directly, so
+    the guard lives at the agent-facing doors, not in
+    :func:`apply_tag_ops`."""
+    for t in tags or []:
+        if not isinstance(t, str):
+            continue
+        try:
+            stored = str(Tag.parse_strict(t.strip(), kind=kind))
+        except BadInput:
+            stored = t.strip()
+        prefix, sep, value = stored.partition(":")
+        if sep and prefix == "DREAM" and value in _DREAM_SYSTEM_VALUES:
+            raise BadInput(
+                f"{verb}(kind={kind!r}) cannot write {t!r} — "
+                f"DREAM:{value} is system-set provenance, "
+                "not author-writable",
+                next=(
+                    "DREAM:acquire is stamped by the stub-mint itself — "
+                    "queue a paper with put(kind='paper', identifier=… "
+                    "or title=…) instead of tagging it"
+                ),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -2094,6 +2135,7 @@ class PaperHandler(Handler):
         re-declaring the same type is a no-op ack; correcting a wrong
         auto-typed value (DataCite/Crossref registration) is the same
         call."""
+        _refuse_system_dream(tags, kind=self.spec.kind, verb="put")
         rt = str(record_type).strip().lower()
         if rt not in RECORD_TYPES:
             raise BadInput(
@@ -2462,6 +2504,7 @@ class PaperHandler(Handler):
                 "acquire requires identifier= (doi/arxiv/s2/pubmed/pmcid) or title=",
                 next="acquire(identifier='doi:10.1/x', reason='cited 5x in cluster')",
             )
+        _refuse_system_dream(tags, kind="paper", verb="acquire")
 
         id_pair: tuple[str, str] | None = None
         if has_identifier:
@@ -4373,10 +4416,19 @@ class PaperHandler(Handler):
             echo_kwargs: dict[str, Any] = {}
             # With ``linked_from`` set the caller's ``tags=`` narrowed
             # the *source* refs — it arrives here as ``from_tags`` (the
-            # read-state listing's echo does the same swap).
-            emit_tags = from_tags if linked_from_kind is not None else byline_tags
+            # read-state listing's echo does the same swap), so its
+            # caller spelling re-spells via :func:`tag_filter_echo`;
+            # the plain tag cohort echoes the caller list verbatim.
+            # Either way the continuation carries replayable spellings
+            # only — the normalized ``~``/``=OPEN:`` emissions don't
+            # parse back (gr802627 review).
+            emit_tags = (
+                [tag_filter_echo(t) for t in from_tags or []]
+                if linked_from_kind is not None
+                else list(tags or [])
+            )
             if emit_tags:
-                echo_kwargs["tags"] = list(emit_tags)
+                echo_kwargs["tags"] = emit_tags
             if ids:
                 echo_kwargs["ids"] = [str(i) for i in ids]
             if exclude:
@@ -4404,7 +4456,7 @@ class PaperHandler(Handler):
             if quartile_norm is not None:
                 scope_bits.append(f"min_quartile={quartile_norm}")
             if byline_tags:
-                scope_bits.append(f"tagged {byline_tags}")
+                scope_bits.append(f"tagged {list(tags or [])}")
             if linked_from_kind is not None:
                 scope_bits.append(f"linked from {linked_from_kind}")
             if lacks_kind is not None:
@@ -4923,14 +4975,19 @@ class PaperHandler(Handler):
         # With ``linked_from`` set the caller's ``tags=`` narrowed the
         # *source* refs — it arrives here as ``from_tags`` and
         # re-issues under the same ``tags=`` spelling (the listing's
-        # echo does the same swap).
+        # echo does the same swap), re-spelled via
+        # :func:`tag_filter_echo` since the raw list was consumed;
+        # the plain tag cohort echoes the caller list verbatim.
+        # Either way replayable spellings only — the normalized
+        # ``~``/``=OPEN:`` emissions don't parse back (gr802627
+        # review).
         emit_tags = (
-            from_tags
+            [tag_filter_echo(t) for t in from_tags or []]
             if linked_from_kind is not None
-            else (Tag.normalize_filter(tags, kind=kind) if tags else None)
+            else list(tags or [])
         )
         if emit_tags:
-            cohort_kwargs["tags"] = list(emit_tags)
+            cohort_kwargs["tags"] = emit_tags
         if exclude:
             cohort_kwargs["exclude"] = [str(e) for e in exclude]
         if after is not None:
@@ -5363,9 +5420,13 @@ class PaperHandler(Handler):
                 f"{id_max if id_max is not None else '…'}]"
             )
         if normalized_tags:
-            scope_bits.append(f"tagged {normalized_tags}")
+            scope_bits.append(f"tagged {list(tags or [])}")
         if linked_from is not None:
-            tag_note = f" tagged {from_tags}" if from_tags else ""
+            tag_note = (
+                f" tagged {[tag_filter_echo(t) for t in from_tags]}"
+                if from_tags
+                else ""
+            )
             scope_bits.append(f"linked from {linked_from}{tag_note}")
         if lacks is not None:
             scope_bits.append(f"no {lacks} link")
@@ -5451,8 +5512,16 @@ class PaperHandler(Handler):
             kw_bits: list[str] = []
             # With ``linked_from`` set the caller's ``tags=`` narrowed
             # the *source* refs — it arrived here as ``from_tags``, so
-            # it re-issues under the same ``tags=`` spelling.
-            emit_tags = from_tags if linked_from is not None else normalized_tags
+            # it re-issues under the same ``tags=`` spelling, re-spelled
+            # via :func:`tag_filter_echo`; the plain tag cohort echoes
+            # the caller list verbatim. Either way replayable spellings
+            # only — the normalized ``~``/``=OPEN:`` emissions don't
+            # parse back (gr802627 review).
+            emit_tags = (
+                [tag_filter_echo(t) for t in from_tags or []]
+                if linked_from is not None
+                else list(tags or [])
+            )
             if emit_tags:
                 kw_bits.append(f"tags={emit_tags!r}")
             if ids:
@@ -5558,7 +5627,11 @@ class PaperHandler(Handler):
             ).fetchall()
         scope_bits: list[str] = []
         if linked_from is not None:
-            tag_note = f" tagged {from_tags}" if from_tags else ""
+            tag_note = (
+                f" tagged {[tag_filter_echo(t) for t in from_tags]}"
+                if from_tags
+                else ""
+            )
             scope_bits.append(f"linked from {linked_from}{tag_note}")
         if lacks is not None:
             scope_bits.append(f"no {lacks} link")
@@ -5912,7 +5985,10 @@ class PaperHandler(Handler):
         if q and q.strip():
             filters.append(f"q={q!r}")
         if normalized:
-            filters.append(f"tags={normalized!r}")
+            # Echo the caller spellings — the normalized ``~``/``=OPEN:``
+            # emissions are filter-only syntax, not a readable scope
+            # (gr802627 review).
+            filters.append(f"tags={list(tags or [])!r}")
         if since_dt is not None or until_dt is not None:
             lo = _iso_z(since_dt) if since_dt else "…"
             hi = _iso_z(until_dt) if until_dt else "…"
@@ -11284,6 +11360,9 @@ class PaperHandler(Handler):
         events share one transaction.
         """
         require_tag_ops("paper", add, remove)
+        # ``apply_tag_ops`` below parses with kind="paper" (cfp
+        # shares this door) — the guard resolves the same way.
+        _refuse_system_dream(add, kind="paper", verb="tag")
         ids = id if isinstance(id, list) else [id]
         if not ids:
             raise BadInput(
@@ -13531,7 +13610,7 @@ class PaperHandler(Handler):
         )
         total = self.store.count_refs(kind=kind, tags=normalized_tags, **filters)
         if not refs:
-            scope = f" tagged {normalized_tags}" if normalized_tags else ""
+            scope = f" tagged {list(tags or [])}" if normalized_tags else ""
             body = f"no {kind} entries{scope}"
             body += render_next_section(
                 [
@@ -13543,7 +13622,7 @@ class PaperHandler(Handler):
             )
             return Response(body=body)
         suffix = "" if total <= len(refs) and page == 1 else f" of {total}"
-        tag_scope = f" tagged {normalized_tags}" if normalized_tags else ""
+        tag_scope = f" tagged {list(tags or [])}" if normalized_tags else ""
         sort_scope = f" by {sort}" if sort and sort != "recency" else ""
         lines = [
             f"# {len(refs)} {kind}{'s' if len(refs) != 1 else ''}"
@@ -13566,7 +13645,12 @@ class PaperHandler(Handler):
             extras = f", args={browse_args!r}" if browse_args else ""
             next_ops.append(
                 (
-                    f"search(kind='{kind}', tags={normalized_tags!r}, "
+                    # Echo the caller's tag spellings, not the
+                    # normalized filter — ``~``/``=OPEN:`` emissions
+                    # don't parse back, so replaying them refused the
+                    # continuation outright (gr802627 review).
+                    f"search(kind='{kind}', "
+                    f"tags={list(tags) if tags else None!r}, "
                     f"page_size={min(100, page_size * 2)}{extras})",
                     "see more entries (raise page_size)",
                 )

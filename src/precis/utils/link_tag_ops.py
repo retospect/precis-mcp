@@ -952,6 +952,19 @@ def apply_tag_ops(
         [Tag.parse_strict(s, kind=kind) for s in untags] if untags else []
     )
 
+    # A bare flag that canonicalised to a closed spelling names every
+    # stored shape the token can take (gr802627): removal clears the
+    # closed row plus any legacy FLAG/OPEN row. Explicit ``AXIS:v`` /
+    # ``OPEN:v`` spellings stay single-form.
+    remove_forms: list[list[Tag]] = [
+        (
+            [t, Tag.flag(t.value), Tag.open(t.value)]
+            if t.namespace == "closed" and ":" not in s
+            else [t]
+        )
+        for s, t in zip(untags or [], parsed_remove)
+    ]
+
     def _write(c: Any) -> tuple[int, int]:
         n_added = 0
         n_removed = 0
@@ -965,12 +978,13 @@ def apply_tag_ops(
                 conn=c,
             )
             n_added += 1
-        for tag in parsed_remove:
+        for forms in remove_forms:
             # ``remove_tag`` is silent on misses — a value-mismatch
             # ``untags=['STATUS:open']`` against a STATUS:done row
             # is a no-op. Counter ticks optimistically; see the
             # NumericRefHandler tests for the established contract.
-            store.remove_tag(ref_id, tag, conn=c)
+            for form in forms:
+                store.remove_tag(ref_id, form, conn=c)
             n_removed += 1
         return n_added, n_removed
 

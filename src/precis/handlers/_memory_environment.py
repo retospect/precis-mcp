@@ -43,7 +43,7 @@ from precis.errors import BadInput
 from precis.format import render_agent_table
 from precis.response import Response
 from precis.store import Tag
-from precis.store._tag_filter import split_tag_polarity
+from precis.store._tag_filter import split_tag_polarity, tag_filter_match
 from precis.utils import handle_registry
 from precis.utils.match_all import fold_match_all_q
 from precis.utils.memory_hubs import hubs_of, parents_of
@@ -983,12 +983,12 @@ def _scope_nodes(
     if wanted:
         pos, neg = split_tag_polarity(wanted)
         tag_map = store.ref_tags_bulk(ids)
-        ids = [
-            rid
-            for rid in ids
-            if all(t in _tag_strings(tag_map, rid) for t in pos)
-            and not any(t in _tag_strings(tag_map, rid) for t in neg)
-        ]
+        # Match on the stored ``(namespace, value)`` pairs, not the
+        # flattened ``_tag_strings`` spellings — ``~MOVE:unknown`` and
+        # ``=OPEN:x`` have no spelling form, so a literal compare
+        # dropped every positive row and kept every negated one
+        # (gr802627 review).
+        ids = [rid for rid in ids if tag_filter_match(tag_map.get(rid, []), pos, neg)]
     return _gather(store, ids, datetime.now(UTC))
 
 
