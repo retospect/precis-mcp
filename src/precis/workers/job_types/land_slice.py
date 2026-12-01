@@ -275,8 +275,11 @@ Detached submit/poll pair under ``ssh_node``, like ``run_slice``:
   on a throwaway ``origin/main`` worktree ``slice-main-td<id>`` (always
   removed afterwards, with its stack). Ids red on main too are not the
   branch's: when the checked selection is a subset, the land gates on it
-  MINUS them (the ``deselect`` phase — ``scripts/test --selected
-  --deselect``, engine or not) and ship relaunches ``--quick`` on its
+  MINUS them. The ``deselect`` phase runs explicit targets from the
+  checked transcript, including testmon node IDs collected before the
+  map changed (gr824689), serial (``-n0``) so an all-deselected leg
+  reports its deselection count — xdist hides it behind a bare ``no
+  tests ran``. Ship relaunches ``--quick`` on its
   green — this run's lint already passed — with a ``handoff``-style note
   on the todo. A MIXED red — some failing ids inside the diff's files,
   some outside — probes only the outside subset the same way
@@ -1597,7 +1600,7 @@ def outside_diff_ids(tree: Path, ids: list[str]) -> list[str]:
 def _selector_stdout(tree: Path, timeout_s: float) -> str | None:
     """``scripts/impacted-tests --stdin``'s stdout on the branch diff —
     ``None`` when the diff or the selector cannot be read (missing
-    script, non-zero exit, timeout)."""
+    script, non-zero exit, timeout, invalid UTF-8)."""
     diff = _git(["diff", "--name-only", "origin/main...HEAD"], tree)
     sel = tree / "scripts" / "impacted-tests"
     if diff.returncode != 0 or not sel.is_file():
@@ -1616,28 +1619,60 @@ def _selector_stdout(tree: Path, timeout_s: float) -> str | None:
             timeout=timeout_s,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return None
     if cp.returncode != 0:
         return None
     return cp.stdout
 
 
+# Bound the replay both by target count and by the OS argv budget. A cold
+# testmon map (or a package change) can legitimately select the whole suite.
+_CHECKED_TARGET_LIMIT = 1024
+_CHECKED_ARG_BYTES = 64 * 1024
+_CHECKED_TARGETS_PREFIX = "precis checked pytest targets: "
+
+
+def _bounded_test_targets(raw: object) -> list[str] | None:
+    if not isinstance(raw, list) or not 0 < len(raw) <= _CHECKED_TARGET_LIMIT:
+        return None
+    targets: list[str] = []
+    for target in raw:
+        if not isinstance(target, str) or not target.isprintable():
+            return None
+        file = Path(target.split("::", 1)[0])
+        if (
+            not file.is_relative_to("tests")
+            or ".." in file.parts
+            or file.suffix != ".py"
+        ):
+            return None
+        targets.append(target)
+    if sum(len(target.encode("utf-8")) + 1 for target in targets) > _CHECKED_ARG_BYTES:
+        return None
+    return targets
+
+
 def _checked_selection_full(tree: Path) -> bool | None:
-    """``True`` when this diff's checked selection IS the suite — the
-    ``scripts/impacted-tests --stdin`` FULL answer ``scripts/ship
-    --checked`` refuses and ``scripts/test --selected`` expands to the
-    whole suite. Then no deselect gate runs (td602151: the minus-ids
-    run would BE the suite, and no land runs the suite); the main-red
-    ids are recorded as excluded and the land relaunches ``--quick``.
-    ``None`` — unreadable selector (timeout or error) — counts as FULL
-    at the caller (gr586292): ``scripts/test --selected`` re-reads the
-    selector without a timeout and runs the whole suite on a FULL
-    answer, and no land runs the suite."""
+    """Read the legacy selector fallback for a checked run without a receipt."""
     out = _selector_stdout(tree, 120)
     if out is None:
         return None
     return out.strip() == "FULL"
+
+
+def _checked_target_receipt(
+    handle: dict[str, Any],
+) -> tuple[str, list[str] | None] | None:
+    """Read the last receipt, distinguishing an absent receipt from an unbounded one."""
+    for line in reversed(_lines(_rs._read_log(handle))):
+        if line.startswith(_CHECKED_TARGETS_PREFIX):
+            kind, _, payload = line.removeprefix(_CHECKED_TARGETS_PREFIX).partition(" ")
+            try:
+                return kind, _bounded_test_targets(json.loads(payload))
+            except ValueError:
+                return kind, None
+    return None
 
 
 def is_main_refusal(cross: str | None) -> bool:
@@ -6834,7 +6869,7 @@ def _launch_verify(
     """Detached ``scripts/test <ids>`` in ``run_tree``, the log and exit
     file under the SLICE tree's ``scratch/`` so they outlive a probe
     worktree. ``argv`` replaces the bare id list (the ``deselect``
-    phase's ``--selected --deselect <id>…``) while ``ids`` keeps the
+    phase's ``<targets> -n0 -m "not slow" --deselect <id>…``) while ``ids`` keeps the
     failing ids the phase is about. ``None`` when the launch itself
     failed — the caller falls back to the ordinary red.
     :class:`admission.Refused` propagates: the host could not fit the
@@ -7186,10 +7221,12 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
       branch — the unprobed in-diff ids stay red — as the ordinary red;
     * alone red + main red → not the branch's: the land gates on the
       checked selection MINUS the red-on-main ids (the ``deselect``
-      phase — ``scripts/test --selected --deselect <id>…``, engine or
-      not — skipped entirely when the selection IS the suite: the ids
-      are then recorded as excluded instead, td602151) and relaunches
-      ``--quick`` — a ``handoff``-style note names the ids on the todo.
+      phase). Explicit targets come from the checked run, even if ship
+      refreshed the testmon map. After a testmon red, the rebased tree
+      supplies the static targets. A clean pytest summary can survive a
+      wrapper failure. FULL selections use the exclusion path (td602151).
+      Ship relaunches ``--quick`` and a
+      ``handoff``-style note names the ids on the todo.
       Under ``verify_partial`` the relaunch is unreachable: a fully
       main-red probe lands on the ordinary red, its ids named in the
       hand-off as not the builder's to fix;
@@ -7309,22 +7346,74 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
         return _ordinary_ship_red(ctx, handle)
     if phase == "deselect":
         handle["main_red_ids"] = ids
-        if exit_code != 0:
+        output = _rs._read_log(v) if exit_code != 0 else ""
+        green_why = _deselect_green(output, exit_code) if exit_code != 0 else None
+        if exit_code != 0 and green_why is None:
             # Keep this result as the source through any subsequent
             # standalone/main probes. Persist evidence before cleanup or
             # another deselect launch can remove the transcript.
-            output = _rs._read_log(v)
             ctx.append_chunk(
                 "job_event",
                 mask_secrets(
                     f"land_slice: {_deselect_verdict(output, exit_code)}\n"
                     f"Failing ids: {', '.join(failed_test_ids(output)) or 'unavailable'}"
+                    # The slice scratch log dies with the folder: keep its
+                    # tail on the job (gr824689).
+                    f"\nLog tail:\n{chr(10).join(_lines(output)[-40:])}"
                 )
                 or "",
             )
             handle["deselect_result"] = handle.pop("verify")
             handle.pop("verify_done", None)
             return poll(ctx, handle)
+        if exit_code != 0:
+            # A wrapper step after pytest failed (or a leg's whole
+            # selection was the deselected ids): pytest's evidence is
+            # green — record the anomaly and the tail; the log dies
+            # with the folder (gr824689).
+            ctx.append_chunk(
+                "job_event",
+                mask_secrets(
+                    f"land_slice: {_deselect_verdict(output, exit_code)} — "
+                    f"{green_why}\n"
+                    f"Log tail:\n{chr(10).join(_lines(output)[-40:])}"
+                )
+                or "",
+            )
+        rest = list(v.get("deselect_rest") or [])
+        if rest:
+            # The checked run's other half — the same phase name (the
+            # new leg's log/exit pair replaces the finished leg's, which
+            # was green and has no reader).
+            argv, rest = rest[0], rest[1:]
+            tree = Path(str(handle.get("worktree") or params.get("worktree") or ""))
+            try:
+                verify = _launch_verify(
+                    tree,
+                    ids,
+                    phase="deselect",
+                    run_tree=tree,
+                    argv=argv,
+                    store=ctx.store,
+                    job_id=ctx.ref_id,
+                )
+            except admission.Refused as exc:
+                return _defer_admission_refused(ctx, handle, "deselect", exc)
+            if verify is None:
+                return _ordinary_ship_red(ctx, handle)
+            verify["deselect_rest"] = rest
+            _promote_verify(handle, verify)
+            ctx.append_chunk(
+                "job_event",
+                f"land_slice: the deselect gate's next half — "
+                f"{len(argv) - 2 - 2 * len(ids)} explicit targets",
+            )
+            ctx.set_meta(
+                compute_handle=handle,
+                compute_handle_released=False,
+                deadline=verify["deadline"],
+            )
+            return False
         return _land_without_main_reds(
             ctx,
             handle,
@@ -7372,46 +7461,60 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     if exit_code == 0 or main_failed != set(ids) or handle.get("verify_partial"):
         return _ordinary_ship_red(ctx, handle)
     ids = main_ids
-    # gr598110 + td599058 + gr599427 + td602151: EVERY checked land whose
-    # red is main's too goes through ``--quick``, engine or not
-    # (``PRECIS_LAND_FULL_FALLBACK=off`` keeps the red a red for every
-    # land — the gr599427 ruling dropped E1's "never lint" clause). When
-    # the checked selection is a subset, a detached ``scripts/test
-    # --selected --deselect <id>…`` first proves it green minus the
-    # red-on-main ids, inside the 1 h wall. When the selection IS the
-    # suite (FULL) no gate runs — the deselect run would BE the suite
-    # and the 3 h full-gate budget is gone; the ids are recorded as
-    # excluded on the todo and ``--quick`` lands, the release gate's CI
-    # keeping the suite honest. An unreadable selector takes the FULL
-    # path too (gr586292).
+    # td602151: a whole-suite deselect cannot fit the land wall.
     tree = Path(str(handle.get("worktree") or params.get("worktree") or ""))
     if full_fallback_flag() is None:
         return _ordinary_ship_red(ctx, handle)
-    full = _checked_selection_full(tree)
-    if full is None:
-        ctx.append_chunk(
-            "job_event",
-            "land_slice: the selector was unreadable (timeout or error) — "
-            "counted as FULL; the full suite is deferred to the deploy gate",
-        )
-    if full is not False:
+    receipt = _checked_target_receipt(handle)
+    selections = None
+    if receipt is None:
+        full = _checked_selection_full(tree)
+        if full is False:
+            return _ordinary_ship_red(ctx, handle)
+        if full is None:
+            ctx.append_chunk(
+                "job_event",
+                "land_slice: the selector was unreadable (timeout or error) — "
+                "counted as FULL; the full suite is deferred to the deploy gate",
+            )
+    else:
+        kind, targets = receipt
+        if targets is not None and kind == "static":
+            selections = [targets]
+        elif targets is not None and kind == "testmon":
+            # Ship had already rebased when it selected the static leg.
+            out = _selector_stdout(tree, 120)
+            head, _, static = (out or "").partition("\n")
+            if head in {"testmon=0", "testmon=1"}:
+                static_targets = _bounded_test_targets(static.splitlines())
+                if static_targets is not None:
+                    selections = [targets, static_targets]
+    if selections is None:
         return _land_without_main_reds(
             ctx,
             handle,
             params,
             ids,
-            why="the checked selection is the suite (FULL), so they are "
-            "excluded from the gate — the land goes through --quick and "
-            "the release gate keeps the suite",
+            why="the checked selection falls under the FULL exclusion path, "
+            "so they are excluded from the gate — the land goes through "
+            "--quick and the release gate keeps the suite",
         )
-    argv = ["--selected", *[a for i in ids for a in ("--deselect", i)]]
+    deselects = [a for i in ids for a in ("--deselect", i)]
+    # -n0 pins the replay serial: under xdist a leg whose whole selection
+    # is the deselected ids exits 5 over a bare "no tests ran" with no
+    # deselection count — indistinguishable from a wrapper failure to
+    # _deselect_green — while serial pytest reports the "N deselected"
+    # evidence. scripts/test's auto-serial check cannot pick -n0 on its
+    # own: the -m value is a non-file positional, which fails its
+    # all-positional-args-are-files test (review td824732).
+    legs = [[*targets, "-n0", "-m", "not slow", *deselects] for targets in selections]
     try:
         verify = _launch_verify(
             tree,
             ids,
             phase="deselect",
             run_tree=tree,
-            argv=argv,
+            argv=legs[0],
             store=ctx.store,
             job_id=ctx.ref_id,
         )
@@ -7419,6 +7522,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
         return _defer_admission_refused(ctx, handle, "deselect", exc)
     if verify is None:
         return _ordinary_ship_red(ctx, handle)
+    verify["deselect_rest"] = legs[1:]
     # The new run owns the deselect log path. Its result is installed
     # only on failure, so a green run cannot be mistaken for a green ship.
     handle.pop("deselect_result", None)
@@ -7426,8 +7530,9 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     ctx.append_chunk(
         "job_event",
         f"land_slice: {', '.join(ids)} red on origin/main too — running "
-        "the checked selection minus them (scripts/test --selected "
-        "--deselect); --quick lands on its green",
+        "the checked selection minus them "
+        f"({sum(map(len, selections))} explicit targets); "
+        "--quick lands on its green",
     )
     ctx.set_meta(
         compute_handle=handle,
@@ -7531,6 +7636,53 @@ def _deselect_verdict(output: str, exit_code: int | None) -> str:
         f"exit {'unknown' if exit_code is None else exit_code}",
     )
     return f"Deselect gate: {footer}"
+
+
+#: Pytest's end-of-run counts, with or without the quiet-mode delimiters.
+_PYTEST_BANNER_RE = re.compile(
+    r"^(?:=+ )?((?:\d+ [a-z]+, )*\d+ [a-z]+|no tests ran) in [\d.]+s"
+    r"(?: \([^)]*\))?(?: =+)?$"
+)
+_PYTEST_BANNER_PART_RE = re.compile(r"(\d+) ([a-z]+)")
+_PYTEST_INCOMPLETE_RE = re.compile(
+    r"\b(?:Interrupted|INTERNALERROR|crashed)\b|!!!", re.IGNORECASE
+)
+_PYTEST_ALL_DESELECTED_RE = re.compile(
+    r"^collected ([1-9]\d*) items? / \1 deselected(?: / 0 selected)?$"
+)
+_RED_BANNER_CATS = frozenset({"failed", "error", "errors"})
+
+
+def _deselect_green(output: str, exit_code: int | None) -> str | None:
+    """Recover a green result when pytest finished before a wrapper failure."""
+    lines = _lines(output)
+    if failed_test_ids(output) or any(
+        _PYTEST_INCOMPLETE_RE.search(line) for line in lines
+    ):
+        return None
+    summary = next(
+        (
+            match[1]
+            for line in reversed(lines)
+            if (match := _PYTEST_BANNER_RE.fullmatch(line))
+        ),
+        "",
+    )
+    counts = {
+        category: int(count)
+        for count, category in _PYTEST_BANNER_PART_RE.findall(summary)
+    }
+    if counts.keys() & _RED_BANNER_CATS:
+        return None
+    if exit_code == 5:
+        if counts.get("deselected") or (
+            summary == "no tests ran"
+            and any(_PYTEST_ALL_DESELECTED_RE.fullmatch(line) for line in lines)
+        ):
+            return "pytest deselected the entire selection (exit 5); treated as green"
+    elif counts.get("passed"):
+        return "pytest's final summary is clean (gr824689); treated as green"
+    return None
 
 
 def _mask_gate_output(output: str, handle: dict[str, Any], ids: list[str]) -> str:

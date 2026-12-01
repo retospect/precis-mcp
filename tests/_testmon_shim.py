@@ -14,9 +14,12 @@ loaded (every lane but ``--impacted``/``--testmon``).
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from typing import Any
+
+import pytest
 
 
 def install() -> bool:
@@ -50,3 +53,45 @@ def install() -> bool:
     setattr(get_file, "_precis_ext_safe", True)
     tree_cls.get_file = get_file
     return True
+
+
+# scripts/ship's checked leg and scripts/test's default impacted leg both
+# combine testmon with "not slow". In testmon 2.2, -m otherwise silently
+# disables selection even though the map is present.
+def force_impact_selection(config: pytest.Config) -> None:
+    if (
+        config.getoption("testmon", False)
+        and config.getoption("markexpr") == "not slow"
+        and not config.getoption("testmon_noselect", False)
+        and getattr(config, "args_source", None) is not pytest.Config.ArgsSource.ARGS
+    ):
+        config.option.testmon_forceselect = True
+
+
+def report_checked_targets(
+    config: pytest.Config, *, items: list[pytest.Item] | None = None
+) -> None:
+    """Write a receipt into ship's transcript before running any tests."""
+    if (
+        config.getoption("markexpr") != "not slow"
+        or config.getoption("deselect")
+        or hasattr(config, "workerinput")
+    ):
+        return
+    testmon = config.getoption("testmon", False)
+    if items is None:
+        if testmon or config.args_source is not pytest.Config.ArgsSource.ARGS:
+            return
+        kind, targets = "static", config.args
+    else:
+        if not testmon:
+            return
+        kind = "testmon"
+        # A cold map can select every test. Keep the receipt and argv bounded.
+        targets = [item.nodeid for item in items] if len(items) <= 1024 else []
+    payload = json.dumps(targets)
+    if len(payload) > 64 * 1024:
+        payload = "[]"
+    terminal = config.pluginmanager.get_plugin("terminalreporter")
+    if terminal is not None:
+        terminal.write_line(f"precis checked pytest targets: {kind} {payload}")

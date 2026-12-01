@@ -7443,7 +7443,6 @@ def test_poll_deselect_wait_re_arms_the_wall(
     """A non-FULL deselect run is a normal gate: its queue wait re-arms
     the ordinary 1 h wall (td602151 — the 3 h full-gate budget is gone;
     a FULL selection never reaches this phase)."""
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     _relaxed_deny(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     seams["changed_paths"] = [_ENGINE_PATH]
@@ -7527,7 +7526,7 @@ OUTSIDE_ID = (
     "tests/test_pathway_environment.py"
     "::test_far_vs_legacy_changes_selectivity_and_the_basis"
 )
-CHECKED_RED_LOG = (
+CHECKED_RED_WITHOUT_TARGETS = (
     "checked ship (--checked)\n"
     "pytest -n3 --testmon --select-failures-first\n"
     "=== short test summary info ===\n"
@@ -7536,6 +7535,16 @@ CHECKED_RED_LOG = (
     "\x1b[31m✖ checked selection is RED — not shipping. Fix the failure "
     "above and re-run scripts/ship --checked.\x1b[0m\n"
     "SHIP_STATUS: error\n"
+)
+CHECKED_RED_LOG = (
+    'precis checked pytest targets: static ["tests/test_x.py"]\n'
+    + CHECKED_RED_WITHOUT_TARGETS
+)
+TESTMON_NODE = "tests/test_dynamic.py::test_case[Linux - test case]"
+TESTMON_RED_LOG = (
+    "checked gate — testmon-selected pytest + 1 impacted-tests targets — warm gate, gate slot\n"
+    f'precis checked pytest targets: testmon ["{TESTMON_NODE}"]\n'
+    + CHECKED_RED_WITHOUT_TARGETS
 )
 
 
@@ -7738,7 +7747,6 @@ def test_main_probe_skips_the_refresh_when_the_hub_cannot_be_synced(
     backwards — the probe tests what the checkout has, and the job event
     says so."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     seams["diff_names"] = "src/precis/x.py\n"
     seams["sync_tip"] = None
     store = _Store()
@@ -7769,7 +7777,6 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     The probe worktree and its stack are removed, and the todo carries
     the note naming the ids."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -7810,7 +7817,10 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     argv, _kw = seams["launch"][-1]
     assert argv == [
         str(seams["tree"] / "scripts" / "test"),
-        "--selected",
+        "tests/test_x.py",
+        "-n0",
+        "-m",
+        "not slow",
         "--deselect",
         OUTSIDE_ID,
     ]
@@ -7829,7 +7839,9 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     assert note.startswith("handoff:") and "red on origin/main too" in note
     assert OUTSIDE_ID in note
     events = [t for k, t in pctx.chunks if k == "job_event"]
-    assert any("red on origin/main too" in e and "--deselect" in e for e in events)
+    assert any(
+        "red on origin/main too" in e and "1 explicit targets" in e for e in events
+    )
 
 
 def _red_handoff_actions(handoff: str) -> dict[str, str]:
@@ -7922,7 +7934,6 @@ def test_poll_red_deselect_reports_its_own_failures(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, new_red: str
 ) -> None:
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     new_file = "tests/test_new_failure.py"
     new_id = f"{new_file}::test_example[Linux - test case]"
     outside_diff = new_red != "in diff"
@@ -8015,10 +8026,9 @@ def test_poll_checked_red_main_red_on_an_engine_land_deselects_checked(
 ) -> None:
     """gr598110: an engine land whose outside-diff red is main's too
     gates on the checked selection MINUS the red-on-main ids — a
-    detached ``scripts/test --selected --deselect`` — and lands
-    ``--quick`` on its green. ``--full`` never launches."""
+    detached ``scripts/test <targets> -n0 -m "not slow" --deselect`` — and
+    lands ``--quick`` on its green. ``--full`` never launches."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     _relaxed_deny(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     seams["changed_paths"] = [_ENGINE_PATH]
@@ -8038,7 +8048,10 @@ def test_poll_checked_red_main_red_on_an_engine_land_deselects_checked(
     argv, _kw = seams["launch"][-1]
     assert argv == [
         str(seams["tree"] / "scripts" / "test"),
-        "--selected",
+        "tests/test_x.py",
+        "-n0",
+        "-m",
+        "not slow",
         "--deselect",
         OUTSIDE_ID,
     ]
@@ -8061,14 +8074,14 @@ def test_poll_checked_red_main_red_full_selection_lands_quick(
     excluded on the todo BEFORE the land relaunches ``--quick`` inside
     the 1 h wall, engine land or not."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: True)
+    monkeypatch.setattr(land_slice, "_selector_stdout", lambda *_: "FULL\n")
     _relaxed_deny(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     seams["changed_paths"] = [_ENGINE_PATH]
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     handle = _checked_submit(store, seams)
-    _finish(handle, 1, CHECKED_RED_LOG)
+    _finish(handle, 1, CHECKED_RED_WITHOUT_TARGETS)
     pctx = _Ctx(store, _params(seams))
     pctx.meta["engine_paths"] = [_ENGINE_PATH]
     assert land_slice.poll(pctx, handle) is False
@@ -8098,51 +8111,6 @@ def test_poll_checked_red_main_red_full_selection_lands_quick(
     assert any("red on origin/main too" in e and "excluded" in e for e in events)
 
 
-def test_poll_checked_red_main_red_unreadable_selector_never_runs_selected(
-    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """gr586292 (Reto 2026-11-12: no land runs FULL; the deploy gate
-    does): a selector read that times out counts as FULL. ``scripts/test
-    --selected`` re-reads the selector without a timeout and runs the
-    whole suite on a FULL answer, so the land never launches it; the
-    main-red ids are excluded and ``--quick`` lands, as for FULL."""
-    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    sel = seams["tree"] / "scripts" / "impacted-tests"
-    sel.parent.mkdir(parents=True)
-    sel.write_text("#!/bin/sh\n", encoding="utf-8")
-    timed_out: list[str] = []
-    real_run = subprocess.run
-
-    def slow_selector(argv: Any, *args: Any, **kw: Any) -> Any:
-        if argv and str(argv[0]) == str(sel):
-            timed_out.append(str(argv[0]))
-            raise subprocess.TimeoutExpired(argv, 120)
-        return real_run(argv, *args, **kw)
-
-    monkeypatch.setattr(land_slice.subprocess, "run", slow_selector)
-    seams["diff_names"] = "src/precis/x.py\n"
-    store = _Store()
-    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
-    handle = _checked_submit(store, seams)
-    _finish(handle, 1, CHECKED_RED_LOG)
-    pctx = _Ctx(store, _params(seams))
-    assert land_slice.poll(pctx, handle) is False
-    _verify_finish(handle, 1)
-    assert land_slice.poll(pctx, handle) is False
-    _verify_finish(handle, 1)
-    assert land_slice.poll(pctx, handle) is False
-    assert timed_out
-    assert all("--selected" not in call[0] for call in seams["launch"])
-    assert all("--full" not in call[0] for call in seams["launch"])
-    argv, _kw = seams["launch"][-1]
-    assert argv[1] == "--quick" and argv[2] == SUBJECT
-    assert handle["flag"] == "--quick" and "verify" not in handle
-    [note] = store.comments(42)
-    assert note.startswith("handoff:") and OUTSIDE_ID in note and "excluded" in note
-    events = [t for k, t in pctx.chunks if k == "job_event"]
-    assert any("unreadable" in e and "deploy gate" in e for e in events)
-
-
 def _refuse_exclusion_note(monkeypatch: pytest.MonkeyPatch) -> None:
     """``_rs._append_comment`` raises on the main-red exclusion note —
     the write ``--quick`` must not relaunch without (td602837) — and
@@ -8164,13 +8132,13 @@ def test_poll_checked_red_main_red_full_selection_note_failure_is_ordinary(
     (the land log dies with the worktree) — a failed write does not
     relaunch; the ordinary red takes it, attempt burned."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: True)
+    monkeypatch.setattr(land_slice, "_selector_stdout", lambda *_: "FULL\n")
     _refuse_exclusion_note(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     handle = _checked_submit(store, seams)
-    _finish(handle, 1, CHECKED_RED_LOG)
+    _finish(handle, 1, CHECKED_RED_WITHOUT_TARGETS)
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is False  # alone probe
     _verify_finish(handle, 1)
@@ -8196,7 +8164,6 @@ def test_poll_checked_red_main_red_deselect_note_failure_is_ordinary(
     gate does not earn ``--quick`` when the exclusion note could not be
     written; the ordinary red burns the attempt."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     _refuse_exclusion_note(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
@@ -8229,7 +8196,6 @@ def test_poll_flaky_red_after_deselect_asks_for_no_fix(
     reds but stays "Nothing to rebuild" — no fix ask rides an
     attempt-free re-land (gr823557, review td823623)."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -8276,7 +8242,6 @@ def _red_deselect_setup(
     id proves red on main, the deselect gate fails on ``new_ids`` — the
     next poll re-probes (or fails to) with ``main_red_ids`` retained."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -8535,7 +8500,6 @@ def test_deselect_verify_launch_refused_is_attempt_free(
     finished main probe's tree and defers attempt-free — the --quick
     relaunch waits for the host, not a rebuild."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_checked_selection_full", lambda tree: False)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -11258,3 +11222,328 @@ def test_the_ship_process_group_is_admitted_to_the_land_job(
     assert footprint.mem_mb == 12288
     assert named == [admission.job_holder(ctx.ref_id, 5151, footprint.hold_ttl_s())]
     assert handle["pgid"] == 5151
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        "",
+        "precis checked pytest targets: static []\n",
+        'precis checked pytest targets: static ["tests"]\n',
+        "precis checked pytest targets: testmon []\n",
+    ],
+)
+def test_poll_deselect_without_bounded_receipt_defers_full_gate(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    receipt: str,
+) -> None:
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_WITHOUT_TARGETS + receipt)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False
+    assert all("--deselect" not in call[0] for call in seams["launch"])
+    assert handle["flag"] == "--quick" and "verify" not in handle
+    [note] = store.comments(42)
+    assert OUTSIDE_ID in note and "excluded" in note
+
+
+@pytest.mark.parametrize("failure", ["timeout", "decode"])
+def test_poll_deselect_unreadable_selector_defers_full_gate(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    selector = seams["tree"] / "scripts" / "impacted-tests"
+    selector.parent.mkdir(parents=True, exist_ok=True)
+    selector.write_text("#!/bin/sh\n", encoding="utf-8")
+    seen: list[float] = []
+    real_run = subprocess.run
+
+    def run(argv: Any, *args: Any, **kwargs: Any) -> Any:
+        if argv == [str(selector), "--stdin"]:
+            seen.append(kwargs["timeout"])
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=b"\xff".decode(kwargs["encoding"])
+            )
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(land_slice.subprocess, "run", run)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_WITHOUT_TARGETS)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False
+    assert len(seen) == 1 and seen[0] > 0
+    assert all(
+        {"--selected", "--full", "--deselect"}.isdisjoint(argv)
+        for argv, _ in seams["launch"]
+    )
+    assert handle["flag"] == "--quick" and "verify" not in handle
+    [note] = store.comments(42)
+    assert OUTSIDE_ID in note and "excluded" in note
+    assert any(
+        kind == "job_event" and "unreadable" in message and "deploy gate" in message
+        for kind, message in pctx.chunks
+    )
+
+
+def test_poll_deselect_missing_receipt_with_subset_stays_red(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    monkeypatch.setattr(
+        land_slice, "_selector_stdout", lambda *_: "testmon=0\ntests/test_x.py\n"
+    )
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_WITHOUT_TARGETS)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert all(
+        "--deselect" not in argv and "--quick" not in argv
+        for argv, _ in seams["launch"]
+    )
+    assert any(OUTSIDE_ID in note for note in store.comments(42))
+
+
+DESELECT_GREEN_LOG = "=== 12 passed, 1 deselected in 30.00s ===\n"
+
+
+def _drive_to_deselect(
+    seams: dict[str, Any], store: _Store, *, testmon: bool = False
+) -> tuple[_Ctx, Any]:
+    """A checked land parked at its just-launched deselect gate: the
+    checked run red on the outside-diff id, the id red standalone and
+    red on origin/main too."""
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, TESTMON_RED_LOG if testmon else CHECKED_RED_LOG)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False  # alone probe
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False  # main probe
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is False  # deselect gate launched
+    assert handle["verify"]["phase"] == "deselect"
+    return pctx, handle
+
+
+def test_poll_deselect_gate_testmon_selection_runs_both_halves(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay the testmon node IDs from before the map changed, then the static leg."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+
+    calls: list[Path] = []
+
+    def selector(tree: Path, timeout_s: float) -> str:
+        # The main probe has already run, so ship has finished and rebased.
+        assert any("slice-main" in str(kw["cwd"]) for _, kw in seams["launch"])
+        calls.append(tree)
+        return "testmon=0\ntests/test_rebased.py\ntests/test_other.py\n"
+
+    monkeypatch.setattr(land_slice, "_selector_stdout", selector)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    pctx, handle = _drive_to_deselect(seams, store, testmon=True)
+    argv, _kw = seams["launch"][-1]
+    assert argv == [
+        str(seams["tree"] / "scripts" / "test"),
+        TESTMON_NODE,
+        "-n0",
+        "-m",
+        "not slow",
+        "--deselect",
+        OUTSIDE_ID,
+    ]
+    _verify_finish(handle, 0, DESELECT_GREEN_LOG)
+    assert land_slice.poll(pctx, handle) is False  # the static leg
+    argv, _kw = seams["launch"][-1]
+    assert argv == [
+        str(seams["tree"] / "scripts" / "test"),
+        "tests/test_rebased.py",
+        "tests/test_other.py",
+        "-n0",
+        "-m",
+        "not slow",
+        "--deselect",
+        OUTSIDE_ID,
+    ]
+    _verify_finish(handle, 0, DESELECT_GREEN_LOG)
+    assert land_slice.poll(pctx, handle) is False  # --quick relaunch
+    argv, _kw = seams["launch"][-1]
+    assert argv[1] == "--quick" and argv[2] == SUBJECT
+    assert handle["flag"] == "--quick" and "verify" not in handle
+    assert calls == [seams["tree"]]
+    assert all("--selected" not in call[0] for call in seams["launch"])
+    [note] = store.comments(42)
+    assert "red on origin/main too" in note and "green" in note
+
+
+def test_poll_deselect_gate_second_leg_red_is_the_gate_red(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A red in the second leg is still the deselect gate's red — the
+    finished leg's green does not shield it."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    monkeypatch.setattr(
+        land_slice, "_selector_stdout", lambda *_: "testmon=1\ntests/test_x.py\n"
+    )
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    pctx, handle = _drive_to_deselect(seams, store, testmon=True)
+    _verify_finish(handle, 0, DESELECT_GREEN_LOG)
+    assert land_slice.poll(pctx, handle) is False  # the static leg
+    new_id = "tests/test_new_failure.py::test_a"
+    _verify_finish(
+        handle,
+        1,
+        "=== short test summary info ===\n"
+        f"FAILED {new_id} - boom\n"
+        "=== 1 failed, 3 passed in 5.00s ===\n",
+    )
+    # The new id's file is inside the diff: no re-probe, the red is the
+    # branch's outright.
+    seams["diff_names"] = "src/precis/x.py\ntests/test_new_failure.py\n"
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert "attempt:1" in store.tag_strings(42)
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "log_text"),
+    [
+        # gr824689: the run's pytest summary was all-pass, then a
+        # wrapper step exited 1 — the gate's question (did the minus-ids
+        # selection pass?) was already answered.
+        (1, "31937 passed, 233 skipped, 4 xfailed in 2509.64s\n"),
+        # A deselect that empties a leg's whole selection: pytest exit
+        # 5, nothing collected — vacuously green.
+        (5, "=== 5 deselected in 0.12s ===\n"),
+        (5, "collected 5 items / 5 deselected\n=== no tests ran in 0.12s ===\n"),
+        # No exit receipt at all, but pytest's own summary is in the
+        # log — the tests finished and passed before the receipt was
+        # lost.
+        (None, "=== 40 passed in 20.00s ===\n"),
+    ],
+)
+def test_poll_deselect_gate_green_evidence_under_wrapper_exit_lands(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int | None,
+    log_text: str,
+) -> None:
+    """A non-zero wrapper exit (or none) with pytest's own clean
+    evidence is NOT a test failure: the gate greens and ``--quick``
+    lands, the anomaly and the log tail recorded on the job (gr824689 —
+    the incident's exit 1 over an all-pass summary counted against the
+    build)."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    pctx, handle = _drive_to_deselect(seams, store)
+    if exit_code is None:
+        seams["alive"] = False
+        Path(handle["verify"]["log"]).write_text(log_text, encoding="utf-8")
+    else:
+        _verify_finish(handle, exit_code, log_text)
+    assert land_slice.poll(pctx, handle) is False
+    argv, _kw = seams["launch"][-1]
+    assert argv[1] == "--quick" and argv[2] == SUBJECT
+    assert handle["flag"] == "--quick" and "verify" not in handle
+    events = [t for k, t in pctx.chunks if k == "job_event"]
+    assert any(
+        "Deselect gate" in e and "treated as green" in e and "Log tail" in e
+        for e in events
+    )
+    [note] = store.comments(42)
+    assert "red on origin/main too" in note
+
+
+def test_poll_deselect_gate_pins_serial_for_deselection_evidence(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``-n0`` is what makes the gate's own question answerable
+    (review td824732): the argv's ``-m`` value fails scripts/test's
+    all-positional-args-are-files auto-serial check, so an unpinned
+    replay runs under xdist — where an all-deselected leg exits 5
+    over a bare ``no tests ran`` with no deselection count, which
+    the gate must keep rejecting as ambiguous. The serial pin makes
+    the empty replay report ``N deselected`` — positive evidence —
+    and ``--quick`` lands."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    pctx, handle = _drive_to_deselect(seams, store)
+    argv, _kw = seams["launch"][-1]
+    assert "-n0" in argv
+    _verify_finish(handle, 5, "=== 1 deselected in 0.12s ===\n")
+    assert land_slice.poll(pctx, handle) is False
+    argv, _kw = seams["launch"][-1]
+    assert argv[1] == "--quick" and argv[2] == SUBJECT
+    assert handle["flag"] == "--quick" and "verify" not in handle
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "log_text"),
+    [
+        (1, "scripts/test: ERR: the gate VM wedged\n"),
+        (2, "=== Interrupted: Ctrl-C ===\n=== 8 passed in 1.00s ===\n"),
+        (
+            143,
+            "=== 8 passed in 1.00s ===\n"
+            "scripts/test: INTERRUPTED (SIGTERM) — 8 passed in 1.00s | 1s | log /run\n",
+        ),
+        (1, "[gw0] node down: Worker crashed\n=== 8 passed in 1.00s ===\n"),
+        (3, "INTERNALERROR> pytest hook failed\n=== 8 passed in 1.00s ===\n"),
+        (1, "!!! session aborted !!!\n=== 8 passed in 1.00s ===\n"),
+        (1, "=== 8 passed in 1.00s ===\n=== no tests ran in 0.12s ===\n"),
+        (5, "=== no tests ran in 0.12s ===\n"),
+        (5, "=== 8 passed in 1.00s ===\n"),
+    ],
+)
+def test_poll_deselect_gate_without_completion_evidence_stays_red(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+    log_text: str,
+) -> None:
+    """The wrapper's non-zero exit still counts when pytest's own
+    evidence is absent — only a clean summary (or an empty minus-ids
+    selection) greens the gate (gr824689)."""
+    monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
+    seams["diff_names"] = "src/precis/x.py\n"
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    pctx, handle = _drive_to_deselect(seams, store)
+    _verify_finish(handle, exit_code, log_text)
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    events = [t for k, t in pctx.chunks if k == "job_event"]
+    assert any("Deselect gate" in e and "Failing ids: unavailable" in e for e in events)

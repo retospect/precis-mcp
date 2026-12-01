@@ -327,6 +327,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     only one ``dump_traceback_later`` timer per process, so the per-test
     arm replaces both this and the builtin plugin's."""
     global _hang_dump_fh, _hang_dump_path
+    _testmon_shim.report_checked_targets(session.config)
     if not _hang_armed(session.config):
         return
     try:
@@ -961,7 +962,9 @@ def pytest_cmdline_main(config: pytest.Config) -> Iterator[None]:
     yield
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
+    _testmon_shim.force_impact_selection(config)
     _check_canonical_test_image()
     _refuse_bare_suite_on_a_slice(config)
     config.addinivalue_line(
@@ -1016,6 +1019,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "-m 'not slow' lane skips them as well. See "
         "docs/conventions/testing.md.",
     )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    _testmon_shim.report_checked_targets(session.config, items=session.items)
 
 
 def pytest_collection_modifyitems(
