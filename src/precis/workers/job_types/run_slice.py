@@ -2786,7 +2786,7 @@ def _reviewer_close(
     the same as a bare comment, so a lane without the precis MCP (``mcp``
     false) delivers the verdict as the first line of its final message."""
     from precis.plans.review_findings import FINDING_INSTRUCTIONS
-    from precis.plans.templates import REVIEW_READONLY_MARKER
+    from precis.plans.templates import PRELAND_REVIEW_FORMAT, REVIEW_READONLY_MARKER
 
     where = (
         f"Post exactly one comment on td{todo_id} (the node you were given), "
@@ -2818,7 +2818,7 @@ def _reviewer_close(
         *(
             [
                 FINDING_INSTRUCTIONS,
-                "Put `verified head <sha>` on the verdict line.",
+                PRELAND_REVIEW_FORMAT,
                 "`REVERT` needs the reason after the dash.",
             ]
             if preland
@@ -2840,9 +2840,12 @@ def _reviewer_close(
         "`git diff <base>...origin/slice/<id>` branch before it (fetched by "
         "the command the Review target section gives), `<base>` "
         "being `origin/main` or, for a release fix whose todo names a "
-        "`land target: release/r<N>`, `origin/release/r<N>`) and the files. "
-        "End your verdict line with "
-        f"`{REVIEW_READONLY_MARKER}`.",
+        "`land target: release/r<N>`, `origin/release/r<N>`) and the files."
+        + (
+            ""
+            if preland
+            else f" End your verdict line with `{REVIEW_READONLY_MARKER}`."
+        ),
         "",
         *(
             []

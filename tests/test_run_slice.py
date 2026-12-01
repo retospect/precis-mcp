@@ -15630,6 +15630,44 @@ def test_repo_review_brief_first_line_verdict_reaches_the_dispatcher_parser() ->
         assert parsed is not None and parsed[0] == want
 
 
+@pytest.mark.parametrize("mcp", [True, False])
+def test_preland_review_followup_example_reaches_the_dispatcher(mcp: bool) -> None:
+    from precis.plans.review_findings import classified_findings
+
+    brief = "\n".join(run_slice._reviewer_close(55, mcp=mcp, preland=True))
+    example = brief.split("```text\n", 1)[1].split("\n```", 1)[0]
+    parsed = pd.parse_verdict(f"handoff: {example}")
+
+    assert parsed is not None
+    verdict, rest = parsed
+    assert verdict == "LAND WITH FOLLOW-UPS"
+    assert classified_findings(rest, strict=True) == (
+        [],
+        {"F1": "tests/test_rows.py lacks coverage for empty rows"},
+    )
+
+
+def test_preland_review_format_still_allows_blocking_and_anchors() -> None:
+    from precis.plans.templates import PRELAND_REVIEW_FORMAT
+
+    assert "`blocking: <finding>`" in PRELAND_REVIEW_FORMAT
+    assert "`anchors:`" in PRELAND_REVIEW_FORMAT
+    assert "only numbered" not in PRELAND_REVIEW_FORMAT
+
+
+def test_preland_briefs_carry_the_readonly_marker_instruction_once() -> None:
+    from precis.plans.templates import (
+        _PRELAND_REVIEWER_BRIEF_TAIL,
+        REVIEW_READONLY_MARKER,
+    )
+
+    close = "\n".join(run_slice._reviewer_close(55, preland=True))
+    for brief in (close, _PRELAND_REVIEWER_BRIEF_TAIL):
+        # The example block repeats the marker on its sample verdict line.
+        prose = re.sub(r"```text\n.*?\n```", "", brief, flags=re.S)
+        assert prose.count(REVIEW_READONLY_MARKER) == 1
+
+
 # ── Submit side for a second repo (td659522 step 1, R4) ───────────────
 
 

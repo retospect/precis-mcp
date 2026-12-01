@@ -64,6 +64,8 @@ together. The builder can decline a numbered follow-up in its job-bound
 handoff. Approval carries those declines and any new follow-ups to the
 land job, which files them with the landed SHA and the source gripe's
 priority. This keeps findings about new code from consuming rebuild rounds.
+Both pre-land review briefs show a complete follow-up approval because
+its verdict line alone carries no findings for the land job.
 
 Build and pre-land review briefs leave added migration number collisions
 to ``scripts/ship`` because main can advance between review and land.

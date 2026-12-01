@@ -514,16 +514,34 @@ PRELAND_REVIEW_GRAMMAR = (
     "`review: FIX`, or `review: REVERT — <why>`"
 )
 
+PRELAND_REVIEW_FORMAT = (
+    "Write one plain-text verdict, with no Markdown wrapper or introductory "
+    "text. Put the judged branch SHA on the first line as `verified head <sha>` "
+    f"and end that line with `{REVIEW_READONLY_MARKER}`. "
+    "LAND WITH FOLLOW-UPS requires at least one numbered follow-up line. "
+    "After that verdict line, write one finding per line, each either "
+    "`blocking: <finding>` or `follow-up Fn: <finding>`, plus any required "
+    "MISSING AFFORDANCE reports; FIX and REVERT also end with an "
+    "`anchors:` line. Put the file and concrete problem inside each "
+    "finding line. Follow-up-only example (use the actual SHA and "
+    "finding):\n\n"
+    "```text\n"
+    "review: LAND WITH FOLLOW-UPS — verified head "
+    f"0123456789abcdef0123456789abcdef01234567 {REVIEW_READONLY_MARKER}\n"
+    "follow-up F1: tests/test_rows.py lacks coverage for empty rows\n"
+    "```"
+)
+
 #: The pre-land variant (gr570506): the squash has not landed — LAND lets
 #: the held ``land_slice`` mint, FIX/REVERT send the branch back to the
 #: builder (no revert task: nothing is on main to revert).
 _PRELAND_REVIEWER_BRIEF_TAIL = (
     "Post exactly one comment on this todo, "
     "`put(kind='todo', id=<this todo>, text=...)`, as one of: "
-    f"{PRELAND_REVIEW_GRAMMAR}. {FINDING_INSTRUCTIONS} Name files and the concrete problem.\n\n"
+    f"{PRELAND_REVIEW_GRAMMAR}. {FINDING_INSTRUCTIONS}\n\n"
+    f"{PRELAND_REVIEW_FORMAT}\n\n"
     "You are read-only: run no tests, no typecheck, no lint and no "
-    "`uv` command; read the branch diff and the files. End your "
-    f"verdict line with `{REVIEW_READONLY_MARKER}`.\n\n"
+    "`uv` command; read the branch diff and the files.\n\n"
     "Mint nothing yourself: no child todos, no fix, no revert, no commit, "
     "no land, and do not tag this todo done. The plan tick reads the "
     "verdict and mints the held land_slice on approval. FIX or REVERT "
