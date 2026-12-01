@@ -2017,6 +2017,104 @@ async def retraction_check_route(request: Request, ident: str) -> Response:
     return JSONResponse(payload)
 
 
+def _citations_page(
+    request: Request,
+    ident: str,
+    table: Any,
+    only: str | None,
+    *,
+    message: str = "",
+    status_code: int = 200,
+) -> Response:
+    """Render ``smartdraft/citations.html.j2`` for one built table."""
+    from precis.export.citation_table import CHECK_CAP, FILTERS
+
+    return templates.TemplateResponse(
+        request,
+        "smartdraft/citations.html.j2",
+        {
+            "ident": ident,
+            "rows": table.filtered(only),
+            "counts": table.counts(),
+            "unresolved": table.unresolved,
+            "only": only,
+            "filters": FILTERS,
+            "check_cap": CHECK_CAP,
+            "message": message,
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/drafts/{ident}/citations")
+async def citations_page(request: Request, ident: str) -> Response:
+    """The draft citation table (gr725269): one row per cited paper,
+    problems first, with full text, retraction state and the citing blocks.
+    ``?only=unchecked|retracted|missing`` filters. A read; the walk renders
+    the body once, so it runs off the event loop."""
+    from precis.export.citation_table import FILTERS, build_citation_table
+
+    store = get_store(request)
+    ref = _draft_ref(store, ident)
+    if ref is None:
+        return JSONResponse({"error": "draft not found"}, status_code=404)
+    only = request.query_params.get("only") or None
+    if only not in (None, *FILTERS):
+        only = None
+    table = await asyncio.to_thread(build_citation_table, store, ref)
+    return _citations_page(request, ident, table, only)
+
+
+@router.post("/drafts/{ident}/citations/check")
+async def citations_check(request: Request, ident: str) -> Response:
+    """The citation table's **check now**: ``ref_id`` re-checks one paper
+    past the TTL; without it the unchecked papers are checked, at most
+    ``CHECK_CAP`` per press. Same budget as the export pane's button."""
+    from precis.export.citation_table import FILTERS, check_citations
+
+    store = get_store(request)
+    ref = _draft_ref(store, ident)
+    if ref is None:
+        return JSONResponse({"error": "draft not found"}, status_code=404)
+    form = await request.form()
+    raw_id = str(form.get("ref_id") or "").strip()
+    if raw_id and not raw_id.isdigit():
+        return JSONResponse({"error": "invalid ref_id"}, status_code=400)
+    only = str(form.get("only") or "") or None
+    if only not in (None, *FILTERS):
+        only = None
+    ref_ids = [int(raw_id)] if raw_id else None
+    try:
+        table, n = await asyncio.wait_for(
+            asyncio.to_thread(
+                check_citations,
+                store,
+                ref,
+                ref_ids=ref_ids,
+                mailto=_crossref_mailto(),
+            ),
+            timeout=_RETRACTION_CHECK_BUDGET_S,
+        )
+    except TimeoutError:
+        from precis.export.citation_table import build_citation_table
+
+        table = await asyncio.to_thread(build_citation_table, store, ref)
+        return _citations_page(
+            request,
+            ident,
+            table,
+            only,
+            message=(
+                f"The check ran past its {_RETRACTION_CHECK_BUDGET_S:.0f}s budget. "
+                "What it checked is saved; press again to continue."
+            ),
+            status_code=504,
+        )
+    return _citations_page(
+        request, ident, table, only, message=f"Checked {n} paper(s)."
+    )
+
+
 @router.post("/drafts/{ident}/doi-fetch")
 async def doi_fetch_route(request: Request, ident: str) -> Response:
     """ "Fetch missing DOIs" button (gr690484 phase 2) — the fix action

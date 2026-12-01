@@ -1,0 +1,97 @@
+{% extends "base.html.j2" %}
+{% block title %}Citations · {{ ident }}{% endblock %}
+{% block content %}
+{# gr725269: one compact row per cited paper, problems first; the citing
+   places, identifier, failure reason and check-now open on demand.
+   Rows come from precis.export.citation_table. #}
+{% set check_labels = {
+  'retracted': 'retracted', 'notice': 'notice', 'clean': 'checked',
+  'stale': 'checked over 30 d ago', 'never': 'never checked'} %}
+{% set check_classes = {
+  'retracted': 'text-danger-strong', 'notice': 'text-warning-strong',
+  'clean': 'text-success-strong', 'stale': 'text-warning-deep',
+  'never': 'text-warning-deep'} %}
+{% set reason_labels = {
+  'no_doi': 'cannot check: no DOI on record',
+  'doi_not_found': 'cannot check: the DOI does not resolve',
+  'no_answer': 'last check got no answer from Crossref or Retraction Watch'} %}
+<a class="underline" href="/drafts/{{ ident }}">Back to draft</a>
+<h1 class="my-3 text-xl font-semibold">Citations · {{ ident }}</h1>
+<p class="text-fg-subtle">
+  {{ counts.total }} cited papers · {{ counts.retracted }} retracted or with a notice ·
+  {{ counts.unchecked }} not checked within 30 d · {{ counts.missing }} full text missing
+</p>
+{% if message %}<p class="my-2 rounded border border-line p-2">{{ message }}</p>{% endif %}
+<div class="my-3 flex flex-wrap items-center gap-3">
+  <span>Show:</span>
+  <a class="underline{% if not only %} font-semibold{% endif %}" href="/drafts/{{ ident }}/citations">all</a>
+  {% for f in filters %}
+  <a class="underline{% if only == f %} font-semibold{% endif %}" href="/drafts/{{ ident }}/citations?only={{ f }}">
+    {{ {'unchecked': 'only unchecked', 'retracted': 'only retracted', 'missing': 'only missing full text'}[f] }}
+  </a>
+  {% endfor %}
+  {% if counts.unchecked %}
+  <form method="post" action="/drafts/{{ ident }}/citations/check" class="inline">
+    <input type="hidden" name="only" value="{{ only or '' }}">
+    <button class="rounded border border-line px-3 py-1"
+            title="checks up to {{ check_cap }} unchecked papers per press">Check all unchecked</button>
+  </form>
+  {% endif %}
+</div>
+{% if unresolved %}
+<p class="my-2 text-warning-strong">Cites that resolve to no paper: {{ unresolved | join(', ') }}</p>
+{% endif %}
+<div class="divide-y divide-line rounded border border-line">
+{% for row in rows %}
+<details id="{{ row.handle }}" class="px-3 py-2">
+  <summary class="flex cursor-pointer flex-wrap items-baseline gap-3">
+    <span class="font-semibold">{{ row.short_ref }}</span>
+    <span class="text-fg-subtle">{{ row.paper.title | truncate(80) }}</span>
+    <span class="{{ 'text-success-strong' if row.fulltext else 'text-danger' }}">
+      {{ 'full text' if row.fulltext else 'full text missing' }}</span>
+    <span class="{{ check_classes[row.check] }}">{{ check_labels[row.check] }}{% if row.paper.checked_at %} · {{ row.paper.checked_at.strftime('%Y-%m-%d') if row.paper.checked_at.strftime is defined else row.paper.checked_at }}{% endif %}</span>
+    {% if row.reason %}<span class="text-warning-strong">{{ reason_labels[row.reason] }}</span>{% endif %}
+    <span class="text-fg-subtle">cited in {{ row.places | length }} place{{ '' if row.places | length == 1 else 's' }}</span>
+  </summary>
+  <div class="mt-2 space-y-2 pl-4">
+    <p>{{ row.paper.title }} · <a class="underline" href="/r/paper/{{ row.paper.ref_id }}">{{ row.handle }}</a></p>
+    <p>
+      {% if row.paper.doi %}DOI <a class="underline" href="https://doi.org/{{ row.paper.doi }}" target="_blank" rel="noopener">{{ row.paper.doi }}</a>
+      {% else %}No DOI{% if row.paper.identifier_kind %} (has a {{ row.paper.identifier_kind }} id){% endif %}{% endif %}
+      {% if row.source %} · answered by {{ row.source }}{% endif %}
+      · <a class="underline" href="https://retractiondatabase.org/RetractionSearch.aspx" target="_blank" rel="noopener">Retraction Watch database</a>
+    </p>
+    {% if row.flagged %}
+    <p>{{ row.paper.label or row.check }} — work the notice from a citing block below (⚠ review).</p>
+    {% endif %}
+    {% if not row.fulltext %}
+    <p>Full text missing: <a class="underline" href="/r/paper/{{ row.paper.ref_id }}">open the paper to attach a PDF</a>
+      or <a class="underline" href="/drive?cited_by={{ ident | urlencode }}" target="_blank" rel="noopener">this draft's fetch list</a>.</p>
+    {% endif %}
+    {% if row.places %}
+    <ul class="list-disc pl-5">
+      {% for place in row.places %}
+      <li>
+        <a class="underline" href="/drafts/{{ ident }}?focus={{ place.dc }}">{{ place.section or '(before the first heading)' }}</a>
+        <span class="text-fg-subtle">{{ place.dc }}{% if place.label != row.handle %} via {{ place.label }}{% endif %}</span>
+        {% if row.flagged %}· <a class="underline" href="/drafts/{{ ident }}/retractions/{{ place.dc }}">review</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-fg-subtle">No block cites it directly (reached through the export's cite resolution).</p>
+    {% endif %}
+    {% if row.checkable %}
+    <form method="post" action="/drafts/{{ ident }}/citations/check">
+      <input type="hidden" name="ref_id" value="{{ row.paper.ref_id }}">
+      <input type="hidden" name="only" value="{{ only or '' }}">
+      <button class="rounded border border-line px-3 py-1">Check now</button>
+    </form>
+    {% endif %}
+  </div>
+</details>
+{% else %}
+<p class="p-3">No cited papers{% if only %} match this filter{% endif %}.</p>
+{% endfor %}
+</div>
+{% endblock %}

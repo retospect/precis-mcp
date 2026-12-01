@@ -4001,3 +4001,85 @@ def test_pdf_preflight_uses_refreshed_report(
     }
     assert request.scope["retraction_report"] is checked
     assert request.scope["retraction_check"] == scope
+
+
+def _citation_table() -> Any:
+    """A built citation table (gr725269): one retracted paper cited in a
+    block, one never-checked paper with no DOI and no full text."""
+    from precis.export.citation_table import CitationRow, CitationTable, CitingPlace
+
+    retracted = CitationRow(
+        paper=CitedPaper(
+            ref_id=3,
+            slug="smith2024",
+            title="Paper smith2024",
+            status="retracted",
+            checked_at=datetime(2026, 11, 1, tzinfo=UTC),
+            doi="10.1/s",
+        ),
+        short_ref="Smith'24",
+        year=2024,
+        fulltext=True,
+        check="retracted",
+        reason="",
+        source="rw",
+        places=[CitingPlace("dc2", "Intro", "pa3")],
+    )
+    unchecked = CitationRow(
+        paper=CitedPaper(ref_id=4, slug="ghost404", title="Paper ghost404"),
+        short_ref="Ghost'19",
+        year=2019,
+        fulltext=False,
+        check="never",
+        reason="no_doi",
+        source="",
+    )
+    return CitationTable(
+        rows=[retracted, unchecked], unresolved=[], report=DraftRetractionReport()
+    )
+
+
+def test_citations_page_lists_rows_and_filters(
+    draft_client: TestClient, monkeypatch
+) -> None:
+    """The citation table page (gr725269): compact rows with the citing
+    block's jump link, the reason a check cannot run, and the filters."""
+    import precis.export.citation_table as table_mod
+
+    monkeypatch.setattr(
+        table_mod, "build_citation_table", lambda store, ref: _citation_table()
+    )
+    r = draft_client.get("/drafts/nt/citations")
+    assert r.status_code == 200
+    assert "Smith&#39;24" in r.text or "Smith'24" in r.text
+    assert "/drafts/nt?focus=dc2" in r.text
+    assert "/drafts/nt/retractions/dc2" in r.text
+    assert "cannot check: no DOI on record" in r.text
+    assert "full text missing" in r.text
+    assert "Check all unchecked" in r.text
+
+    only = draft_client.get("/drafts/nt/citations?only=missing")
+    assert "ghost404" in only.text and "Paper smith2024" not in only.text
+
+    view = draft_client.get("/smartdraft/nt")
+    assert "/drafts/nt/citations" in view.text
+
+
+def test_citations_check_posts_one_paper_or_all_unchecked(
+    draft_client: TestClient, monkeypatch
+) -> None:
+    import precis.export.citation_table as table_mod
+
+    seen: list[Any] = []
+
+    def fake_check(store, ref, *, ref_ids, mailto):
+        seen.append(ref_ids)
+        return _citation_table(), 1
+
+    monkeypatch.setattr(table_mod, "check_citations", fake_check)
+    one = draft_client.post("/drafts/nt/citations/check", data={"ref_id": "3"})
+    assert one.status_code == 200 and "Checked 1 paper(s)." in one.text
+    draft_client.post("/drafts/nt/citations/check", data={})
+    assert seen == [[3], None]
+    bad = draft_client.post("/drafts/nt/citations/check", data={"ref_id": "pa3"})
+    assert bad.status_code == 400

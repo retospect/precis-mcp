@@ -91,6 +91,18 @@ Both formats place a Retraction coverage block after Unverified claims when
 coverage is incomplete or checks were skipped; its first line is red for
 `none` or any never-checked citation.
 
+To see *which* papers, open the citation table: one row per cited paper,
+problems first, with full text held or missing, retraction state and last
+check, why a check cannot run (`no_doi`, `doi_not_found`, `no_answer`) and
+the blocks citing it. On the web it is `/drafts/{ident}/citations`
+(**citations ▸** under the draft), with filters and a **check now** per row
+or for all unchecked. Over MCP:
+`get(kind='draft', id='<slug>', view='cited-papers')`;
+`args={'only': 'unchecked'|'retracted'|'missing'}` filters and
+`args={'check': 'pa<id>'|'unchecked'}` checks first. Each row gives the
+`check` code, timestamp, answering source, citing chunk handles and the next
+call to check or fetch the paper.
+
 ## Export — LaTeX, PDF, Word, reMarkable
 
 ```

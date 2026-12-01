@@ -757,6 +757,9 @@ class DraftHandler(Handler):
                 "cursor",
                 # view='citations' diff mode (gr524227)
                 "against",
+                # view='cited-papers' filter and check-now (gr725269)
+                "only",
+                "check",
                 "handles",
                 "by_section",
                 # spreadsheet-tables 1b — view='toon'/'table' filters
@@ -1357,6 +1360,14 @@ class DraftHandler(Handler):
                 "args={'against': '<slug|dr<id>>'}",
             )
             return render_citations_diff(self.store, ref, other, args)
+        if view == "cited-papers":
+            # gr725269 — one row per cited paper: full text held,
+            # retraction check state + reason codes, citing blocks and the
+            # next call to check or fetch it. ``args={'only': …}`` filters;
+            # ``args={'check': 'pa<id>'|'unchecked'}`` checks first.
+            from precis.handlers._cited_papers_view import render_cited_papers_view
+
+            return render_cited_papers_view(self.store, ref, args)
         if view == "cite-gap":
             # gr690331 — the classifier cite-gap: live papers/patents
             # tagged ``topic:<covered>`` that the draft doesn't cite,
@@ -1401,6 +1412,8 @@ class DraftHandler(Handler):
                     "ledger, view='cites' for finding citation counts, "
                     "view='citations' for the citation lifecycle "
                     "(to-fetch/to-re-ground/to-promote/done), "
+                    "view='cited-papers' for each cited paper's retraction "
+                    "check and full-text state, "
                     "view='cite-gap' for classifier-relevant papers the "
                     "draft doesn't cite, view='hygiene' "
                     "for the full undefined-abbreviation/whole-paper-cite "

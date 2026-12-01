@@ -1308,7 +1308,8 @@
                 <span x-text="retraction.unchecked.length"></span> of
                 <span x-text="retraction.total"></span> cited papers have never been
                 checked for retraction —
-                <a href="#" @click.prevent="checkRetraction()" class="underline">check now</a>.
+                <a href="#" @click.prevent="checkRetraction()" class="underline">check now</a>
+                or <a href="/drafts/{{ ident }}/citations?only=unchecked" class="underline">see which</a>.
               </p>
             </template>
           </div>
@@ -1401,6 +1402,11 @@
           <a href="/drive?cited_by={{ ident | urlencode }}" target="_blank" rel="noopener"
              class="text-fg-subtle underline hover:text-fg"
              title="papers this draft cites but the corpus is missing — the fetch worklist">papers to fetch ▸</a>
+          {# gr725269: the citation table, one row per cited paper with its
+             retraction check and full-text state. #}
+          <a href="/drafts/{{ ident }}/citations"
+             class="text-fg-subtle underline hover:text-fg"
+             title="every cited paper: retraction check, full text, where it is cited">citations ▸</a>
           {% if remarkable_ready %}
           <form method="post" action="/drafts/{{ ident }}/remarkable" class="inline">
             <input type="hidden" name="placeholder_figures" :value="placeholderFigures ? '1' : ''">
