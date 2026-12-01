@@ -71,6 +71,7 @@ from precis.ingest.pres import (
     extract_pres,
     write_pres,
 )
+from precis.ingest.pres_photos import TalkPdf
 from precis.store import Store
 from precis.store._links_ops import _carry_notes_to_survivor
 from precis.store.revision_context import trust_door
@@ -222,7 +223,30 @@ class MarkupInput:
     identifiers: dict[str, str] | None = None
 
 
-PrecisAddInput = PdfInput | DoiInput | ArxivInput | PresInput | MarkupInput
+@dataclass(frozen=True)
+class TalkPhotosInput:
+    """Folder of pre-rectified slide photos → one ``kind='pres'`` talk
+    (gr690256).
+
+    The batch is collected, burst-deduped and assembled into a single
+    PDF by :func:`precis.ingest.pres_photos.prepare_talk_pdf`, then flows
+    through the presentation write path under a PDF SHA claim. The
+    assembled PDF is written inside the batch directory so the pres ref's
+    ``pdf_storage_path`` stays durable. ``ocr=False`` skips the
+    Marker/Surya slide-text leg (photos still land, flagged
+    ``ocr:needed``-eligible via the low-text count).
+    """
+
+    photos_dir: Path
+    slug_hint: str | None = None
+    title_hint: str | None = None
+    extra_tags: tuple[str, ...] = ()
+    ocr: bool = True
+
+
+PrecisAddInput = (
+    PdfInput | DoiInput | ArxivInput | PresInput | MarkupInput | TalkPhotosInput
+)
 
 
 @dataclass(frozen=True)
@@ -406,6 +430,14 @@ def _precis_add(
     # probe entirely — that's the whole point of the optimisation.
     if isinstance(input, PresInput):
         return _precis_add_pres(input, store=store)
+
+    if isinstance(input, TalkPhotosInput):
+        return _precis_add_talk_photos(
+            input,
+            store=store,
+            crossref_mailto=crossref_mailto,
+            marker_timeout_s=marker_timeout_s,
+        )
 
     if isinstance(input, MarkupInput):
         return _precis_add_markup(input, store=store)
@@ -2999,6 +3031,136 @@ def _ingest_pres_pdf(
 
         tags_to_apply += (OCR_NEEDED_TAG,)
     _apply_extra_tags(store, "pres", result.ref_id, tags_to_apply)
+
+    return IngestResult(
+        ref_id=result.ref_id,
+        inserted=True,
+        paper_id="",
+        pub_id=None,
+        cite_key=result.slug,
+        pdf_sha256=pres.pdf_sha256,
+        content_hash=None,
+        chunks_written=result.n_slides,
+        identifiers={"cite_key": result.slug, "pdf_sha256": pres.pdf_sha256 or ""},
+        kind="pres",
+    )
+
+
+def _precis_add_talk_photos(
+    input: TalkPhotosInput,
+    *,
+    store: Store,
+    crossref_mailto: str = "",
+    marker_timeout_s: float | None = None,
+) -> IngestResult | None:
+    """Top-level dispatch for :class:`TalkPhotosInput` (gr690256).
+
+    Mirrors :func:`_precis_add_pres` but claims on the *assembled* PDF's
+    sha — the batch is collected/deduped/assembled first (the pre-
+    processing stage). Probe while holding the claim so a second worker
+    cannot miss a write committed just before it acquired the claim.
+    """
+    from precis.ingest.pres_photos import prepare_talk_pdf
+
+    try:
+        talk = prepare_talk_pdf(input.photos_dir)
+    except (OSError, ValueError) as exc:
+        log.warning("precis_add (talk-photos): %s", exc)
+        return None
+
+    pdf_sha256 = _compute_pdf_sha256(talk.pdf_path)
+    if pdf_sha256 is None:
+        return None
+
+    if store.dsn is None:
+        return _ingest_talk_photos(
+            input,
+            talk=talk,
+            store=store,
+            pdf_sha256=pdf_sha256,
+            crossref_mailto=crossref_mailto,
+            marker_timeout_s=marker_timeout_s,
+        )
+
+    with Claim(store.dsn, pdf_sha256) as claim:
+        if not claim.acquired:
+            log.info(
+                "precis_add (talk-photos): skipping %s — claimed by another host",
+                input.photos_dir.name,
+            )
+            return None
+        return _ingest_talk_photos(
+            input,
+            talk=talk,
+            store=store,
+            pdf_sha256=pdf_sha256,
+            crossref_mailto=crossref_mailto,
+            marker_timeout_s=marker_timeout_s,
+        )
+
+
+def _ingest_talk_photos(
+    input: TalkPhotosInput,
+    *,
+    talk: TalkPdf,
+    store: Store,
+    pdf_sha256: str,
+    crossref_mailto: str,
+    marker_timeout_s: float | None,
+) -> IngestResult:
+    """Slow path for a :class:`TalkPhotosInput`, assuming the claim is held.
+
+    Extraction delegates to
+    :func:`precis.ingest.pres_photos.extract_talk_photos`; after commit the
+    reference harvest runs (:func:`record_slide_references`) — post-write,
+    so a Crossref outage can never roll back the landed deck. A Marker
+    failure propagates out of the extraction *before* ``write_pres``:
+    no textless deck commits, the harvest is never stamped complete over
+    zero OCR text, and the sha probe misses on the next submission of
+    the same batch, so the retry re-runs OCR.
+    """
+    from precis.ingest.pres_photos import (
+        extract_talk_photos,
+        record_slide_references,
+        retry_slide_references,
+    )
+
+    with store.pool.connection() as conn:
+        existing_ref_id = probe_existing(pdf_sha256=pdf_sha256, conn=conn)
+    if existing_ref_id is not None:
+        _apply_extra_tags(store, "pres", existing_ref_id, input.extra_tags)
+        with store.pool.connection() as conn:
+            hit = _hit_result_from_db(existing_ref_id, conn=conn)
+            stored_kind = _lookup_kind(existing_ref_id, conn=conn)
+        if stored_kind == "pres":
+            retry_slide_references(store, existing_ref_id, mailto=crossref_mailto)
+        return _with_kind(hit, kind=stored_kind)
+
+    pres = extract_talk_photos(
+        talk,
+        slug_hint=input.slug_hint,
+        title_hint=input.title_hint,
+        ocr=input.ocr,
+        marker_timeout_s=marker_timeout_s,
+    )
+    if pres.pdf_sha256 != pdf_sha256:
+        raise ValueError(f"assembled PDF changed during ingest: {talk.pdf_path.name}")
+
+    with store.pool.connection() as conn:
+        result: PresWriteResult = write_pres(pres, conn=conn)
+        conn.commit()
+
+    tags_to_apply: tuple[str, ...] = ("subtype:slides", *input.extra_tags)
+    if pres.meta.get("image_only_pages", 0):
+        from precis.ingest.pres import OCR_NEEDED_TAG
+
+        tags_to_apply += (OCR_NEEDED_TAG,)
+    _apply_extra_tags(store, "pres", result.ref_id, tags_to_apply)
+
+    # The payoff leg: pull citation strings off the OCR'd slides,
+    # Crossref-resolve, stamp refs.meta.references and mint `cites`
+    # links to held refs. Post-commit by design (gr690256).
+    record_slide_references(store, result.ref_id, pres.slides, mailto=crossref_mailto)
 
     return IngestResult(
         ref_id=result.ref_id,

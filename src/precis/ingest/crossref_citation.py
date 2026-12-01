@@ -188,8 +188,10 @@ def journal_matches(cited_journal: str, held_journal: str) -> bool:
     )
 
 
-def _fetch_items(citation: str, mailto: str) -> list[dict[str, Any]]:
-    """``query.bibliographic`` lookup via ``safe_get``; ``[]`` on any failure."""
+def _fetch_items(
+    citation: str, mailto: str, *, raise_on_error: bool = False
+) -> list[dict[str, Any]]:
+    """Look up bibliographic candidates, optionally surfacing transport failures."""
     from precis.utils.http import http_client, request_with_deadline
     from precis.utils.safe_fetch import safe_get
 
@@ -219,12 +221,17 @@ def _fetch_items(citation: str, mailto: str) -> list[dict[str, Any]]:
 
     try:
         # Service "crossref-list": one shared token per attempt, Retry-After
-        # honoured; an exhausted 429 raises -> ``[]`` like any failure.
+        # honoured.
         resp = with_backoff(_send, service="crossref-list")
         if resp.status_code != 200:
+            if raise_on_error:
+                resp.raise_for_status()
+                raise ValueError(f"unexpected Crossref status {resp.status_code}")
             return []
         return list(resp.json()["message"]["items"])
     except Exception:
+        if raise_on_error:
+            raise
         return []
 
 
@@ -234,6 +241,7 @@ def resolve_citation(
     *,
     fetch: Fetch | None = None,
     fetch_doi: FetchDOI | None = None,
+    raise_on_error: bool = False,
 ) -> list[dict[str, Any]]:
     """Resolve a citation string to DOI candidates, best first.
 
@@ -241,6 +249,7 @@ def resolve_citation(
     ``page``, ``first_author``, ``crossref_score``, ``confidence`` (0-1).
     ``fetch`` overrides the bibliographic query. When supplied, it also
     disables the DOI lookup unless ``fetch_doi`` is supplied.
+    ``raise_on_error`` propagates failures from the default bibliographic query.
     """
     parsed = parse_citation(citation)
     if fetch is None and fetch_doi is None:
@@ -248,7 +257,14 @@ def resolve_citation(
 
         fetch_doi = fetch_message
     exact = _wiley_item(parsed, mailto, fetch_doi) if fetch_doi else None
-    items = [exact] if exact else (fetch or _fetch_items)(citation, mailto)
+    if exact:
+        items = [exact]
+    elif fetch is not None:
+        items = fetch(citation, mailto)
+    elif raise_on_error:
+        items = _fetch_items(citation, mailto, raise_on_error=True)
+    else:
+        items = _fetch_items(citation, mailto)
     cands: list[dict[str, Any]] = []
     for it in items:
         doi = it.get("DOI")

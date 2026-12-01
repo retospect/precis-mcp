@@ -148,6 +148,10 @@ get(kind="pres", id="pr5", view="pdf_link")
 count and curl command. It uses the same short-lived link as papers and
 datasheets; a deck without an attached PDF refuses with ingest guidance.
 
+For a private photo deck, the overview reports `pdf: private slide photos`
+and `pdf_link` refuses. Read the recovered slide text with
+`get(kind="pres", id="pr5/full")` or use an individual `pc` slide handle.
+
 ## Empty slides and re-extraction
 
 PDF ingest uses fitz text extraction, with no OCR or model calls.
@@ -161,6 +165,7 @@ edit(kind="pres", id="pr123", args={"reextract": True})
 ```
 
 This queues a `pres_reextract` job on the deck, deduplicating active requests.
+Private photo decks refuse `reextract` to preserve their stored OCR text.
 The receipt gives the job handle to watch. A deck without a stored source PDF
 refuses with ingest/restore guidance. A file held elsewhere waits for a worker
 with the bytes; exhausted placement retries fail with a restore instruction.

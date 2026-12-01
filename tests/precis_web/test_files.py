@@ -10,13 +10,17 @@ from __future__ import annotations
 import io
 import struct
 import tarfile
+from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
 
 from precis import file_links
+from precis.store import Store
 from precis_web.app import create_app
 from precis_web.config import WebConfig
+from precis_web.corpus import resolve_pdf_for_ref
 from tests.precis_web.conftest import FakeRuntime, make_ref
 
 _SHA = "ab" * 32
@@ -64,6 +68,41 @@ def test_valid_token_streams_the_pdf(runtime: FakeRuntime, paper_pdf, tmp_path) 
     assert r.headers["content-disposition"].startswith("attachment")
     assert "doe2020.pdf" in r.headers["content-disposition"]
     assert "no-store" in r.headers["cache-control"]
+
+
+def test_photo_batch_pdf_stays_private(runtime: FakeRuntime, tmp_path: Path) -> None:
+    import fitz
+
+    pdf = tmp_path / "talk.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(pdf)
+    ref = make_ref(
+        id=51,
+        kind="pres",
+        slug="talk",
+        pdf_sha256=_SHA,
+        meta={"source": "photo-batch"},
+    )
+    runtime.store.press.append(ref)
+    runtime.store.storage_paths[_SHA] = str(pdf)
+
+    assert resolve_pdf_for_ref(cast(Store, runtime.store), (tmp_path,), ref) is None
+    token = file_links.mint("get", _SHA, ref.id)
+    client = _client(runtime, tmp_path)
+    assert client.get(f"/files/pdf/{_SHA}?t={token}").status_code == 404
+    assert client.get(f"/files/pdf_page/{_SHA}/1?t={token}").status_code == 404
+    detail = client.get("/pres/talk")
+    assert detail.status_code == 200
+    assert "These slide photos are private" in detail.text
+    assert "Navigate or Jump" in detail.text
+    assert "PRECIS_CORPUS_DIR" not in detail.text
+    assert 'id="pdf-frame"' not in detail.text
+
+    download = client.get(f"/pres/{ref.id}/pdf")
+    assert download.status_code == 404
+    assert "Read the OCR text" in download.text
+    assert "PRECIS_CORPUS_DIR" not in download.text
 
 
 def test_link_is_reusable_until_expiry(

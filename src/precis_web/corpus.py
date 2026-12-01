@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from precis.corpus_layout import corpus_pdf_dest
+from precis.ingest.pres import PHOTO_BATCH_SOURCE
 
 if TYPE_CHECKING:
     from precis.store.store import Store
@@ -99,6 +100,8 @@ def resolve_pdf_for_ref(
 
     Convention-filed PDFs (the common case) resolve identically to before.
     """
+    if (getattr(ref, "meta", None) or {}).get("source") == PHOTO_BATCH_SOURCE:
+        return None
     sha = getattr(ref, "pdf_sha256", None)
     if sha:
         recorded = store.pdf_storage_path(sha)

@@ -17,6 +17,7 @@
 
    Required ``doc`` context: id, title, handle, slug, list_url, list_label,
    n_chunks, pdf_on_disk, has_pdf, cited_ord, initial_tab, pdf_url,
+   optional pdf_private,
    meta_panel, cite_key, pdf_lookup_paths, corpus_dirs, show_refs_tabs. #}
 <style>
   [x-cloak]{display:none!important}
@@ -280,7 +281,11 @@
 
     {# ── main: PDF.js reader ─────────────────────────────────────── #}
     <section class="min-w-0 flex-1 overflow-hidden rounded-lg border border-line bg-surface" data-tour="reader-pdf">
-      {% if doc.pdf_on_disk %}
+      {% if doc.pdf_private | default(false) %}
+        <div class="m-4 p-4 text-sm">
+          These slide photos are private. Read the OCR text in the Navigate or Jump tab.
+        </div>
+      {% elif doc.pdf_on_disk %}
         <iframe id="pdf-frame" class="h-full w-full" :class="{ 'pointer-events-none': resizing }"
                 src="/static/pdfjs/web/viewer.html?file={{ doc.pdf_url | urlencode }}"></iframe>
       {% elif not doc.has_pdf %}

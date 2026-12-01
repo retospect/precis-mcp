@@ -73,6 +73,7 @@ from fastapi.responses import FileResponse, Response
 from precis import batch_door, file_links
 from precis.corpus_layout import rebase_onto_local, resolve_local_pdf
 from precis.ingest import pdf_upload
+from precis.ingest.pres import PHOTO_BATCH_SOURCE
 from precis_web.config import WebConfig
 from precis_web.deps import get_store, get_web_config
 
@@ -403,6 +404,8 @@ def _resolve_ref_pdf(store, cfg: WebConfig, ref_id: int, sha: str) -> tuple[Ref,
         # Valid token, but the ref no longer owns this sha — it was
         # moved to another ref, dropped, or the ref retired since the
         # link was minted.
+        raise HTTPException(status_code=404, detail="no such file")
+    if (getattr(ref, "meta", None) or {}).get("source") == PHOTO_BATCH_SOURCE:
         raise HTTPException(status_code=404, detail="no such file")
     recorded = store.pdf_storage_path(sha)
     path = resolve_local_pdf(cfg.corpus_dirs, recorded, store.ref_cite_keys(ref.id))

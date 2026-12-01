@@ -732,7 +732,9 @@ def extract_blocks_marker(
             fallback_info["reason"] = str(exc)
     if kind == "paper" and target_title:
         blocks = _trim_leading_adverts(blocks, target_title)
-    merged = _merge_small_blocks(blocks, paper_id=paper_id)
+    merged = _merge_small_blocks(
+        blocks, paper_id=paper_id, preserve_headings=kind == "pres"
+    )
     # Printed margin line numbers (gr524015): detect per block page
     # after the merge consolidated the page's text. Idempotent — the
     # fitz fallback's pages arrive already stripped.
@@ -1023,11 +1025,17 @@ def _marker_extract(
         rendered.images or {},
         rendered.metadata or {},
         paper_id,
+        same_page_captions=kind == "pres",
     )
 
 
 def _parse_marker_markdown(
-    markdown: str, images: dict[str, Any], metadata: dict[str, Any], paper_id: str
+    markdown: str,
+    images: dict[str, Any],
+    metadata: dict[str, Any],
+    paper_id: str,
+    *,
+    same_page_captions: bool = False,
 ) -> list[dict[str, Any]]:
     """Build ingest blocks from rendered Marker markdown and crops."""
     blocks: list[dict[str, Any]] = []
@@ -1121,7 +1129,7 @@ def _parse_marker_markdown(
     blocks = _reconcile_continuation_table_headers(blocks)
 
     # Match figure captions
-    blocks = _match_captions(blocks)
+    blocks = _match_captions(blocks, same_page=same_page_captions)
 
     # Mark frontmatter junk
     blocks = _mark_junk(blocks)
@@ -1380,7 +1388,9 @@ def _figure_text_remainder(text: str) -> str:
     )
 
 
-def _match_captions(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _match_captions(
+    blocks: list[dict[str, Any]], *, same_page: bool = False
+) -> list[dict[str, Any]]:
     """Match figure blocks with captions from adjacent text blocks.
 
     An unclaimed caption in the PRECEDING text block wins over one in
@@ -1400,8 +1410,10 @@ def _match_captions(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     skip_next = False
 
-    def _caption_of(block: dict[str, Any] | None) -> str | None:
+    def _caption_of(block: dict[str, Any] | None, page: int | None) -> str | None:
         if not block or block.get("type") != "text":
+            return None
+        if same_page and block.get("page") != page:
             return None
         text = str(block.get("text") or "").strip()
         # Marker leads many blocks with ``<span id="page-N-M">`` anchors;
@@ -1418,11 +1430,14 @@ def _match_captions(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
 
         if block.get("type") == "figure":
-            caption = _caption_of(result[-1] if result else None)
+            page = block.get("page")
+            caption = _caption_of(result[-1] if result else None, page)
             if caption is not None:
                 result.pop()
             else:
-                caption = _caption_of(blocks[i + 1] if i + 1 < len(blocks) else None)
+                caption = _caption_of(
+                    blocks[i + 1] if i + 1 < len(blocks) else None, page
+                )
                 if caption is not None:
                     skip_next = True
             if caption:
@@ -1476,6 +1491,7 @@ def _merge_small_blocks(
     blocks: list[dict[str, Any]],
     *,
     paper_id: str,
+    preserve_headings: bool = False,
 ) -> list[dict[str, Any]]:
     """Reduce tiny-block noise that degrades embedding quality.
 
@@ -1518,12 +1534,13 @@ def _merge_small_blocks(
     if not blocks:
         return blocks
 
-    # Pass 1: section_header absorption.
+    # Pass 1: section_header absorption. Slide OCR assembles whole pages
+    # downstream and redacts equations, so its headings must stay separate.
     pass1: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
     for block in blocks:
         btype = block.get("type", "")
-        if btype == "section_header":
+        if btype == "section_header" and not preserve_headings:
             pending.append(block)
             continue
         if btype == "junk" or not pending:

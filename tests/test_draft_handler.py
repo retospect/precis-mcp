@@ -77,11 +77,16 @@ def test_create_requires_project_then_outlines(draft: DraftHandler, hub: Hub) ->
     assert "Title" in out and bool(re.search(r"dc\d+", out)) and "[heading]" in out
 
 
-def test_chunk_provenance_link_add_and_remove(draft: DraftHandler, hub: Hub) -> None:
+@pytest.mark.parametrize(
+    ("kind", "prefix", "slug"), [("memory", "me", None), ("pres", "pr", "prov-src")]
+)
+def test_chunk_provenance_link_add_and_remove(
+    draft: DraftHandler, hub: Hub, kind: str, prefix: str, slug: str | None
+) -> None:
     draft.put(id="provenance", title="Draft", project=_proj(hub))
     chunk = _order(hub, "provenance")[0]
-    memory = hub.live_store.insert_ref(kind="memory", slug=None, title="Source")
-    target = f"memory:me{memory.id}"
+    source = hub.live_store.insert_ref(kind=kind, slug=slug, title="Source")
+    target = f"{kind}:{prefix}{source.id}"
 
     with pytest.raises(BadInput, match="targets a chunk"):
         draft.link(id="provenance", target=target, rel="derived-from")
@@ -92,7 +97,7 @@ def test_chunk_provenance_link_add_and_remove(draft: DraftHandler, hub: Hub) -> 
         chunk.ref_id, direction="out", relation="derived-from"
     )
     assert edge.src_chunk_id == chunk.chunk_id
-    assert edge.dst_ref_id == memory.id
+    assert edge.dst_ref_id == source.id
     assert edge.dst_chunk_id is None
 
     draft.link(id=chunk.dc, target=target, rel="derived-from", mode="remove")

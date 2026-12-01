@@ -15,6 +15,7 @@ from typing import Any
 from precis import file_links
 from precis import secrets as vault
 from precis.errors import BadInput, Unsupported
+from precis.ingest.pres import PHOTO_BATCH_SOURCE
 from precis.response import Response
 from precis.store import Ref, Store
 from precis.utils import handle_registry
@@ -34,6 +35,8 @@ def _pdf_size_and_pages(store: Store, sha: str) -> tuple[str, str]:
 
 def pdf_overview_line(store: Store, ref: Ref) -> str:
     """Report whether a PDF is attached, with its stored size and page count."""
+    if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
+        return "pdf: private slide photos"
     if not ref.pdf_sha256:
         return "pdf: missing"
     size, pages = _pdf_size_and_pages(store, ref.pdf_sha256)
@@ -49,6 +52,11 @@ def render_pdf_link(
     deployment setting — never a path-only link the caller can't use.
     """
     handle = handle_registry.format_handle(ref.kind, ref.id)
+    if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
+        raise Unsupported(
+            f"{handle}'s source PDF contains private slide photos",
+            next=f"get(kind='pres', id='{handle}/full') to read the OCR text",
+        )
     sha = ref.pdf_sha256
     if not sha:
         next_hint = (

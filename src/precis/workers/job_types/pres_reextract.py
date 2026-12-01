@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from precis.corpus_layout import corpus_roots_from_env, resolve_local_pdf
-from precis.ingest.pres import OCR_NEEDED_TAG, extract_pres, write_pres_slides
+from precis.ingest.pres import (
+    OCR_NEEDED_TAG,
+    PHOTO_BATCH_SOURCE,
+    extract_pres,
+    write_pres_slides,
+)
 from precis.store.types import Tag
 from precis.utils.timeutil import now_iso
 from precis.workers.job_types import JobTypeSpec
@@ -54,6 +59,11 @@ def reextract(
     ref = refs.get(ref_id)
     if ref is None or ref.kind != "pres" or ref.retired_at is not None:
         return {"status": "failed", "reason": "presentation is missing or retired"}
+    if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
+        return {
+            "status": "failed",
+            "reason": "fitz cannot refresh photo slides; retain the existing OCR body",
+        }
     if not ref.pdf_sha256 or ref.pdf_sha256 != pdf_sha256:
         return {
             "status": "failed",
@@ -99,7 +109,8 @@ def reextract(
 
     with store.tx() as conn:
         current = conn.execute(
-            "SELECT pdf_sha256 FROM refs WHERE ref_id = %s AND kind = 'pres' "
+            "SELECT pdf_sha256, meta->>'source' FROM refs "
+            "WHERE ref_id = %s AND kind = 'pres' "
             "AND retired_at IS NULL FOR NO KEY UPDATE",
             (ref_id,),
         ).fetchone()
@@ -107,6 +118,11 @@ def reextract(
             return {
                 "status": "failed",
                 "reason": "presentation retired or source changed mid-run; inspect it and retry",
+            }
+        if current[1] == PHOTO_BATCH_SOURCE:
+            return {
+                "status": "failed",
+                "reason": "source became a photo batch; retain the existing OCR body",
             }
         old = conn.execute(
             "SELECT ord, text, meta->>'slide_title', page_first, page_last, "

@@ -83,6 +83,9 @@ Retraction Watch Record IDs identify them across checks, including Watch
 records without a DOI. Only a shared DOI reconciles live records from the
 two providers, since another notice can have the same nature.
 
+:mod:`precis.ingest.pres_photos` assembles one PDF per talk and harvests
+references after commit so Crossref outages can be retried from stored OCR.
+
 Cite-key and notice-slug allocation reserve aliases to preserve citations
 and use the partial trigram index on ``ref_identifiers.id_value`` for prefix
 probes. Duplicate ingest returns the canonical cite key for watcher filenames.
@@ -99,18 +102,13 @@ rechecks stamped stubs.
 Discovery layer (F20)
 ---------------------
 
-Per-chunk KeyBERT keywords supersede the dropped ``ref_segments`` /
-``ref_segment_sentences`` tables (migration
-``0003_drop_legacy_segments``): ``chunks.keywords TEXT[]`` (canonical lower-case,
-GIN-indexed) + ``chunks.keywords_meta JSONB`` (versioned envelope of
-short/long pairs + KeyBERT scores), filled by the ``chunk_keywords`` worker
-(:mod:`precis.workers.chunk_keywords`). The claim query re-claims any chunk
-whose ``keywords_meta`` version or ``content_sha`` no longer matches, so
-bumping ``KEYWORDS_VERSION`` lazily re-derives the whole corpus.
-``view='toc'`` DP-clusters the keyword arrays at request time — papers via
-:func:`precis.utils.toc_db.render_from_store` (no precomputed segment
-rows), skills via :mod:`precis.utils.toc` (LRU-memoised; skill files are
-static for the process lifetime). Policy:
+Migration ``0003_drop_legacy_segments`` replaced segment tables with per-chunk
+KeyBERT fields. :mod:`precis.workers.chunk_keywords` fills GIN-indexed lowercase
+``chunks.keywords`` and versioned ``chunks.keywords_meta`` (short/long pairs and
+scores). Version or ``content_sha`` drift triggers re-derivation on claim.
+``view='toc'`` clusters keywords on demand via
+:func:`precis.utils.toc_db.render_from_store` for papers and memoised
+:mod:`precis.utils.toc` for process-static skills. See
 ``docs/conventions/discovery-layer-policy.md``.
 
 Hygiene: pysbd sentence splitting in the chunker fallback chain

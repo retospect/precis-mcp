@@ -57,6 +57,7 @@ from precis.ingest.add import (
     MarkupTriggerSpent,
     PdfInput,
     PresInput,
+    TalkPhotosInput,
     precis_add,
 )
 from precis.ingest.fetch_sidecar import (
@@ -65,7 +66,7 @@ from precis.ingest.fetch_sidecar import (
     clear_sidecar,
     read_sidecar,
 )
-from precis.ingest.pres import kebab_slug
+from precis.ingest.pres import PHOTO_BATCH_SOURCE, kebab_slug
 from precis.store import Store
 
 log = logging.getLogger(__name__)
@@ -103,6 +104,9 @@ _MANAGED_DIRS: frozenset[str] = frozenset(
     {"errors", "completed", ".staging", ".uploads"}
 )
 
+_TALK_PHOTO_DIR = "talk-photos"
+_TALK_READY = ".ready"
+
 # Inbox sub-trees that select the ingest kind. Files outside any of
 # these go through the paper pipeline (back-compat with the flat
 # layout the watcher saw before this routing landed).
@@ -138,7 +142,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         description=(
             "Long-running watcher: every PDF dropped into <watch-dir> is "
             "ingested via precis_add() and moved to the corpus on success "
-            "or to <watch-dir>/errors/ on failure."
+            "or to <watch-dir>/errors/ on failure. Publish "
+            "talk-photos/<talk>/.ready after copying a finished slide photo batch."
         ),
     )
     p.add_argument(
@@ -586,6 +591,10 @@ class _PdfHandler(FileSystemEventHandler):
             for markup in markup_candidates:
                 self._enqueue(markup)
 
+        for path in all_files:
+            if path.name == _TALK_READY and not _should_skip(path, self.watch_dir):
+                self._enqueue(path)
+
         if self.subprocess_batch_size > 0:
             k = self.subprocess_concurrency
             log.info(
@@ -661,6 +670,9 @@ class _PdfHandler(FileSystemEventHandler):
                 return
             self._inflight.add(path)
         try:
+            if path.name == _TALK_READY:
+                self._ingest_talk_batch(path)
+                return
             process_pdf(
                 path,
                 store=self.store,
@@ -676,6 +688,32 @@ class _PdfHandler(FileSystemEventHandler):
         finally:
             with self._processing_lock:
                 self._inflight.discard(path)
+
+    def _ingest_talk_batch(self, marker: Path) -> None:
+        if not marker.is_file():
+            return
+        try:
+            result = precis_add(
+                TalkPhotosInput(photos_dir=marker.parent.resolve()),
+                store=self.store,
+                marker_timeout_s=self.marker_timeout_s,
+            )
+            if result is None:
+                return
+            if result.kind == "pres":
+                ref = self.store.get_ref(kind="pres", id=result.ref_id)
+                if ref is None:
+                    return
+                meta = ref.meta or {}
+                if meta.get("source") == PHOTO_BATCH_SOURCE and not meta.get(
+                    "slide_references_complete"
+                ):
+                    # Backfill can retry the harvest from the stored OCR.
+                    return
+            marker.unlink(missing_ok=True)
+            log.info("precis ingest: talk %s → %s", marker.parent.name, result.cite_key)
+        except Exception:
+            log.exception("precis ingest: talk batch failed: %s", marker.parent)
 
 
 #: gr162364/gr162363 regression guard: fetcher:elsevier can return a
@@ -1698,12 +1736,12 @@ def _is_markup(path: Path) -> bool:
 def _is_ingestable(path: Path) -> bool:
     """True iff the watcher should treat ``path`` as an ingest trigger.
 
-    Recognizes PDFs and markup files; sidecars (``.precis-fetch.json``)
-    and everything else are ignored.
+    Recognizes PDFs, markup files and talk batch markers. The route
+    guard checks where the trigger was published.
     """
     if path.name.endswith(SIDECAR_SUFFIX):
         return False
-    return _is_pdf(path) or _is_markup(path)
+    return path.name == _TALK_READY or _is_pdf(path) or _is_markup(path)
 
 
 def _infer_markup_fmt(path: Path, sidecar: Any | None) -> str | None:
@@ -1737,19 +1775,22 @@ def _infer_markup_fmt(path: Path, sidecar: Any | None) -> str | None:
 
 
 def _should_skip(path: Path, watch_dir: Path) -> bool:
-    """True iff ``path`` is inside one of the watcher-managed
-    subdirectories (``errors/``, ``completed/``, ``.staging/``,
-    ``.uploads/``). Backfill and live events both use this guard so
-    previously-failed PDFs aren't retried automatically,
-    staged-not-yet-published markup triggers never leak into a scan,
-    and a signed-upload staging is never ingested ahead of its
-    ``pdf_upload`` attach."""
+    """Exclude managed directories and admit only ready markers from talk batches.
+
+    Backfill and live events both use this guard. The talk-photo subtree
+    admits ``talk-photos/<talk>/.ready`` after the batch is complete and
+    keeps its assembled PDF out of the regular PDF path.
+    """
     try:
         rel = path.resolve().relative_to(watch_dir.resolve())
     except ValueError:
         return True  # outside the watch dir
     parts = rel.parts
-    return bool(parts) and parts[0] in _MANAGED_DIRS
+    if path.name == _TALK_READY:
+        return (
+            len(parts) != 3 or parts[0] != _TALK_PHOTO_DIR or parts[-1] != _TALK_READY
+        )
+    return bool(parts) and parts[0] in _MANAGED_DIRS | {_TALK_PHOTO_DIR}
 
 
 def _walk_unmanaged_files(watch_dir: Path) -> list[Path]:

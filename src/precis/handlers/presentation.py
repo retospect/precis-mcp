@@ -77,6 +77,7 @@ from precis.handlers._slug_ref_shared import (
     render_slug_ref_list,
     resolve_live_slug_ref,
 )
+from precis.ingest.pres import PHOTO_BATCH_SOURCE
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store.types import ChunkInsert, Ref
@@ -471,6 +472,15 @@ class PresentationHandler(Handler):
             if val is not None:
                 patch[key] = str(val).strip()
         if meta:
+            if (
+                (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE
+                and "source" in meta
+                and meta["source"] != PHOTO_BATCH_SOURCE
+            ):
+                raise BadInput(
+                    "photo-batch provenance controls PDF access and re-extraction",
+                    next="edit the deck attribution with its original source metadata",
+                )
             patch.update(meta)
 
         new_title = title.strip() if isinstance(title, str) and title.strip() else None
@@ -501,6 +511,11 @@ class PresentationHandler(Handler):
         from precis.workers.job_types import pres_reextract
 
         handle = handle_registry.format_handle("pres", ref.id)
+        if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
+            raise Unsupported(
+                f"{handle} contains photo slides; fitz refresh would lose OCR",
+                next=f"get(kind='pres', id='{handle}/full') to read the OCR text",
+            )
         sha = ref.pdf_sha256
         if not sha or self.store.pdf_missing(sha):
             raise BadInput(
@@ -737,7 +752,8 @@ class PresentationHandler(Handler):
         lines.append("")
         lines.append(f"{n_blocks} block{'s' if n_blocks != 1 else ''}")
         lines.append(pdf_overview_line(self.store, ref))
-        if "image_only_pages" in meta:
+        photo_batch = meta.get("source") == PHOTO_BATCH_SOURCE
+        if "image_only_pages" in meta and not photo_batch:
             from precis.ingest.pres import MIN_PRES_TEXT_CHARS
 
             count = meta["image_only_pages"]
@@ -774,7 +790,7 @@ class PresentationHandler(Handler):
                 "search this presentation",
             ),
         ]
-        if ref.pdf_sha256:
+        if ref.pdf_sha256 and not photo_batch:
             next_steps.append(
                 (f"get(id='{handle}', view='pdf_link')", "download the stored PDF")
             )

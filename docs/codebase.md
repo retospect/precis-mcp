@@ -553,6 +553,17 @@ the tool surface emits them as MCP `ImageContent` blocks via the per-call
 `_RESPONSE_IMAGES` sink in `runtime/dispatch.py` — text-only surfaces keep
 just `body`.
 
+The ingest watcher takes completed photo batches from
+``talk-photos/<talk>/.ready`` under the inbox. Copy the pre-rectified
+images into the talk folder before creating the marker. The assembled
+PDF stays with the batch, and the presentation reader shows the OCR text.
+If Crossref is unavailable, the watcher keeps the marker so startup
+backfill can retry the reference harvest from the stored slides.
+From an interactive session, attach a source talk to its draft section
+with `link(kind="draft", id="dc123", target="pres:pr456", rel="derived-from")`.
+Use the section's live chunk handle from the draft's TOC and the talk's
+presentation handle.
+
 Most work lands at one of these. Each has a convention that bites:
 
 - **Add a kind** → handler in `src/precis/handlers/` + forward migration +

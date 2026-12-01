@@ -37,6 +37,7 @@ from fastapi.responses import (
 )
 
 from precis.errors import NotFound
+from precis.ingest.pres import PHOTO_BATCH_SOURCE
 from precis.store import Tag
 from precis.utils.handle_registry import format_handle
 from precis_web.corpus import resolve_pdf_for_ref
@@ -109,6 +110,7 @@ async def detail(request: Request, slug: str, chunk: str | None = None) -> HTMLR
     ]
 
     cfg = get_web_config(request)
+    pdf_private = (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE
     pdf_path = resolve_pdf_for_ref(store, cfg.corpus_dirs, ref)
 
     # Render the BibTeX inline so the user can copy it without a round
@@ -133,10 +135,10 @@ async def detail(request: Request, slug: str, chunk: str | None = None) -> HTMLR
         "list_label": "drive",
         "n_chunks": len(slides),
         "pdf_on_disk": pdf_path is not None,
+        "pdf_private": pdf_private,
         "has_pdf": bool(ref.pdf_sha256),
         "cited_ord": cited_ord,
-        # Open on the attribution panel — the deck editor's primary purpose.
-        "initial_tab": "Meta",
+        "initial_tab": "Navigate" if pdf_private else "Meta",
         "pdf_url": f"/pres/{ref.id}/pdf",
         "meta_panel": "pres/_meta_panel.html.j2",
         # Sources/Cited (S2 bibliography) are paper-only — pres has no S2
@@ -167,6 +169,11 @@ async def pdf(request: Request, ref_id: int) -> FileResponse:
     """Stream the deck PDF (inline, for the viewer) — shares the paper
     reader's corpus resolution."""
     ref = _load_pres(request, ref_id)
+    if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
+        raise NotFound(
+            "This deck's slide photos are private. "
+            f"Read the OCR text in the Navigate or Jump tab at /pres/{ref_id}."
+        )
     cfg = get_web_config(request)
     path = resolve_pdf_for_ref(get_store(request), cfg.corpus_dirs, ref)
     if path is None:

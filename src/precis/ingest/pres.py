@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 
 MIN_PRES_TEXT_CHARS = 10
 OCR_NEEDED_TAG = "ocr:needed"
+PHOTO_BATCH_SOURCE = "photo-batch"
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +66,13 @@ OCR_NEEDED_TAG = "ocr:needed"
 @dataclass(frozen=True)
 class PresSlide:
     """One slide chunk. ``pos`` is the 0-indexed slide number; matches
-    ``chunks.ord`` directly."""
+    ``chunks.ord`` directly.
+
+    ``meta`` is merged into the chunk's ``meta`` JSONB under the keys the
+    writer owns (``chunk_kind``/``slide_index``/``slide_title``/``page``/
+    ``node_id`` always win) — producers use it for provenance stamps like
+    ``source: slide-ocr`` and the figure-clearance payload on photo-derived
+    decks (:mod:`precis.ingest.pres_photos`)."""
 
     pos: int
     text: str
@@ -73,6 +80,7 @@ class PresSlide:
     page: int
     image_base64: str | None = None
     image_mime: str | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -427,6 +435,7 @@ def write_pres_slides(
     chunk_rows: list[tuple[Any, ...]] = []
     for slide in pres.slides:
         slide_meta: dict[str, Any] = {
+            **slide.meta,
             "chunk_kind": "pres_slide",
             "slide_index": slide.pos,
             "slide_title": slide.slide_title,
