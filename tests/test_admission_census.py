@@ -1232,6 +1232,35 @@ def test_unadmitted_load_fires_on_second_beat(store):
     assert s.category == "unadmitted-load" and "nur-h1" in s.title
 
 
+def test_unadmitted_load_detail_names_container_and_resident_key(store):
+    """gr824464: an image-only alert left the operator unable to say which
+    container to stop or declare; the detail names it and its key."""
+    entries = [
+        {
+            "key": "container:pg-scratch",
+            "comm": "pgvector/pgvector:pg17",
+            "rss_mb": 880.1,
+            "cpu": 0.0,
+            "beats": 3,
+            "container": "pg-scratch",
+        },
+        {
+            "key": "pgid:42",
+            "comm": "python3",
+            "rss_mb": 600,
+            "cpu": 0,
+            "beats": 2,
+            "pgid": 42,
+        },
+    ]
+    _beat_unadmitted(store, "nur-h3", entries)
+    out = nursery._detect_unadmitted_load(store)
+    (s,) = [s for s in out if s.fingerprint_key == "unadmitted-load:nur-h3"]
+    assert "container pg-scratch (pgvector/pgvector:pg17) mem=880.1MB" in s.detail
+    assert "python3 (pgid 42) mem=600MB" in s.detail
+    assert "census.resident.nur-h3:*:pg-scratch" in s.detail
+
+
 def test_unadmitted_load_ignores_stale_rows(store):
     entries = [{"key": "pgid:1", "comm": "a", "rss_mb": 800, "cpu": 0, "beats": 5}]
     _beat_unadmitted(store, "nur-h2", entries)

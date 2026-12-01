@@ -2169,6 +2169,18 @@ FOOTPRINT_SPREAD_MIN_N = 20
 FOOTPRINT_SPREAD_RATIO = 4.0
 
 
+def _unadmitted_label(e: dict[str, Any]) -> str:
+    """One census entry as the operator finds it: a container by name
+    and image, a process group by command and pgid."""
+    comm = e.get("comm")
+    if e.get("container"):
+        name = e["container"]
+        return f"container {name}" + (f" ({comm})" if comm and comm != name else "")
+    if e.get("pgid"):
+        return f"{comm} (pgid {e['pgid']})"
+    return str(comm)
+
+
 def _detect_unadmitted_load(store: Store) -> list[Symptom]:
     """Hosts burning real load with no admitted holder (gr647996 S7b).
 
@@ -2200,8 +2212,15 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
     physical footprint from ``top`` on Darwin when available, and ``ps``
     RSS otherwise. The ``gate`` key prefix marks a
     gate that ran unadmitted under the S5 outage fallback (no such
-    writers yet — the arm is forward-looking).
+    writers yet — the arm is forward-looking). The detail names each
+    container (not just its image) and its ready resident key, and each
+    group's pgid, so the operator can find, stop or declare it. A
+    long-running container is cleared by declaring it a per-host resident
+    (census.resident setting) or by launching it through admission
+    (gr824464).
     """
+    from precis.workers.heartbeat import census_resident_key
+
     with store.pool.connection() as conn:
         rows = conn.execute(
             """
@@ -2230,8 +2249,19 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
             persistent, key=lambda e: float(e.get("rss_mb") or 0), reverse=True
         )[:5]
         shown = "; ".join(
-            f"{e.get('comm')} mem={e.get('rss_mb')}MB cpu={e.get('cpu')}%" for e in top
+            f"{_unadmitted_label(e)} mem={e.get('rss_mb')}MB cpu={e.get('cpu')}%"
+            for e in top
         )
+        # gr824464: the image alone can't say which container to inspect,
+        # stop or declare — hand the operator the exact resident key.
+        keys = sorted(
+            {
+                census_resident_key(host, "*", str(e["container"]))
+                for e in top
+                if e.get("container")
+            }
+        )
+        declare = f" Container resident key(s): {', '.join(keys)}." if keys else ""
         out.append(
             Symptom(
                 category="unadmitted-load",
@@ -2250,7 +2280,7 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
                     "is the exact container name or image): "
                     "put(kind='job', mode='setting', args={'key': "
                     "'census.resident.<host>:<owner>:<name>', 'value': True, "
-                    "'reason': '<why>'})."
+                    "'reason': '<why>'})." + declare
                 ),
             )
         )
