@@ -64,9 +64,10 @@ _SEARCH_DOC = """Hybrid lexical + semantic search across kinds.
 `status=` filters `STATUS:` tags where supported. See the skill for row fields.
 In voice chat, describe the ref first. Speak its `word` handle, never its number.
 See get(kind='skill', id='precis-word-handles-help').
-`queries=` (paper + `answers=`; skill: fused sections) and
-`batch=` (memory) are verb params; other kinds refuse `not on <kind>
-yet`. `NotFound … routes through the <role> node` identifies a kind
+`queries=` (ranked paper: `q=` and `answers=` optional; skill: fused
+sections) and `batch=` (memory) are verb params. Unsupported kinds
+refuse them with `not on <kind> yet`.
+`NotFound … routes through the <role> node` identifies a kind
 served elsewhere. Kind-specific fields go in
 `args={...}`; an unknown key fails the call with `[error:BadInput]`
 listing the kind's accepted keys.

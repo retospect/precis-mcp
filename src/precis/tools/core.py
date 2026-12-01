@@ -1281,13 +1281,9 @@ def get(
 
 
 def search(
-    # ``q`` is functionally required but declared ``Optional`` so a
-    # missing-arg call returns the runtime's canonical
-    # ``[error:BadInput]`` envelope rather than FastMCP's raw pydantic
-    # ValidationError (`Field required ... https://errors.pydantic.dev/2.13/v/missing`).
-    # Round-2 picky N-1, 2026-05-30. Handlers already gate the empty-q
-    # case (degrade to list view when ``tags=`` is supplied, raise
-    # ``BadInput`` otherwise) so the validation moves cleanly.
+    # Dispatch and handlers decide whether the search shape needs ``q``,
+    # so ranked paper calls can supply ``queries`` and listings can use
+    # their own filters. Missing required input gets a runtime BadInput.
     # dict/list is also accepted: some MCP client bridges auto-parse a
     # JSON-shaped string value before this schema sees it —
     # ``_coerce_str_arg`` re-serializes it back (gr650516, same root as
@@ -1501,8 +1497,10 @@ def search(
 
     paper: one row per paper by default (`unique_per='chunk'` drills into
     per-hit rows — `scope=` implies it, and `per_paper=` caps hits per
-    paper there); `queries=`/`answers=` (HyDE) fuse legs; `good=True`
-    queues a deep search; `title=`/`author=` by byline.
+    paper there). Ranked paper search accepts `queries=` with no `q=`
+    and uses the first usable phrasing as `q`. Optional `answers=`
+    (HyDE) add legs and require `q=` or `queries=`. `good=True`
+    queues a deep search with `q=`; `title=`/`author=` search by byline.
     skill: `queries=` (≤5 phrasings, one intent) fuses section rows by
     rank with per-query attribution — never a page; memory `batch=`
     stays its labelled envelope.

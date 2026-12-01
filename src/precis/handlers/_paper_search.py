@@ -2127,6 +2127,11 @@ class PaperSearchResultRenderer:
                         "broaden recall: fuse rephrasings + "
                         "hypothetical answers (queries=/answers=)"
                         + (
+                            " (hybrid paper search accepts queries= without q=)"
+                            if kind == "paper"
+                            else ""
+                        )
+                        + (
                             ""
                             if paper_rows
                             else " and spread across papers (per_paper=)"
