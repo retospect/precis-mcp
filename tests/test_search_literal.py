@@ -50,6 +50,32 @@ def test_memory_search_finds_digits_inside_body_handle(store: Store, mode: str) 
     assert memory.search(q="199973", mode=mode, scope="title").result_count == 0
 
 
+@pytest.mark.parametrize("mode", ["lexical", "verbatim", "hybrid"])
+def test_memory_search_finds_full_handle_inside_body_url(hub: Hub, mode: str) -> None:
+    """gr826545: PostgreSQL indexes a URL as a token, not each path component."""
+    memory = MemoryHandler(hub=hub)
+    mid = id_of(
+        memory.put(
+            title="Actuation notes",
+            text="See https://example.invalid/memory/me338226 for the record.",
+        ).body
+    )
+    assert memory.search(q="me338226", mode=mode).result_ids == [mid]
+    assert memory.search(q="me338226", mode=mode, scope="title").result_count == 0
+
+
+def test_memory_hybrid_search_finds_reported_body_terms(hub: Hub) -> None:
+    memory = MemoryHandler(hub=hub)
+    mid = id_of(
+        memory.put(
+            title="Prototype notes",
+            text="The Mechacard uses a neodymium solenoid for bead actuation during lysis.",
+        ).body
+    )
+    query = "neodymium solenoid bead actuation mechacard lysis"
+    assert memory.search(q=query, mode="hybrid").result_ids == [mid]
+
+
 def test_literal_requires_the_phrase(store: Store) -> None:
     """literal requires the phrase verbatim; words apart don't match."""
     memory = _memory(store)

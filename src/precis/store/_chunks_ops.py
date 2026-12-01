@@ -760,9 +760,9 @@ def _lexical_chunk_source(kind: str | None, *, memory_substring: bool = False) -
 def _lexical_match(
     q: str, kind: str | None, kinds: list[str] | None
 ) -> tuple[str, list[Any]]:
-    """Match decimal memory queries inside handles such as `[me199973]`."""
+    """Find literal memory handles even inside an FTS token such as a URL."""
     needle = q.strip()
-    if _memory_only(kind, kinds) and (needle.isascii() and needle.isdecimal()):
+    if _memory_only(kind, kinds) and re.fullmatch(r"(?:me)?[0-9]+", needle, re.I):
         return "c.text ILIKE %s ESCAPE '\\'", [_ilike_contains(needle)]
     return "c.tsv @@ qq.qq", []
 
@@ -2442,7 +2442,10 @@ class ChunkStore:
         # ``semantic_only_cut`` marks the no-human recall paths, which
         # keep the retry for memory too (see :func:`_or_retry`).
         or_leg = _or_retry(q, scope_ref_id, kind=kind, machine_recall=semantic_only_cut)
-        lexical_source = _lexical_chunk_source(kind)
+        match_sql, match_params = _lexical_match(q, kind, None)
+        lexical_source = _lexical_chunk_source(
+            kind, memory_substring=bool(match_params)
+        )
         from precis.store.pool import apply_checkout_budget
 
         rare_refs: list[int] = []
@@ -2456,8 +2459,8 @@ class ChunkStore:
                 row = conn.execute(
                     f"SELECT EXISTS(SELECT 1 FROM {lexical_source}, "
                     "websearch_to_tsquery('english', %s) qq(qq) "
-                    f"WHERE c.tsv @@ qq.qq{where_extra})",
-                    [lexical_q(q), *params],
+                    f"WHERE {match_sql}{where_extra})",
+                    [lexical_q(q), *match_params, *params],
                 ).fetchone()
                 assert row is not None
                 or_leg = not bool(row[0])
@@ -2594,7 +2597,7 @@ class ChunkStore:
                     SELECT c.chunk_id AS cid,
                            ts_rank_cd(c.tsv, qq.qq, {LEX_RANK_NORMALIZATION}) AS score
                     FROM {lexical_source}, websearch_to_tsquery('english', %s) qq(qq)
-                    WHERE c.tsv @@ qq.qq
+                    WHERE {match_sql}
                           {where_extra}
                     ORDER BY score DESC, cid
                     LIMIT %s
@@ -2638,7 +2641,7 @@ class ChunkStore:
         inner_limit = limit + offset
 
         # Param construction sequence:
-        #   lex: q + WHERE params + inner_limit
+        #   lex: q + optional literal pattern + WHERE params + inner_limit
         #   lex_any (OR fallback only): [rare refs] + q + WHERE params + inner_limit
         #   sem: query_vec + embedder + WHERE params
         #        + query_vec (unless the exact route) + inner_limit
@@ -2648,6 +2651,7 @@ class ChunkStore:
         #          + [optional: semantic_only_max_distance] + limit + offset
         full_params: list[Any] = []
         full_params.append(lexical_q(q))
+        full_params.extend(match_params)
         full_params.extend(params)
         qv = _vec_param(query_vec)
         full_params.append(inner_limit)
