@@ -64,7 +64,7 @@ file) / ``stub pa…`` (the ref exists but has no body yet) / ``—`` (not
 in the corpus at all) — each row's DOI/title resolved against the held
 corpus the same way a topic search's ``held:``/``stub:``/``NEW`` flags
 are, so a promising work never needs a separate lookup to tell whether
-it's worth a ``put(kind='paper', doi=...)``.
+it's worth a ``put(kind='paper', args={'doi': ...})``.
 
 ## Frontier scoring
 

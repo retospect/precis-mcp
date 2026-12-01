@@ -66,6 +66,29 @@ UNCITED_UNSUPPORTED_KINDS: frozenset[str] = frozenset({"patent", "edgar", "skill
 #: kwargs gate. Shape: ``{channel: [(orig_key, orig_value), ...]}``.
 RESOLVED_FACETS_KEY = "__resolved_facets__"
 
+#: Dispatch-internal payload marker: the caller's ``q='*'`` was folded
+#: to ``None`` by :func:`~precis.utils.match_all.fold_match_all_q`, so
+#: the bare-``queries=`` → ``q`` promotion sites (the paper handler's)
+#: must not read the fold as a missing ``q=`` and replace the caller's
+#: explicit match-all with a promoted leg (gr799613 review). The ``__``
+#: prefix keeps it invisible to :func:`refuse_unapplied_args` on every
+#: intercepted search shape; ``_invoke_handler`` pops it and re-injects
+#: it as the private ``_match_all_q`` kwarg where the handler declares
+#: that parameter.
+Q_STAR_FOLDED_KEY = "__q_star_folded__"
+
+#: Dispatch-internal payload marker: ``DispatchMixin._promote_paper_queries``
+#: has taken (or declined) the bare-``queries=`` → ``q`` promotion decision
+#: for this call, so the paper handler's own promotion sites must stand
+#: down rather than re-decide — an omitted ``kind=`` that dispatch
+#: defaulted to ``paper`` never promotes, keeping the explicit-single-paper
+#: restriction in precis-search-help (gr799613 review). The ``__`` prefix
+#: keeps it invisible to :func:`refuse_unapplied_args`; ``_invoke_handler``
+#: pops it and re-injects it as the private ``_paper_queries_decided``
+#: kwarg where the handler declares that parameter. Direct handler calls
+#: carry no marker — the handler's promotion sites still decide for them.
+PAPER_QUERIES_DECIDED_KEY = "__paper_queries_decided__"
+
 #: ``search``'s legacy paging spellings (gr530420) — verb-level aliases
 #: the ``tools/core.py::search`` wrapper consumes, never kind args. An
 #: intercepted shape must not file them under "keys not applied": the

@@ -237,7 +237,7 @@ class TestResolveDoi:
             _maybe_resolve_doi(store, "2401.99999")
         hint = exc_info.value.next
         assert isinstance(hint, list)
-        assert hint[0] == "put(kind='paper', arxiv='2401.99999')"
+        assert hint[0] == "put(kind='paper', args={'arxiv': '2401.99999'})"
 
     def test_uningested_arxiv_get_names_the_ingest_call(
         self, store: Store, handler: PaperHandler
@@ -251,7 +251,7 @@ class TestResolveDoi:
                 handler.get(id="1412.6980", view=view)
             hint = exc_info.value.next
             assert isinstance(hint, list)
-            assert hint[0] == "put(kind='paper', arxiv='1412.6980')", view
+            assert hint[0] == "put(kind='paper', args={'arxiv': '1412.6980'})", view
 
     def test_bare_digits_passthrough_to_slug_path(self, store: Store) -> None:
         """Digits look PubMed-shaped but are also the slug resolver's
@@ -274,12 +274,19 @@ class TestResolveDoi:
         assert hint is not None
         hint_text = hint if isinstance(hint, str) else " ".join(hint)
         assert "cited_in='doi:" not in hint_text
-        assert "put(kind='paper', doi='10.9999/nope')" in hint_text
-        assert "wants=[{'doi': '10.9999/nope'}]" in hint_text
-        assert "provenance=" in hint_text
-        verb, kwargs = parse_command("put(kind='paper', doi='10.9999/nope')")
+        assert "put(kind='paper', args={'doi': '10.9999/nope'})" in hint_text
+        assert "'wants': [{'doi': '10.9999/nope'}]" in hint_text
+        assert "'provenance':" in hint_text
+        # Every advertised call must parse — the args={…} respelling is
+        # what the slim (claude.ai) tool schema accepts (gr799613); an
+        # unbalanced brace here leaves the recovery hint unrunnable.
+        assert isinstance(hint, list)
+        for line in hint:
+            verb, _kwargs = parse_command(line)
+            assert verb in ("put", "search")
+        verb, kwargs = parse_command("put(kind='paper', args={'doi': '10.9999/nope'})")
         assert verb == "put"
-        assert kwargs == {"kind": "paper", "doi": "10.9999/nope"}
+        assert kwargs == {"kind": "paper", "args": {"doi": "10.9999/nope"}}
 
     def test_unknown_doi_hint_leads_with_mint(self, store: Store) -> None:
         """gr739681: the resolver's hint opens with the exact mint
@@ -293,7 +300,7 @@ class TestResolveDoi:
             _maybe_resolve_doi(store, "10.9999/nope")
         hint = exc_info.value.next
         assert isinstance(hint, list)
-        assert hint[0] == "put(kind='paper', doi='10.9999/nope')"
+        assert hint[0] == "put(kind='paper', args={'doi': '10.9999/nope'})"
         assert "queue" not in "\n".join(hint)
         assert len(store.list_refs(kind="paper", limit=50)) == before
 
@@ -1740,9 +1747,9 @@ class TestSearch:
         # The deleted rows are gone.
         assert "request_doi.md" not in body
         assert "cited_in='doi:" not in body
-        # The headline recovery mints the stub directly — the call
-        # ``paper.put(doi=...)`` actually accepts (see PaperHandler.put).
-        assert "put(kind='paper', doi='10.1038/nature10352')" in body
+        # The headline recovery mints the stub directly — the args=
+        # spelling the advertised (slim) schema accepts (gr799613).
+        assert "put(kind='paper', args={'doi': '10.1038/nature10352'})" in body
         # ``scope={'...': '...'}`` (the ellipsis-dict footgun) is gone too.
         assert "scope={'...': '...'}" not in body
 
@@ -1756,7 +1763,7 @@ class TestSearch:
             verb, kwargs = parse_command(hint)  # raises on non-literal args
             assert verb in ("get", "search", "put")
             if verb == "put" and kwargs.get("kind") == "paper":
-                assert kwargs["doi"] == "10.1038/nature10352"
+                assert kwargs["args"] == {"doi": "10.1038/nature10352"}
 
     def test_search_bare_doi_hit_returns_the_paper(
         self, store: Store, handler: PaperHandler

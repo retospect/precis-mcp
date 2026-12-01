@@ -191,6 +191,61 @@ def test_kw_refuses_unfiltered_count_view(store: Store) -> None:
         )
 
 
+def test_queries_alone_promotes_for_toc(store: Store) -> None:
+    """gr799613 review: the navigation door validates ``q`` — a bare
+    ``queries=`` promotes its first phrasing to the ``q`` leg *before*
+    that check, so ``queries=`` alone drives ``view='toc'`` the same
+    way it drives the broad search."""
+    body = (
+        _handler(store)
+        .search(
+            queries=["catalysis", "catalysis matched passage"],
+            mode="lexical",
+            view="toc",
+            page_size=3,
+        )
+        .body
+    )
+    assert "requires q=" not in body
+    assert "keyword clusters" in body
+
+
+def test_queries_alone_promotes_for_kw(store: Store) -> None:
+    """Same promotion on the ``args={'kw': …}`` door — the first
+    phrasing is the query leg the keyword filter narrows."""
+    body = (
+        _handler(store)
+        .search(queries=["catalysis"], mode="lexical", kw="solar", page_size=3)
+        .body
+    )
+    assert "requires q=" not in body
+    assert "kw: solar" in body
+    assert "4 papers for 'catalysis'" in body
+
+
+def test_queries_over_cap_refuses_before_toc_promotion(store: Store) -> None:
+    """The leg cap binds the caller's list ahead of the navigation
+    door's promotion — nine ``queries=`` + ``view='toc'`` refuse rather
+    than promoting the first leg and slipping under the bound."""
+    with pytest.raises(BadInput, match="queries= has 9 entries, max 8"):
+        _handler(store).search(queries=[f"variant {i}" for i in range(9)], view="toc")
+
+
+def test_queries_alone_literal_verbatim_refuse_for_toc(store: Store) -> None:
+    """gr799613 review: the navigation door's promotion site stands down
+    on ``mode='literal'``/``'verbatim'`` like the general one — those
+    modes fuse nothing, so a bare ``queries=`` keeps the queryless
+    refusal instead of ranking the first phrasing and dropping the rest."""
+    handler = _handler(store)
+    for mode in ("literal", "verbatim"):
+        with pytest.raises(BadInput, match="needs an inline paper q="):
+            handler.search(
+                queries=["catalysis", "catalysis matched passage"],
+                mode=mode,
+                view="toc",
+            )
+
+
 @pytest.mark.parametrize("view", ["index", "ids"])
 def test_kw_refuses_plain_listing_views(store: Store, view: str) -> None:
     with pytest.raises(BadInput, match="ranked paper pool"):

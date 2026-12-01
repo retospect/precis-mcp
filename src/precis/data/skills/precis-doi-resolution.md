@@ -93,11 +93,13 @@ A named view reports `not held` when the DOI is absent. Use
 
 <!-- write -->
 A viewless `get` queues bounded ingest. Retry your read once the paper
-is held. To mint the stub directly, use `put`.
+is held. To mint the stub directly, use `put` (`doi`/`arxiv`/`identifier`
+are kind-specific fields — they ride `args={...}`, they aren't top-level
+`put` params):
 
 ```python
 get(kind="paper", id="10.1038/nature10352")
-put(kind="paper", doi="10.1038/nature10352")
+put(kind="paper", args={"doi": "10.1038/nature10352"})
 ```
 
 `cited_in=` on a `finding` only resolves corpus handles — a bare

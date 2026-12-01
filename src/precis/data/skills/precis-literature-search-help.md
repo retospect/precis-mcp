@@ -142,12 +142,12 @@ precise** — structured, cached, and it flags each DOI `held:` /
 get(kind="semanticscholar", id="<title or topic>")      # ranked hits + DOIs
 get(kind="semanticscholar", id="refs:<doi>")            # a held paper's bibliography
 get(kind="semanticscholar", id="cites:<doi>")           # its forward citations
-put(kind="paper", doi="<the NEW hit's doi>")            # mint the stub
+put(kind="paper", args={"doi": "<the NEW hit's doi>"})  # mint the stub
 ```
 
 Topic search first, then `refs:`/`cites:` of the best held paper —
 `refs:` of a held review is the high-precision route to the missing
-primary source — then `put(doi=)` for the NEW hits. The `fetch_oa`
+primary source — then `put(args={'doi': …})` for the NEW hits. The `fetch_oa`
 worker pulls open-access PDFs out-of-band; a later
 `search(kind='paper', …)` reads what landed. Cached 30 days, 50 rows
 per hop; the per-call cost isn't stated in [[precis-paper-help]] —

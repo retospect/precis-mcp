@@ -78,8 +78,8 @@ hygiene list skip it, and exports emit `@software` / `@dataset` (EndNote
 Computer Program / Dataset) with `version` and `publisher`.
 
 ```python
-put(kind="paper", doi="10.5281/zenodo.22863181")  # registers typed from DataCite
-put(kind="paper", id="pa496283", record_type="software")  # declare / correct
+put(kind="paper", args={"doi": "10.5281/zenodo.22863181"})  # registers typed from DataCite
+put(kind="paper", id="pa496283", args={"record_type": "software"})  # declare / correct
 search(kind="paper", q="…", args={"record_type": "software"})  # list records
 get(kind="paper", id="pa496283")  # shows "software record — cite whole"
 ```
@@ -134,7 +134,7 @@ text. Verify the passage in the held publication before changing its anchor.
 3. **Request it + park the citing work behind the ingest.**
 
    ```python
-   put(kind="paper", doi="10.1038/nature10352")  # idempotent request
+   put(kind="paper", args={"doi": "10.1038/nature10352"})  # idempotent request
    put(
        kind="todo",
        text="[auto] wait for 10.1038/nature10352 ingested+indexed",

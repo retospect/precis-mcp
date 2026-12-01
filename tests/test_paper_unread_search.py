@@ -165,8 +165,22 @@ class TestUnread:
     def test_hit_shape_args_refuse_on_the_listing(self, papers: PaperHandler) -> None:
         with pytest.raises(BadInput):
             papers.search(unread=True, good=True)
+        # ``answers=`` is a HyDE passage, not a question — it still
+        # needs q= to rank against (gr799613 promotes only queries=).
         with pytest.raises(BadInput):
-            papers.search(unread=True, queries=["a", "b"])
+            papers.search(unread=True, answers=["a"])
+
+    def test_queries_alone_ranks_the_unread_cohort(
+        self, papers: PaperHandler, store: Store
+    ) -> None:
+        """gr799613: ``queries=`` with no ``q=`` promotes its first
+        phrasing to the q leg, so ``unread=True, queries=[…]`` is now a
+        ranked search over the unread cohort — not a refusal."""
+        _seed(store, "alpha-q")
+        _seed(store, "beta-q")
+        _read(papers, "beta-q")
+        body = papers.search(queries=["body of"], mode="lexical", unread=True).body
+        assert "alpha-q" in body and "beta-q" not in body, body
 
     def test_good_search_refuses_unread(self, papers: PaperHandler) -> None:
         with pytest.raises(BadInput, match="deep-search"):

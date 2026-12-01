@@ -9,6 +9,10 @@ the kind set, and renders. End to end through ``runtime.dispatch``.
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
+
 from precis.config import PrecisConfig
 from precis.dispatch import boot
 from precis.embedder import MockEmbedder
@@ -145,6 +149,324 @@ def test_since_composes_with_broad_legs(runtime_with_store: PrecisRuntime) -> No
         },
     )
     assert "Broad Alpha" in out
+
+
+def test_queries_alone_promotes_first_phrasing_to_q(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613: ``queries=`` with no ``q=`` on the source-search path
+    promotes its first phrasing to the q leg — the same equivalence
+    ``PaperHandler.search`` applies; ``q`` is leg 0 either way. The
+    rest fuse behind it instead of dying on "requires q="."""
+    rt = runtime_with_store
+    _seed(rt, "paper", "qonly-a", "Qonly study", "spintronic magnon transport qonly")
+
+    out = rt.dispatch(
+        "search",
+        {
+            "kind": "paper",
+            "since": "2020-01-01",
+            "queries": ["spintronic magnon transport", "magnon qonly study"],
+        },
+    )
+    assert "Qonly study" in out
+    assert "requires q=" not in out
+
+
+def test_queries_alone_non_paper_keeps_queryless_refusal(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: the bare-``queries=`` promotion is scoped to
+    the single-kind paper call — a dated ``queries=``-only search on
+    another kind, or a mixed kind set, keeps the queryless refusal
+    rather than silently ranking."""
+    rt = runtime_with_store
+
+    for kind in ("finding", "paper,finding"):
+        body, is_error = rt.dispatch_with_status(
+            "search",
+            {
+                "kind": kind,
+                "since": "2020-01-01",
+                "queries": ["spintronic magnon transport"],
+            },
+        )
+        assert is_error, (kind, body)
+        assert "requires q=" in body
+
+
+def test_queries_alone_deduped_comma_list_keeps_refusal(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: ``kind='paper,paper'`` dedupes to ``['paper']``
+    during cross-kind resolution — but it was not an explicit
+    single-paper request, so the bare-``queries=`` promotion stays off
+    and the queryless refusal stands."""
+    rt = runtime_with_store
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper,paper",
+            "since": "2020-01-01",
+            "queries": ["spintronic magnon transport"],
+        },
+    )
+    assert is_error, body
+    assert "requires q=" in body
+
+
+def test_queries_alone_paper_kind_code_still_promotes(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """``kind='pa'`` code-expands to ``paper`` — still an explicit
+    single-paper request, so the promotion fires."""
+    rt = runtime_with_store
+    _seed(rt, "paper", "pa-code", "Pa code study", "spintronic magnon pacode")
+
+    out = rt.dispatch(
+        "search",
+        {
+            "kind": "pa",
+            "since": "2020-01-01",
+            "queries": ["spintronic magnon pacode"],
+        },
+    )
+    assert "Pa code study" in out
+    assert "requires q=" not in out
+
+
+def test_queries_cap_counts_raw_list_before_blank_drop(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: the leg cap binds the caller's raw list —
+    nine entries with a blank member still refuse; dropping the blank
+    first would smuggle the ninth leg in under the cap."""
+    rt = runtime_with_store
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper",
+            "since": "2020-01-01",
+            "__extras__": {"queries": ["", *(f"variant {i}" for i in range(8))]},
+        },
+    )
+    assert is_error, body
+    assert "max 8" in body
+
+
+def test_queries_cap_counts_all_blank_raw_list(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: the raw cap binds what the caller passed, not
+    what survives blank-dropping — nine blank entries on the dated
+    route refuse "max 8" too. The promotion used to return on the empty
+    usable-leg list before it ever counted, so a list padded with
+    nothing but blanks slipped the bound entirely."""
+    rt = runtime_with_store
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper",
+            "since": "2020-01-01",
+            "__extras__": {"queries": [""] * 9},
+        },
+    )
+    assert is_error, body
+    assert "max 8" in body
+
+
+def test_queries_alone_good_true_keeps_refusal(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: ``good=True`` is the async deep-search campaign
+    submit, not a ranked search — precis-search-help limits the
+    bare-``queries=`` promotion to ranked search. Dispatch declines the
+    promotion on a campaign submit (top-level and nested
+    ``args={'good': True}``), the handler sites stand down, and the call
+    keeps the campaign's own "requires q=" refusal instead of minting a
+    coordinator job off a promoted leg."""
+    rt = runtime_with_store
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {"kind": "paper", "good": True, "queries": _QONLY},
+    )
+    assert is_error, body
+    assert "requires q=" in body
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {"kind": "paper", "queries": _QONLY, "__extras__": {"good": True}},
+    )
+    assert is_error, body
+    assert "requires q=" in body
+
+
+@pytest.mark.parametrize("view", ["status", "ingest"])
+@pytest.mark.parametrize("scoped", [False, True])
+def test_paper_diagnostic_view_refuses_queries(
+    runtime_with_store: PrecisRuntime, view: str, scoped: bool
+) -> None:
+    rt = runtime_with_store
+    call: dict[str, Any] = {
+        "kind": "paper",
+        "view": view,
+        "queries": ["nitrate ammonia"],
+    }
+    if scoped:
+        store = rt.hub.store
+        assert store is not None
+        taxon = store.insert_ref(kind="taxon", slug=None, title="diagnostic scope")
+        call["under"] = f"taxon:{taxon.id}"
+
+    body, is_error = rt.dispatch_with_status("search", call)
+    assert is_error, body
+    assert f"queries= cannot filter paper search view={view!r}" in body
+
+
+def test_queries_alone_plan_view_refuses_both_lengths(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: ``view='plan'`` renders the route the call would
+    take and runs no ranking — dispatch must not promote a bare
+    ``queries=`` there: with promotion a one-entry list became ``q=``
+    while a two-entry list rode as a filter, so the same shape rendered
+    two ways by leg count. The promotion declines for ``view='plan'``
+    and the plan renderer refuses the queries-only shape for both list
+    lengths."""
+    rt = runtime_with_store
+
+    for queries in (
+        ["spintronic magnon plan"],
+        ["spintronic magnon plan", "magnon route plan"],
+    ):
+        body, is_error = rt.dispatch_with_status(
+            "search",
+            {"kind": "paper", "view": "plan", "queries": queries},
+        )
+        assert is_error, (queries, body)
+        assert "queries=-only" in body
+
+
+def test_under_listing_refuses_leftover_ranking_args(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: a taxon ``under=`` listing without ``q=`` refuses
+    the ranking flags it cannot apply rather than silently dropping
+    them — but only when they carry something to drop: a real
+    ``good=True`` submit, a nonempty ``answers=`` passage list, and a
+    ``queries=`` list with at least one usable leg on a shape that
+    declined the promotion (``good=True`` here — a bare list on the
+    plain call promotes its phrasing to ``q=`` upstream and ranks inside
+    the scope, the table's ``under-scoped`` row). No-op values keep the
+    newest-first listing: ``good=False``, and empty / all-blank /
+    all-``'*'`` leg lists, which fuse nothing anywhere."""
+    rt = runtime_with_store
+    member = _seed(rt, "paper", "und-a", "Under study", "spintronic magnon under scope")
+    store = rt.hub.store
+    assert store is not None
+    taxon = store.insert_ref(kind="taxon", slug=None, title="under afm")
+    store.add_link(src_ref_id=member, dst_ref_id=taxon.id, relation="instance-of")
+    under = f"taxon:{taxon.id}"
+
+    for key, value in (
+        ("answers", ["a passage about magnons"]),
+        ("good", True),
+        ("queries", ["a usable phrasing"]),
+    ):
+        body, is_error = rt.dispatch_with_status(
+            "search",
+            {"kind": "paper", "under": under, key: value, "good": True}
+            if key == "queries"
+            else {"kind": "paper", "under": under, key: value},
+        )
+        assert is_error, (key, value, body)
+        assert f"{key}=" in body, (key, value, body)
+        assert "newest first" not in body, (key, value, body)
+
+    for key, value in (
+        ("queries", []),
+        ("queries", ["*"]),
+        ("queries", ["", "   "]),
+        ("answers", []),
+        ("good", False),
+    ):
+        body, is_error = rt.dispatch_with_status(
+            "search",
+            {"kind": "paper", "under": under, key: value},
+        )
+        assert not is_error, (key, value, body)
+        assert "newest first" in body, (key, value, body)
+
+
+def test_queries_cap_normalized_for_explicit_q(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: with an explicit ``q=`` the ``queries=`` cap
+    keeps this path's normalization — ``_str_list`` drops the blank
+    first, so eight usable rephrasings padded with one empty entry
+    still run (the raw-list count refused a dated call that always
+    worked). Nine usable entries still refuse."""
+    rt = runtime_with_store
+    _seed(rt, "paper", "qcap-a", "Qcap study", "spintronic magnon transport qcap")
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper",
+            "q": "spintronic magnon",
+            "since": "2020-01-01",
+            "__extras__": {"queries": ["", *(f"variant {i}" for i in range(8))]},
+        },
+    )
+    assert not is_error, body
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper",
+            "q": "spintronic magnon",
+            "since": "2020-01-01",
+            "__extras__": {"queries": [f"variant {i}" for i in range(9)]},
+        },
+    )
+    assert is_error, body
+    assert "max 8" in body
+
+
+def test_answers_cap_counts_normalized_list(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: ``answers=`` keeps this path's normalization —
+    ``_str_list`` drops blanks before the cap, so eight usable HyDE
+    passages plus one blank still run (the raw-list count refused a
+    call that always worked). Nine usable passages still refuse."""
+    rt = runtime_with_store
+    _seed(rt, "paper", "ans-a", "Answers study", "spintronic magnon transport ans")
+
+    out = rt.dispatch(
+        "search",
+        {
+            "kind": "paper",
+            "q": "spintronic magnon",
+            "since": "2020-01-01",
+            "answers": ["", *(f"passage {i}" for i in range(8))],
+        },
+    )
+    assert "Answers study" in out
+    assert "max 8" not in out
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper",
+            "q": "spintronic magnon",
+            "since": "2020-01-01",
+            "answers": [f"passage {i}" for i in range(9)],
+        },
+    )
+    assert is_error, body
+    assert "max 8" in body
 
 
 def test_since_knobs_work_nested_in_args(runtime_with_store: PrecisRuntime) -> None:
@@ -366,3 +688,296 @@ def test_source_search_no_marker_for_production_embedder(store: Store) -> None:
         {"kind": "paper", "q": "quantum spin liquid", "sort": "recency"},
     )
     assert "non-production" not in out
+
+
+_QONLY = ["spintronic magnon qtable", "magnon qtable study"]
+_NINE = [f"qtable variant {i}" for i in range(9)]
+
+
+def _set_keywords(rt: PrecisRuntime, ref_id: int, keywords: list[str]) -> None:
+    """Stamp chunk keyword labels — the column ``kw=`` AND-filters on."""
+    store = rt.hub.store
+    assert store is not None
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunks SET keywords = %s WHERE ref_id = %s",
+            (keywords, ref_id),
+        )
+        conn.commit()
+
+
+@pytest.mark.parametrize(
+    ("label", "call", "outcome"),
+    [
+        ("plain", {"kind": "paper", "queries": _QONLY}, ("ranked", None)),
+        (
+            "dated",
+            {
+                "kind": "paper",
+                "since": "2020-01-01",
+                "until": "2999-01-01",
+                "queries": _QONLY,
+            },
+            ("ranked", None),
+        ),
+        # the folder scope is a cross-kind door that applies q only —
+        # a bare ``queries=`` refuses on every leg count, never
+        # silently promoted to an ordinary ``q=`` (gr799613 review)
+        (
+            "folder",
+            {"kind": "paper", "folder": "lib", "queries": _QONLY},
+            ("refused", "folder-scoped search requires q="),
+        ),
+        # one-leg variant: promotion consuming the entire list would
+        # bypass the folder refusal, so the single phrasing is the
+        # sharpest regression probe (gr799613 review)
+        (
+            "folder-one-leg",
+            {"kind": "paper", "folder": "lib", "queries": _QONLY[:1]},
+            ("refused", "folder-scoped search requires q="),
+        ),
+        (
+            "stubs",
+            {"kind": "paper", "view": "stubs", "queries": _QONLY},
+            ("refused", "not applied by a view='stubs'"),
+        ),
+        (
+            "stubs-one-leg",
+            {"kind": "paper", "view": "stubs", "queries": _QONLY[:1]},
+            ("refused", "not applied by a view='stubs'"),
+        ),
+        (
+            "kw",
+            {"kind": "paper", "queries": _QONLY, "__extras__": {"kw": "magnon"}},
+            ("kw-scoped", None),
+        ),
+        (
+            "toc",
+            {"kind": "paper", "view": "toc", "queries": _QONLY},
+            ("ranked", None),
+        ),
+        (
+            "count",
+            {"kind": "paper", "view": "count", "queries": _QONLY},
+            ("refused", "not applied by view='count'"),
+        ),
+        (
+            "under",
+            {"kind": "paper", "queries": _QONLY},
+            ("under-scoped", None),
+        ),
+        # an explicit ``q='*'`` is a caller-chosen query: it folds to
+        # the match-all contract but is never replaced by a leg — the
+        # fold rides a marker through dispatch (gr799613 review)
+        (
+            "star-q",
+            {"kind": "paper", "q": "*", "queries": _QONLY[:1]},
+            ("refused", "requires q="),
+        ),
+        # a ``'*'`` inside ``queries=`` is a query-list entry, not the
+        # caller's match-all: it folds to no-query and the first real
+        # phrasing promotes — the call ranks on every dispatch route
+        # (gr799613 review)
+        (
+            "star-leg",
+            {"kind": "paper", "queries": ["*", *_QONLY[:1]]},
+            ("ranked", None),
+        ),
+        (
+            "star-leg-dated",
+            {
+                "kind": "paper",
+                "since": "2020-01-01",
+                "queries": ["*", *_QONLY[:1]],
+            },
+            ("ranked", None),
+        ),
+        # an all-``'*'`` list carries no phrasing at all — the queryless
+        # refusal stands, same as an all-blank list
+        (
+            "all-star",
+            {"kind": "paper", "queries": ["*"]},
+            ("refused", "requires q="),
+        ),
+        # literal/verbatim run a single-leg pass in search_chunks_multi
+        # and fuse nothing — promoting would silently drop every leg
+        # after the first, so the promotion declines and the queryless
+        # refusal stands on the plain and dated routes alike
+        # (gr799613 review)
+        (
+            "literal",
+            {"kind": "paper", "queries": _QONLY, "mode": "literal"},
+            ("refused", "requires q="),
+        ),
+        (
+            "verbatim",
+            {"kind": "paper", "queries": _QONLY, "mode": "verbatim"},
+            ("refused", "requires q="),
+        ),
+        (
+            "literal-dated",
+            {
+                "kind": "paper",
+                "since": "2020-01-01",
+                "queries": _QONLY,
+                "mode": "literal",
+            },
+            ("refused", "requires q="),
+        ),
+        (
+            "verbatim-dated",
+            {
+                "kind": "paper",
+                "since": "2020-01-01",
+                "queries": _QONLY,
+                "mode": "verbatim",
+            },
+            ("refused", "requires q="),
+        ),
+        # an omitted kind= was never an explicit single-paper request —
+        # dispatch declines the promotion and the cross-kind fan-out
+        # keeps its queryless refusal (gr799613 review)
+        (
+            "no-kind",
+            {"queries": _QONLY},
+            ("refused", "cross-kind search requires q="),
+        ),
+        (
+            "cfp",
+            {"kind": "cfp", "queries": _QONLY},
+            ("refused", "queries= needs q="),
+        ),
+        (
+            "datasheet",
+            {"kind": "datasheet", "queries": _QONLY},
+            ("refused", "requires q="),
+        ),
+        (
+            "paper,paper",
+            {"kind": "paper,paper", "queries": _QONLY},
+            ("refused", "cross-kind search requires q="),
+        ),
+        (
+            "eight-plus-blank",
+            {"kind": "paper", "queries": [*_QONLY, *_NINE[:6], ""]},
+            ("refused", "max 8"),
+        ),
+        ("nine-usable", {"kind": "paper", "queries": _NINE}, ("refused", "max 8")),
+    ],
+)
+def test_queries_alone_table(
+    runtime_with_store: PrecisRuntime,
+    label: str,
+    call: dict[str, Any],
+    outcome: tuple[str, str | None],
+) -> None:
+    """gr799613: one table over the ``queries=``-only paper search crossed
+    with every branch that used to test ``q`` first. ``ranked`` = the
+    promoted phrasing found the seeded paper; ``kw-scoped`` /
+    ``under-scoped`` = the promoted call ranked inside its scope and
+    filtered the outsider out; ``refused`` = the named error — the
+    queryless contract, the leg cap, the shape's own unapplied-args
+    refusal, or the explicit-``q='*'`` match-all contract (a leg never
+    replaces a caller-chosen query)."""
+    rt = runtime_with_store
+    member = _seed(
+        rt, "paper", "qtable-a", "Qtable study", "spintronic magnon qtable study"
+    )
+
+    expect, error = outcome
+    if expect in ("kw-scoped", "under-scoped"):
+        outsider = _seed(
+            rt,
+            "paper",
+            "qtable-out",
+            "Qtable outsider",
+            "spintronic magnon qtable outsider",
+        )
+        if expect == "kw-scoped":
+            _set_keywords(rt, member, ["magnon"])
+            _set_keywords(rt, outsider, ["thermal"])
+        else:
+            store = rt.hub.store
+            assert store is not None
+            taxon = store.insert_ref(kind="taxon", slug=None, title="qtable afm")
+            store.add_link(
+                src_ref_id=member, dst_ref_id=taxon.id, relation="instance-of"
+            )
+            call = {**call, "under": f"taxon:{taxon.id}"}
+
+    body, is_error = rt.dispatch_with_status("search", dict(call))
+    if expect == "ranked":
+        assert not is_error, (label, body)
+        assert "Qtable study" in body, (label, body)
+    elif expect == "refused":
+        assert is_error, (label, body)
+        assert error is not None and error in body, (label, body)
+    else:
+        # scoped ranking: the cohort/kw filter keeps the member and
+        # drops the outsider — not the unfiltered list and not the
+        # newest-first under= listing that drops the ranking
+        assert not is_error, (label, body)
+        assert "newest first" not in body, (label, body)
+        assert "Qtable study" in body, (label, body)
+        assert "Qtable outsider" not in body, (label, body)
+
+
+def test_star_query_leg_same_through_all_routes(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: ``queries=['*', '<phrase>']`` with no ``q=``
+    must answer the same through every route. A ``'*'`` list entry is
+    the match-all spelling folded to no-query (gr538071) — NOT the
+    caller's explicit match-all — so the first real phrasing promotes
+    and the search ranks: plain dispatch, dated (source-search)
+    dispatch, and a direct ``PaperHandler.search`` call alike. The
+    earlier build promoted the ``'*'`` before the fold and then read it
+    back as an explicit caller ``q='*'``, which refused the dispatched
+    routes while the direct handler call proceeded."""
+    rt = runtime_with_store
+    _seed(rt, "paper", "star-leg-a", "Star leg study", "spintronic magnon starleg")
+
+    plain, plain_err = rt.dispatch_with_status(
+        "search",
+        {"kind": "paper", "queries": ["*", "spintronic magnon starleg"]},
+    )
+    assert not plain_err, plain
+    assert "Star leg study" in plain
+
+    dated, dated_err = rt.dispatch_with_status(
+        "search",
+        {
+            "kind": "paper",
+            "since": "2020-01-01",
+            "queries": ["*", "spintronic magnon starleg"],
+        },
+    )
+    assert not dated_err, dated
+    assert "Star leg study" in dated
+
+    handler = rt.hub.handler_for("paper")
+    assert handler is not None
+    resp = handler.search(queries=["*", "spintronic magnon starleg"])
+    assert "Star leg study" in resp.body
+
+
+def test_plan_view_keeps_explicit_match_all_and_odd_queries(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr799613 review: an explicit ``q='*'`` with ``queries=`` still
+    renders the plan (match-all is a caller choice), and a non-list
+    ``queries`` value never reaches list coercion."""
+    rt = runtime_with_store
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {"kind": "paper", "view": "plan", "q": "*", "queries": ["magnon"]},
+    )
+    assert not is_error, body
+    assert "search plan" in body
+
+    body, is_error = rt.dispatch_with_status(
+        "search",
+        {"kind": "paper", "view": "plan", "queries": 1},
+    )
+    assert "TypeError" not in body, body

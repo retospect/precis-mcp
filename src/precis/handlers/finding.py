@@ -706,8 +706,9 @@ class FindingHandler(AuditedRetirementHandler):
                     ),
                     (
                         "source not in the corpus yet? "
-                        "put(kind='paper', doi='10.1/x') or "
-                        "put(kind='paper', arxiv='2401.00001') mints the "
+                        "put(kind='paper', args={'doi': '10.1/x'}) or "
+                        "put(kind='paper', args={'arxiv': '2401.00001'}) "
+                        "mints the "
                         "stub — cite the resulting handle once ingested; "
                         "or save a staged (draft) finding with "
                         "tags=['STATUS:staged'], "
@@ -1684,7 +1685,7 @@ class FindingHandler(AuditedRetirementHandler):
                     "anchor cannot jump to STATUS:tracing — promotion "
                     "re-anchors the quote on a paper chunk first",
                     next="import the source paper "
-                    "(put(kind='paper', doi='10.1/x')) so promotion "
+                    "(put(kind='paper', args={'doi': '10.1/x'})) so promotion "
                     "re-anchors the quote, then the chase worker moves it",
                 )
         return added

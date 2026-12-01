@@ -153,6 +153,169 @@ def test_plain_search_trailer_has_no_broad_echo(store: Store) -> None:
     assert "'per_paper': 2" not in resp.body
 
 
+# ── (b0) queries= alone is the same broad search (gr799613) ────────
+
+
+def test_queries_alone_runs_the_broad_search(store: Store) -> None:
+    """gr799613: ``queries=`` with no ``q=`` used to die on "requires
+    q=" — but ``q`` is leg 0 of the fused set, so the first usable
+    phrasing promotes to it and the rest fuse behind it."""
+    _seed(store, slug="qaA", blocks=_BLOCKS_A)
+    emb = CountingEmbedder()
+    h = _handler(store, emb)
+    resp = h.search(queries=["nitrate ammonia", "copper selectivity"], page_size=2)
+    body = resp.body
+    assert "requires q=" not in body
+    assert "block hit" in body or "paper" in body.splitlines()[0]
+    # One batch embed covers the promoted leg + the remaining rephrasing.
+    assert emb.batch_calls == [["nitrate ammonia", "copper selectivity"]]
+    assert emb.one_calls == []
+
+
+def test_queries_alone_skips_blank_entries(store: Store) -> None:
+    """A blank leading entry can't be a leg — the first *usable*
+    phrasing promotes."""
+    _seed(store, slug="qbA", blocks=_BLOCKS_A, embed=False)
+    h = _handler(store)
+    resp = h.search(queries=["  ", "nitrate ammonia"], mode="lexical")
+    assert "requires q=" not in resp.body
+
+
+def test_queries_alone_skips_star_entries(store: Store) -> None:
+    """gr799613 review: a ``'*'`` list entry is the match-all spelling,
+    folded to no-query like a blank (gr538071) — it neither takes the
+    promoted slot nor rides as a leg, so the first real phrasing
+    promotes and the search ranks."""
+    _seed(store, slug="qsA", blocks=_BLOCKS_A, embed=False)
+    h = _handler(store)
+    resp = h.search(queries=["*", "nitrate ammonia"], mode="lexical")
+    assert "requires q=" not in resp.body
+
+
+def test_queries_all_star_still_refuses(store: Store) -> None:
+    """An all-``'*'`` list carries no phrasing at all — the queryless
+    refusal stands, same as an all-blank list."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="search requires q="):
+        h.search(queries=["*"])
+
+
+def test_handler_respects_dispatch_promotion_decision(store: Store) -> None:
+    """gr799613 review: dispatch decides the bare-``queries=`` promotion
+    once and carries the decision in as ``_paper_queries_decided`` — an
+    omitted ``kind=`` that dispatch defaulted to ``paper`` arrives with
+    the marker, and the handler must not re-decide and rank. Only
+    markerless direct calls promote locally."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="search requires q="):
+        h.search(queries=["nitrate ammonia"], _paper_queries_decided=True)
+
+
+def test_good_true_queries_keeps_refusal(store: Store) -> None:
+    """gr799613 review: ``good=True`` is the async deep-search campaign
+    submit, not a ranked search — precis-search-help limits the
+    bare-``queries=`` promotion to ranked search. Both handler promotion
+    sites stand down on a campaign submit, so ``good=True`` with no
+    ``q=`` keeps the campaign's own "requires q=" refusal instead of
+    minting a coordinator job off a promoted leg."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="search requires q="):
+        h.search(queries=["nitrate ammonia"], good=True)
+
+
+def test_good_true_explicit_q_still_submits(store: Store) -> None:
+    """The stand-down is only the bare-``queries=`` promotion — an
+    explicit ``q=`` campaign with rephrasing legs is the shape
+    ``submit_good_search`` takes, and it still runs."""
+    _seed(store, slug="gqA", blocks=_BLOCKS_A)
+    h = _handler(store)
+    resp = h.search(q="nitrate ammonia", queries=["copper selectivity"], good=True)
+    assert "deep search queued" in resp.body
+
+
+def test_queries_alone_literal_verbatim_still_refuse(store: Store) -> None:
+    """gr799613 review: ``mode='literal'``/``'verbatim'`` run a single-leg
+    pass in ``search_chunks_multi`` and fuse nothing — the bare-
+    ``queries=`` promotion must decline on those modes (both the
+    keyword-navigation door and the general site), or the first phrasing
+    would rank and the rest silently drop. The queryless refusal stands,
+    same as before the promotion existed."""
+    h = _handler(store)
+    for mode in ("literal", "verbatim"):
+        with pytest.raises(BadInput, match="search requires q="):
+            h.search(queries=["nitrate ammonia", "copper selectivity"], mode=mode)
+
+
+def test_queries_all_blank_still_refuses(store: Store) -> None:
+    """Every entry blank carries no question at all — the original
+    "requires q=" refusal stands."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="search requires q="):
+        h.search(queries=["", "   "])
+
+
+def test_answers_alone_still_refuses(store: Store) -> None:
+    """``answers=`` (HyDE passages) alone is not a question — it still
+    needs ``q=`` or ``queries=``."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="search requires q="):
+        h.search(answers=["An ideal source would say copper."])
+
+
+def test_queries_alone_over_cap_still_refuses(store: Store) -> None:
+    """gr799613 review: the leg cap binds the caller's ``queries=``
+    list — the promotion must not consume a leg before the check, or a
+    nine-entry call would slip through as ``q`` + 8."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="queries= has 9 entries, max 8"):
+        h.search(queries=[f"variant {i}" for i in range(9)])
+
+
+@pytest.mark.parametrize("view", ["status", "ingest"])
+def test_diagnostic_view_refuses_queries(store: Store, view: str) -> None:
+    with pytest.raises(BadInput, match=rf"queries= cannot filter.*view='{view}'"):
+        _handler(store).search(view=view, queries=["nitrate ammonia"])
+
+
+def test_count_view_still_refuses_queries(store: Store) -> None:
+    """gr799613 review: ``view='count'`` keeps its explicit
+    ``queries=`` refusal — the promotion must not rename the leg to
+    ``q`` before the view's unapplied-args gate sees it."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="queries=.*not applied"):
+        h.search(view="count", queries=["nitrate ammonia"])
+
+
+def test_byline_lookup_still_refuses_queries(store: Store) -> None:
+    """Same discipline on the record lookup: ``title=`` + ``queries=``
+    refuses naming ``queries=`` — not a promoted ``q``."""
+    h = _handler(store)
+    with pytest.raises(BadInput, match="'queries='"):
+        h.search(title="nitrate ammonia", queries=["nitrate ammonia"])
+
+
+def test_queries_alone_datasheet_keeps_queryless_refusal(store: Store) -> None:
+    """gr799613 review: ``datasheet`` inherits ``PaperHandler.search`` —
+    the bare-``queries=`` promotion is gated on ``kind == 'paper'``,
+    so a queryless datasheet search keeps its "requires q=" refusal."""
+    from precis.handlers.datasheet import DatasheetHandler
+
+    h = DatasheetHandler(hub=Hub(store=store))
+    with pytest.raises(BadInput, match="search requires q="):
+        h.search(queries=["nitrate ammonia"])
+
+
+def test_queries_alone_cfp_bound_keeps_listing_refusal(store: Store) -> None:
+    """gr799613 review: a ``cfp`` search carrying an ingest/id bound
+    delegates to ``PaperHandler.search`` — the promotion must not fire
+    on that path either; the listing door keeps refusing ``queries=``."""
+    from precis.handlers.cfp import CfpHandler
+
+    h = CfpHandler(hub=Hub(store=store))
+    with pytest.raises(BadInput, match="queries="):
+        h.search(queries=["nitrate ammonia"], ingested_after="2020-01-01")
+
+
 # ── (b) handler-level caps (agentic tier bypasses the MCP checks) ──
 
 

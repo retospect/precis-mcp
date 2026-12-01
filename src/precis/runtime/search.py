@@ -68,6 +68,7 @@ from precis.runtime._shared import CROSS_KIND_SOURCE_ALIAS as _CROSS_KIND_SOURCE
 from precis.runtime._shared import CROSS_KIND_SOURCE_KINDS as _CROSS_KIND_SOURCE_KINDS
 from precis.runtime._shared import CROSS_KIND_WILDCARD as _CROSS_KIND_WILDCARD
 from precis.runtime._shared import (
+    Q_STAR_FOLDED_KEY,
     RESOLVED_FACETS_KEY,
     SOURCE_SEARCH_TRIGGER_LABEL,
     RuntimeShape,
@@ -1083,6 +1084,22 @@ class SearchMixin(RuntimeShape):
             next="run the search itself — view='plan' only describes the route",
             tolerated=_PAGE_TOLERATED,
         )
+        # Validate the shape before normalizing: only a str/list/tuple
+        # carries phrasings (a hoisted ``args={'queries': 1}`` is not one),
+        # and an explicit ``q='*'`` (folded to None, marker kept) is a
+        # match-all the plan renders — not an omitted q=.
+        raw_queries = args.get("queries")
+        if (
+            isinstance(raw_queries, (str, list, tuple))
+            and self._str_list(raw_queries)
+            and not args.get("q")
+            and not args.get(Q_STAR_FOLDED_KEY)
+        ):
+            raise BadInput(
+                "view='plan' cannot describe a queries=-only search: the "
+                "plan renders the route of a q= search",
+                next="pass q= with view='plan', or drop view='plan' to run the batch",
+            )
         store = self.store
         if store is None:
             raise Unsupported("view='plan' needs a store-backed deployment")
@@ -1732,7 +1749,13 @@ class SearchMixin(RuntimeShape):
         serves`` call used to die here with "requires q=" before
         ``serves`` ever resolved). With no cohort the refusal stands:
         a bare date window over the whole corpus is a browse, not a
-        listing.
+        listing. One exception, resolved upstream before this contract
+        reads the call: an explicit single-``paper`` request carrying
+        ``queries=`` and no ``q=`` promotes its first phrasing to ``q``
+        in ``DispatchMixin._promote_paper_queries`` (gr799613 — the same
+        equivalence ``PaperHandler.search`` applies), so it *does* rank;
+        every other kind set — a non-paper kind, a mixed list, a
+        wildcard — keeps the queryless contract.
         """
         store = self.hub.store
         if store is None:
@@ -1833,6 +1856,18 @@ class SearchMixin(RuntimeShape):
 
         extra_queries = self._str_list(args.get("queries"))
         hyde_answers = self._str_list(args.get("answers"))
+        # A bare ``queries=`` on an explicit single-paper call already
+        # promoted its first phrasing to ``q`` upstream, in
+        # ``DispatchMixin._promote_paper_queries`` (gr799613) — a
+        # promoted call arrives with ``q`` set and the remaining legs
+        # here; every other shape (a non-paper kind, a mixed list, an
+        # explicit ``q=`` — ``'*'`` folds to None before routing) keeps
+        # the queryless contract below rather than re-deciding the
+        # promotion. Its leg cap likewise ran upstream on the caller's
+        # raw list before blanks dropped; the cap below stays
+        # normalized — blanks never fused a leg on this path, so a
+        # dated ``q=`` search whose list pads out with an empty entry
+        # ran before and still runs (gr799613 review).
         if len(extra_queries) > _BROAD_LEG_CAP:
             raise BadInput(
                 f"queries= has {len(extra_queries)} entries, max {_BROAD_LEG_CAP}",
@@ -2622,6 +2657,21 @@ class SearchMixin(RuntimeShape):
         if isinstance(value, str):
             value = [value]
         return [s for s in (str(v).strip() for v in value) if s]
+
+    @staticmethod
+    def _raw_leg_count(value: Any) -> int:
+        """Count a ``queries=`` leg list *before* blank-dropping — the
+        leg cap binds what the caller passed, so a list padded past the
+        cap with blanks still trips it (gr799613 review). A scalar
+        counts as one leg."""
+        if value is None:
+            return 0
+        if isinstance(value, str):
+            return 1
+        try:
+            return len(value)
+        except TypeError:
+            return 1
 
     def _resolve_source_exclude(
         self, entries: Any, kinds: list[str], store: Any

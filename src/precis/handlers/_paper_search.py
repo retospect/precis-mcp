@@ -127,6 +127,17 @@ _RETRACTION_LABELS: dict[str, str] = {
 }
 
 
+def refuse_diagnostic_queries(view: str, queries: list[str] | None) -> None:
+    """Paper diagnostics render ingest state and cannot apply ranked legs."""
+    if queries and any(
+        isinstance(leg, str) and leg.strip() not in ("", "*") for leg in queries
+    ):
+        raise BadInput(
+            f"queries= cannot filter paper search view={view!r}",
+            next="drop queries= for diagnostics, or drop view= for ranked paper search",
+        )
+
+
 def _retraction_flag(ref: Any) -> str:
     """``⚠ LABEL`` prefix for a hit's TOON row, ``""`` when unset.
 
@@ -1699,14 +1710,14 @@ class PaperSearchResultRenderer:
                 body += render_next_section(
                     [
                         (
-                            f"put(kind='paper', doi='{doi}')",
+                            f"put(kind='paper', args={{'doi': '{doi}'}})",
                             "mint a stub for this DOI — the fetcher "
                             "(Unpaywall/arXiv/S2) tries an OA pull next pass",
                         ),
                         (
                             "put(kind='finding', title='<short claim>', "
                             "body='<claim + setup>', "
-                            "cited_in='<slug-once-fetched>~0')",
+                            "args={'cited_in': '<slug-once-fetched>~0'})",
                             "once the stub is ingested, register the claim "
                             "against its first chunk — cited_in wants a "
                             "corpus chunk handle, not a bare 'doi:'",

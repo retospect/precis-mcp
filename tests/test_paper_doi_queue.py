@@ -210,7 +210,7 @@ def test_unheld_doi_hint_still_parses_for_apostrophe_suffix(
     resp = handler.get(id=doi, view="abstract")
     assert "not held" in resp.body
     get_offer = f"get(kind='paper', id={doi!r})"
-    put_offer = f"put(kind='paper', doi={doi!r})"
+    put_offer = f"put(kind='paper', args={{'doi': {doi!r}}})"
     assert get_offer in resp.body
     assert put_offer in resp.body
     verb, kwargs = parse_command(get_offer)
@@ -218,7 +218,7 @@ def test_unheld_doi_hint_still_parses_for_apostrophe_suffix(
     assert kwargs == {"kind": "paper", "id": doi}
     verb, kwargs = parse_command(put_offer)
     assert verb == "put"
-    assert kwargs == {"kind": "paper", "doi": doi}
+    assert kwargs == {"kind": "paper", "args": {"doi": doi}}
 
 
 def test_scope_doi_miss_keeps_mint_led_hint(
@@ -232,7 +232,7 @@ def test_scope_doi_miss_keeps_mint_led_hint(
         handler.search(q="anything", scope=DOI)
     nxt = excinfo.value.next
     assert isinstance(nxt, list)
-    assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+    assert nxt[0] == f"put(kind='paper', args={{'doi': '{DOI}'}})"
     assert "queue" not in "\n".join(nxt)
 
 
@@ -252,7 +252,7 @@ def test_inherited_kind_doi_miss_keeps_mint_led_hint(store: Store) -> None:
                 h.get(id=DOI, **kwargs)
             nxt = miss.value.next
             assert isinstance(nxt, list), (cls.__name__, kwargs)
-            assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+            assert nxt[0] == f"put(kind='paper', args={{'doi': '{DOI}'}})"
             assert "queue" not in "\n".join(nxt)
             # The read-side fallback searches the requested corpus, not
             # paper — the caller asked for this kind (gr790191 review).
@@ -547,7 +547,7 @@ class TestViewGetDoesNotQueue:
         assert resp.result_count == 0
         assert "not held" in resp.body
         assert f"get(kind='paper', id='{DOI}')" in resp.body
-        assert f"put(kind='paper', doi='{DOI}')" in resp.body
+        assert f"put(kind='paper', args={{'doi': '{DOI}'}})" in resp.body
         assert _jobs(store) == []
 
     def test_view_path_alias_does_not_queue(
@@ -564,7 +564,7 @@ class TestViewGetDoesNotQueue:
         resp = handler.get(id=DOI, view=view)
         assert "not held" in resp.body
         assert f"get(kind='paper', id='{DOI}')" in resp.body
-        assert f"put(kind='paper', doi='{DOI}')" in resp.body
+        assert f"put(kind='paper', args={{'doi': '{DOI}'}})" in resp.body
         assert _jobs(store) == []
 
     def test_find_in_ref_with_view_does_not_queue(
@@ -904,7 +904,7 @@ class TestGetQueueBounds:
             )
         resp = handler.get(id=dois[3], args={"queue": "bounded"})
         assert "daily get-queue cap reached" in resp.body
-        assert f"put(kind='paper', doi='{dois[3]}')" in resp.body
+        assert f"put(kind='paper', args={{'doi': '{dois[3]}'}})" in resp.body
         jobs = _jobs(store)
         assert len(jobs) == 3
         assert all(j["meta"].get("discovered_via") == "get" for j in jobs)
@@ -920,7 +920,7 @@ class TestGetQueueBounds:
         resp = handler.get(id="10.1021/capmsg1", args={"queue": "bounded"})
         assert "daily get-queue cap reached" in resp.body
         assert "args={'queue': 'explicit'}" in resp.body
-        assert "put(kind='paper', doi='10.1021/capmsg1')" in resp.body
+        assert "put(kind='paper', args={'doi': '10.1021/capmsg1'})" in resp.body
 
     def test_explicit_resubmit_queues_past_the_daily_cap(
         self, store: Store, handler: PaperHandler, monkeypatch: pytest.MonkeyPatch
@@ -1102,7 +1102,7 @@ class TestGetQueueBounds:
             handler.get(id=DOI, args={"queue": "bounded"})
         nxt = excinfo.value.next
         assert isinstance(nxt, list)
-        assert nxt[0] == f"put(kind='paper', doi='{DOI}')"
+        assert nxt[0] == f"put(kind='paper', args={{'doi': '{DOI}'}})"
         assert "queue" not in "\n".join(nxt)
         assert _jobs(store) == []
 

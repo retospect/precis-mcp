@@ -98,6 +98,7 @@ from precis.handlers._paper_search import (
     PaperSearchResultRenderer,
     _coerce_search_year,
     _dedup_card_hits,
+    refuse_diagnostic_queries,
 )
 from precis.handlers._paper_text import (
     _is_caption_only_block,
@@ -309,6 +310,34 @@ def _iso_z(dt: datetime) -> str:
     utc = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
     base = utc.strftime("%Y-%m-%dT%H:%M:%S")
     return f"{base}.{utc.microsecond:06d}Z" if utc.microsecond else f"{base}Z"
+
+
+def _promote_first_query_leg(
+    q: str | None, queries: list[str] | None
+) -> tuple[str | None, list[str] | None]:
+    """A bare ``queries=`` promotes its first usable phrasing to ``q``.
+
+    ``q`` is leg 0 of the fused broad set either way (gr799613):
+    ``queries=['a', 'b']`` with no ``q=`` is the same search as
+    ``q='a', queries=['b']``. A blank entry can't carry a leg — the
+    first *usable* phrasing takes the slot; a ``'*'`` entry is the
+    match-all spelling, folded to no-query like a blank (gr538071), so
+    it can't take the slot or ride as a leg either. An all-blank /
+    all-``'*'`` list leaves ``q`` empty so the caller's door keeps its
+    own refusal. Callers gate on ``kind == 'paper'`` — ``cfp``/
+    ``datasheet`` share
+    :meth:`PaperHandler.search` but keep their queryless ``queries=``
+    refusals.
+    """
+    if (q is None or not q.strip()) and queries:
+        legs = [
+            s.strip()
+            for s in queries
+            if isinstance(s, str) and s.strip() and s.strip() != "*"
+        ]
+        if legs:
+            return legs[0], legs[1:] or None
+    return q, queries
 
 
 @contextlib.contextmanager
@@ -1459,7 +1488,8 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "a doi=[...] list queues one ingest job per DOI; it "
                     f"does not combine with: {', '.join(combined)}",
-                    next="put(kind='paper', doi=['10.<registrant>/<suffix>', ...])",
+                    next="put(kind='paper', args={'doi': "
+                    "['10.<registrant>/<suffix>', ...]})",
                 )
             return self._queue_doi_ingest_batch(doi)
         pdf_url = extras.get("pdf_url", _kw.get("pdf_url"))
@@ -1745,10 +1775,11 @@ class PaperHandler(Handler):
                 ident = f"arxiv:{arxiv.strip()}"
         if ident is None and not (title and title.strip()):
             raise BadInput(
-                "put(kind='paper') mints a stub - pass doi=, arxiv=, "
-                "identifier= (doi:/arxiv:/s2:/pubmed:/pmcid:), citation=, "
+                "put(kind='paper') mints a stub - pass args={'doi': …}, "
+                "args={'arxiv': …}, args={'identifier': …} "
+                "(doi:/arxiv:/s2:/pubmed:/pmcid:), args={'citation': …}, "
                 "or title=",
-                next="put(kind='paper', doi='10.1038/nature10352')",
+                next="put(kind='paper', args={'doi': '10.1038/nature10352'})",
             )
         return self.acquire(
             identifier=ident,
@@ -1796,13 +1827,15 @@ class PaperHandler(Handler):
         if not raw_dois:
             raise BadInput(
                 "doi=[] is empty",
-                next="put(kind='paper', doi=['10.<registrant>/<suffix>', ...])",
+                next="put(kind='paper', args={'doi': "
+                "['10.<registrant>/<suffix>', ...]})",
             )
         if len(raw_dois) > _BATCH_DOI_PUT_CAP:
             raise BadInput(
                 f"doi=[...] takes at most {_BATCH_DOI_PUT_CAP} DOIs, "
                 f"got {len(raw_dois)} — split the list",
-                next="put(kind='paper', doi=['10.<registrant>/<suffix>', ...])",
+                next="put(kind='paper', args={'doi': "
+                "['10.<registrant>/<suffix>', ...]})",
             )
         # Validate every element before minting anything — a bad member
         # leaves no half-queued batch behind (the tag-validation rule).
@@ -1815,7 +1848,8 @@ class PaperHandler(Handler):
                     f"doi=[...] element {i} is not a DOI (got {raw!r}) — "
                     "every element must resolve to a DOI; arxiv=, "
                     "identifier= and title= take single puts",
-                    next="put(kind='paper', doi=['10.<registrant>/<suffix>', ...])",
+                    next="put(kind='paper', args={'doi': "
+                    "['10.<registrant>/<suffix>', ...]})",
                 )
             if doi not in seen:
                 seen.add(doi)
@@ -3801,6 +3835,21 @@ class PaperHandler(Handler):
         # restriction; an empty list means "restricted to zero sources"
         # and must return zero hits, not fall through unfiltered.
         include_ref_ids: list[int] | None = None,
+        # dispatch-injected (runtime.dispatch — the ``q='*'`` fold
+        # marker): the caller's ``q`` was an explicit match-all before
+        # the dispatcher folded it to ``None``, so a bare ``queries=``
+        # must not promote a leg over it — locally this is what
+        # ``match_all_q`` detects for a direct ``q='*'`` call.
+        _match_all_q: bool | None = None,
+        # dispatch-injected (runtime.dispatch — the promotion-decision
+        # marker): ``DispatchMixin._promote_paper_queries`` already took
+        # or declined the bare-``queries=`` promotion for this call, so
+        # the promotion sites below stand down rather than re-decide —
+        # an omitted ``kind=`` that dispatch defaulted to ``paper`` must
+        # keep the queryless refusal (the restriction is
+        # explicit-single-paper, gr799613 review). ``None`` — a direct
+        # handler call with no dispatcher — leaves the local decision.
+        _paper_queries_decided: bool | None = None,
         # ``view='count'`` (gr500649): filtered total + ``group_by=``
         # facets, same contract as the numeric-ref kinds. The count
         # composes the ref-level filters (serves=/stamp=/record_type=/
@@ -3897,14 +3946,53 @@ class PaperHandler(Handler):
         ``q=`` (the read-state listing, gr653528 — see
         :meth:`_render_read_state_search`), ``good=True``
         (deep-search campaign submit), else the block-hit fused search
-        (single-leg or broad). This method only validates + routes; the
-        actual retrieval and rendering live in
+        (single-leg or broad). A bare ``queries=`` with no ``q=``
+        promotes its first usable phrasing to ``q`` on ``paper``
+        (gr799613 — ``q`` is leg 0 of the fused set) at two sites:
+        the keyword-navigation door (``view='toc'``/``args={'kw': …}``)
+        promotes ahead of its ``q`` validation, and the general site
+        promotes once the doors that keep their own ``queries=``
+        refusal (``view='count'``, the byline lookup) have passed —
+        the cohort listing doors and the fused path then see the same
+        call. A ``'*'`` entry is the match-all spelling folded to
+        no-query (gr538071) — it promotes nothing and rides no leg.
+        Both sites stand down when dispatch's
+        ``_promote_paper_queries`` already decided (the
+        ``_paper_queries_decided`` marker) — an omitted ``kind=``
+        defaulted to ``paper`` keeps the queryless refusal — and for
+        direct calls they decide locally. The ``cfp``/``datasheet``
+        subclasses share this method
+        but keep their queryless refusals — the promotion is gated on
+        ``kind == 'paper'``. This method only
+        validates + routes; the actual retrieval
+        and rendering live in
         :mod:`precis.handlers._paper_search`.
         """
         kind = self.spec.kind
         from precis.handlers._numeric_ref import _require_count_agg_view
 
         _require_count_agg_view(agg, view)
+        # An explicit ``q='*'`` is a caller-chosen query: it folds to
+        # ``None`` but is never replaced by a promoted ``queries=`` leg.
+        # ``_match_all_q`` carries the same fact through dispatch, where
+        # the fold already ran before this call (gr799613 review).
+        match_all_q = bool(_match_all_q) or (isinstance(q, str) and q.strip() == "*")
+        # The promotion decision on a dispatched call belongs to
+        # ``DispatchMixin._promote_paper_queries`` (marker carried as
+        # ``_paper_queries_decided``) — an omitted ``kind=`` defaulted
+        # to paper keeps the queryless refusal instead of re-deciding
+        # here and ranking (gr799613 review). ``None`` = a direct call,
+        # which decides locally at the two promotion sites below.
+        promotion_decided = _paper_queries_decided is not None
+        # mode='literal'/'verbatim' run one single-leg pass in
+        # ``search_chunks_multi`` and fuse nothing — promoting a bare
+        # ``queries=`` there would rank the first phrasing and silently
+        # drop the rest, so both sites stand down and the queryless
+        # refusal stands (gr799613 review; dispatch declines the same
+        # way ahead of routing).
+        mode_fuses = not (
+            isinstance(mode, str) and mode.strip().lower() in ("literal", "verbatim")
+        )
         q = fold_match_all_q(q)
         linked_from_kind = (
             self._link_scope_kind(linked_from, "linked_from")
@@ -3989,12 +4077,50 @@ class PaperHandler(Handler):
             or ingested_after_dt is not None
             or ingested_before_dt is not None
         )
+        # Broad-retrieval leg cap, checked on the caller's list: the
+        # same bound + message as the MCP tool surface
+        # (``tools/core.py``), re-enforced here because the agentic
+        # tier calls the handler directly. It must run ahead of BOTH
+        # ``queries=``→``q`` promotion sites — the keyword-navigation
+        # door just below and the general one after the byline door —
+        # because once the first phrasing promotes, ``queries`` is one
+        # leg shorter and a nine-entry call would slip the bound
+        # (gr799613 review). ``answers=`` keeps its check with the
+        # fused path below — it never promotes.
+        if queries is not None and len(queries) > _BROAD_LEG_CAP:
+            raise BadInput(
+                f"queries= has {len(queries)} entries, max {_BROAD_LEG_CAP}",
+                next="pass up to 8 distinct rephrasings; merge the rest",
+            )
         if kw is not None and view not in (None, "toc"):
             raise BadInput(
                 "kw= filters the ranked paper pool, not this view",
                 next="search(kind='paper', q='catalysis', view='toc', args={'kw': 'solar'})",
             )
         if view == "toc" or kw is not None:
+            # Keyword navigation pools the same fused ranked set the
+            # broad path produces, so a bare ``queries=`` promotes its
+            # first phrasing to the ``q`` leg here too (gr799613
+            # review: validating ``q`` ahead of the promotion left
+            # ``view='toc'``/``args={'kw': …}`` as the one ranked door
+            # still refusing ``queries=`` alone, which
+            # precis-search-help advertises as a valid broad search).
+            # Gated on paper like the main promotion — ``kw`` reaches
+            # this door on a subclassed kind, which keeps its
+            # queryless refusal via validate_navigation — and standing
+            # down when dispatch already decided (a dispatched call
+            # arrives with ``q`` promoted or its shape declined) or
+            # when the call is a good=True campaign submit, which is
+            # not a ranked search and keeps its own q= requirement
+            # (gr799613 review).
+            if (
+                kind == "paper"
+                and not good
+                and not match_all_q
+                and not promotion_decided
+                and mode_fuses
+            ):
+                q, queries = _promote_first_query_leg(q, queries)
             from precis.handlers._paper_search_toc import validate_navigation
 
             validate_navigation(
@@ -4186,9 +4312,10 @@ class PaperHandler(Handler):
                         "args={'unread': true})"
                     ),
                 )
-            if view == "status":
-                return self._fetch_status_view(ids)
-            if view == "ingest":
+            if view in ("status", "ingest"):
+                refuse_diagnostic_queries(view, queries)
+                if view == "status":
+                    return self._fetch_status_view(ids)
                 return self._ingest_rate_view(days)
             # Only name views the kind actually serves (gr520077): the
             # chase queue is the DOI-fetcher backlog — paper-only.
@@ -4493,6 +4620,49 @@ class PaperHandler(Handler):
                 ),
             )
 
+        # A bare ``queries=`` (no ``q=``) is still the broad search —
+        # ``q`` is leg 0 of the fused set, so the first usable
+        # phrasing takes that slot and the rest fuse behind it
+        # (gr799613: ``queries=`` is a verb-level param and the leg-cap
+        # error implied the no-``q=`` form was valid, so dying on
+        # "requires q=" read as a dead end). This is the general
+        # promotion site — the keyword-navigation door promotes for
+        # itself further up, ahead of its ``q`` validation. Here it
+        # sits after the view='count' and title=/author= doors, which
+        # keep their own ``queries=`` refusal (they can't express
+        # fused legs at all), and before the cohort listing doors
+        # (unread/id bounds/link scope/stamp/tags-only), where the
+        # promoted ``q`` turns a bare ``queries=`` + cohort filter
+        # into a ranked search rather than a listing. Paper-only:
+        # ``cfp`` delegates its id/ingest-bound searches here and
+        # ``datasheet`` inherits the method — both keep their
+        # queryless ``queries=`` refusals (gr799613 review).
+        # ``answers=`` alone keeps refusing — a HyDE passage is not a
+        # question. (The ``queries=`` leg cap lives with the
+        # navigation door's promotion site — the earlier of the two —
+        # so it always sees the caller's list, not a promoted-short
+        # one.) On a dispatched call the decision arrived with the
+        # ``_paper_queries_decided`` marker — this site stands down so
+        # an omitted ``kind=`` defaulted to paper keeps the queryless
+        # refusal instead of re-deciding and ranking (gr799613 review).
+        # It also stands down on ``good=True``: the async campaign
+        # submit is not a ranked search (precis-search-help limits this
+        # promotion to ranked search), so a bare ``queries=`` keeps the
+        # campaign's own q= requirement and the call refuses below
+        # exactly as it did before the promotion existed. Same on
+        # ``mode='literal'``/``'verbatim'``: those exact-term modes run
+        # a single-leg pass in ``search_chunks_multi`` and fuse nothing,
+        # so promoting would rank the first phrasing and silently drop
+        # the rest (gr799613 review).
+        if (
+            kind == "paper"
+            and not good
+            and not match_all_q
+            and not promotion_decided
+            and mode_fuses
+        ):
+            q, queries = _promote_first_query_leg(q, queries)
+
         # Dispatch-injected cohorts (cited=/uncited=/hubbed= → the id
         # channels) have no ``args=`` respelling — the read-state
         # listing's ``next:`` call can't carry them, so the renderer
@@ -4674,7 +4844,9 @@ class PaperHandler(Handler):
             # ``tags=``-only path. ``good=``/``queries=``/``answers=`` are
             # ranking-mode flags that need a real query; if any of those
             # are set we fall through to the original "requires q=" error
-            # instead of silently ignoring them.
+            # instead of silently ignoring them. (A ``queries=`` list
+            # with a usable phrasing never reaches here — the promotion
+            # above already made it the ``q`` leg.)
             if tags and not good and not queries and not answers:
                 return self._render_tags_only_search(
                     tags=tags,
@@ -4701,11 +4873,9 @@ class PaperHandler(Handler):
         # MCP tool surface (``tools/core.py``). Re-checked here because
         # the agentic tier calls the handler directly, bypassing MCP
         # validation; without this the fan-out is unbounded.
-        if queries is not None and len(queries) > _BROAD_LEG_CAP:
-            raise BadInput(
-                f"queries= has {len(queries)} entries, max {_BROAD_LEG_CAP}",
-                next="pass up to 8 distinct rephrasings; merge the rest",
-            )
+        # (``queries=``'s own cap lives further up, ahead of the
+        # no-``q=`` promotion that would otherwise shorten the list
+        # before this check could see it.)
         if answers is not None and len(answers) > _BROAD_LEG_CAP:
             raise BadInput(
                 f"answers= has {len(answers)} entries, max {_BROAD_LEG_CAP}",
@@ -14127,7 +14297,7 @@ def _render_citation_candidates(citation: str, cands: list[dict[str, Any]]) -> s
                 ),
                 (
                     "search(kind='semanticscholar', q='<title>')",
-                    "find the DOI, then put(kind='paper', doi='<doi>')",
+                    "find the DOI, then put(kind='paper', args={'doi': '<doi>'})",
                 ),
             ]
         )
@@ -14143,7 +14313,7 @@ def _render_citation_candidates(citation: str, cands: list[dict[str, Any]]) -> s
             f"{c['title']}"
         )
     lines.append(
-        f"Pick one: put(kind='paper', doi='{cands[0]['doi']}')  "
+        f"Pick one: put(kind='paper', args={{'doi': '{cands[0]['doi']}'}})  "
         "(substitute the right DOI)"
     )
     return "\n".join(lines)
@@ -14263,10 +14433,10 @@ def _maybe_resolve_doi(store: Store, raw: str, *, kind: str = "paper") -> str:
 
             ident = normalize_doi(base) or base
         mint = {
-            "doi": f"put(kind='paper', doi={ident!r})",
-            "arxiv": f"put(kind='paper', arxiv='{ident}')",
-            "s2": f"put(kind='paper', identifier='s2:{ident}')",
-            "pubmed": f"put(kind='paper', identifier='pubmed:{ident}')",
+            "doi": f"put(kind='paper', args={{'doi': {ident!r}}})",
+            "arxiv": f"put(kind='paper', args={{'arxiv': '{ident}'}})",
+            "s2": f"put(kind='paper', args={{'identifier': 's2:{ident}'}})",
+            "pubmed": f"put(kind='paper', args={{'identifier': 'pubmed:{ident}'}})",
         }.get(
             scheme,
             "put(kind='paper', title='<title>')",
@@ -14288,8 +14458,8 @@ def _maybe_resolve_doi(store: Store, raw: str, *, kind: str = "paper") -> str:
             nxt.append(
                 "put(kind='finding', title='<short claim>', "
                 "body='<claim>', "
-                f"wants=[{{{scheme!r}: {ident!r}}}], "
-                "provenance='<chunk you read the claim in>')"
+                f"args={{'wants': [{{{scheme!r}: {ident!r}}}], "
+                "'provenance': '<chunk you read the claim in>'})"
             )
         # The search offer names the requested kind, not always paper:
         # a ``read:cfp`` / ``read:datasheet`` token cannot run a paper
@@ -14414,7 +14584,7 @@ def _viewed_doi_not_held(raw: str, *, view: Any, kind: str) -> Response | None:
                 f"get(kind='paper', id={doi!r})",
                 "queue a bounded ingest, then retry this read",
             ),
-            (f"put(kind='paper', doi={doi!r})", "mint the stub directly"),
+            (f"put(kind='paper', args={{'doi': {doi!r}}})", "mint the stub directly"),
         ]
     else:
         offers = [
@@ -14470,11 +14640,13 @@ def _batch_paper_miss(raw: str, *, kind: str = "paper") -> str:
         return (
             f"{raw}  not ingested — request with a viewless "
             f"get(kind='paper', id={doi!r}) or "
-            f"put(kind='paper', doi={doi!r})"
+            f"put(kind='paper', args={{'doi': {doi!r}}})"
         )
     # cfp/datasheet: a paper_ingest stub never satisfies their read —
     # keep the direct mint offer the resolver's hint also leads with.
-    return f"{raw}  not ingested — request with put(kind='paper', doi={doi!r})"
+    return (
+        f"{raw}  not ingested — request with put(kind='paper', args={{'doi': {doi!r}}})"
+    )
 
 
 def _queue_explicit(args: dict[str, Any] | None) -> bool:
@@ -14606,7 +14778,7 @@ def _queue_doi_ingest(
                 f"paper with DOI {doi!r} not ingested; daily get-queue "
                 "cap reached — resubmit with args={'queue': 'explicit'} "
                 "to queue it anyway, or "
-                f"put(kind='paper', doi={doi!r}) to mint the stub directly"
+                f"put(kind='paper', args={{'doi': {doi!r}}}) to mint the stub directly"
             )
         )
     if outcome.state == "blocked":

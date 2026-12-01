@@ -50,6 +50,10 @@ Sorted and dated source searches accept exact stored namespace filters for
 Drive tag links. Unresolved bare-flag collisions still match legacy OPEN
 and FLAG rows, while malformed filters retain their validation errors.
 
+Paper search promotes the first usable query leg before resolving scope.
+Ingest diagnostics refuse query legs before routing because their tables
+cannot apply ranked retrieval or the cohort derived from a taxon scope.
+
 Labelled memory search batches expand before shared subtree filters resolve.
 Each child uses ordinary dispatch and keeps its own ranking and error envelope;
 shared tags are ANDed with item tags so a batch cannot drop its SPACE scope.

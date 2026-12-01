@@ -134,7 +134,7 @@ through the link parser, which only knows corpus kinds. Draft mode
 instead accepts an HTTP(S) URL or web handle; it does not accept a bare
 DOI. For ordinary chase, if the source isn't in the corpus yet, stub
 it and wait for ingest first
-(`put(kind='paper', doi='10.1234/xyz')` + a `paper_ingested` waiting
+(`put(kind='paper', args={'doi': '10.1234/xyz'})` + a `paper_ingested` waiting
 todo — see precis-cite-paper-help), then point `cited_in=` at the
 resulting paper's chunk.
 
@@ -178,7 +178,7 @@ draft/memory:
 
 - source in the corpus → cite it (`cited_in='pc42'`);
 - source not ingested yet → `search(kind='paper', q='…')` to find it,
-  or stub it (`put(kind='paper', doi='…')`) and cite the result;
+  or stub it (`put(kind='paper', args={'doi': '…'})`) and cite the result;
 - your own synthesis with no single source → write the account in a draft or
   memory, or use the explicit hypothesis workflow when its requirements fit;
   do not invent a `cited_in` passage for a conclusion the source never stated.

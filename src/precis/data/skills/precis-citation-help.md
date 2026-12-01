@@ -90,8 +90,8 @@ Precision rules for what you attach:
 - **Ground on the doer.** A passage attributing the result onward
   ("X et al. showed…"), an introduction, a related-work block
   (`get(id='pa<id>', view='toc')` shows the block) is testimony. Find
-  the primary (`search(kind='paper', author='…')`) and ground there.
-  Not held → stub it (`put(kind='paper', doi=…)`) and wait, or register
+  the primary (`search(kind='paper', args={'author': '…'})`) and ground there.
+  Not held → stub it (`put(kind='paper', args={'doi': …})`) and wait, or register
   a chase finding and cite that `[fi<id>]` meanwhile
   ([[precis-cite-paper-help]]). Never a hub on hearsay.
 - **A review by genre is secondhand** — mint blocks on it unless the

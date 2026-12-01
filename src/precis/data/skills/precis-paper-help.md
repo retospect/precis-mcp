@@ -66,7 +66,7 @@ that already failed inside the 24h window reports its failure instead of
 requeueing. The worker verifies the DOI against Semantic Scholar / the
 DOI registries before minting. Retry the original read (with its
 `view=`) once the paper is held. The write-side
-`put(kind="paper", doi=…)` mints the stub directly and pins it to the
+`put(kind="paper", args={"doi": …})` mints the stub directly and pins it to the
 open-access fetch pass (no fetch runs inside either call).
 
 An explicit `view=` never queues (`meta`, `text`, `body`, `full`
@@ -79,7 +79,7 @@ fetch leg: at most 5 mints per batch `get`, a fleet-wide 50 per rolling
 deleted or on a read-only serve. Past the daily bound the `get` answers
 `not ingested; daily get-queue cap reached` — resubmit with
 `args={"queue": "explicit"}` (the unbounded-explicit lane, like `put`) or
-use `put(kind="paper", doi=…)`. The flag lifts the daily cap only. A
+use `put(kind="paper", args={"doi": …})`. The flag lifts the daily cap only. A
 batch over the per-call mint bound asks for `args={"confirm_bulk": True}`
 up front and includes `"queue": "explicit"` if you used the bypass.
 With `q=`, the call can queue up to five jobs before reporting
@@ -94,14 +94,14 @@ If the queue answer ends with a `get(kind='job', id=N)` link, follow it
 for the job's status. If it shows no link, the token cannot read jobs —
 wait a few minutes and retry the original paper read.
 
-`put(kind="paper", doi=…)` is the same stub + fetch queue from the write
+`put(kind="paper", args={"doi": …})` is the same stub + fetch queue from the write
 side — use it when you want the paper ingested, not just looked up.
 <!-- /write -->
 
 ## I only have a citation string (journal, volume, page, year)
 
 ```python
-put(kind="paper", citation="Phys. Rev. B 47, 558 (1993)")
+put(kind="paper", args={"citation": "Phys. Rev. B 47, 558 (1993)"})
 ```
 
 The corpus is checked first for a unique compatible journal, volume, first
@@ -114,7 +114,7 @@ A single full match on year, volume, first page or article number, and
 journal is stubbed by its DOI. When the citation includes a page or article
 number, issue front matter such as mastheads scores lower. Weaker or tied
 matches with a positive score return candidates with a `conf=` score.
-Verify a candidate before using `put(kind="paper", doi="<its DOI>")`.
+Verify a candidate before using `put(kind="paper", args={"doi": "<its DOI>"})`.
 For a no-match result, including an all-zero score list, search the corpus
 by title or look up the title with Semantic Scholar.
 Starting from something thinner — a conference title, byline or abstract
@@ -547,6 +547,7 @@ backlog walk:
 search(kind="paper", args={"unread": True, "ingested_after": "2026-11-12"})
 search(kind="paper", tags=["area:nanoreactor"], args={"unread": True})
 search(kind="paper", q="photocatalysis", args={"unread": True})
+search(kind="paper", args={"unread": True, "queries": ["nitrate ammonia"]})  # ranked over the cohort
 ```
 
 `unread` is paper-only (`False` keeps only read papers); a hidden note
@@ -554,8 +555,10 @@ search(kind="paper", q="photocatalysis", args={"unread": True})
 `ingested_before` take ISO dates/timestamps and bound the **landing**
 stamp — first body chunk, ref-mint for card-only stubs (`since=`/
 `until=` bound ref mint, `after=`/`before=` publish year) — so a stub
-whose body lands today is in today's sweep. No `q=` gives the paged
-listing; `q=` restricts hits; `view='count'` totals.
+whose body lands today is in today's sweep. With neither `q=` nor
+`queries=` you get the paged listing; `q=` (or a bare `queries=` —
+its first phrasing promotes to the `q` leg, the rest fuse behind it)
+restricts ranked hits to the cohort; `view='count'` totals.
 
 The listing orders by ref id newest-first and pages by keyset, not
 `page=`/`offset=` (both refuse): the `next:` row re-issues the same
@@ -906,18 +909,20 @@ Nothing to configure from the agent side.
 any stub carrying an identifier:
 
 ```python
-put(kind="paper", doi="10.1038/nature10352")  # best — resolvable id
-put(kind="paper", arxiv="2401.00001", title="…")  # or an arXiv id
-put(kind="paper", doi="10.1038/nature10352", tags=["reading-list"])  # tags= applied to the stub
+put(kind="paper", args={"doi": "10.1038/nature10352"})  # best — resolvable id
+put(kind="paper", title="…", args={"arxiv": "2401.00001"})  # or an arXiv id
+put(kind="paper", tags=["reading-list"], args={"doi": "10.1038/nature10352"})  # tags= applied to the stub
 put(kind="paper", title="Some Paper With No DOI Yet")  # title-only backlog stub
-put(kind="paper", title="A Book", year=2024, tags=["is-book"], args={"authors": ["Doe, Jane"]})
-put(kind="paper", doi=["10.1038/nature10352", "10.1126/…"])  # bulk: one ingest job per DOI
+put(kind="paper", title="A Book", tags=["is-book"], args={"year": 2024, "authors": ["Doe, Jane"]})
+put(kind="paper", args={"doi": ["10.1038/nature10352", "10.1126/…"]})  # bulk: one ingest job per DOI
 ```
 
-`authors=` (also accepted inside `args=`) stores the fresh stub's byline
+The kind-specific fields (`doi`/`arxiv`/`identifier`/`year`/`authors`)
+ride `args={...}`; `title=`/`tags=`/`meta=` are verb-level. `authors=`
+stores the fresh stub's byline
 and seeds its citation key. Use names or `{given, family}` dictionaries;
 omit the field if unknown. A duplicate keeps the existing byline and the
-receipt names `edit(kind='paper', id=…, authors=[…])` to change it.
+receipt names `edit(kind='paper', id=…, args={'authors': […]})` to change it.
 
 Idempotent (already-held / already-wanted is a no-op). A DOI Semantic
 Scholar doesn't know is tried against Crossref, then DataCite, before
@@ -930,19 +935,20 @@ Full contract + backlog view in `precis-stubs-help`.
 
 **A slow put is expected.** Let it finish without re-issuing it.
 
-Submit up to 50 DOIs in one `doi=[...]` call. The server queues a
+Submit up to 50 DOIs in one `args={'doi': [...]}` call. The server queues a
 `paper_ingest` job per eligible DOI and handles resolver backoff in the
 worker. The receipt reports DOIs already held, already queued, or failed
 within 24 hours. For queued jobs it offers `get(kind='job', id=…)` if
 you can read jobs. Otherwise it asks you to retry the paper read in a few minutes.
-Use single puts for `tags=`, `arxiv=`, or `verify=False`.
+Use single puts for `tags=`, `args={'arxiv': …}`, or
+`args={'verify': False}`.
 
 ## Find the paper to request — walk a citation graph
 ## What does this paper cite? Who cites it?
 
 To find the *right* primary source to stub, navigate a known paper's
 citation graph via Semantic Scholar. Each row carries the neighbour's
-DOI — feed it straight into a `put(kind='paper', doi=…)` request:
+DOI — feed it straight into a `put(kind='paper', args={'doi': …})` request:
 
 ```python
 get(

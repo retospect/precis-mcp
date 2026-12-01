@@ -431,7 +431,7 @@ cite. Work cheapest-first:
    a DOI and ingest it; never cite an aggregator as the source.
 3. **Got a resolvable id → stub it + park the citing work:**
 
-       put(kind='paper', doi='10.x/y')        # stub → fetch_oa + ingest + embed
+       put(kind='paper', args={'doi': '10.x/y'})  # stub → fetch_oa + ingest + embed
        wait = put(kind='todo',
                   text='[auto] wait for 10.x/y ingested+indexed',
                   meta={'auto_check': {'type': 'paper_ingested',
@@ -887,7 +887,7 @@ def _render_seeds(store: Store, ref_id: int) -> str:
         "",
         "For each seed: `search(kind='paper', q='…')` (and a plain "
         "`search(q='…')`) the corpus. For a named paper not yet held, "
-        "stub it (`put(kind='paper', doi='…')`) or mint a "
+        "stub it (`put(kind='paper', args={'doi': '…'})`) or mint a "
         "`kind='finding'` so the fetcher ingests it, then cite the "
         "landed chunk with `[pc<id>]`. Never invent a source.",
     ]

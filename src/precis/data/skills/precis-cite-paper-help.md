@@ -137,8 +137,8 @@ skip it, and exports emit `@software` / `@dataset` (version, publisher,
 DOI) instead of a venue-less `@article`.
 
 ```python
-put(kind="paper", doi="10.5281/zenodo.22863181")  # auto-typed from DataCite
-put(kind="paper", id="pa496283", record_type="software")  # or declare it
+put(kind="paper", args={"doi": "10.5281/zenodo.22863181"})  # auto-typed from DataCite
+put(kind="paper", id="pa496283", args={"record_type": "software"})  # or declare it
 search(kind="paper", q="…", args={"record_type": "software"})  # list records
 ```
 
@@ -170,9 +170,9 @@ cite once it lands.**
 a PDF for any stub carrying a resolvable id:
 
 ```python
-put(kind="paper", doi="10.1038/nature10352")  # best — resolvable id
-put(kind="paper", arxiv="2401.00001", title="…")  # or an arXiv id
-put(kind="paper", identifier="s2:<id>")  # or a Semantic Scholar id
+put(kind="paper", args={"doi": "10.1038/nature10352"})  # best — resolvable id
+put(kind="paper", title="…", args={"arxiv": "2401.00001"})  # or an arXiv id
+put(kind="paper", args={"identifier": "s2:<id>"})  # or a Semantic Scholar id
 put(kind="paper", title="Some paper with no DOI yet")  # title-only backlog stub
 ```
 
@@ -255,7 +255,7 @@ contract: [[precis-finding-help]].
 | Our own note/thought/draft as provenance | inline `[me<id>]` / `[dc<id>]` | a `related-to` link, **not** a bibliography entry |
 | Optional verification audit of a claim | `kind='citation'` (claim + `verifier_confidence`) | a verification record (not required to cite) |
 | A formatted reference string for a paper | `get(id='pa<id>', view='bibtex'/'ris')` | a BibTeX/RIS string |
-| A paper to cite that we don't hold | `put(kind='paper', doi=…)` + waiting todo | a stub the fetcher chases |
+| A paper to cite that we don't hold | `put(kind='paper', args={'doi': …})` + waiting todo | a stub the fetcher chases |
 
 A literature-review sentence typically does all of this over its life:
 stub the missing source, wait, ground a hub on its passage, check for

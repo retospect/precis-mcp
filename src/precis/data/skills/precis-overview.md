@@ -171,7 +171,7 @@ Pass `q=` (or `id=`), get text back. No agent-side slugs.
 | `web` | Fetch + extract a URL; GitHub/GitLab repo roots snapshot source (LICENSE/manifests/tree) | `https://example.com/page` | free |
 | `wikipedia` | Resolve + fetch one Wikipedia article (on-demand; fenced from default search via `ORIGIN:wikipedia`) | `CRISPR gene editing` | free |
 | `chem` | Chemical name / CAS / abbreviation → canonical SMILES + InChIKey, source named; ambiguous names refused with candidates. See `precis-chem-help`. | `aspirin` · `50-78-2` · `DCM` | free |
-| `semanticscholar` | Semantic Scholar Graph API — paper search by `id='<query>'`, or a known paper's citation graph via `id='refs:<s2-id>'` / `id='cites:<s2-id>'` (every row carries a DOI / arXiv id for a `put(kind='paper', doi=…)` stub). | `MoS2 band gap` | free |
+| `semanticscholar` | Semantic Scholar Graph API — paper search by `id='<query>'`, or a known paper's citation graph via `id='refs:<s2-id>'` / `id='cites:<s2-id>'` (every row carries a DOI / arXiv id for a `put(kind='paper', args={'doi': …})` stub). | `MoS2 band gap` | free |
 | `estimate` | Local composition panel for an element set (`q='Pd Zr H'`) or geometry lint / symmetry / BEP scaling for a held `structure` — cache-pinned, deterministic. See `precis-estimate-help`. | `Pd Zr H` | free |
 | `websearch` | Perplexity Sonar: fast factual | `latest perovskite results` | paid |
 | `perplexity-reasoning` | Perplexity Sonar Reasoning Pro | `compare DAC and BECCS` | paid |

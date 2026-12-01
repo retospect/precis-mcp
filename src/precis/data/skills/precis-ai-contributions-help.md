@@ -96,7 +96,7 @@ In a draft a citation is a `[fi<id>]` finding hub, never a typed DOI
 the hub ([[precis-cite-paper-help]]):
 
 ```python
-put(kind="paper", doi="10.5281/zenodo.22863181")  # idempotent request
+put(kind="paper", args={"doi": "10.5281/zenodo.22863181"})  # idempotent request
 # once ingested: put(kind="finding", title="<claim>", args={"supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]})
 ```
 

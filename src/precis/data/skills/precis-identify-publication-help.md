@@ -88,7 +88,7 @@ bar.
 4. **Registered bibliographic matching** — two shapes:
 
    ```python
-   put(kind="paper", citation="Phys. Rev. B 47, 558 (1993)")
+   put(kind="paper", args={"citation": "Phys. Rev. B 47, 558 (1993)"})
    get(kind="web", id="https://doi.org/<candidate DOI>")
    ```
 
@@ -97,9 +97,9 @@ bar.
    Wiley journals. Other citations and failed DOI checks go to
    `query.bibliographic`. A weak or split match with a positive score returns
    `conf=` candidates and mints **nothing**. A lone full-confidence hit can
-   mint a stub, so use `put(citation=)` where a mint is acceptable. An
-   all-zero result directs you to title search in the corpus or Semantic
-   Scholar. An empty "No Crossref match" cannot be told
+   mint a stub, so use `put(args={'citation': …})` where a mint is
+   acceptable. An all-zero result directs you to title search in the
+   corpus or Semantic Scholar. An empty "No Crossref match" cannot be told
    from a Crossref outage — check the `crossref-list` provider row
    (table below) before scoring it searched. For a bare DOI, the
    `doi.org` landing page (redirects revalidated hop by hop) and the
@@ -127,9 +127,9 @@ bar.
    get(kind="websearch", id="<title> <author> <venue or year>")
    ```
 
-**Queue last.** `put(kind='paper', doi='<verified DOI>')` (or
-`arxiv=`/`title=`) only *after* the candidate clears the identity bar.
-A paper `get` naming `view=` on an unheld DOI answers not held and
+**Queue last.** `put(kind='paper', args={'doi': '<verified DOI>'})` (or
+`args={'arxiv': …}`/`title=`) only *after* the candidate clears the identity
+bar. A paper `get` naming `view=` on an unheld DOI answers not held and
 mints nothing. Queueing before verification can burn a fetch slot and
 leave a stub for the wrong paper.
 <!-- write -->
@@ -156,7 +156,7 @@ refuses as unknown (don't invent one), and `web` can't render
 |---|---|---|---|---|
 | S2 | native `semanticscholar` | none; a configured key lifts the tier | shared `s2` row, ~1/s public | error after retries → provider-blocked |
 | ORCID | native `orcid` | none caller-side (deployment client creds for live reads) | shared `orcid` row | error → provider-blocked |
-| Crossref | backend — `put(citation=)`, `put` verify | polite pool when `contact.crossref_mailto` is set, else anonymous | `crossref` / `crossref-list` rows | empty citation result is ambiguous — check `/limits`, else provider-blocked |
+| Crossref | backend — `put(args={'citation': …})`, `put` verify | polite pool when `contact.crossref_mailto` is set, else anonymous | `crossref` / `crossref-list` rows | empty citation result is ambiguous — check `/limits`, else provider-blocked |
 | DataCite | backend — `put` verify leg | none | shared `datacite` row | fault mints the stub marked unverified; not proof the DOI is wrong |
 | JaLC | backend — `put` verify leg (J-STAGE et al., e.g. 10.69410) | none | `host:api.japanlinkcenter.org`, ~1/s (`/limits?hosts=1`) | as DataCite |
 | OpenAlex | backend only — fetch cascade, `meta.openalex`, disambiguation | anonymous + `mailto` fast pool; optional paid key server-side | shared `openalex` row | `/limits?provider=openalex` → provider-blocked |
@@ -195,7 +195,7 @@ published version when both exist and record the twin.
 Sort every input into exactly one outcome class:
 
 - **corresponding manuscript** — the verified publication; queue it:
-  `put(kind='paper', doi=…)` on the evidence DOI.
+  `put(kind='paper', args={'doi': …})` on the evidence DOI.
 - **related work** — a real paper by the same authors or on the same
   topic that is prior method, a cited or neighbouring work — not this
   contribution.

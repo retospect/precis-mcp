@@ -7,7 +7,7 @@ answers:
   - how do I pull DOIs or arXiv ids out of a Perplexity/search result and mint stubs?
   - why does DOI extraction use an LLM instead of a regex?
   - when should I skip DOI extraction entirely?
-applies-to: planner step after perplexity-research / web search; put(kind='paper', identifier=/doi=/arxiv=/title=)
+applies-to: planner step after perplexity-research / web search; put(kind='paper', args={identifier|doi|arxiv}, title=)
 status: active
 tags: [workflow]
 kinds: [paper]
@@ -30,48 +30,52 @@ notes = get(kind="perplexity-research", id="<id>")
 
 # You (the planner) read the notes and identify cited papers — DOIs,
 # arXiv IDs, paper titles with authors. For each one not yet in
-# corpus, put() a stub so the fetch_oa worker enriches it:
+# corpus, put() a stub so the fetch_oa worker enriches it — the
+# kind-specific fields ride args={...}:
 put(
     kind="paper",
-    identifier="10.1038/nature10352",
-    title="Graphene field-effect transistors",
-    reason="cited by perplexity-research:847 on CNT mobility",
-    context_ref_id=847,
+    args={
+        "identifier": "10.1038/nature10352",
+        "title": "Graphene field-effect transistors",
+        "reason": "cited by perplexity-research:847 on CNT mobility",
+        "context_ref_id": 847,
+    },
 )
 ```
 
 This is `put(kind='paper', ...)` — the real MCP verb, not a special
 tool. `PaperHandler.put` is a thin adapter over the handler's own
-`acquire()` method (`identifier=`/`doi=`/`arxiv=` all fold to the
-same call); `doi=`/`arxiv=` are shorthand for `identifier=` — either
+`acquire()` method (`identifier`/`doi`/`arxiv` args keys all fold to
+the same call); `doi`/`arxiv` are shorthand for `identifier` — either
 of these works too:
 
 ```python
-put(kind="paper", doi="10.1038/nature10352")
-put(kind="paper", arxiv="2401.00001", title="…")
+put(kind="paper", args={"doi": "10.1038/nature10352"})
+put(kind="paper", args={"arxiv": "2401.00001"}, title="…")
 ```
 
-`put(kind='paper', ...)` accepts:
+`put(kind='paper', args={...})` accepts:
 
-- `identifier=` — `'doi:10.1038/...'`, `'arxiv:2401.00001'`,
+- `identifier` — `'doi:10.1038/...'`, `'arxiv:2401.00001'`,
   `'s2:<id>'`, `'pubmed:<id>'`, or bare DOI / arXiv ID (`'10.…'` and
   `'2401.…'` are inferred).
-- `title=` — best-known title string. Used when no identifier resolves
+- `title` — best-known title string. Used when no identifier resolves
   to a stub the worker can fetch; the operator can still recognise it
-  in the "Papers we need" tab and upload by hand.
-- `reason=` — one-line "why we want this" — appears in the stub's
+  in the "Papers we need" tab and upload by hand. (Also a verb-level
+  `title=` param — either spelling works.)
+- `reason` — one-line "why we want this" — appears in the stub's
   meta and helps the operator decide whether the auto-fetch is worth
   paywall-paying for.
-- `context_ref_id=` — the ref id of the surfacing source (the
+- `context_ref_id` — the ref id of the surfacing source (the
   perplexity-research / search result / draft tex chunk), or its
   handle (`pa123`, `me123`, … — a chunk handle like `pc123` lands on
   its owning ref). Lets a later reviewer chase back to where the
   paper was first wanted.
-- `verify=` — default `True`. Identifier is resolved via Semantic
+- `verify` — default `True`. Identifier is resolved via Semantic
   Scholar at mint time; if the lookup returns no metadata, the call
   rejects with a `BadInput` (so a hallucinated DOI never lands on
   the backlog). Pass `verify=False` for known-real preprints S2
-  hasn't indexed yet. If you pass `title=` alongside an unresolvable
+  hasn't indexed yet. If you pass `title` alongside an unresolvable
   identifier, the stub mints with the title and is tagged
   `acquire:unverified`; the tag clears when S2 enrichment or the fetch
   later confirms the paper.
@@ -113,7 +117,10 @@ try:
     get(kind='paper', id='10.1038/nature10352')
     # Already in corpus; skip put.
 except NotFound:
-    put(kind='paper', identifier='10.1038/nature10352', reason='...')
+    put(
+        kind='paper',
+        args={'identifier': '10.1038/nature10352', 'reason': '...'},
+    )
 ```
 
 `put(kind='paper', …)` also dedups via DOI aliases, but the explicit

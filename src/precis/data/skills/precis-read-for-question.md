@@ -116,7 +116,7 @@ idempotent and the root dedups. The reader:
    falsifiable, self-contained, method-attributed, one assertion, the
    source's precision ([[precis-taproot-mint-help]]).
 5. A review paper returns the primaries' DOIs it attributes the result
-   to, not proposals. The root stubs those (`put(kind='paper', doi=…)`)
+   to, not proposals. The root stubs those (`put(kind='paper', args={'doi': …})`)
    or registers a chase finding ([[precis-finding-help]]).
 6. Return proposals in the leaf's result, tagged `answers`, `partial` or
    `side`.

@@ -3585,7 +3585,9 @@ def _reset_gates(
         ):
             if status is not None:
                 g.status = status
-            if skip not in (None, "paused"):
+            # The spelled-out None check (not ``skip not in (None, …)``)
+            # narrows ``skip`` to ``str`` for the ``_GATE_SKIP_WHY`` index.
+            if skip is not None and skip != "paused":
                 why = (
                     f"already {status} under the lock"
                     if skip == "terminal"

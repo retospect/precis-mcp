@@ -1417,7 +1417,7 @@ class TodoHandler(NumericRefHandler):
                         f"args={{'under': {scope!r}}})",
                     )
                 args = {**(args or {}), "under": scope}
-            elif view in (None, "count", TodoView.FLAT, TodoView.INDEX):
+            elif view is None or view in ("count", TodoView.FLAT, TodoView.INDEX):
                 if self.store is None:
                     raise Unsupported(
                         "scope= needs a store-backed deployment",

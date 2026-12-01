@@ -136,13 +136,13 @@ the finding or paper that cited it lives on the other end of a
 ## Request a paper the library doesn't have
 
 ```python
-put(kind="paper", doi="10.1038/nature10352")  # best — resolvable id
-put(kind="paper", arxiv="2401.00001", title="…")  # or an arXiv id
-put(kind="paper", identifier="s2:<id>")  # or a Semantic Scholar id
-put(kind="paper", identifier="pubmed:<pmid>")  # or a PubMed id
-put(kind="paper", identifier="pmcid:PMC11089570")  # or a PMC id
+put(kind="paper", args={"doi": "10.1038/nature10352"})  # best — resolvable id
+put(kind="paper", title="…", args={"arxiv": "2401.00001"})  # or an arXiv id
+put(kind="paper", args={"identifier": "s2:<id>"})  # or a Semantic Scholar id
+put(kind="paper", args={"identifier": "pubmed:<pmid>"})  # or a PubMed id
+put(kind="paper", args={"identifier": "pmcid:PMC11089570"})  # or a PMC id
 put(kind="paper", title="Some Paper With No DOI Yet")  # title-only backlog stub
-put(kind="paper", doi=["10.1038/nature10352", "10.1126/…"])  # bulk: one ingest job per DOI
+put(kind="paper", args={"doi": ["10.1038/nature10352", "10.1126/…"]})  # bulk: one ingest job per DOI
 ```
 
 `put(kind='paper', …)` mints a **stub only** — it requests the paper
@@ -235,7 +235,7 @@ closure instead of the whole draft.
 one-step way as any other stub, using the DOI/arXiv id the hit carries:
 
 ```python
-put(kind="paper", doi="<doi from the NEW hit>")
+put(kind="paper", args={"doi": "<doi from the NEW hit>"})
 ```
 
 ## Why did a stub disappear from the backlog without a PDF?

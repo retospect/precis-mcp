@@ -102,8 +102,8 @@ Held → keep its `pa<id>` handle. Not held → request it; the stub
 lands and fills in on its own (see [[precis-stubs-help]]):
 
 ```python
-put(kind="paper", doi="<DOI>")
-put(kind="paper", citation="<journal vol, page (year)>")   # no DOI
+put(kind="paper", args={"doi": "<DOI>"})
+put(kind="paper", args={"citation": "<journal vol, page (year)>"})   # no DOI
 ```
 
 ## Find the supporting passage in the cited paper

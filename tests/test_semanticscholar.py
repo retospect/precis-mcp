@@ -354,7 +354,7 @@ def test_topic_search_flags_held_stub_and_new(
     assert "_Corpus:_ NEW" in body
     assert "1 NEW, 1 held, 1 stub" in body
     # Accept-path nudge only shows up when a NEW hit is present.
-    assert "put(kind='paper', doi=" in body
+    assert "put(kind='paper', args={'doi':" in body
 
 
 def test_topic_search_no_new_hits_no_accept_nudge(
@@ -369,7 +369,11 @@ def test_topic_search_no_new_hits_no_accept_nudge(
     )
     resp = s2handler.get(id="only held query")
     assert f"held: pa{held_id}" in resp.body
+    # No NEW hit → no accept-path nudge, under either spelling —
+    # checking only the retired ``doi=`` form would wave the new
+    # ``args={'doi': …}`` prompt through (gr799613 review).
     assert "put(kind='paper', doi=" not in resp.body
+    assert "put(kind='paper', args={'doi':" not in resp.body
 
 
 def test_topic_search_exclude_drops_cited_hit(

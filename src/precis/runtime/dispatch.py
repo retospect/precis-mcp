@@ -75,6 +75,10 @@ from precis.protocol import (
 from precis.response import Response
 from precis.runtime._shared import CROSS_KIND_ALIASES as _CROSS_KIND_ALIASES
 from precis.runtime._shared import CROSS_KIND_WILDCARD as _CROSS_KIND_WILDCARD
+from precis.runtime._shared import (
+    PAPER_QUERIES_DECIDED_KEY as _PAPER_QUERIES_DECIDED_KEY,
+)
+from precis.runtime._shared import Q_STAR_FOLDED_KEY as _Q_STAR_FOLDED_KEY
 from precis.runtime._shared import RESOLVED_FACETS_KEY as _RESOLVED_FACETS_KEY
 from precis.runtime._shared import (
     SOURCE_SEARCH_TRIGGER_LABEL as _SOURCE_SEARCH_TRIGGER_LABEL,
@@ -658,6 +662,24 @@ def _eye_extent(args: dict[str, Any]) -> tuple[str | None, str | None]:
             )
         return extent, reading
     return (str(view), reading) if reading is not None else (None, None)
+
+
+def _has_usable_leg(value: Any) -> bool:
+    """Whether a ``queries=``/``answers=`` value carries at least one leg
+    the fused search could run — a non-blank string that is not the
+    ``'*'`` match-all spelling (gr538071). Empty lists, all-blank lists
+    and all-``'*'`` lists carry nothing; a bare non-blank string counts
+    as one leg (the handlers accept the scalar spelling)."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and value.strip() != "*"
+    try:
+        return any(
+            isinstance(s, str) and bool(s.strip()) and s.strip() != "*" for s in value
+        )
+    except TypeError:
+        return bool(value)
 
 
 def _asks_for_eye(args: dict[str, Any]) -> bool:
@@ -3054,7 +3076,24 @@ class DispatchMixin(RuntimeShape):
                 )
             # ``q='*'`` is the match-all spelling (gr538071): fold
             # before any routing decision (under= listing,
-            # source-search gate) reads it as a real query.
+            # source-search gate) reads it as a real query. The
+            # explicit-match-all marker is captured BEFORE the
+            # bare-``queries=`` promotion runs: a ``'*'`` the promotion
+            # picks from a query list is a query-list entry, folded to
+            # no-query like any other leg — not the caller's explicit
+            # match-all (gr799613 review).
+            explicit_q_star = (
+                isinstance(args.get("q"), str) and args["q"].strip() == "*"
+            )
+            # The promotion decision belongs to dispatch, taken or
+            # declined: mark it so the handler's own promotion sites
+            # stand down on every dispatched call instead of
+            # re-deciding (an omitted kind= defaulted to paper must not
+            # promote — the restriction is explicit-single-paper).
+            args[_PAPER_QUERIES_DECIDED_KEY] = True
+            self._promote_paper_queries(args)
+            if explicit_q_star:
+                args[_Q_STAR_FOLDED_KEY] = True
             args["q"] = fold_match_all_q(args.get("q"))
             note, listing_kinds = self._resolve_under(args)
             canon_state = self._resolve_canon(args)
@@ -3094,6 +3133,124 @@ class DispatchMixin(RuntimeShape):
                 budget_fit=fit_with_note if fit else None,
             )
         return response
+
+    def _promote_paper_queries(self, args: dict[str, Any]) -> None:
+        """A bare ``queries=`` on ``kind='paper'`` promotes its first
+        usable phrasing to ``q`` (gr799613) — decided once, here, ahead
+        of every branch that tests ``q`` (the ``q='*'`` fold, the
+        ``under=`` listing, view validation, caps).
+
+        Only the explicit single ``paper`` kind promotes: ``cfp``,
+        ``datasheet``, ``paper,paper``, wildcards and an omitted ``kind=``
+        (even one dispatch later defaults to paper) keep their queryless
+        contract. Any non-blank ``q`` — ``'*'`` included — is never
+        replaced (the fold records an explicit match-all in
+        :data:`~precis.runtime._shared.Q_STAR_FOLDED_KEY` so the handler's
+        own promotion site reads it back). A ``'*'`` *list entry* is not
+        an explicit match-all: it is the match-all spelling folded to
+        no-query (gr538071), so it can neither take the promoted slot
+        nor ride as a leg — promotion skips it, and an all-``'*'`` list
+        promotes nothing and keeps the queryless refusal. The leg cap
+        binds the list as passed, before blanks and ``'*'`` drop.
+
+        Routes that intercept before the handler and cannot fuse a
+        ``queries=`` leg set keep their own contract: promoting there
+        would turn a one-leg list into an ordinary ``q=`` the shape
+        accepts while a two-leg list still refuses (gr799613 review).
+        ``folder=`` runs the q-only cross-kind fan-out, ``view='stubs'``
+        filters by metadata ``q=``, ``'chase-queue'``/``'dreamable'`` and
+        the ``angle=``/``like=`` spray pick their own seed, the
+        ``keywords``/``meta``/``tags``/``flow`` views don't take fused
+        legs, ``view='count'`` and the ``title=``/``author=`` byline
+        lookup can't express them, ``view='plan'`` only describes the
+        route a single leg would take — each refuses a leftover
+        ``queries=`` exactly as it refuses a caller-passed one, so it
+        sees the list untouched. ``good=True`` joins them: the async
+        deep-search campaign submit is not a ranked search, and
+        precis-search-help limits this promotion to ranked search — a
+        bare ``queries=`` there keeps the campaign's own ``q=``
+        requirement (gr799613 review). ``mode='literal'``/
+        ``'verbatim'`` join them too: those exact-term modes run one
+        single-leg pass in ``search_chunks_multi`` and have nothing to
+        fuse, so promoting would rank the first phrasing and silently
+        drop the rest — the queryless refusal stands instead
+        (gr799613 review).
+        """
+        kind = args.get("kind")
+        k = kind.strip() if isinstance(kind, str) else ""
+        if not k or "," in k or self._expand_kind_code(k) != "paper":
+            return
+        view = str(args.get("view") or "").strip()
+        if view in ("status", "ingest"):
+            from precis.handlers._paper_search import refuse_diagnostic_queries
+            from precis.runtime.search import SearchMixin
+
+            # Refuse before resolving under= or selecting a dated search route.
+            refuse_diagnostic_queries(view, SearchMixin._str_list(args.get("queries")))
+            return
+        q = args.get("q")
+        if q is not None and (not isinstance(q, str) or q.strip()):
+            return
+        extras = args.get(_EXTRAS_KEY)
+        nested = extras if isinstance(extras, dict) else {}
+        if (
+            args.get("folder") is not None
+            or "angle" in args
+            or "like" in args
+            or args.get("title") is not None
+            or args.get("author") is not None
+            # good=True is the async deep-search campaign submit, not a
+            # ranked search — precis-search-help limits the bare-queries=
+            # promotion to ranked search, so the campaign keeps its q=
+            # requirement and refuses the list exactly as before.
+            or bool(args.get("good"))
+            or bool(nested.get("good"))
+            # literal/verbatim run a single-leg pass with nothing to
+            # fuse — promoting would silently drop every leg after the
+            # first, so the queryless refusal stands (gr799613 review).
+            or str(args.get("mode") or nested.get("mode") or "").strip().lower()
+            in ("literal", "verbatim")
+            or view
+            in (
+                "count",
+                "stubs",
+                "chase-queue",
+                "dreamable",
+                "keywords",
+                "meta",
+                "tags",
+                "flow",
+                # The plan renderer describes the route one leg would
+                # take and runs no ranking — promoting a one-entry list
+                # there would pass its unapplied-argument check while a
+                # two-entry list still refused (gr799613 review).
+                "plan",
+            )
+        ):
+            return
+        raw = args.get("queries")
+        if raw is None:
+            return
+        from precis.handlers._paper_search import _BROAD_LEG_CAP
+        from precis.runtime.search import SearchMixin
+
+        # The leg cap binds the caller's raw list — count it before any
+        # blank/'*' drop, so a list padded past the cap with blanks (or
+        # star spellings) still trips it instead of slipping the bound
+        # as a shorter usable list (gr799613 review).
+        n = SearchMixin._raw_leg_count(raw)
+        if n > _BROAD_LEG_CAP:
+            raise BadInput(
+                f"queries= has {n} entries, max {_BROAD_LEG_CAP}",
+                next="pass up to 8 distinct rephrasings; merge the rest",
+            )
+        # A '*' entry is the match-all spelling, folded to no-query
+        # (gr538071) — it can't carry a leg any more than a blank can.
+        legs = [s for s in SearchMixin._str_list(raw) if s != "*"]
+        if not legs:
+            return
+        args["q"] = legs[0]
+        args["queries"] = legs[1:] or None
 
     def _resolve_canon(self, args: dict[str, Any]) -> CanonState | None:
         """``args={'canon': True}`` → the resolved pre-pass (gr548267), or
@@ -3321,6 +3478,15 @@ class DispatchMixin(RuntimeShape):
         if not has_q:
             # The newest-first listing honours only include/exclude_ref_ids;
             # refuse the narrowing args it cannot apply rather than drop them.
+            # ``queries=`` lands here only when nothing usable promoted (an
+            # all-``'*'``/all-blank list) — a real phrasing took the ``q=``
+            # slot upstream and ranks (gr799613 review: the listing used
+            # to answer and silently drop the list). No-op values keep the
+            # listing: ``good=False`` is the default, and an empty or
+            # all-blank/all-``'*'`` leg list carries nothing to fuse, so
+            # the listing honours it by ignoring it — same tolerance the
+            # read-state listing door applies. A list with at least one
+            # usable leg, and a real ``good=True`` submit, still refuse.
             for name in (
                 "since",
                 "until",
@@ -3333,14 +3499,25 @@ class DispatchMixin(RuntimeShape):
                 "scope",
                 "mode",
                 "view",
+                "queries",
+                "answers",
+                "good",
             ):
-                if args.get(name) is not None or (
-                    isinstance(extras, dict) and extras.get(name) is not None
+                value = args.get(name)
+                nested_value = extras.get(name) if isinstance(extras, dict) else None
+                if value is None and nested_value is None:
+                    continue
+                if name == "good":
+                    if not value and not nested_value:
+                        continue
+                elif name in ("queries", "answers") and not (
+                    _has_usable_leg(value) or _has_usable_leg(nested_value)
                 ):
-                    raise BadInput(
-                        f"{name}= is not applied to an under= listing without q=",
-                        next=f"add q= to use {name}=, or drop {name}=",
-                    )
+                    continue
+                raise BadInput(
+                    f"{name}= is not applied to an under= listing without q=",
+                    next=f"add q= to use {name}=, or drop {name}=",
+                )
         note, ids = resolve_under(self.hub, under, axis=axis, depth=depth)
         self._intersect_include_ref_ids(args, set(ids))
         return note, (None if has_q else (kinds,))
@@ -5019,8 +5196,25 @@ class DispatchMixin(RuntimeShape):
 
         # The resolved-facets marker (``uncited=``/``under=`` origins
         # recorded for ``next=`` hint rendering) is dispatch-internal —
-        # never let it reach a handler kwargs gate.
+        # never let it reach a handler kwargs gate. The ``q='*'`` fold
+        # marker is the same kind of channel: popped here and re-injected
+        # only as the private ``_match_all_q`` kwarg, and only on
+        # handlers that declare it (the paper family's bare-``queries=``
+        # promotion gate, gr799613 review) — a caller-chosen query the
+        # fold erased must not read as "no q=". The promotion-decision
+        # marker travels the same channel as ``_paper_queries_decided``
+        # so the handler stands down on dispatched calls instead of
+        # re-deciding (an omitted kind= defaulted to paper never
+        # promotes).
         origins = args.pop(_RESOLVED_FACETS_KEY, None)
+        if args.pop(_Q_STAR_FOLDED_KEY, None) and "_match_all_q" in (
+            _handler_accepted_kwargs(type(handler), verb)
+        ):
+            args["_match_all_q"] = True
+        if args.pop(_PAPER_QUERIES_DECIDED_KEY, None) and "_paper_queries_decided" in (
+            _handler_accepted_kwargs(type(handler), verb)
+        ):
+            args["_paper_queries_decided"] = True
         if (
             origins
             and verb == "search"
@@ -5327,7 +5521,13 @@ class DispatchMixin(RuntimeShape):
                 # options list names only what goes inside args=.
                 core = set(CORE_PARAMS.get(verb, ())) | {"args"}
                 accepted_list = _typed_kwargs(
-                    type(handler), verb, {k for k in accepted_top if k not in core}
+                    type(handler),
+                    verb,
+                    {
+                        k
+                        for k in accepted_top
+                        if k not in core and not k.startswith("_")
+                    },
                 )
                 hint = (
                     f" — {kind}: the title is the first line of text="
@@ -5415,7 +5615,13 @@ class DispatchMixin(RuntimeShape):
                         verb,
                         {
                             "kind": kind,
-                            **drop_wrapper_defaults(verb, swapped_top),
+                            **{
+                                k: v
+                                for k, v in drop_wrapper_defaults(
+                                    verb, swapped_top
+                                ).items()
+                                if not k.startswith("_")
+                            },
                         },
                         top_level=verb_top_level(verb),
                     )

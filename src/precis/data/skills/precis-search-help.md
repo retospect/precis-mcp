@@ -216,11 +216,18 @@ phrasings rises to the top.
 Paper search fuses two top-level params with `q` into one ranked list:
 
 - `queries=[…]` — **rephrasings of the question** (synonyms, broader /
-  narrower framings, sub-questions hiding inside it). Up to 8.
+  narrower framings, sub-questions hiding inside it). Up to 8. On its
+  own (no `q=`) the first phrasing becomes the query leg — `queries=`
+  alone is a valid broad search on the single-paper call
+  (`kind='paper'` or `'pa'`; an omitted `kind=` doesn't count); any
+  other kind set — mixed kinds, a wildcard — still wants `q=` or
+  `tags=`. A `'*'` entry folds to no-query and carries no leg; an
+  all-`'*'` list is refused.
 - `answers=[…]` — **hypothetical answer passages** (HyDE): 1–3 short
   paragraphs written the way you'd expect an *ideal source chunk* to
   read. Often the single biggest lever for technical queries — the
   fake answer lives in "chunk space", not "question space". Up to 8.
+  An `answers=`-only call is refused — a passage is not a question.
 
 ```python
 search(
@@ -245,7 +252,8 @@ Then verify before trusting a hit: read the full chunk
 (`get(id='pc…')`); cite only after confirming context, never off
 the keyword row.
 
-Rules of thumb:
+## Combine broad retrieval with search modes and filters
+
 - Research / triage questions, not exact-string lookups (`mode='lexical'`
   for those).
 - 3–5 `queries` + 1–2 `answers` is plenty; more legs ≠ better.
@@ -260,6 +268,14 @@ Rules of thumb:
   search keeps the broad legs and exclusion filter, and
   `args={'page': 2}` walks the fused per-ref list — repeat the same
   knobs on every page.
+- The bare-`queries=` promotion only applies where the search fuses
+  legs in `hybrid`, `lexical`, or `semantic` mode. This includes ranked
+  paper search with a taxon `under=` filter, keyword navigation, and
+  dated source search. For `folder=`, supply `q=` or `tags=` without
+  `queries=`. For diagnostics (`view='status'` or `'ingest'`) and fixed
+  listings (`'stubs'`, `'count'`, `'chase-queue'`, or `'dreamable'`),
+  drop `queries=`. Supply `q=` for a `good=True` campaign. For
+  `mode='literal'` or `'verbatim'`, supply the single query as `q=`.
 - **Refine rather than continuing** — when the set exceeds one page, use
   `search(kind='paper', q='…', view='toc')` for keyword navigation. Or
   re-issue more specifically (distinctive term, `scope=`, `exclude`) or

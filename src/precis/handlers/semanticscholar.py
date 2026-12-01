@@ -258,7 +258,7 @@ class SemanticScholarHandler(CacheBackedHandler):
             "known paper's citation graph: id='refs:<paper-id>' lists the "
             "papers it cites, id='cites:<paper-id>' the papers citing "
             "it — each row carrying the DOI to feed a "
-            "put(kind='paper', doi=…) acquisition stub. A bare DOI "
+            "put(kind='paper', args={'doi': …}) acquisition stub. A bare DOI "
             "(id='10.x/y' or 'doi:10.x/y') or an arXiv id (id='arxiv:2510.25380' "
             "or a bare '2510.25380') resolves that one paper via the "
             "lookup endpoint. Or walk the "
@@ -509,9 +509,9 @@ class SemanticScholarHandler(CacheBackedHandler):
         lines.append(f"_{counts}._")
         if new_n:
             lines.append(
-                "\nAccept a NEW hit: `put(kind='paper', doi='<doi>')` (or "
-                "`arxiv=`/`title=`) — mints a DREAM:acquire stub the "
-                "fetch_oa worker picks up automatically."
+                "\nAccept a NEW hit: `put(kind='paper', args={'doi': '<doi>'})` "
+                "(or `args={'arxiv': …}`/`title=`) — mints a DREAM:acquire "
+                "stub the fetch_oa worker picks up automatically."
             )
         lines.append("")
         lines.append(f"- {self.attribution}")

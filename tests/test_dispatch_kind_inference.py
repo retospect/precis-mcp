@@ -115,7 +115,7 @@ class TestSkillSlugAndDoi:
             # gr819220: the doors are the viewless get that queues the
             # bounded ingest and the write-side mint.
             assert f"get(kind='paper', id='{DOI}')" in out
-            assert f"put(kind='paper', doi='{DOI}')" in out
+            assert f"put(kind='paper', args={{'doi': '{DOI}'}})" in out
 
     def test_unknown_string_still_reaches_missing_kind(
         self, runtime: PrecisRuntime
