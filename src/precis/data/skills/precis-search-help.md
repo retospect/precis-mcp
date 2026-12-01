@@ -547,8 +547,9 @@ quoted phrase.
 Unscoped `kind='memory'` search never retries with any word on the rendered
 views: it returns the strict result plus "No lexical match contains all query
 words. Try 1–2 distinctive words or quote a shorter phrase." Retry with a
-shorter query. A bare-digit memory `q` (`q='199973'`) matches as a substring
-of the chunk text, so it finds `[me199973]` handle references. The machine recall paths (`view='index'`, the cross-kind
+shorter query. A bare-digit memory `q` (`q='199973'`) or a full handle
+(`q='me199973'`) matches as a substring of the chunk text in lexical, hybrid and
+verbatim modes, so it finds `[me199973]` and `memory:me199973` body citations. The machine recall paths (`view='index'`, the cross-kind
 stream) keep the any-word retry — no human reads the hint there, and a
 paraphrase must still recall.
 

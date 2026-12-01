@@ -64,6 +64,66 @@ def test_memory_search_finds_full_handle_inside_body_url(hub: Hub, mode: str) ->
     assert memory.search(q="me338226", mode=mode, scope="title").result_count == 0
 
 
+@pytest.mark.parametrize("mode", ["lexical", "verbatim", "hybrid"])
+def test_memory_search_finds_handles_behind_token_boundaries(
+    hub: Hub, mode: str
+) -> None:
+    """gr827225: the bracket and colon fixtures cover the cite spellings
+    an agent writes — both emit a ``me41511`` lexeme, so a tsv leg could
+    surface them too; they pin citation coverage, not the discriminating
+    case. That is the path-embedded handle: ``docs/gr827222/inner``
+    indexes as one ``file`` lexeme, so only the substring hunt ever sees
+    ``gr827222``. Every two-char handle code (``gr`` here, not just
+    ``me``) is in scope."""
+    memory = MemoryHandler(hub=hub)
+    bracket = id_of(
+        memory.put(title="Bracket cite", text="Prior evidence: [me41511].").body
+    )
+    colon = id_of(
+        memory.put(title="Colon cite", text="Route memory:me41511 settled this.").body
+    )
+    gripe_path = id_of(
+        memory.put(
+            title="Dup trail", text="Trail lives under docs/gr827222/inner."
+        ).body
+    )
+
+    assert sorted(memory.search(q="me41511", mode=mode).result_ids or []) == sorted(
+        [bracket, colon]
+    )
+    assert memory.search(q="gr827222", mode=mode).result_ids == [gripe_path]
+    if mode == "verbatim":
+        # On these fixtures verbatim hunts the phrase as typed — a
+        # `memory:` cite or bracketed spelling matches only that form
+        # (verbatim also accepts keyword matches in general).
+        assert (memory.search(q="memory:me41511", mode=mode).result_ids or []) == [
+            colon
+        ]
+        assert memory.search(q="[me41511]", mode=mode).result_ids == [bracket]
+    assert memory.search(q="me41511", mode=mode, scope="title").result_count == 0
+
+
+def test_memory_handle_needle_keeps_word_colon_digits_and_scopes(hub: Hub) -> None:
+    """The handle shortcut must not swallow non-handle queries: ``log:123``
+    stays a two-term AND and bare digits keep substring-hunting."""
+    memory = MemoryHandler(hub=hub)
+    hit = id_of(memory.put(title="Log cite", text="see log:123 in the journal").body)
+    digits_only = id_of(
+        memory.put(title="Page cite", text="see page 123 in the journal").body
+    )
+    embedded_digits = id_of(
+        memory.put(title="Digit cite", text="plain wibble123 in the journal").body
+    )
+
+    # `log:123` is not a handle hunt: only the chunk holding both terms.
+    assert memory.search(q="log:123", mode="lexical").result_ids == [hit]
+    # Bare digits still substring-hunt (gr826728 contract) — `wibble123`
+    # indexes as one `numword` lexeme, so a plain tsv leg cannot pass this.
+    assert sorted(memory.search(q="123", mode="lexical").result_ids or []) == sorted(
+        [hit, digits_only, embedded_digits]
+    )
+
+
 def test_memory_hybrid_search_finds_reported_body_terms(hub: Hub) -> None:
     memory = MemoryHandler(hub=hub)
     mid = id_of(
