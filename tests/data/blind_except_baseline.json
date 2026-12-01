@@ -309,7 +309,6 @@
     "src/precis/ingest/add.py::_note_stub_event::Exception": 1,
     "src/precis/ingest/add.py::_note_stub_reconcile_refused::Exception": 1,
     "src/precis/ingest/add.py::_stub_identity_verdict::Exception": 1,
-    "src/precis/ingest/crossref_citation.py::_fetch_items::Exception": 1,
     "src/precis/ingest/doi_fetch.py::_default_search_fn::Exception": 1,
     "src/precis/ingest/doi_registry.py::resolve_registry_doi::Exception": 3,
     "src/precis/ingest/draft_export_guard.py::read_pdf_info::Exception": 1,

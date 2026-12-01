@@ -239,13 +239,20 @@ def _photo_timestamp(path: Path) -> datetime:
                 try:
                     raw = exif.get_ifd(0x8769).get(36867)
                 except Exception:
+                    log.debug(
+                        "pres_photos: no EXIF IFD timestamp in %s", path, exc_info=True
+                    )
                     raw = None
             if raw is None:
                 raw = exif.get(306)  # DateTime in the base IFD
         if raw:
             return datetime.strptime(str(raw), "%Y:%m:%d %H:%M:%S").replace(tzinfo=UTC)
     except Exception:
-        pass
+        log.debug(
+            "pres_photos: EXIF timestamp unreadable in %s; using mtime",
+            path,
+            exc_info=True,
+        )
     return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
 
 
@@ -451,7 +458,9 @@ def _slide_image(photo: TalkPhoto) -> tuple[str | None, str | None]:
         jpeg = _jpeg_bytes(photo.path, max_px=_SLIDE_IMAGE_MAX_PX)
         return base64.b64encode(jpeg).decode("ascii"), "image/jpeg"
     except Exception:
-        log.warning("pres_photos: cannot encode slide image %s", photo.path)
+        log.warning(
+            "pres_photos: cannot encode slide image %s", photo.path, exc_info=True
+        )
         return None, None
 
 
