@@ -532,6 +532,14 @@ session start).
 
 ## Seams — where changes concentrate
 
+Search domains resolve through `runtime.scope.current_domain`. For
+streamable HTTP, set `PRECIS_MCP_TOKEN_DOMAINS` to a JSON object mapping
+lowercase SHA-256 digests of existing bearer tokens to registered domain
+names. Hash the token bytes without the `Bearer ` prefix or a trailing
+newline. The binding is applied after authentication. Unmapped callers use
+`PRECIS_DOMAIN` or the unrestricted `all` default. Jobs may supply
+`params.domain` for their process overlay.
+
 Structure atom addresses use model-wide numbers. The atoms and validation
 views derive names from the live element and number. Saved recipes, graph
 operands and run evidence can still resolve their older atom aliases.

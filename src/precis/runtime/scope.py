@@ -50,18 +50,16 @@ ruling gr604579, 2026-11-09; a DB-resident settings kind lands only if
 operators need to edit it). :func:`current_domain` resolves, beside
 :func:`current_scope`:
 
-1. the connection token's bound domain — fencing slice 4 wires the
-   shared streamable-http server's token gate to
-   :data:`_request_domain`, same per-request seam the read scope takes;
+1. the connection token's bound domain — the streamable HTTP bearer gate
+   stamps its configured domain on the authenticated request, and the
+   SDK request handler binds it through :func:`request_domain`;
 2. ``PRECIS_DOMAIN`` — the process env overlay the envelope exports;
 3. the default ``'all'``.
 
-``'all'`` leaves every axis ``None`` (unrestricted), which is
-byte-identical to today: the slice ships the model and resolution dark,
-and nothing consumes a domain's axes until the fencing slices that
-follow — the fan-out kinds fence first (gr572720), then the ``spaces``
-axis (gr572723): ``search(kind='memory')`` on a bounded domain defaults
-to the domain's ``SPACE:`` set, and a caller's ``SPACE:`` tag wins. An
+``'all'`` leaves every axis ``None`` (unrestricted). Domains supply
+defaults for cross-kind fan-out, skill discovery and memory ``SPACE:``
+filters. An explicit kind, family or ``SPACE:`` tag overrides its
+respective default. An
 env value naming no registry entry raises — a typo must fail loud,
 never silently widen to ``'all'``. A ``Domain`` naming an unknown kind /
 family / space raises ``ValueError`` from ``__post_init__``, so a bad
@@ -309,8 +307,8 @@ DOMAINS: dict[str, Domain] = {
     "repo-dev": Domain(name="repo-dev", spaces=frozenset({"repo-dev"})),
 }
 
-#: The connection token's bound domain (fencing slice 4): the shared
-#: streamable-http server binds it per request through
+#: The connection token's bound domain: the shared streamable HTTP
+#: server binds it per request through
 #: :func:`request_domain`; ``None`` falls through to the process overlay.
 _request_domain: ContextVar[Domain | None] = ContextVar(
     "precis_runtime_request_domain", default=None
@@ -320,9 +318,7 @@ _request_domain: ContextVar[Domain | None] = ContextVar(
 @contextmanager
 def request_domain(domain: Domain | None) -> Iterator[None]:
     """Bind ``domain`` for the current request's task — the per-request
-    seam the shared server's token gate uses (fencing slice 4), same
-    shape as the read scope's request source. ``None`` clears to the
-    process overlay."""
+    seam the shared server uses. ``None`` clears to the process overlay."""
     token = _request_domain.set(domain)
     try:
         yield

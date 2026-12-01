@@ -36,6 +36,10 @@ Personal tokens permit the registered private-kind calls and each kind's
 exact help read; the request boundary refuses other tools, resources and
 prompts.
 
+The same request seam carries search defaults. The bearer gate stamps a
+domain only after authentication, and the SDK handler binds it before any
+tool offload. A session or middleware task cannot supply a stale domain.
+
 Seven tools — `get`, `search`, `put`, `edit`, `delete`, `tag`, `link`
 — are registered as plain sync functions in
 :mod:`precis.tools` (the rest of the codebase — runtime, store,
@@ -127,6 +131,7 @@ from precis.utils.walk_budget import FILE_WALK_BUDGET_S
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+    from precis.runtime.scope import Domain
     from precis.users import WebUser
 
 # mcp 1.27.0's ``FuncMetadata.convert_result`` validates
@@ -1865,10 +1870,12 @@ def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
                 # Prompts and resources can bypass tools/core, so bind the
                 # resolved-kind gate around the SDK handler as well.
                 from precis.runtime.dispatch import _KIND_GATE
+                from precis.runtime.scope import request_domain
 
                 gate_token = _KIND_GATE.set(core._capability_kind_gate(ctx))
                 try:
-                    result = await handler(request)
+                    with request_domain(core._asgi_scope(ctx).get(_SCOPE_DOMAIN)):
+                        result = await handler(request)
                 finally:
                     _KIND_GATE.reset(gate_token)
             if (
@@ -2546,6 +2553,36 @@ def _sdk_session_ownership_supported() -> bool:
         return False
 
 
+_TOKEN_DOMAINS_ENV = "PRECIS_MCP_TOKEN_DOMAINS"
+_SCOPE_DOMAIN = "precis.domain"
+
+
+def _token_domains(raw: str) -> dict[str, Domain]:
+    """Resolve operator-supplied SHA-256 bearer digests at startup."""
+    from precis.runtime.scope import DOMAINS
+
+    if not raw.strip():
+        return {}
+    error = (
+        f"{_TOKEN_DOMAINS_ENV} must be a JSON object mapping lowercase SHA-256 "
+        f"bearer digests to registered domains ({', '.join(sorted(DOMAINS))})"
+    )
+    try:
+        bindings = json.loads(raw)
+    except ValueError:
+        raise ValueError(error) from None
+    if not isinstance(bindings, dict):
+        raise ValueError(error)
+    domains = {}
+    for digest, name in bindings.items():
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(error)
+        if not isinstance(name, str) or name not in DOMAINS:
+            raise ValueError(error)
+        domains[digest] = DOMAINS[name]
+    return domains
+
+
 def _install_token_auth(
     app: Any,
     *,
@@ -2612,6 +2649,11 @@ def _install_token_auth(
     from precis.oauth import store as oauth_store
     from precis.oauth_transport import challenge, metadata, metadata_path
 
+    domains = (
+        _token_domains(os.environ.get(_TOKEN_DOMAINS_ENV, ""))
+        if personal_path is not None
+        else {}
+    )
     accepted = (
         frozenset(mcp_identity.CREDENTIAL_CLASSES) if classes is None else classes
     )
@@ -2652,6 +2694,7 @@ def _install_token_auth(
                 return
             for key in (
                 _STARTUP_STORE,
+                _SCOPE_DOMAIN,
                 mcp_identity.SCOPE_USER_ID,
                 mcp_identity.SCOPE_TOKEN_ID,
                 mcp_identity.SCOPE_OAUTH_IDENTITY,
@@ -2834,6 +2877,13 @@ def _install_token_auth(
             *,
             subject: str | None = None,
         ) -> None:
+            if domains and scope.get("path") == personal_path:
+                # This path is reached only after a credential has validated.
+                header = Headers(scope=scope)["authorization"]
+                raw = header.removeprefix("Bearer ")
+                domain = domains.get(hashlib.sha256(raw.encode("latin-1")).hexdigest())
+                if domain is not None:
+                    scope[_SCOPE_DOMAIN] = domain
             # The SDK compares client_id + issuer + subject with the
             # owner recorded when it minted the session. No raw bearer
             # is copied into SDK contexts or reusable session objects.

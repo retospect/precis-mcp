@@ -110,6 +110,12 @@ the first attempt's database budget at two seconds leaves both tiers time
 for a fresh checkout and lexical query within their respective windows.
 Explicit kind lists and modes preserve the selected search semantics.
 
+Domains supply search defaults for kinds, skill families and memory spaces.
+The shared HTTP server binds the authenticated bearer's configured domain
+inside each SDK request, where worker threads inherit it. Spawned callers
+can use the process overlay instead. Credential checks remain independent
+of these defaults.
+
 Single-kind dispatch retries an explicit semantic search once as hybrid
 after a query embedding error so deduplication can still use lexical
 candidates. The response reports query embedding recovery or discloses

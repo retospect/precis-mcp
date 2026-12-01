@@ -14,6 +14,9 @@ skip) and that per-request authentication still holds with no
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -21,6 +24,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 from precis import principal, server, slice_tokens
+from precis.runtime.scope import DOMAIN_ENV, current_domain
 from precis.store import ChunkInsert, Store
 from precis.tools import core
 from precis.utils import handle_registry
@@ -159,6 +163,97 @@ async def _call(
             "params": {"name": verb, "arguments": arguments},
         },
     )
+
+
+@pytest.mark.parametrize("stateless", [False, True])
+def test_authenticated_domain_reaches_tool_worker(
+    stateless: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    install = "install-test-token"
+    fallback = slice_tokens.mint(tmp_path, "td42")
+    unrestricted = slice_tokens.mint(tmp_path, "td43")
+    unknown = "unrecognized-test-token"
+    bindings = {
+        hashlib.sha256(token.encode()).hexdigest(): domain
+        for token, domain in [(install, "pcb"), (unrestricted, "all"), (unknown, "pcb")]
+    }
+    monkeypatch.setenv(server._TOKEN_DOMAINS_ENV, json.dumps(bindings))
+    monkeypatch.setenv(DOMAIN_ENV, "repo-dev")
+    mcp = FastMCP(
+        "domain-test",
+        json_response=True,
+        stateless_http=stateless,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        ),
+    )
+
+    def domain_probe() -> str:
+        return current_domain().name
+
+    mcp.tool(structured_output=False)(server._offload_sync(domain_probe))
+    server._install_personal_scope_gate(mcp)
+    app = mcp.streamable_http_app()
+    server._install_token_auth(app, token=install, slice_dir=tmp_path)
+
+    async def probe(client: httpx.AsyncClient, bearer: str, expected: str) -> None:
+        headers = _headers(bearer)
+        if not stateless:
+            init = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "domain-test", "version": "1"},
+                    },
+                },
+            )
+            assert init.status_code == 200, init.text
+            headers["Mcp-Session-Id"] = init.headers["Mcp-Session-Id"]
+            initialized = await client.post(
+                "/mcp",
+                headers=headers,
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            )
+            assert initialized.status_code == 202, initialized.text
+        result = await client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "domain_probe", "arguments": {}},
+            },
+        )
+        assert result.status_code == 200, result.text
+        assert result.json()["result"]["content"][0]["text"] == expected
+
+    async def exercise() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost",
+            ) as client,
+        ):
+            await asyncio.gather(
+                probe(client, install, "pcb"),
+                probe(client, fallback, "repo-dev"),
+                probe(client, unrestricted, "all"),
+            )
+            denied = await _call(client, unknown, 3, "domain_probe", {})
+            assert denied.status_code == 401
+
+    asyncio.run(exercise())
+    assert current_domain().name == "repo-dev"
 
 
 def test_stateless_requests_authenticate_and_share_owner_receipts(

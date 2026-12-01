@@ -116,6 +116,19 @@ def test_install_token_auth_accepts_correct_token() -> None:
     assert resp.text == "ok"
 
 
+@pytest.mark.parametrize(
+    "bindings",
+    ["{secret", "[]", '{"secret": "pcb"}', json.dumps({"a" * 64: "secret"})],
+)
+def test_malformed_domain_bindings_refuse_startup_without_echo(
+    bindings: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(server._TOKEN_DOMAINS_ENV, bindings)
+    with pytest.raises(ValueError, match=server._TOKEN_DOMAINS_ENV) as error:
+        server._install_token_auth(_tiny_app(), token="test-token")
+    assert "secret" not in str(error.value)
+
+
 # ── per-slice bearer grants (gr543694) ─────────────────────────────
 
 
