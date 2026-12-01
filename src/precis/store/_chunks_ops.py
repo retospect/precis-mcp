@@ -1362,11 +1362,19 @@ class ChunkStore:
         cap: int | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        include_speculative: bool = False,
     ) -> int:
         """Count chunks matching the lexical filter (no LIMIT unless ``cap``). Companion
         to :meth:`search_chunks_lexical` for the "N of K" header — same
-        WHERE clause (noise-floor guard, ``card_kinds`` opt-in) so the
-        header matches the search's exact universe. ``lexical_info_out``
+        WHERE clause (noise-floor guard, ``card_kinds`` opt-in, and the
+        ``DREAM:speculative`` / ``ORIGIN:wikipedia`` / ``STATUS:refuted``
+        fences) so the header matches the search's exact universe: a
+        fenced chunk that matches the query must not count toward a
+        total it can never appear in (gr826274 — same mirror contract
+        ``count_chunks_keywords`` already documents).
+        ``include_speculative`` lifts the speculative fence exactly like
+        the search legs' opt-in, for callers probing what the fence hid.
+        ``lexical_info_out``
         receives ``or_fallback`` even when the retry also finds zero rows.
         ``or_skipped`` marks a strict miss where kind policy skipped the retry.
         Callers that omit it retain the integer-only count API.
@@ -1428,6 +1436,15 @@ class ChunkStore:
             ex_frag, ex_params = build_tag_filter([ex_tag], ref_alias="r")
             clauses.append(f"NOT ({ex_frag})")
             params.extend(ex_params)
+        # The fences ``search_chunks_lexical`` applies — the count's
+        # universe must mirror the search's, or a fenced chunk counts
+        # toward a header total it can never appear in.
+        if self._fence_speculative(tags, include_speculative):
+            clauses.append(speculative_fence("r"))
+        if self._fence_wiki(tags, kind):
+            clauses.append(wiki_fence("r"))
+        if self._fence_refuted(tags):
+            clauses.append(refuted_fence("r"))
         if exclude_ref_ids:
             params.append(list(exclude_ref_ids))
             clauses.append("c.ref_id <> ALL(%s)")
@@ -1501,6 +1518,7 @@ class ChunkStore:
         kinds: list[str] | None = None,
         scope_ref_id: int | None = None,
         tags: list[str] | None = None,
+        exclude_tags: list[str] | None = None,
         exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         card_kinds: tuple[str, ...] | None = None,
@@ -1562,6 +1580,10 @@ class ChunkStore:
         if tag_frag:
             clauses.append(tag_frag)
             params.extend(tag_params)
+        for ex_tag in exclude_tags or []:
+            ex_frag, ex_params = build_tag_filter([ex_tag], ref_alias="r")
+            clauses.append(f"NOT ({ex_frag})")
+            params.extend(ex_params)
         clauses.append(secret_fence("r", path="search"))
         if self._fence_speculative(tags, include_speculative):
             clauses.append(speculative_fence("r"))
@@ -2056,6 +2078,99 @@ class ChunkStore:
         needle = q.strip()
         if not needle:
             return []
+        clauses, params = self._literal_search_where(
+            needle,
+            kind=kind,
+            kinds=kinds,
+            created_from=created_from,
+            created_to=created_to,
+            scope_ref_id=scope_ref_id,
+            tags=tags,
+            exclude_tags=exclude_tags,
+            exclude_ref_ids=exclude_ref_ids,
+            include_ref_ids=include_ref_ids,
+            include_speculative=include_speculative,
+            year_from=year_from,
+            year_to=year_to,
+            chunk_kinds=chunk_kinds,
+            chunk_ids=chunk_ids,
+            card_kinds=card_kinds,
+            has_body=has_body,
+        )
+        params.append(limit)
+        params.append(offset)
+
+        proj = _CHUNK_PROJ.format(embedding="NULL::vector")
+        sql = (
+            f"SELECT {proj}, {_REFS_COLS_ALIASED}, 0.0::float AS rank "
+            "FROM chunks c "
+            "JOIN refs r ON r.ref_id = c.ref_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY c.chunk_id DESC LIMIT %s OFFSET %s"
+        )
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_unpack_search_row(r) for r in rows]
+
+    def count_chunks_literal(
+        self,
+        *,
+        q: str,
+        kind: str,
+        tags: list[str] | None = None,
+        exclude_tags: list[str] | None = None,
+        exclude_ref_ids: list[int] | None = None,
+        include_ref_ids: list[int] | None = None,
+        include_speculative: bool = False,
+        card_kinds: tuple[str, ...] | None = None,
+        chunk_kinds: list[str] | None = None,
+    ) -> int:
+        """Count distinct refs in the literal search pool before pagination."""
+        needle = q.strip()
+        if not needle:
+            return 0
+        clauses, params = self._literal_search_where(
+            needle,
+            kind=kind,
+            tags=tags,
+            exclude_tags=exclude_tags,
+            exclude_ref_ids=exclude_ref_ids,
+            include_ref_ids=include_ref_ids,
+            include_speculative=include_speculative,
+            card_kinds=card_kinds,
+            chunk_kinds=chunk_kinds,
+        )
+        sql = (
+            "SELECT count(DISTINCT c.ref_id) FROM chunks c "
+            "JOIN refs r ON r.ref_id = c.ref_id "
+            f"WHERE {' AND '.join(clauses)}"
+        )
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, params).fetchone()
+        assert row is not None
+        return int(row[0])
+
+    def _literal_search_where(
+        self,
+        needle: str,
+        *,
+        kind: str | None = None,
+        kinds: list[str] | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        scope_ref_id: int | None = None,
+        tags: list[str] | None = None,
+        exclude_tags: list[str] | None = None,
+        exclude_ref_ids: list[int] | None = None,
+        include_ref_ids: list[int] | None = None,
+        include_speculative: bool = False,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        chunk_kinds: list[str] | None = None,
+        chunk_ids: list[int] | None = None,
+        card_kinds: tuple[str, ...] | None = None,
+        has_body: bool | None = None,
+    ) -> tuple[list[str], list[Any]]:
         pattern = _ilike_contains(needle)
         clauses = [
             "r.retired_at IS NULL",
@@ -2100,20 +2215,7 @@ class ChunkStore:
         if include_ref_ids is not None:
             params.append(list(include_ref_ids))
             clauses.append("c.ref_id = ANY(%s)")
-        params.append(limit)
-        params.append(offset)
-
-        proj = _CHUNK_PROJ.format(embedding="NULL::vector")
-        sql = (
-            f"SELECT {proj}, {_REFS_COLS_ALIASED}, 0.0::float AS rank "
-            "FROM chunks c "
-            "JOIN refs r ON r.ref_id = c.ref_id "
-            f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY c.chunk_id DESC LIMIT %s OFFSET %s"
-        )
-        with self.pool.connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [_unpack_search_row(r) for r in rows]
+        return clauses, params
 
     def search_chunks_semantic(
         self,

@@ -85,6 +85,22 @@ def test_domain_default_keeps_search_inside_the_space(
     assert "domain=repo-dev" in body and "the door" in body
 
 
+def test_domain_footer_counts_opted_in_speculative_matches(
+    handler: MemoryHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for space in ("repo-dev", "research"):
+        handler.put(
+            text=f"{_TOKEN} speculative note in {space}",
+            tags=[f"SPACE:{space}", "DREAM:speculative"],
+        )
+    monkeypatch.setenv(scope_mod.DOMAIN_ENV, "repo-dev")
+
+    fenced = handler.search(q=_TOKEN, mode="lexical")
+    assert "outside SPACE:repo-dev" not in fenced.body
+    lifted = handler.search(q=_TOKEN, mode="lexical", include_speculative=True)
+    assert "1 memory entry outside SPACE:repo-dev" in lifted.body
+
+
 def test_caller_space_tag_wins(
     handler: MemoryHandler, monkeypatch: pytest.MonkeyPatch
 ) -> None:

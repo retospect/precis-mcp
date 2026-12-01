@@ -95,7 +95,10 @@ matching memories, the retirement reason, known successors and the lexical
 query to replay. The first pass also queues earlier retirements with
 matching mentions.
 
-Replay the query at pickup, verify the live successor and use anchored edits
+At pickup, page through the lexical replay with
+`args={'include_speculative': True}` so it covers speculative memories too.
+Add the flag yourself if an older todo omits it.
+Verify the live successor and use anchored edits
 to preserve the previous wording in history. If the ref has no successor,
 remove its handle while preserving the claim. Check the context of a split
 or linked successor map before choosing a replacement. Ask before changing

@@ -65,7 +65,16 @@ def test_retirement_files_one_replayable_todo_for_all_matches(store: Store) -> N
             (handle,),
         ).fetchall()
     meta, text = row
-    assert meta["search"] == {"kind": "memory", "q": handle, "mode": "lexical"}
+    assert meta["search"] == {
+        "kind": "memory",
+        "q": handle,
+        "mode": "lexical",
+        "args": {"include_speculative": True},
+    }
+    assert (
+        f"`search(kind='memory', q={handle!r}, mode='lexical', "
+        "args={'include_speculative': True})`"
+    ) in text
     assert meta["retirement_reason"] == "Split by topic"
     assert set(meta["successors"]) == {f"me{ref.id}" for ref in successors}
     assert {line for line in text.splitlines() if line.startswith("- ")} == {

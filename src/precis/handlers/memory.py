@@ -5567,6 +5567,7 @@ class MemoryHandler(AuditedRetirementHandler):
         id_max: int | str | None = None,
         detector: str | None = None,
         members: bool | str | None = None,
+        include_speculative: bool = False,
         **kw: Any,
     ) -> Response:
         """Memory search. An unscoped query whose hits cluster in one hub or
@@ -5594,7 +5595,13 @@ class MemoryHandler(AuditedRetirementHandler):
         A domain-bound connection defaults to the domain's ``SPACE:``
         set when ``tags=`` names no ``SPACE:`` axis (gr572723); a
         caller-supplied ``SPACE:`` tag wins, and the footer names the
-        door when the default dropped hits."""
+        door when the default dropped hits.
+
+        ``args={'include_speculative': True}`` lifts the
+        ``DREAM:speculative`` fence on the hit paths — the spell a
+        retired-handle sweep needs to see every live mention
+        (gr826274). When the fence hides hits the render names the
+        door."""
         if group_by is not None and view != "count":
             raise BadInput(
                 "group_by= only applies to view='count'",
@@ -5872,6 +5879,7 @@ class MemoryHandler(AuditedRetirementHandler):
             depth=depth,
             id_min=id_lo,
             id_max=id_hi,
+            include_speculative=include_speculative,
             **kw,
         )
         if (
@@ -5921,6 +5929,7 @@ class MemoryHandler(AuditedRetirementHandler):
             id_max=id_hi,
             created_after=created_after,
             created_before=created_before,
+            include_speculative=include_speculative,
         )
 
     def _domain_space_default(
@@ -5984,6 +5993,7 @@ class MemoryHandler(AuditedRetirementHandler):
         id_max: int | None = None,
         created_after: datetime | None = None,
         created_before: datetime | None = None,
+        include_speculative: bool = False,
     ) -> Response:
         """Append the gr572723 footer: name the door when the domain's
         default ``SPACE:`` filter dropped hits. ``before``/``after`` are
@@ -6017,6 +6027,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     include_ref_ids=before_ids,
                     exclude_ref_ids=exclude_ref_ids,
                     distinct_refs=True,
+                    include_speculative=include_speculative,
                 )
                 kept = self.store.chunks.count_chunks_lexical(
                     q=folded,
@@ -6025,6 +6036,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     include_ref_ids=after_ids,
                     exclude_ref_ids=exclude_ref_ids,
                     distinct_refs=True,
+                    include_speculative=include_speculative,
                 )
             else:
                 total = self.store.count_refs(
@@ -6121,6 +6133,7 @@ class MemoryHandler(AuditedRetirementHandler):
         depth: int | str | None = None,
         id_min: int | None = None,
         id_max: int | None = None,
+        include_speculative: bool = False,
         **_kw: Any,
     ) -> Response:
         """Body-chunk search; ``view='index'`` renders hits as index bullets.
@@ -6173,6 +6186,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 chunk_scope=chunk_scope,
                 id_min=id_min,
                 id_max=id_max,
+                include_speculative=include_speculative,
                 **_kw,
             )
         if view != "index":
@@ -6235,6 +6249,7 @@ class MemoryHandler(AuditedRetirementHandler):
             chunk_scope=chunk_scope,
             hard_cut=True,
             rerank=True,
+            include_speculative=include_speculative,
         )
         search_trace.page(
             [search_trace.ref_handle(ref, block) for block, ref, _ in hits],

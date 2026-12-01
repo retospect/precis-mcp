@@ -9,7 +9,9 @@ block-search paths plus the pure fence-decision helper.
 
 from __future__ import annotations
 
+from precis.dispatch import Hub
 from precis.embedder import MockEmbedder
+from precis.handlers.memory import MemoryHandler
 from precis.store import ChunkInsert, Store
 from precis.store._chunks_ops import ChunkStore
 from precis.store._tag_filter import (
@@ -147,3 +149,91 @@ def test_fused_include_flag_shows_both(store: Store) -> None:
         )
     }
     assert {plain, spec} <= ids
+
+
+# ── count mirror + the search-surface door (gr826274) ─────────────
+
+
+def test_count_chunks_lexical_fences_speculative(store: Store) -> None:
+    # gr826274: the lexical count mirrors search_chunks_lexical's
+    # fences — a speculative chunk counting toward the "N of K" total
+    # while the fence hides it from results is the same over-claim
+    # gr311338 removed from the verbatim count.
+    _memory(store, "quantum annealing notes", speculative=False)
+    _memory(store, "quantum annealing inspiration", speculative=True)
+    assert store.chunks.count_chunks_lexical(q="quantum", kind="memory") == 1
+    assert (
+        store.chunks.count_chunks_lexical(
+            q="quantum", kind="memory", include_speculative=True
+        )
+        == 2
+    )
+
+
+def test_search_names_the_speculative_door(hub: Hub) -> None:
+    """gr826274: a memory search that misses only because the
+    ``DREAM:speculative`` fence hid live refs names the door instead of
+    answering a bare "no memory entries match" — the retired-handle
+    sweep's silent-skip failure mode."""
+    handler = MemoryHandler(hub=hub)
+    handler.put(
+        text="the retired handle me999999 still matters here",
+        tags=["DREAM:speculative"],
+    )
+    r = handler.search(q="me999999", mode="lexical")
+    assert "no memory entries match" in r.body
+    assert "speculative" in r.body
+    assert "include_speculative" in r.body
+
+    # The door the banner names actually opens it.
+    lifted = handler.search(q="me999999", mode="lexical", include_speculative=True)
+    assert "no memory entries match" not in lifted.body
+    assert "hidden" not in lifted.body
+
+
+def test_search_verbatim_names_the_door(hub: Hub) -> None:
+    """The verbatim leg's fenced-hidden hits get the same banner."""
+    handler = MemoryHandler(hub=hub)
+    handler.put(
+        text="literal substring me999997 inside",
+        tags=["DREAM:speculative"],
+    )
+    r = handler.search(q="me999997", mode="verbatim")
+    assert "no memory entries match" in r.body
+    assert "include_speculative" in r.body
+    lifted = handler.search(q="me999997", mode="verbatim", include_speculative=True)
+    assert "no memory entries match" not in lifted.body
+
+
+def test_literal_banner_counts_text_and_skips_derived_keywords(hub: Hub) -> None:
+    store = hub.live_store
+    handler = MemoryHandler(hub=hub)
+    keyword_only = _memory(store, "A dream about annealing", speculative=True)
+    literal = _memory(store, "Embedded handle prefixme999996", speculative=True)
+    with store.tx() as conn:
+        conn.execute(
+            "UPDATE chunks SET keywords = %s WHERE ref_id = %s",
+            (["me999996"], keyword_only),
+        )
+
+    fenced = handler.search(q="me999996", mode="literal")
+    assert "1 speculative entry hidden" in fenced.body
+    lifted = handler.search(q="me999996", mode="literal", include_speculative=True)
+    assert set(lifted.result_ids or ()) == {literal}
+    verbatim = handler.search(q="me999996", mode="verbatim", include_speculative=True)
+    assert set(verbatim.result_ids or ()) == {keyword_only, literal}
+
+
+def test_search_hidden_banner_on_partial_results(hub: Hub) -> None:
+    """A page that found some refs still reports the fenced ones —
+    the sweep's "found 3 of 4" trust gap."""
+    handler = MemoryHandler(hub=hub)
+    handler.put(text="me999998 reference in an authoritative note")
+    handler.put(
+        text="me999998 reference in a dream note",
+        tags=["DREAM:speculative"],
+    )
+    r = handler.search(q="me999998", mode="lexical")
+    assert "no memory entries match" not in r.body
+    assert "1 speculative entry hidden" in r.body
+    assert "include_speculative" in r.body

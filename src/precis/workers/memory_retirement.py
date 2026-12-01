@@ -2,7 +2,8 @@
 
 The retirement trigger records only the ref and its retirement timestamp.
 This pass searches public live memories and files one todo per retirement.
-The todo retains the lexical query so gardening can recheck at pickup.
+The todo retains the lexical query and opts in to speculative memories so
+the default recall fence cannot hide live mentions during replay.
 """
 
 from __future__ import annotations
@@ -116,8 +117,15 @@ def _file_todo(
 ) -> None:
     successors = _successors(store, conn, ref_id)
     reason = reason or ("Superseded." if successors else "No reason recorded.")
-    search = {"kind": "memory", "q": handle, "mode": "lexical"}
-    replay = f"search(kind='memory', q={handle!r}, mode='lexical')"
+    search = {
+        "kind": "memory",
+        "q": handle,
+        "mode": "lexical",
+        "args": {"include_speculative": True},
+    }
+    replay = (
+        f"search(kind='memory', q={handle!r}, mode='lexical', args={search['args']!r})"
+    )
     body = "\n".join(
         [
             f"Retired handle: `{handle}`.",

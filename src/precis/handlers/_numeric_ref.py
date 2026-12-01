@@ -105,7 +105,7 @@ from precis.store._search_cut import (
     fold_enabled,
     semantic_fold_distance,
 )
-from precis.store._tag_filter import tag_filter_echo
+from precis.store._tag_filter import is_speculative_tag, tag_filter_echo
 from precis.store.types import _KIND_STATUS_VALUES, EdgeProposal
 from precis.utils import handle_registry, record_frame, search_trace, tag_chips
 from precis.utils.embed_query import query_vec_for
@@ -1705,6 +1705,12 @@ class NumericRefHandler(Handler):
         # Pre-validated by the kind (memory: 'title' | 'body'); see
         # :meth:`_best_body_hits`.
         chunk_scope: str | None = None,
+        # ``args={'include_speculative': True}`` — lift the
+        # ``DREAM:speculative`` fence on the body-chunk search legs so a
+        # reference sweep sees every live mention, not just
+        # authoritative ones (gr826274). Applies to kinds whose prose
+        # lives in chunks (``search_body_chunks``); a no-op elsewhere.
+        include_speculative: bool = False,
         # ``args={'id_min': N}`` / ``args={'id_max': M}`` — bound the
         # result set to a ref-id range (gr514477: enumerate open gripes
         # "since id N"). Applies on every path: SQL on the listing and
@@ -2113,6 +2119,7 @@ class NumericRefHandler(Handler):
                 include_ref_ids=include_ref_ids,
                 chunk_scope=chunk_scope,
                 compact=compact,
+                include_speculative=include_speculative,
             )
 
         # Title lexical fused with a hybrid block leg (see
@@ -3886,6 +3893,7 @@ class NumericRefHandler(Handler):
         query_vec: list[float] | None = None,
         rerank: bool = False,
         lexical_info_out: dict[str, bool] | None = None,
+        include_speculative: bool = False,
     ) -> tuple[
         list[tuple[Any, Ref, float]],
         int,
@@ -3978,6 +3986,7 @@ class NumericRefHandler(Handler):
             card_kinds=card_kinds,
             chunk_kinds=chunk_kinds,
             fold_info_out=fold_info if rerank or not hard_cut else None,
+            include_speculative=include_speculative,
         )
         # ``raw`` is most-relevant first in every mode; the score's direction
         # is not (semantic is a distance), so keep each ref's first block and
@@ -4031,6 +4040,7 @@ class NumericRefHandler(Handler):
                 include_ref_ids=include_ref_ids,
                 card_kinds=card_kinds,
                 chunk_kinds=chunk_kinds,
+                include_speculative=include_speculative,
             ),
             len(ordered),
         )
@@ -4048,6 +4058,81 @@ class NumericRefHandler(Handler):
         ``k``. Default: unchanged. Runs only when :attr:`fused_rerank`."""
         return pool, 0
 
+    def _speculative_hidden(
+        self,
+        *,
+        q: str,
+        mode: str | None,
+        tags: list[str] | None,
+        exclude_tags: list[str] | None,
+        exclude_ref_ids: list[int] | None,
+        include_ref_ids: list[int] | None,
+        chunk_scope: str | None,
+        include_speculative: bool,
+    ) -> int:
+        """Distinct refs the ``DREAM:speculative`` fence hid from a body
+        search — the probe behind the "hidden" banner (gr826274).
+
+        0 when the fence already lifted (``include_speculative=True`` or
+        the caller named the tag in ``tags=`` — that spelling searches
+        *only* speculative refs, so nothing is hidden). The count
+        mirrors the literal and verbatim predicates and uses the lexical
+        tsquery for ranked modes. Semantic-only hits can escape this
+        probe. Fail-soft: a probe error hides the banner.
+        """
+        if include_speculative or any(is_speculative_tag(t) for t in tags or []):
+            return 0
+        card_kinds = None if chunk_scope == "body" else self.search_card_kinds
+        chunk_kinds = (
+            list(card_kinds) if chunk_scope == "title" and card_kinds else None
+        )
+        m = (mode or "hybrid").strip().lower()
+
+        def _count(include: bool) -> int:
+            if m == "literal":
+                return self.store.chunks.count_chunks_literal(
+                    q=q,
+                    kind=self.kind,
+                    tags=tags,
+                    exclude_tags=exclude_tags,
+                    exclude_ref_ids=exclude_ref_ids,
+                    include_ref_ids=include_ref_ids,
+                    card_kinds=card_kinds,
+                    chunk_kinds=chunk_kinds,
+                    include_speculative=include,
+                )
+            if m == "verbatim":
+                return self.store.chunks.count_chunks_keywords(
+                    terms=q.split(),
+                    distinct_refs=True,
+                    kind=self.kind,
+                    tags=tags,
+                    exclude_tags=exclude_tags,
+                    exclude_ref_ids=exclude_ref_ids,
+                    include_ref_ids=include_ref_ids,
+                    card_kinds=card_kinds,
+                    chunk_kinds=chunk_kinds,
+                    include_speculative=include,
+                )
+            return self.store.chunks.count_chunks_lexical(
+                q=q,
+                distinct_refs=True,
+                kind=self.kind,
+                tags=tags,
+                exclude_tags=exclude_tags,
+                exclude_ref_ids=exclude_ref_ids,
+                include_ref_ids=include_ref_ids,
+                card_kinds=card_kinds,
+                chunk_kinds=chunk_kinds,
+                include_speculative=include,
+            )
+
+        try:
+            return max(0, _count(True) - _count(False))
+        except Exception:
+            log.debug("speculative-hidden probe skipped", exc_info=True)
+            return 0
+
     def _search_body_chunks(
         self,
         *,
@@ -4064,6 +4149,7 @@ class NumericRefHandler(Handler):
         chunk_scope: str | None = None,
         compact: str | None = None,
         row_tag_prefixes: tuple[str, ...] | None = None,
+        include_speculative: bool = False,
     ) -> Response:
         """Rendered body-chunk search: headline + one block per matching ref.
 
@@ -4089,6 +4175,29 @@ class NumericRefHandler(Handler):
             chunk_scope=chunk_scope,
             rerank=True,
             lexical_info_out=lexical_info,
+            include_speculative=include_speculative,
+        )
+        # gr826274: the ``DREAM:speculative`` fence silently drops live
+        # references — the exact hits a retired-handle sweep exists to
+        # find. When it hid any, name the door (the domain-space
+        # footer's contract); the machine paths keep the fence quiet.
+        speculative_hidden = self._speculative_hidden(
+            q=q,
+            mode=mode,
+            tags=tags,
+            exclude_tags=exclude_tags,
+            exclude_ref_ids=exclude_ref_ids,
+            include_ref_ids=include_ref_ids,
+            chunk_scope=chunk_scope,
+            include_speculative=include_speculative,
+        )
+        hidden_line = (
+            f"── {speculative_hidden} speculative entr"
+            f"{'y' if speculative_hidden == 1 else 'ies'} hidden by the "
+            "DREAM:speculative fence — include with "
+            "args={'include_speculative': True} ──"
+            if speculative_hidden
+            else ""
         )
         if self.heat_salience_on_body_search:
             self.store.chunks.bump_salience(
@@ -4116,6 +4225,8 @@ class NumericRefHandler(Handler):
                 body += f"\n{status_note}"
             if refinement:
                 body += f"\n{refinement}"
+            if hidden_line:
+                body += f"\n{hidden_line}"
             # Under an explicit ``scope=`` the caller *excluded* the
             # title surface — pointing at a title match would name the
             # exact thing that was scoped out (test_memory's
@@ -4252,6 +4363,8 @@ class NumericRefHandler(Handler):
                 f"view={self.search_ids_view!r} "
                 "for the complete top-N handle list ──"
             )
+        if hidden_line:
+            lines.append(hidden_line)
         if not shown:
             # Every hit on this page folded — replace the "N of K"
             # headline (it would read as a confident result set) with

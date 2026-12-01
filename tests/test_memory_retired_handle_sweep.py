@@ -150,6 +150,14 @@ def test_sweep_replay_pages_to_the_pass_set(store: Store) -> None:
         id_of(memory.put(text=f"memory {i} supersedes [{handle}] in prose").body)
         for i in range(12)
     ]
+    mentioned.append(
+        id_of(
+            memory.put(
+                text=f"a speculative reference to [{handle}]",
+                tags=["DREAM:speculative"],
+            ).body
+        )
+    )
     store.retire_ref(old.id)
 
     assert run_memory_retirement_pass(store, limit=32).extra["todos_filed"] == 1
@@ -171,13 +179,26 @@ def test_sweep_replay_pages_to_the_pass_set(store: Store) -> None:
     assert pass_set == set(mentioned)
 
     replay = meta["search"]
-    assert replay == {"kind": "memory", "q": handle, "mode": "lexical"}
+    assert replay == {
+        "kind": "memory",
+        "q": handle,
+        "mode": "lexical",
+        "args": {"include_speculative": True},
+    }
+    assert (
+        f"`search(kind='memory', q={handle!r}, mode='lexical', "
+        "args={'include_speculative': True})`"
+    ) in text
     page_size = 10
     seen: set[int] = set()
     page = 1
     while True:
         resp = memory.search(
-            q=replay["q"], mode=replay["mode"], page_size=page_size, page=page
+            q=replay["q"],
+            mode=replay["mode"],
+            page_size=page_size,
+            page=page,
+            **replay["args"],
         )
         ids = set(resp.result_ids or ())
         if not ids:

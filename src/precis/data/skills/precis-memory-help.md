@@ -420,6 +420,10 @@ is `kind='memory'` only: `search(kind='gripe', scope='gr…')` is refused
 (`scope=` is not on gripe); search gripes with `q=`/`tags=`, or
 `get(kind='gripe', id='gr<id>')` to read one.
 
+Memory text search hides `DREAM:speculative` by default. Use
+`args={'include_speculative': True}` for retirement replays and other
+reference sweeps that need both speculative and ordinary memories.
+
 ## Recall what I already know before starting a task
 ## Match a memory hit to the topic file I may have loaded
 
