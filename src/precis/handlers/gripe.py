@@ -2949,6 +2949,17 @@ class GripeHandler(NumericRefHandler):
         text: str | None = None,
         body: str | None = None,
         dry_run: bool | str | None = None,
+        # ``mode='find-replace'`` keys (gr823452) — named so the
+        # dispatcher's kwargs gate admits them; read only to be refused
+        # here with the append-comment idiom named, not at the gate as a
+        # bare "does not accept ['find']" dead end (the callerr:45f8c213
+        # cluster retried that refusal five times in two sessions).
+        find: str | None = None,
+        where: str | None = None,
+        before: str | None = None,
+        after: str | None = None,
+        match: str | None = None,
+        nth: int | str | None = None,
         # ``mode='fix'`` keys (gr519361, :mod:`._gripe_fix`) — named here
         # so the dispatcher's args= gate admits them; read only under that
         # mode, refused with the title door otherwise.
@@ -2987,6 +2998,14 @@ class GripeHandler(NumericRefHandler):
             "findings": findings,
             "landed": landed,
         }
+        selector_kw = {
+            "find": find,
+            "where": where,
+            "before": before,
+            "after": after,
+            "match": match,
+            "nth": nth,
+        }
         if isinstance(id, list):
             return self._edit_batch(
                 id,
@@ -2996,6 +3015,7 @@ class GripeHandler(NumericRefHandler):
                 dry_run=dry_run,
                 summary=summary,
                 through=through,
+                **selector_kw,
                 **fix_kw,
                 **kw,
             )
@@ -3007,7 +3027,13 @@ class GripeHandler(NumericRefHandler):
             kw.pop("verdict")
         if kw.get("mode") == "fix":
             return self._edit_fix(
-                id=id, dry_run=dry_run, title=title, text=text, body=body, **fix_kw
+                id=id,
+                dry_run=dry_run,
+                title=title,
+                text=text,
+                body=body,
+                **selector_kw,
+                **fix_kw,
             )
         if kw.get("mode") == "summary":
             return self._edit_summary(
@@ -3018,7 +3044,7 @@ class GripeHandler(NumericRefHandler):
                 body=body,
                 summary=summary,
                 through=through,
-                **{**fix_kw, **kw},
+                **{**selector_kw, **fix_kw, **kw},
             )
         fix_given = sorted(k for k, v in fix_kw.items() if v is not None)
         sum_given = [
@@ -3044,7 +3070,15 @@ class GripeHandler(NumericRefHandler):
             )
         extra = sorted(
             [k for k, v in kw.items() if v is not None and k != "mode"]
-            + [k for k, v in (("text", text), ("body", body)) if v is not None]
+            + [
+                k
+                for k, v in (
+                    ("text", text),
+                    ("body", body),
+                    *selector_kw.items(),
+                )
+                if v is not None
+            ]
         )
         if id is None or title is None or extra:
             next_hint = (

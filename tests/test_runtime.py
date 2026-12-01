@@ -98,6 +98,30 @@ def test_gripe_edit_body_refused_names_the_put_idiom(
         assert "put(kind='gripe', id=N, text='...')" in out
 
 
+def test_gripe_edit_find_replace_refused_names_the_put_idiom(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """gr823452: an agent generalizing a file kind's find-replace edit
+    reaches for edit(kind='gripe', mode='find-replace', find=…). The
+    dispatcher's kwargs gate used to dead-end it ("does not accept
+    ['find']; its args= keys are listed below") with no next step — the
+    sessions retried instead of recovering. The refusal must come from
+    the handler, naming the put-with-id append-comment idiom."""
+    out = runtime_with_store.dispatch(
+        "edit",
+        {
+            "kind": "gripe",
+            "id": 1,
+            "mode": "find-replace",
+            "find": "run 2026-11-30 06:40Z",
+            "text": "Correction: rerun with the fix",
+            "verdict": "approved",
+        },
+    )
+    assert "[error:BadInput]" in out
+    assert "put(kind='gripe', id=N, text='...')" in out
+
+
 def test_calc_bad_input_renders(runtime: PrecisRuntime) -> None:
     out = runtime.dispatch("get", {"kind": "calc", "id": "@@@"})
     assert "[error:BadInput]" in out
