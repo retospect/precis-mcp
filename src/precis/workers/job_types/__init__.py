@@ -52,23 +52,21 @@ the dispatching todo verifies approved edits against rule body text.
 
 ``plan_dispatch`` prefers independent review vendors, fallback limits
 file-overlap holds, and verdictless reviews default to two attempts.
+A reviewer can close on a session verdict when no target has a pending land.
+A held branch needs a review verdict to release the land or send it back.
 Dead-chain recovery checks close receipts under the todo STATUS lock
 to preserve later rulings. Legacy audit records can recover settled plans.
 After land, production verification resumes with pre-land review closed
 (gr818067). Rescue sends sampled clean exits at the retry cap to run-quality judging
 (judge tasks still enter rescue, their backlink preventing another).
-Retryable Devin empty responses move reviews without model pins to their
-configured independent fallback; the next dispatch prefers a different
-independent flat-rate vendor and rescue keys on the terminal error — it
-wins because transcript progress can quote quota or rate-limit wording,
-while the runner otherwise retries terminal errors on the same lane
-first. Workers prepare release refs for reviewers without Git write
-access; hub-pinned reviews claim only at their hub; zero executor
-capacity raises an unplaced ask (capability advertisements hide the
-claim hold). After an ask re-arms a build, a fresh brief or acknowledged
-answer sends the pushed head back to a builder before review — the ask's
-brief wins only when its comment ``ord`` exceeds the selected brief's,
-and a later push or builder/reviewer handoff spends the request.
+Unpinned reviews with retryable Devin empty responses prefer an independent
+flat-rate vendor. Rescue uses the terminal error because progress can quote
+quota messages and runner retries stay on the same lane first.
+Workers prepare release refs for Git-read-only reviewers. Hub pins restrict
+claims. Zero capacity raises an unplaced ask and capability advertisements
+hide the claim hold. After re-arm, a fresh brief or acknowledged answer sends
+the head back to build before review. The ask brief needs a higher comment
+``ord`` than the selected brief. A later push or handoff spends the request.
 
 Release fixers receive the pass and fix-loop briefs when the digest posts
 — the owner steers future iterations before their fix todos exist;

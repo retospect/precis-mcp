@@ -5378,6 +5378,25 @@ def _step_reviews(
         target_id = _review_from(n)
         handle = _review_sha(n) or (f"td{target_id if target_id is not None else n.id}")
         if verdict is None:
+            session = (
+                None
+                if pending
+                else _verdict_comment(
+                    store, n.id, since=newest.created_at, unbound_worker=True
+                )
+            )
+            if session is not None and not _foreign_verdict(store, n, session):
+                # gr825059: the session ended on a `no-op:`/`moot:`/
+                # `validated:` verdict — the reviewer's terminal word
+                # when nothing landed to review, not a deliverable
+                # miss; `_step_verdicts` closes on it this pass, so a
+                # missing `review:` line never retries to rescue.
+                w.stamp_meta(n, {"review": {**record, "verdict": session[0]}})
+                res.notes.append(
+                    f"td{n.id}: review job:{newest.id} left no `review:` "
+                    f"comment; the session's verdict `{session[0]}:` stands"
+                )
+                continue
             what = (
                 f"a malformed verdict {_first_line(raw)!r}"
                 if raw
@@ -6310,7 +6329,11 @@ def _moot_descendants(plan: _Plan, n: _Node) -> list[_Node]:
 
 
 def _verdict_comment(
-    store: Any, todo_id: int, *, since: datetime | None = None
+    store: Any,
+    todo_id: int,
+    *,
+    since: datetime | None = None,
+    unbound_worker: bool = False,
 ) -> tuple[str, str] | None:
     """``(kind, why)`` of the verdict the todo's comments carry
     (gr602896): a ``handoff:`` — prefix stripped first, the line read
@@ -6326,12 +6349,18 @@ def _verdict_comment(
     attempt's verdict is not this one's; a comment whose ``created_at``
     cannot be read fails closed like :func:`_handoff_verdict`.
     Worker comments count only when bound to a job, as when run_slice
-    relays the session's handoff. The dispatcher's own send-back can
-    quote a verdict in the review finding. Newest first, first hit wins."""
+    relays the session's handoff — the dispatcher's own send-back can
+    quote a verdict in the review finding — unless ``unbound_worker``
+    (a reviewer todo: every ``handoff:`` on it is a session relay —
+    the dispatcher's send-backs and lander notes all land on the
+    *target* — so an unbound worker ``handoff:`` there is still the
+    session's verdict, gr825059). Newest first, first hit wins."""
     for c in _comments(store, todo_id):
         meta = getattr(c, "meta", None) or {}
-        if str(meta.get("principal", "")).startswith("worker:") and not meta.get(
-            HANDOFF_JOB_KEY
+        if (
+            not unbound_worker
+            and str(meta.get("principal", "")).startswith("worker:")
+            and not meta.get(HANDOFF_JOB_KEY)
         ):
             continue
         created = getattr(c, "created_at", None)
@@ -6461,6 +6490,10 @@ def _step_verdicts(
             continue
         if plan.live_job(n):
             continue
+        if _is_reviewer(n) and _pending_targets(plan, n):
+            # Only _step_reviews can dispose of the held land. A session
+            # verdict here would close the reviewer and strand the branch.
+            continue
         root = plan.nodes.get(n.root)
         if root is not None and "release-pass" in root.open_tags:
             continue
@@ -6529,7 +6562,9 @@ def _step_verdicts(
             if isinstance(brief_at, datetime) and (since is None or brief_at > since):
                 since = brief_at
                 sent_back = max(sent_back or brief_at, brief_at)
-        verdict = _verdict_comment(store, n.id, since=since)
+        verdict = _verdict_comment(
+            store, n.id, since=since, unbound_worker=_is_reviewer(n)
+        )
         if (
             verdict is None
             and src is not None
@@ -6539,7 +6574,10 @@ def _step_verdicts(
             verdict = any_verdict(_job_event_text(store, src.id))
         if verdict is None and sent_back is not None:
             older = _verdict_comment(
-                store, n.id, since=bound.created_at if bound is not None else None
+                store,
+                n.id,
+                since=bound.created_at if bound is not None else None,
+                unbound_worker=_is_reviewer(n),
             )
             if older is not None:
                 res.notes.append(

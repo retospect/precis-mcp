@@ -12343,6 +12343,89 @@ def test_single_rung_review_retries_a_missing_verdict_once(store: Store) -> None
     assert "rescue:review" in _open_tags(store, review)
 
 
+@pytest.mark.parametrize("bound", [True, False])
+def test_review_session_verdict_handoff_closes(store: Store, bound: bool) -> None:
+    """gr825059: a review session ending ``no-op:`` — the reviewer
+    brief's own verdict for a target with nothing landed yet — delivered
+    its outcome on the ``handoff:`` comment; the tick closes the
+    reviewer done on it, whether or not the worker relay's job binding
+    survived (the unbound shape retried to rescue under "review job:#
+    left no `review:` comment", while the rescue's own evidence read the
+    same comment as "the session's verdict")."""
+    mint = _review_plan(store)
+    build, review = mint.ids["build"], mint.ids["review"]
+    _job(store, build, lane="claude-sub")
+    job = _job(store, review, lane="claude-sub")
+    store.add_tag(review, Tag.open("claimed-by:lane-claude-sub"), set_by="system")
+    store.add_tag(
+        review, Tag.closed("STATUS", "doing"), set_by="system", replace_prefix=True
+    )
+    run_slice._append_comment(
+        store,
+        review,
+        "handoff: no-op: nothing landed yet (read-only, tests not run)",
+        job_id=job if bound else None,
+    )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "done"
+    assert _meta(store, review)["review"]["verdict"] == "no-op"
+    assert res.rescued == 0
+    # The session's verdict stands: no `review:`-miss retry mints a job
+    # and no "left no `review:` comment — retrying" note lands.
+    assert [j for j, _ in _jobs_under(store, review)] == [job]
+    assert not any("Retrying" in c for c in _todo_comments(store, review))
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_review_session_verdict_retries_when_land_is_held(
+    store: Store, bound: bool
+) -> None:
+    mint = _reviewed_pending(store, "")
+    build, review = mint.ids["build"], mint.ids["review"]
+    ((job, _),) = _jobs_under(store, review)
+    held = _meta(store, build)["pending_land"]
+    build_jobs = _jobs_under(store, build)
+    run_slice._append_comment(
+        store,
+        review,
+        "handoff: no-op: nothing landed yet (read-only, tests not run)",
+        job_id=job if bound else None,
+    )
+
+    pd.run_pass(store)
+
+    assert _status(store, review) == "open"
+    assert _meta(store, review)["review"]["verdict"] is None
+    assert any("no `review:` comment" in c for c in _todo_comments(store, review))
+    assert len(_jobs_under(store, review)) == 2
+    assert _meta(store, build)["pending_land"] == held
+    assert _jobs_under(store, build) == build_jobs
+
+
+def test_review_session_verdict_older_than_the_attempt_never_closes(
+    store: Store,
+) -> None:
+    """The session-verdict read keeps the job's scope: a ``no-op:``
+    ``handoff:`` from BEFORE the newest attempt's mint is never that
+    attempt's outcome — the miss still retries."""
+    mint = _reviewed(store, "")
+    review = mint.ids["review"]
+    ((job, _),) = _jobs_under(store, review)
+    run_slice._append_comment(store, review, "handoff: no-op: nothing landed yet")
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunks SET created_at = now() - interval '1 minute' "
+            "WHERE ref_id = %s AND text = %s",
+            (review, "handoff: no-op: nothing landed yet"),
+        )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "open"
+    assert _meta(store, review)["review"]["verdict"] is None
+    assert any("no `review:` comment" in c for c in _todo_comments(store, review))
+    # The miss retried: a second job minted under the review.
+    assert len(_jobs_under(store, review)) == 2
+
+
 def test_review_cap_is_the_picked_lanes_rungs(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -18013,7 +18096,9 @@ def test_verdict_close_lost_to_the_stall_pass_writes_no_second_done(
 
     real_vc = pd._verdict_comment
 
-    def watchdog_wins(store_arg: Any, todo_id: int, *, since: Any = None) -> Any:
+    def watchdog_wins(
+        store_arg: Any, todo_id: int, *, since: Any = None, **kw: Any
+    ) -> Any:
         if todo_id == gate and _status(store, gate) == "open":
             loaded = pd._load(store)
             notes = fr._close_open_gate(
@@ -18024,7 +18109,7 @@ def test_verdict_close_lost_to_the_stall_pass_writes_no_second_done(
                 datetime.now(UTC),
             )
             assert notes, "the watchdog close must land for this race"
-        return real_vc(store_arg, todo_id, since=since)
+        return real_vc(store_arg, todo_id, since=since, **kw)
 
     monkeypatch.setattr(pd, "_verdict_comment", watchdog_wins)
     res = pd.run_pass(store)
