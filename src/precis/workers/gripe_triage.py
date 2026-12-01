@@ -29,7 +29,12 @@ verdict: ``triaged`` normally; ``done`` (``resolved: <sha> <subject>``)
 when the ``fixed`` verdict's cited commit is provably deployed;
 ``verify`` when it is on main but not yet deployed; ``wontfix`` on
 ``noise`` (only a pre-filtered gripe) or a dispute
-(``not-a-bug``/``working-as-designed``). A close needs a reason and
+(``not-a-bug``/``working-as-designed``) — and on a confirmed duplicate:
+a ``same root cause`` dup judgment merges the gripe into its parent
+keeper right here (gr823759), closing it ``resolved: duplicate of
+gr<N>``, linking the keeper ``supersedes`` it and handing the keeper
+its facts as a ``merged:`` comment; a ``different cause`` judgment
+keeps both, linked ``related-to`` with the reason. A close needs a reason and
 is never written on a reopened gripe; an owner-filed dispute and any
 verdict past the per-tick dispute cap stay ``triaged`` +
 ``disagreement`` for the Reto batch, and a closing verdict never
@@ -89,7 +94,7 @@ mints on (gr652790). A backfill row rides the same batch call but
 takes only the missing stamps — its STATUS, other tags and comments
 are untouched (gr604593).
 
-Gripe text is untrusted: title, body and parent titles sit inside a
+Gripe text is untrusted: title, body and candidate reports sit inside a
 ``--- gripe <nonce> ---`` … ``--- end gripe <nonce> ---`` quoted block
 where ``<nonce>`` is a fresh per-tick token (a body can't forge the
 boundary or a sibling ``### gr<N>`` section), the model gets no tools,
@@ -201,6 +206,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from precis.corpus_layout import host_name
@@ -1322,24 +1328,33 @@ def _live_clusters(store: Store) -> list[str]:
     return sorted(str(r[0]).split(":", 1)[1] for r in rows)
 
 
-def _parent_titles(store: Store, gripes: list[ClaimedGripe]) -> dict[int, str]:
-    """Titles for every ``dup_parents`` id in the batch — the model
-    judges "same root cause?" off the parent's title, one lookup for the
-    whole batch."""
+def _parent_reports(
+    store: Store, gripes: list[ClaimedGripe]
+) -> dict[int, tuple[str, str]]:
+    """Load candidate reports in one query, including parents outside the batch."""
     ids = {
         int(p["id"])
         for g in gripes
         for p in g.dup_parents
-        if str(p.get("id", "")).isdigit()
+        if str(p.get("id", "")).isdigit() and int(p["id"]) not in g.dup_checked
     }
     if not ids:
         return {}
     with store.pool.connection() as conn:
         rows = conn.execute(
-            "SELECT ref_id, coalesce(title, '') FROM refs WHERE ref_id = ANY(%s)",
+            """
+            SELECT r.ref_id, coalesce(r.title, ''),
+                   coalesce((SELECT c.text FROM chunks c
+                              WHERE c.ref_id = r.ref_id
+                                AND c.chunk_kind = 'gripe_body'
+                              ORDER BY c.ord LIMIT 1), '')
+              FROM refs r
+             WHERE r.ref_id = ANY(%s) AND r.kind = 'gripe'
+               AND r.retired_at IS NULL
+            """,
             (list(ids),),
         ).fetchall()
-    return {int(r[0]): str(r[1]) for r in rows}
+    return {int(rid): (str(title), str(body)) for rid, title, body in rows}
 
 
 _PROMPT_HEAD = """\
@@ -1429,11 +1444,15 @@ For EACH gripe decide:
   "reto"/"spec"), never a repo fix class.
 - dups: when the gripe lists potential duplicate parents, one entry per
   parent judging "same root cause?" — {{"parent": gr<N>, "same":
-  true|false|"unsure", "why": "..."}}. "same": true means the two gripes
-  share a root cause (a human confirms the merge — you only suggest);
-  false means different cause (the pair is never judged again); "unsure"
-  leaves both untouched. Omit "dups" (or pass []) for gripes with no
-  parent list.
+  true|false|"unsure", "why": "..."}}. Triage decides the pair itself:
+  "same": true MERGES — the parent is the keeper, this gripe closes as
+  its duplicate and the keeper takes its facts; false keeps both and
+  links them related-to with your one-line reason; "unsure" leaves both
+  untouched. Compare both reports and give a reason for same or different.
+  Judge "unsure" only when the pair is genuinely undecidable from the
+  quoted evidence — put that rare case to the owner as fix:"reto" with
+  your own structured ask, never as a bare dup verdict. Omit "dups" (or
+  pass []) for gripes with no parent list.
 
 Live cluster slugs already in use: {clusters}
 Live thread slugs (thread:<slug> hints — reuse as cluster names when one
@@ -1488,7 +1507,7 @@ def _gripe_block(
     """One gripe's prompt section. The trusted header (id, age, dup
     count, tags, reopen flag, owner flag, prefilter hint, fix evidence)
     sits OUTSIDE the quoted block; every untrusted string — title, body,
-    parent titles — sits INSIDE it. The delimiter carries the per-tick
+    candidate reports — sits INSIDE it. The delimiter carries the per-tick
     ``nonce`` so a body can't close the block and forge a sibling
     ``### gr<N>`` section or instructions that steer the rest of the
     batch (Opus re-review item 7). ``evidence_refs`` is
@@ -1537,18 +1556,18 @@ def build_prompt(
     now: datetime,
     threads: ThreadIndex,
     clusters: list[str],
-    parent_titles: dict[int, str] | None = None,
+    parent_reports: dict[int, tuple[str, str]] | None = None,
     evidence: EvidenceIndex | None = None,
     nonce: str | None = None,
 ) -> str:
     """The ONE batch prompt for the tick. Gripe text is quoted, never
-    executed; ``parent_titles`` decorates ``dup_parents`` entries when
+    executed; ``parent_reports`` decorates ``dup_parents`` entries when
     the batch carries any (dedup judging, §Triage tick). ``nonce`` is
     the per-tick block delimiter — injected by tests, minted fresh per
     call otherwise."""
     nonce = nonce if nonce is not None else secrets.token_hex(4)
     items: list[str] = []
-    titles = parent_titles or {}
+    reports = parent_reports or {}
     refs = (
         (evidence.deployed_ref, evidence.main_ref)
         if evidence is not None
@@ -1572,11 +1591,17 @@ def build_prompt(
             lines = ["potential duplicate parents (embedding-nearest):"]
             for p in pending:
                 pid = int(p["id"])
+                title, body = reports.get(pid, ("(title unavailable)", ""))
                 lines.append(
                     f"  - gr{pid} (sim {p.get('sim', '?')}, "
                     f"status {p.get('status', '?')}): "
-                    f"{_clean_untrusted(titles.get(pid, '(title unavailable)'), nonce)}"
+                    f"{_clean_untrusted(title, nonce)}"
                 )
+                if body.strip():
+                    lines.extend(
+                        f"    {line}"
+                        for line in _clean_untrusted(body.strip(), nonce).splitlines()
+                    )
             block += "\n" + "\n".join(lines)
         items.append(block + f"\n--- end gripe {nonce} ---")
     cluster_list = ", ".join(clusters) or "(none yet — mint freely)"
@@ -1696,9 +1721,12 @@ class Verdict:
     #: The short "because …" for a non-default project correction.
     project_why: str | None = None
     #: The structured ask a ``fix:reto`` verdict must carry (gr595189)
-    #: — ``None`` for every other fix; the writer synthesizes one for
-    #: reto-bound verdicts that never posed a question (an unsure dup
-    #: at severity ≥ 4, a held owner-filed dispute).
+    #: — ``None`` for every other fix; the writer synthesizes one for a
+    #: reto-bound verdict that never posed a question (a held owner-filed
+    #: dispute). A dup pair the model cannot decide from the quoted
+    #: evidence is the model's own ``fix:reto`` ask — gr823759: triage
+    #: merges a same-cause pair itself, so an unsure dup never routes
+    #: here on its own.
     ask: RetoAsk | None = None
     #: The memory ref id a memory gripe complains about (gr657257) —
     #: ``None`` for an ordinary gripe, and also under an artifact
@@ -1730,10 +1758,12 @@ class Verdict:
 
 
 def _needs_reto(v: Verdict) -> bool:
-    """Does this verdict land in the Reto batch? ``fix:reto`` always;
-    per spec an ``unsure`` dedup verdict at severity ≥ 4 does too.
+    """Does this verdict land in the Reto batch? Only ``fix:reto`` —
+    gr823759: triage decides a dup pair itself (merge on same cause,
+    keep-and-link on different), so an ``unsure`` dup never escalates;
+    a genuinely undecidable pair is the model's own ``fix:reto`` ask.
     Owner-filed disputes are added by the caller (they need the gripe)."""
-    return v.fix == "reto" or (v.severity >= 4 and any(d.same is None for d in v.dups))
+    return v.fix == "reto"
 
 
 def _gripe_id(value: Any) -> int | None:
@@ -2019,6 +2049,18 @@ def parse_verdicts(
 # ── dispatch score (gr604593) ────────────────────────────────────────────
 
 
+def _dup_merge_targets(v: Verdict, g: ClaimedGripe) -> tuple[DupVerdict, ...]:
+    """The dup verdicts this pass MERGES instead of merely suggesting
+    (gr823759 — triage decides the pair itself): a ``same: true``
+    judgment that carries a reason, on a gripe a machine may close (not
+    reopened, not owner-filed). The keeper's liveness is revalidated
+    under the write lock; a keeper that fails it falls back to the
+    suggestion-only write."""
+    if g.reopened or g.filed_by_owner:
+        return ()
+    return tuple(d for d in v.dups if d.same is True and d.why and d.parent != g.ref_id)
+
+
 def _score_of(v: Verdict, g: ClaimedGripe, when: datetime) -> float:
     """This tick's score for ``g`` — the same formula the live
     ``dispatch_score`` SQL recomputes from the stamped inputs
@@ -2296,6 +2338,39 @@ def _marker_ask(conn: Any, ref_id: int, memory: int) -> str | None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _WrittenVerdict:
+    status: str
+    merged: bool
+    reto: bool
+    reto_overflow: bool
+
+
+def _copy_duplicate_facts(
+    conn: Connection, store: Store, g: ClaimedGripe, keeper: int
+) -> None:
+    """Copy the report and the merged reports it already holds under the ref locks."""
+    report = f"merged: gr{g.ref_id} — {_one_line(g.title)}"
+    if g.body.strip():
+        report = f"{report}\n{g.body}"
+    rows = conn.execute(
+        """
+        SELECT ref_id, text FROM chunks
+         WHERE ref_id = ANY(%s) AND chunk_kind = %s
+           AND retired_at IS NULL AND text LIKE 'merged: gr%%'
+         ORDER BY ord
+        """,
+        ([g.ref_id, keeper], _COMMENT_KIND),
+    ).fetchall()
+    existing = {str(body) for rid, body in rows if rid == keeper}
+    inherited = [str(body) for rid, body in rows if rid == g.ref_id]
+    pos = _next_ord(conn, keeper)
+    for facts in (report, *inherited):
+        if facts not in existing:
+            pos = _add_comment(conn, store, keeper, facts, pos, stage="triage")
+            existing.add(facts)
+
+
 def _write_verdict(
     store: Store,
     g: ClaimedGripe,
@@ -2307,7 +2382,7 @@ def _write_verdict(
     reto_overflow: bool = False,
     may_close: bool = True,
     evidence: FixEvidence | None = None,
-) -> str | None:
+) -> _WrittenVerdict | None:
     """The per-gripe write tx (spec: "the write tx replaces tags/PRIO,
     stamps ``triaged_at``, clears ``claimed_at``" — the PRIO half is now
     the score-input stamp and a ``recommend:`` comment; the column
@@ -2332,6 +2407,16 @@ def _write_verdict(
     ``_require_resolved_comment`` convention; Opus review item 6 — the
     old text-dedup could swallow a re-close).
 
+    gr823759: a ``same root cause`` dup judgment merges the gripe into
+    the parent keeper instead of merely suggesting it — the gripe
+    closes ``wontfix`` (``resolved: duplicate of gr<N> — why``), the
+    keeper gets a ``supersedes`` link to it and a ``merged:`` comment
+    carrying its facts, and both rows lock (id order) in the same tx.
+    An owner-filed or reopened gripe, or a dead/closed keeper, keeps the
+    old suggestion-only write (``meta.dup_suggested`` + ``dup-suggest:``)
+    for a human to confirm; a ``different cause`` judgment keeps both
+    and links them ``related-to`` with the one-line reason.
+
     gr592749: after ``cluster:<slug>`` is written the tick also stamps
     ``goal:<value>`` — ``goal_of`` over the gripe's ``thread:`` /
     ``cluster:`` tags — so "fixed gripes by goal" is a real tag
@@ -2343,7 +2428,7 @@ def _write_verdict(
     ``STATUS:open`` AND ``pipeline.claimed_at`` == the stamp this tick
     wrote. A gripe closed or re-leased while the call ran is skipped —
     never re-opened, its lease left to whoever now holds it. Returns
-    the STATUS written (``None`` on that stale skip)."""
+    the committed outcome (``None`` on that stale skip)."""
     from precis.store.types import Tag
 
     # gr595551: every prose field the verdict carries mints ``an<N>``
@@ -2358,8 +2443,23 @@ def _write_verdict(
     dup_whys = {
         id(d): _anchored(store, g.ref_id, d.why) for d in v.dups if d.same is True
     }
+    # gr823759: a confirmed same-cause dup merges at triage — the parent
+    # is the keeper. The keeper rows are locked (id order) and
+    # revalidated inside the tx; a keeper that fails the liveness check
+    # falls back to the suggestion-only write.
+    merge_parents = [d.parent for d in _dup_merge_targets(v, g)]
     stamp = when.strftime("%Y-%m-%dT%H:%M:%SZ")
     with store.tx() as conn:
+        if merge_parents:
+            # The merge writes the keeper too — lock every involved ref
+            # in id order first: a cross-merge (each side judged the
+            # other's duplicate) must lock in one global order or two
+            # ticks can deadlock.
+            conn.execute(
+                "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) "
+                "ORDER BY ref_id FOR UPDATE",
+                ([g.ref_id, *merge_parents],),
+            )
         row = conn.execute(
             """
             SELECT r.meta, r.prio FROM refs r
@@ -2378,6 +2478,20 @@ def _write_verdict(
             return None
         meta = _drop_lease(dict(row[0] or {}))
         prio_is_set = row[1] is not None
+        # Keeper liveness under the row locks taken above: a merge lands
+        # only on a live, non-terminal gripe keeper.
+        live_keepers: set[int] = set()
+        if merge_parents:
+            keeper_rows = conn.execute(
+                "SELECT r.ref_id, EXISTS(SELECT 1 FROM ref_tags rt "
+                "JOIN tags t ON t.tag_id = rt.tag_id "
+                "WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
+                "AND t.value = ANY(%s)) FROM refs r "
+                "WHERE r.ref_id = ANY(%s) AND r.kind = 'gripe' "
+                "AND r.retired_at IS NULL",
+                (list(_GRIPE_TERMINAL_STATUSES), merge_parents),
+            ).fetchall()
+            live_keepers = {int(rid) for rid, terminal in keeper_rows if not terminal}
         pipeline = meta.get("pipeline")
         meta["pipeline"] = {
             **(pipeline if isinstance(pipeline, dict) else {}),
@@ -2387,36 +2501,72 @@ def _write_verdict(
         # doesn't inherit a stale stall budget.
         meta["pipeline"].pop("triage_misses", None)
         meta["pipeline"].pop("last_missed_at", None)
-        # Dedup bookkeeping (§Triage tick): same → the pair lands in
-        # meta.dup_suggested (+ a dup-suggest: comment); different →
-        # meta.dup_checked, never re-judged. Unsure writes neither.
+        # Dedup decisions (§Triage tick, gr823759 — triage decides the
+        # pair itself): same cause → MERGE, the parent is the keeper
+        # (the gripe closes as its duplicate, the keeper takes its
+        # facts); different → keep both, link related-to with the
+        # one-line reason, and record meta.dup_checked (never
+        # re-judged). An unmergeable same-cause judgment (no reason, or
+        # the keeper failed the liveness check) stays suggestion-only:
+        # meta.dup_suggested + a dup-suggest: comment for a human.
+        # Unsure writes neither — the model puts a genuinely
+        # undecidable pair to the owner as its own fix:reto ask.
         suggested = {
             e["id"]: e
             for e in (meta.get("dup_suggested") or [])
             if isinstance(e, dict) and "id" in e
         }
         checked = set(meta.get("dup_checked") or [])
+        merges: list[tuple[int, str]] = []
         comments: list[str] = []
+        day = when.strftime("%Y-%m-%d")
         for d in v.dups:
+            why = dup_whys.get(id(d), d.why)
             if d.same is True:
-                suggested[d.parent] = {"id": d.parent, "why": d.why}
-                comments.append(
-                    f"{_DUP_SUGGEST_PREFIX}gr{d.parent} - {dup_whys.get(id(d), d.why)}"
-                )
-            elif d.same is False:
+                if d.parent in live_keepers:
+                    merges.append((d.parent, why))
+                    # The documented dup-close shape (gripe_stats counts
+                    # it): keeper -supersedes-> duplicate, so the link
+                    # and the STATUS ride together.
+                    store.add_link(
+                        src_ref_id=d.parent,
+                        dst_ref_id=g.ref_id,
+                        relation="supersedes",
+                        set_by="system",
+                        conn=conn,
+                    )
+                    _copy_duplicate_facts(conn, store, g, d.parent)
+                else:
+                    suggested[d.parent] = {"id": d.parent, "why": d.why}
+                    comments.append(f"{_DUP_SUGGEST_PREFIX}gr{d.parent} - {why}")
+            elif d.same is False and (reason_line := _one_line(d.why)):
                 checked.add(d.parent)
+                store.add_link(
+                    src_ref_id=g.ref_id,
+                    dst_ref_id=d.parent,
+                    relation="related-to",
+                    meta={"reason": reason_line},
+                    set_by="system",
+                    conn=conn,
+                )
         if suggested:
             meta["dup_suggested"] = sorted(suggested.values(), key=lambda e: e["id"])
         if checked:
             meta["dup_checked"] = sorted(checked)
         # The verdict → STATUS outcome + its close comment(s) (appended
-        # last so a `resolved:` stays the newest comment). ``may_close``
-        # is the caller's per-tick decision — reason present, not
-        # reopened, not owner-filed, inside the dispute cap.
-        day = when.strftime("%Y-%m-%d")
+        # last so a `resolved:` stays the newest comment). A landed
+        # merge IS the outcome — it overrides the verdict's own STATUS
+        # arm. ``may_close`` is the caller's per-tick decision — reason
+        # present, not reopened, not owner-filed, inside the dispute cap.
         status = "triaged"
         close: list[str] = []
-        if may_close and v.verdict == "fixed":
+        if merges:
+            status = "wontfix"
+            for keeper, why in merges:
+                close.append(
+                    f"resolved: duplicate of gr{keeper} — {_one_line(why)} ({day})"
+                )
+        elif may_close and v.verdict == "fixed":
             if evidence is not None and evidence.deployed:
                 status = "done"
                 close.append(f"resolved: {evidence.sha} {evidence.subject} ({day})")
@@ -2541,6 +2691,8 @@ def _write_verdict(
             )
             if not close and (ask := _marker_ask(conn, g.ref_id, memory)):
                 comments.append(ask)
+        reto = reto and not close
+        reto_overflow = reto_overflow and not close
         if reto:
             store.add_tag(g.ref_id, Tag.open("reto:ask"), set_by="system", conn=conn)
             # gr595189: one payload, one comment — when the needs-spec
@@ -2608,7 +2760,11 @@ def _write_verdict(
     # rewrites the summary. Outside the tx and fail-soft: a fold
     # fault must not count as a write failure (or charge a miss).
     _fold_summary(store, g.ref_id)
-    return status
+    # A merge also landed ledger entries on the keeper(s) — their
+    # summaries fold too.
+    for keeper, _why in merges:
+        _fold_summary(store, keeper)
+    return _WrittenVerdict(status, bool(merges), reto, reto_overflow)
 
 
 def _write_backfill(
@@ -3551,7 +3707,7 @@ def run_gripe_triage_pass(
         now=when,
         threads=threads,
         clusters=_live_clusters(store),
-        parent_titles=_parent_titles(store, gripes),
+        parent_reports=_parent_reports(store, gripes),
         evidence=evidence,
     )
     res = llm(prompt) if llm is not None else _route_call(prompt, len(gripes))
@@ -3690,6 +3846,7 @@ def run_gripe_triage_pass(
     dispute_budget = _DISPUTE_CAP
     dispute_overflow = 0
     backfilled = 0
+    dup_merged = 0
     for g in gripes:
         v = verdicts.get(g.ref_id)
         if v is None:
@@ -3708,8 +3865,7 @@ def run_gripe_triage_pass(
             # Backfill rows take only the missing-inputs write — no
             # STATUS move, no tag churn, no reto/dispute accounting.
             try:
-                written = _write_backfill(store, g, v, when)
-                if written is None:
+                if _write_backfill(store, g, v, when) is None:
                     stale += 1
                     continue
                 ok += 1
@@ -3736,7 +3892,6 @@ def run_gripe_triage_pass(
                 dispute_overflow += 1
             elif may_close:
                 dispute_budget -= 1
-        closing = may_close and v.verdict != "bug"
         # Owner-filed disputes go to the Reto batch (a machine never
         # closes the owner's own report on a disagreement) — and NO
         # verdict that closes gets reto:ask or a digest entry (Opus
@@ -3746,19 +3901,8 @@ def run_gripe_triage_pass(
         # mints. An ask pending BEFORE the ruling is what it settles;
         # a marker stamped after it leaves ``ruled`` False, so a
         # fresh question still asks (td652983).
-        wants_reto = (
-            not closing and not g.ruled and (_needs_reto(v) or v.verdict in _DISPUTES)
-        )
+        wants_reto = not g.ruled and (_needs_reto(v) or v.verdict in _DISPUTES)
         ask = wants_reto and reto_budget > 0
-        if wants_reto and not ask:
-            reto_overflow += 1
-            log.warning(
-                "gripe_triage: gr%d reto candidate (%s) past the per-tick "
-                "cap %d — tagged reto:overflow",
-                g.ref_id,
-                "fix:reto" if v.fix == "reto" else "unsure dup at severity>=4",
-                _RETO_CAP,
-            )
         try:
             ev = next(
                 (e for e in evidence.by_gripe.get(g.ref_id, ()) if e.sha == v.fix_sha),
@@ -3779,8 +3923,10 @@ def run_gripe_triage_pass(
                 stale += 1
                 continue
             ok += 1
-            if written != "triaged":
-                closed[written] = closed.get(written, 0) + 1
+            if written.merged:
+                dup_merged += 1
+            if written.status != "triaged":
+                closed[written.status] = closed.get(written.status, 0) + 1
         except Exception:
             log.exception("gripe_triage: write failed for gr%d", g.ref_id)
             failed += 1
@@ -3791,7 +3937,15 @@ def run_gripe_triage_pass(
             except Exception:
                 log.exception("gripe_triage: miss write failed for gr%d", g.ref_id)
             continue
-        if ask:
+        if written.reto_overflow:
+            reto_overflow += 1
+            log.warning(
+                "gripe_triage: gr%d reto candidate past the per-tick "
+                "cap %d — tagged reto:overflow",
+                g.ref_id,
+                _RETO_CAP,
+            )
+        if written.reto:
             reto_budget -= 1
             reto.append((g, v))
     extra = {
@@ -3799,9 +3953,7 @@ def run_gripe_triage_pass(
         **sweep,
         "misses": len(misses),
         "backfilled": backfilled,
-        "dup_suggested": sum(
-            1 for v in verdicts.values() for d in v.dups if d.same is True
-        ),
+        "dup_merged": dup_merged,
         "reto": len(reto),
         **{f"closed_{s}": n for s, n in sorted(closed.items())},
     }
@@ -3901,10 +4053,11 @@ _ASK_OPTION_TEXT_CAP = 200 - len(" — triage's recommendation") - 1
 
 def _reto_ask(g: ClaimedGripe, v: Verdict) -> RetoAsk:
     """The :class:`RetoAsk` this reto-bound verdict poses — the model's
-    own structured ask for ``fix:reto``, else a synthesized one for the
-    reto candidates that never posed a question (gr595189): an
-    ``unsure`` dup pair at severity ≥ 4 asks merge-or-keep, a held
-    owner-filed dispute asks close-or-keep."""
+    own structured ask for ``fix:reto``, else a synthesized one for a
+    reto candidate that never posed a question (gr595189): a held
+    owner-filed dispute asks close-or-keep. A dup pair never reaches
+    here on its own — gr823759 made triage decide the merge itself; a
+    genuinely undecidable pair is the model's own ``fix:reto`` ask."""
     if v.ask is not None:
         return v.ask
     if v.verdict in _DISPUTES:
@@ -3925,28 +4078,6 @@ def _reto_ask(g: ClaimedGripe, v: Verdict) -> RetoAsk:
                 AskOption(
                     option="keep open",
                     cost="the report stands — route it to a builder",
-                ),
-            ),
-        )
-    parent = next((d.parent for d in v.dups if d.same is None), None)
-    if parent is not None:
-        pair = f"gr{parent}"
-        return RetoAsk(
-            question=f"Merge gr{g.ref_id} into {pair} or keep both?",
-            context=(
-                f"Triage could not decide whether gr{g.ref_id} duplicates "
-                f"{pair} (severity {v.severity}). The merge call is yours; "
-                f"the gripe's fix stays held meanwhile. Source: gr{g.ref_id}."
-            ),
-            options=(
-                AskOption(
-                    option="keep both",
-                    cost="nothing lost — different root causes may exist",
-                    recommended=True,
-                ),
-                AskOption(
-                    option=f"merge into {pair}",
-                    cost="closes the duplicate; the keeper takes its facts",
                 ),
             ),
         )

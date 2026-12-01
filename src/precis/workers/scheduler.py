@@ -426,8 +426,10 @@ def _run_call_errors(store: Store, batch_size: int) -> None:
 
 def _run_gripe_triage(store: Store, batch_size: int) -> None:
     """One gripe triage tick (pipeline v2 slice 3): claim up to 40 open
-    gripes, ONE Sonnet-class batch call, write fix:/cluster:/size:/PRIO
-    + STATUS:triaged. Dark unless ``service_config`` lights
+    gripes, one Sonnet-class batch call, then write triage tags, dispatch
+    inputs and status. A confirmed duplicate closes ``wontfix`` and transfers
+    its report and prior merged facts into a live keeper. Different causes
+    stay separate with a reasoned link. Dark unless ``service_config`` lights
     ``gripe_triage`` for this host — gated per host on the cadence
     (``service=``, resolved ``prio``) and again inside the pass.
     ``batch_size`` is unused — the pass's own batch cap is the

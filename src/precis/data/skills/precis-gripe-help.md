@@ -880,12 +880,18 @@ needs a reason; a reopened gripe is never closed (no `fixed`, `noise`
 or dispute close);
 an owner-filed gripe's dispute stays `triaged` + `disagreement` for
 the owner's ruling; dispute closes cap at 5 per tick, the overflow
-held the same way. Duplicates are suggestion-only (`dup-suggest:`
-comment + `meta.dup_suggested`), and `fix:reto` gripes get tagged
+held the same way. Duplicates are decided at triage (gr823759): a
+`same root cause` judgment MERGES — the gripe closes `wontfix`
+(`resolved: duplicate of gr<N> — why`), the parent keeper gets a
+`supersedes` link to it and a `merged:` comment carrying its facts, including earlier merges; a
+`different cause` judgment keeps both, linked `related-to` with the
+one-line reason; an owner-filed or reopened gripe's duplicate judgment
+stays a suggestion (`dup-suggest:` comment + `meta.dup_suggested`) for
+a human to confirm. `fix:reto` gripes get tagged
 `reto:ask` — each flagged gripe files its own `ask-user` todo on the
 asks list, `meta.ask` carrying the question, 2-4 priced options and
 the recommended one marked.
-It never links `supersedes` or edits the gripe body.
+It never edits the gripe body.
 
 ## Link a gripe to a related paper or chunk {write}
 

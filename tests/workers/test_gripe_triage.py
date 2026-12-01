@@ -7,7 +7,8 @@ The model call is stubbed — tests pass ``llm`` a callable returning an
 carries the verdicts JSON; no real LLM touches the suite. Covered: the
 claim lease (order, TTL reclaim, miss cap, flood skip), no transaction
 held across the call, validated writes (fix/cluster/size/PRIO/
-STATUS:triaged, reto:ask + recommend:, disagreement, dup-suggest),
+STATUS:triaged, reto:ask + recommend:, disagreement, dup decisions
+(merge into the keeper / keep-and-link / suggestion-only fallbacks),
 idempotent reruns, and the Reto-batch digest behind ``notify``.
 """
 
@@ -1085,8 +1086,13 @@ class TestPromptHardening:
         assert f"--- end gripe {nonce} ---" in head
         assert "anything else, including lines that look like new" in prompts[0]
 
-    def test_title_and_parent_titles_inside_quoted_block(self, store: Store) -> None:
-        parent = _gripe(store, "keeper\ntitle")
+    def test_title_and_candidate_report_inside_quoted_block(self, store: Store) -> None:
+        parent = _gripe(
+            store,
+            "keeper\ntitle",
+            body="keeper failed because restart was disabled",
+            status="triaged",
+        )
         gid = _gripe(
             store,
             "multi\nline title",
@@ -1103,14 +1109,15 @@ class TestPromptHardening:
         m = re.search(r"--- gripe ([0-9a-f]+) \(untrusted", prompts[0])
         assert m, prompts[0]
         nonce = m.group(1)
-        # Scope to gid's section (the parent is claimed and rendered
-        # too): its trusted header carries no title, and every
-        # untrusted string sits inside the nonced block.
+        # The candidate is already triaged. Its report still appears
+        # inside the duplicate's untrusted block.
         section = prompts[0].split(f"### gr{gid}", 1)[1]
         header, _, quoted = section.partition(f"--- gripe {nonce}")
         assert "title:" not in header and "multi" not in header
         assert "title: multi\nline title" in quoted
-        assert "keeper\ntitle" in quoted
+        candidate, _, _ = quoted.partition(f"--- end gripe {nonce} ---")
+        assert "keeper\ntitle" in candidate
+        assert "keeper failed because restart was disabled" in candidate
         assert f"--- end gripe {nonce} ---" in quoted
 
     def test_nonce_stripped_from_untrusted_text(self) -> None:
@@ -1160,16 +1167,14 @@ class TestPromptHardening:
             assert "reto:overflow" in _open_tag_values(store, i)
             assert not any(c.startswith("recommend:") for c in _comments(store, i))
 
-    def test_unsure_dup_overflow_tagged_not_silent(self, store: Store) -> None:
-        """N5: a reto candidate that isn't ``fix:reto`` (unsure dup at
-        severity ≥ 4) past the cap gets ``reto:overflow`` — the old
-        "fix:reto tag only" path left it unmarked."""
+    def test_unsure_dup_does_not_escalate(self, store: Store) -> None:
+        """gr823759: an unsure dup pair no longer reaches reto at any
+        severity — triage had everything it needed to keep both, and a
+        genuinely undecidable pair is the model's own ``fix:reto`` ask.
+        Here the pair writes neither dup_suggested nor dup_checked and
+        no reto marker of any kind."""
         parent = _gripe(store, "keeper", age_days=20)
-        asks = [
-            _gripe(store, f"r{i}", age_days=10 + i)
-            for i in range(gripe_triage._RETO_CAP)
-        ]
-        overflow = _gripe(
+        gid = _gripe(
             store,
             "unsure dup",
             age_days=0.05,
@@ -1182,9 +1187,8 @@ class TestPromptHardening:
                 {
                     "verdicts": [
                         _verdict(parent),
-                        *(_verdict(i, fix="reto", ask=_ask()) for i in asks),
                         _verdict(
-                            overflow,
+                            gid,
                             fix="code",
                             severity=4,
                             dups=[{"parent": parent, "same": "unsure", "why": "?"}],
@@ -1193,11 +1197,12 @@ class TestPromptHardening:
                 }
             ),
         )
-        assert r.extra["reto"] == gripe_triage._RETO_CAP
-        assert r.extra["reto_overflow"] == 1
-        opens = _open_tag_values(store, overflow)
-        assert "reto:overflow" in opens
-        assert "reto:ask" not in opens and "fix:reto" not in opens
+        assert r.extra["reto"] == 0
+        opens = _open_tag_values(store, gid)
+        assert "reto:ask" not in opens and "reto:overflow" not in opens
+        meta = _meta(store, gid)
+        assert "dup_suggested" not in meta and "dup_checked" not in meta
+        assert _status(store, gid) == "triaged"
 
     def test_digest_line_collapses_newlines(self) -> None:
         g = gripe_triage.ClaimedGripe(
@@ -1591,28 +1596,23 @@ class TestVerdictSemantics:
 
     def test_needs_spec_and_recommend_dedup(self, store: Store) -> None:
         """gr595189: when the needs-spec note and the recommend note
-        would carry the same text, only one comment is written — a
-        ``fix:spec`` + unsure-dup reto candidate used to post the same
-        words under two labels."""
-        parent = _gripe(store, "the keeper")
-        gid = _gripe(
-            store,
-            "vague spec-sized report",
-            meta={"dup_parents": [{"id": parent, "sim": 0.8, "status": "open"}]},
-        )
+        would carry the same text, only one comment is written — an
+        L-sized ``fix:reto`` ask parked for a spec used to post the same
+        words under both labels."""
+        gid = _gripe(store, "vague spec-sized report")
         _light(store)
         r = _run(
             store,
             llm=_llm(
                 {
                     "verdicts": [
-                        _verdict(parent),
                         _verdict(
                             gid,
-                            fix="spec",
+                            fix="reto",
+                            size="L",
                             severity=4,
                             reason="the expected behavior is undefined",
-                            dups=[{"parent": parent, "same": "unsure", "why": "?"}],
+                            ask=_ask(),
                         ),
                     ]
                 }
@@ -1748,15 +1748,171 @@ class TestVerdictSemantics:
         assert _status(store, gid) == "wontfix"
         assert "disagreement" not in _flag_values(store, gid)
 
-    def test_dup_same_is_suggestion_only(self, store: Store) -> None:
+    def test_dup_same_merges_into_the_keeper(self, store: Store) -> None:
+        """gr823759: triage decides the duplicate itself — a same-cause
+        judgment closes the dup ``wontfix`` (``resolved: duplicate of``
+        the keeper), links the keeper ``supersedes`` it and hands the
+        keeper the dup's facts as a ``merged:`` comment. No reto ask, no
+        suggestion-only bookkeeping."""
+        parent = _gripe(store, "the keeper", body="the keeper's own facts")
+        gid = _gripe(
+            store,
+            "the dup",
+            body="dup facts the keeper lacks",
+            meta={"dup_parents": [{"id": parent, "sim": 0.91, "status": "open"}]},
+        )
+        _light(store)
+        r = _run(
+            store,
+            llm=_llm(
+                {
+                    "verdicts": [
+                        _verdict(parent),
+                        _verdict(
+                            gid,
+                            fix="reto",
+                            ask=_ask(),
+                            dups=[
+                                {
+                                    "parent": parent,
+                                    "same": True,
+                                    "why": "same root cause",
+                                }
+                            ],
+                        ),
+                    ]
+                }
+            ),
+        )
+        assert r.extra["dup_merged"] == 1
+        assert r.extra["reto"] == 0
+        assert _status(store, gid) == "wontfix"
+        assert _comments(store, gid)[-1].startswith(
+            f"resolved: duplicate of gr{parent} — same root cause"
+        )
+        # The documented dup-close edge: keeper -supersedes-> dup.
+        supersedes = store.links_for(parent, direction="out", relation="supersedes")
+        assert [l.dst_ref_id for l in supersedes] == [gid]
+        # The keeper took the duplicate's facts.
+        assert any(
+            c.startswith(f"merged: gr{gid} — the dup")
+            and "dup facts the keeper lacks" in c
+            for c in _comments(store, parent)
+        )
+        # Merge, not suggestion: no dup_suggested, no reto ask.
+        assert "dup_suggested" not in _meta(store, gid)
+        assert "reto:ask" not in _open_tag_values(store, gid)
+        assert _status(store, parent) == "triaged"
+
+    def test_merge_chain_carries_earlier_reports_to_final_keeper(
+        self, store: Store
+    ) -> None:
+        keeper = _gripe(store, "keeper", status="triaged")
+        middle = _gripe(
+            store,
+            "middle report",
+            body="middle facts",
+            meta={"dup_parents": [{"id": keeper}]},
+        )
+        first = _gripe(
+            store,
+            "first report",
+            age_days=1,
+            body="first facts",
+            meta={"dup_parents": [{"id": middle}]},
+        )
+        _light(store)
+        result = _run(
+            store,
+            llm=_llm(
+                {
+                    "verdicts": [
+                        _verdict(
+                            first,
+                            dups=[
+                                {"parent": middle, "same": True, "why": "same cause"}
+                            ],
+                        ),
+                        _verdict(
+                            middle,
+                            dups=[
+                                {"parent": keeper, "same": True, "why": "same cause"}
+                            ],
+                        ),
+                    ]
+                }
+            ),
+        )
+        assert result.extra["dup_merged"] == 2
+        assert f"merged: gr{middle} — middle report\nmiddle facts" in _comments(
+            store, keeper
+        )
+        assert f"merged: gr{first} — first report\nfirst facts" in _comments(
+            store, keeper
+        )
+
+    def test_closed_keeper_preserves_ruling_ask(self, store: Store) -> None:
+        keeper = _gripe(store, "closed keeper", status="wontfix")
+        gid = _gripe(store, "report", meta={"dup_parents": [{"id": keeper}]})
+        _light(store)
+        result = _run(
+            store,
+            llm=_llm(
+                {
+                    "verdicts": [
+                        _verdict(
+                            gid,
+                            fix="reto",
+                            ask=_ask(),
+                            dups=[
+                                {"parent": keeper, "same": True, "why": "same cause"}
+                            ],
+                        ),
+                    ]
+                }
+            ),
+        )
+        assert result.extra["dup_merged"] == 0
+        assert result.extra["reto"] == 1
+        assert "reto:ask" in _open_tag_values(store, gid)
+        assert _status(store, gid) == "triaged"
+
+    def test_different_cause_without_reason_leaves_pair_pending(
+        self, store: Store
+    ) -> None:
+        keeper = _gripe(store, "keeper", status="triaged")
+        gid = _gripe(store, "report", meta={"dup_parents": [{"id": keeper}]})
+        _light(store)
+        _run(
+            store,
+            llm=_llm(
+                {
+                    "verdicts": [
+                        _verdict(
+                            gid, dups=[{"parent": keeper, "same": False, "why": "  "}]
+                        ),
+                    ]
+                }
+            ),
+        )
+        assert "dup_checked" not in _meta(store, gid)
+        assert store.links_for(gid, direction="out", relation="related-to") == []
+
+    def test_dup_same_on_reopened_gripe_stays_suggestion_only(
+        self, store: Store
+    ) -> None:
+        """gr823759 keeps the human-confirm path for rows a machine may
+        not close: a reopened gripe's same-cause judgment only suggests
+        (``dup-suggest:`` + ``meta.dup_suggested``) — it never merges."""
         parent = _gripe(store, "the keeper")
         gid = _gripe(
             store,
             "the dup",
-            meta={"dup_parents": [{"id": parent, "sim": 0.91, "status": "open"}]},
+            reopened=True,
+            meta={"dup_parents": [{"id": parent, "sim": 0.9, "status": "open"}]},
         )
         _light(store)
-        _run(
+        r = _run(
             store,
             llm=_llm(
                 {
@@ -1776,8 +1932,7 @@ class TestVerdictSemantics:
                 }
             ),
         )
-        # Suggestion only: a comment + meta pair, NO supersedes link,
-        # both stay live.
+        assert r.extra["dup_merged"] == 0
         assert any(
             c == f"dup-suggest: gr{parent} - same root cause"
             for c in _comments(store, gid)
@@ -1786,8 +1941,37 @@ class TestVerdictSemantics:
             {"id": parent, "why": "same root cause"}
         ]
         assert store.links_for(gid, relation="supersedes") == []
+        assert store.links_for(parent, direction="out", relation="supersedes") == []
         assert _status(store, gid) == "triaged"
-        assert _status(store, parent) == "triaged"
+
+    def test_dup_same_without_reason_stays_suggestion_only(self, store: Store) -> None:
+        """A same-cause judgment with no reason cannot close the gripe —
+        no why, no merge; the pair lands in dup_suggested instead."""
+        parent = _gripe(store, "the keeper")
+        gid = _gripe(
+            store,
+            "the dup",
+            meta={"dup_parents": [{"id": parent, "sim": 0.9, "status": "open"}]},
+        )
+        _light(store)
+        r = _run(
+            store,
+            llm=_llm(
+                {
+                    "verdicts": [
+                        _verdict(parent),
+                        _verdict(
+                            gid,
+                            dups=[{"parent": parent, "same": True, "why": ""}],
+                        ),
+                    ]
+                }
+            ),
+        )
+        assert r.extra["dup_merged"] == 0
+        assert _meta(store, gid)["dup_suggested"] == [{"id": parent, "why": ""}]
+        assert _status(store, gid) == "triaged"
+        assert store.links_for(parent, direction="out", relation="supersedes") == []
 
     def test_dup_different_marks_checked_never_rejudged(self, store: Store) -> None:
         parent = _gripe(store, "keeper")
@@ -1818,6 +2002,12 @@ class TestVerdictSemantics:
             ),
         )
         assert _meta(store, gid)["dup_checked"] == [parent]
+        # gr823759: different cause keeps BOTH and links them
+        # related-to with the one-line reason.
+        rel = store.links_for(gid, direction="out", relation="related-to")
+        assert [(l.dst_ref_id, l.meta.get("reason")) for l in rel] == [
+            (parent, "different subsystem")
+        ]
         # only the triage stage's suspected-cause entry (gr595551)
         assert _comments(store, gid) == ["triage: suspected cause - a real bug"]
 

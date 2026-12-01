@@ -108,8 +108,8 @@ one host can't starve a review), ``dream_agent``/``anki_sync``
 (host-pinned + ``eligible()``-gated — a pinned cadence stalls while its
 host is down; health_digest's staleness alarms are the backstop).
 
-``gripe_triage`` records why ask settlement needs durable metadata
-and excludes dispatch priority nudges.
+``gripe_triage`` closes same-cause duplicates and carries prior merged reports
+into the live keeper.
 
 Review tiers
 ------------
