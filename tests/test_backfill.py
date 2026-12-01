@@ -605,16 +605,12 @@ def test_whole_draft_backfill_rolls_up_and_merges_recurring_candidate(
     ref = store.get_ref(kind="draft", id="wd")
     assert ref is not None
     title_h = store.drafts.reading_order(ref.id)[0].handle
-    draft.put(id="wd", chunk_kind="heading", text="Intro", at={"after": "¶" + title_h})
+    draft.put(id="wd", chunk_kind="heading", text="Intro", at={"after": title_h})
     intro_h = next(
         c.handle for c in store.drafts.reading_order(ref.id) if c.text == "Intro"
     )
-    draft.put(
-        id="wd", chunk_kind="paragraph", text="intro body", at={"into": "¶" + intro_h}
-    )
-    draft.put(
-        id="wd", chunk_kind="heading", text="Methods", at={"after": "¶" + intro_h}
-    )
+    draft.put(id="wd", chunk_kind="paragraph", text="intro body", at={"into": intro_h})
+    draft.put(id="wd", chunk_kind="heading", text="Methods", at={"after": intro_h})
     methods_h = next(
         c.handle for c in store.drafts.reading_order(ref.id) if c.text == "Methods"
     )
@@ -622,7 +618,7 @@ def test_whole_draft_backfill_rolls_up_and_merges_recurring_candidate(
         id="wd",
         chunk_kind="paragraph",
         text="methods body",
-        at={"into": "¶" + methods_h},
+        at={"into": methods_h},
     )
 
     cand = store.insert_ref(
@@ -656,9 +652,9 @@ def test_assemble_draft_notes_truncation_not_a_silent_drop(
     ref = store.get_ref(kind="draft", id="wd2")
     assert ref is not None
     title_h = store.drafts.reading_order(ref.id)[0].handle
-    draft.put(id="wd2", chunk_kind="heading", text="A", at={"after": "¶" + title_h})
+    draft.put(id="wd2", chunk_kind="heading", text="A", at={"after": title_h})
     a_h = next(c.handle for c in store.drafts.reading_order(ref.id) if c.text == "A")
-    draft.put(id="wd2", chunk_kind="paragraph", text="a body", at={"into": "¶" + a_h})
+    draft.put(id="wd2", chunk_kind="paragraph", text="a body", at={"into": a_h})
 
     papers = [
         store.insert_ref(kind="paper", slug=f"tp{i}", title=f"Paper {i}")

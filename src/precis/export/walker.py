@@ -49,7 +49,9 @@ whitespace-separated refs (LaTeX's ``\\cref{a,b}``) and
 time; docx prints the pre-pass numbers through :func:`format_xref_run`. A section
 reference into the citing chunk's own section (or an ancestor) is the
 word above/below in both (:func:`relative_word`). A legacy ``¶``
-handle is still mapped to its ``dc`` in each backend's reference dispatch,
+handle is still mapped to its ``dc`` in each backend's reference dispatch
+— through the kept ``chunks.handle`` column until ``migrate-refs``
+converts stored references (gr693825) —
 which moves with the chunk loop.
 
 Back matter: :func:`back_matter` picks the blocks that apply (no references
@@ -1599,7 +1601,7 @@ def walk_body(
 
 def legacy_map(chunks: list[Any]) -> dict[str, str]:
     """Legacy base-58 chunk handle (``[¶<handle>]``) → its ``dc`` handle."""
-    return {c.handle: c.dc for c in chunks}
+    return {c.base58: c.dc for c in chunks if c.base58}
 
 
 def resolve_legacy(
@@ -1624,6 +1626,9 @@ def resolve_legacy(
     if dc is None and (known is None or handle not in known):
         warnings.append(f"cross-ref ¶{handle}: no such live chunk — downgraded")
     return dc
+
+
+# ── poster sections ────────────────────────────────────────────────
 
 
 def poster_sections(
@@ -1698,7 +1703,7 @@ def figure_logo_asset(store: Any, figure_id: str) -> tuple[bytes, str] | None:
         if c.chunk_kind == "figure_node" and (c.text or "").strip():
             png = _svg_to_png(c.text)
             return (png, "png") if png else None
-        blob = store.drafts.get_chunk_blob(c.handle)
+        blob = store.drafts.get_chunk_blob(c.dc)
         if blob is not None:
             data, mime = blob
             mime = (mime or "").split(";", 1)[0].strip()

@@ -105,7 +105,7 @@ def _draft_with_figure(hub: Hub, *, slug: str, snapshot: dict[str, Any] | None) 
         text="Fig 1. Pareto frontier.",
         image=_PNG_B64,
         origin="original",
-        at={"after": f"¶{title_h}"},
+        at={"after": f"{title_h}"},
     )
     fig = store.drafts.reading_order(ref.id)[-1]
     assert fig.chunk_kind == "figure"

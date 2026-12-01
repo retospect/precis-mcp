@@ -1397,7 +1397,7 @@ def _render_anchor_context(store: Store, ref_id: int) -> str:
         row = conn.execute(
             "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ref_id,)
         ).fetchone()
-    handle = ((row[0] if row else None) or "").lstrip("¶").strip()
+    handle = ((row[0] if row else None) or "").strip()
     if not handle:
         return ""
     chunk = store.drafts.get_draft_chunk(handle)
@@ -1532,7 +1532,7 @@ def _render_section_style(store: Store, ref_id: int) -> str:
         row = conn.execute(
             "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ref_id,)
         ).fetchone()
-    handle = ((row[0] if row else None) or "").lstrip("¶").strip()
+    handle = ((row[0] if row else None) or "").strip()
     if not handle:
         return ""
     style = store.drafts.section_style_for(handle)
@@ -2128,7 +2128,7 @@ def _m_review_section(ctx: AssemblyContext) -> str:
             row = conn.execute(
                 "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ctx.ref_id,)
             ).fetchone()
-        anchor = ((row[0] if row else None) or "").lstrip("¶").strip() or None
+        anchor = ((row[0] if row else None) or "").strip() or None
     if not anchor:
         return ""
     return section_review_block(ctx.store, anchor)

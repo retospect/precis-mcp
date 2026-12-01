@@ -183,28 +183,6 @@ def test_repair_treats_never_existing_ref_as_unresolved(store: Any) -> None:
     assert [u.ref_id for u in plan.unresolved] == [999999999]
 
 
-def test_repair_reports_chunk_without_handle(store: Any) -> None:
-    loser = mint_hub(store, _claim(1))
-    winner = mint_hub(store, _claim(2))
-    merge_hubs(store, loser_ref_id=loser, winner_ref_id=winner)
-    chunk = _draft_with(store, f"Claim [fi{loser}] stands.")
-    with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE chunks SET handle = NULL WHERE chunk_id = %s", (chunk.chunk_id,)
-        )
-
-    plan = plan_cite_repairs(store)
-    assert plan.rewrites == []
-    assert len(plan.unresolved) == 1
-    u = plan.unresolved[0]
-    assert (u.chunk_id, u.handle, u.ref_id, u.reason) == (
-        chunk.chunk_id,
-        None,
-        loser,
-        "no-chunk-handle",
-    )
-
-
 def test_repair_follows_collapse_then_stamp_chain(store: Any) -> None:
     """Mixed chain, collapse edge into a supersede stamp: A merged into B
     (A keeps its collapse record), then B retired with ``superseded_by``

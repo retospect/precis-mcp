@@ -1,9 +1,9 @@
 """Draft autolinker — materialise the superset of references a draft's
 chunks carry as ``related-to`` graph edges.
 
-Mirrors the note autolinker: ``kind:ref`` mentions, ``¶`` cross-refs, and
+Mirrors the note autolinker: ``kind:ref`` mentions, ``dc`` cross-refs, and
 ``§`` citations resolve to live links; removing a reference drops its
-link; intra-draft ``¶`` refs are a within-document concern, not edges.
+link; intra-draft ``dc`` refs are a within-document concern, not edges.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def test_kind_ref_mention_materialises_link(draft: DraftHandler, hub: Hub) -> No
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in memory:{target}, the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert (target, None) in _auto_links(hub, "nt")
 
@@ -89,13 +89,13 @@ def test_editing_out_a_mention_drops_its_link(draft: DraftHandler, hub: Hub) -> 
         id="nt",
         chunk_kind="paragraph",
         text=f"see memory:{a} and memory:{b}",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para_h = hub.live_store.drafts.reading_order(ref.id)[1].handle
     assert {(a, None), (b, None)} <= _auto_links(hub, "nt")
 
     # drop the reference to B → its link disappears, A survives
-    draft.edit(id=f"¶{para_h}", text=f"see only memory:{a} now")
+    draft.edit(id=f"{para_h}", text=f"see only memory:{a} now")
     links = _auto_links(hub, "nt")
     assert (a, None) in links and (b, None) not in links
 
@@ -118,13 +118,13 @@ def test_xref_to_another_draft_links_at_chunk_level(
     draft.put(
         id="nt",
         chunk_kind="paragraph",
-        text=f"compare [the other doc](¶{other_title.handle})",
-        at={"after": "¶" + title_h},
+        text=f"compare [the other doc]({other_title.handle})",
+        at={"after": title_h},
     )
     # chunk-level link to the other draft's title chunk (its ord)
     with hub.live_store.pool.connection() as conn:
         row = conn.execute(
-            "SELECT ord FROM chunks WHERE handle = %s", (other_title.handle,)
+            "SELECT ord FROM chunks WHERE chunk_id = %s", (other_title.chunk_id,)
         ).fetchone()
     assert row is not None
     ord_ = row[0]
@@ -174,7 +174,7 @@ def test_paper_chunk_ref_is_a_cites_edge_not_related_to(
         id="nt",
         chunk_kind="paragraph",
         text=f"the effect holds [{pc}], as we noted [{me}]",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     cited = {dst for dst, _pos in _cite_links(hub, "nt")}
@@ -182,6 +182,43 @@ def test_paper_chunk_ref_is_a_cites_edge_not_related_to(
     assert paper.id in cited  # paper chunk → cites
     assert mem in related  # memory → related-to
     assert paper.id not in related  # the paper is NOT a provenance link
+
+
+def test_pilcrow_wrapped_universal_handle_still_resolves(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    """gr693825 withdrew the opaque ``¶<base58>`` anchor only — a
+    ``¶``-sigiled *universal* handle (``[¶pc<id>]``) still resolves
+    through the one decoder and materialises its edge: the same
+    ``cites`` edge the bare ``[pc<id>]`` form writes."""
+    from precis.store.types import ChunkInsert
+
+    paper = hub.live_store.insert_ref(kind="paper", slug="miller23", title="Paper")
+    hub.live_store.chunks.insert_chunks(
+        paper.id, [ChunkInsert(ord=0, text="We measured 12% FE.", meta={})]
+    )
+    with hub.live_store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT chunk_id FROM chunks WHERE ref_id = %s ORDER BY ord LIMIT 1",
+            (paper.id,),
+        ).fetchone()
+        assert row is not None
+        chunk_id = int(row[0])
+    pc = handle_registry.format_handle("paper", chunk_id, chunk=True)
+
+    proj = _proj(hub)
+    draft.put(id="nt", title="T", project=proj)
+    ref = hub.live_store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    title_h = hub.live_store.drafts.reading_order(ref.id)[0].handle
+    draft.put(
+        id="nt",
+        chunk_kind="paragraph",
+        text=f"the effect holds [¶{pc}]",
+        at={"after": title_h},
+    )
+    cited = {dst for dst, _pos in _cite_links(hub, "nt")}
+    assert paper.id in cited
 
 
 def test_cites_edge_grounds_at_source_draft_chunk(
@@ -216,7 +253,7 @@ def test_cites_edge_grounds_at_source_draft_chunk(
         id="nt",
         chunk_kind="paragraph",
         text=f"the effect holds [{pc}]",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     # the citing paragraph is the source chunk of the cites edge
@@ -262,14 +299,14 @@ def test_same_ref_cited_from_two_chunks_is_two_edges(
         id="nt",
         chunk_kind="paragraph",
         text=f"first mention [{pc}]",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para1_h = hub.live_store.drafts.reading_order(ref.id)[1].handle
     draft.put(
         id="nt",
         chunk_kind="paragraph",
         text=f"second mention [{pc}]",
-        at={"after": "¶" + para1_h},
+        at={"after": para1_h},
     )
 
     cites = [
@@ -291,8 +328,8 @@ def test_intra_draft_xref_is_not_an_edge(draft: DraftHandler, hub: Hub) -> None:
     draft.put(
         id="nt",
         chunk_kind="paragraph",
-        text=f"see [the title](¶{title_h})",
-        at={"after": "¶" + title_h},
+        text=f"see [the title]({title_h})",
+        at={"after": title_h},
     )
     # no self-referential edge — intra-draft xrefs are document-internal
     assert _auto_links(hub, "nt") == set()
@@ -324,7 +361,7 @@ def test_finding_cite_stamps_the_hubs_current_pub_id(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     cites = [
@@ -364,7 +401,7 @@ def test_non_finding_cite_gets_no_pub_id_pin(draft: DraftHandler, hub: Hub) -> N
         id="nt",
         chunk_kind="paragraph",
         text=f"the effect holds [{pc}]",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     cites = [
@@ -392,7 +429,7 @@ def test_reword_drifts_the_cite_and_old_pub_id_still_resolves(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     result = refine_claim_sentence(
@@ -434,7 +471,7 @@ def test_rewriting_the_citing_chunk_clears_drift(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para_h = hub.live_store.drafts.reading_order(ref.id)[1].handle
 
@@ -448,7 +485,7 @@ def test_rewriting_the_citing_chunk_clears_drift(draft: DraftHandler, hub: Hub) 
 
     # A rewrite of the citing chunk re-stamps it against the hub's
     # current version, with no hub-side change.
-    draft.edit(id=f"¶{para_h}", text=f"as reported in [{fi}], the effect still holds")
+    draft.edit(id=f"{para_h}", text=f"as reported in [{fi}], the effect still holds")
     drifted, _unstamped = _draft_lint.find_drifted_cites(hub.live_store, "nt")
     assert drifted == []
 
@@ -499,7 +536,7 @@ def test_finding_cite_stamps_the_hubs_title_alongside_pub_id(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     cites = [
@@ -532,7 +569,7 @@ def test_title_pin_advances_only_when_pub_id_advances(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para_h = hub.live_store.drafts.reading_order(ref.id)[1].handle
 
@@ -562,13 +599,13 @@ def test_title_pin_advances_only_when_pub_id_advances(
         id="nt",
         chunk_kind="paragraph",
         text="an unrelated paragraph citing nothing at all",
-        at={"after": "¶" + para_h},
+        at={"after": para_h},
     )
     assert cite_meta().get("cited_title") == old_sentence
     assert cite_meta().get("cited_pub_id") != result["pub_id"]
 
     # Rewriting the CITING chunk re-stamps both halves together.
-    draft.edit(id=f"¶{para_h}", text=f"as reported in [{fi}], the effect still holds")
+    draft.edit(id=f"{para_h}", text=f"as reported in [{fi}], the effect still holds")
     assert cite_meta().get("cited_title") == result["new_title"]
     assert cite_meta().get("cited_pub_id") == result["pub_id"]
 
@@ -593,7 +630,7 @@ def test_drift_carries_the_stamped_title_for_the_was_now_message(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
 
     result = refine_claim_sentence(
@@ -665,14 +702,14 @@ def test_unrelated_chunk_write_does_not_clear_drift(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "\u00b6" + title_h},
+        at={"after": title_h},
     )
     cite_para = hub.live_store.drafts.reading_order(ref.id)[1].handle
     draft.put(
         id="nt",
         chunk_kind="paragraph",
         text="an unrelated paragraph citing nothing at all",
-        at={"after": "\u00b6" + cite_para},
+        at={"after": cite_para},
     )
     other_para = hub.live_store.drafts.reading_order(ref.id)[2].handle
 
@@ -685,7 +722,7 @@ def test_unrelated_chunk_write_does_not_clear_drift(
     assert len(drifted) == 1, "reword should drift the cite"
 
     # The citing paragraph is untouched; only an unrelated one is edited.
-    draft.edit(id=f"\u00b6{other_para}", text="an unrelated paragraph, now reworded")
+    draft.edit(id=other_para, text="an unrelated paragraph, now reworded")
 
     drifted, _ = _draft_lint.find_drifted_cites(hub.live_store, "nt")
     assert len(drifted) == 1, (

@@ -60,6 +60,7 @@ from markdown_it.renderer import RendererHTML
 from markupsafe import Markup
 
 from precis.utils import adsorbate_star, handle_registry
+from precis.utils.handles import is_ambiguous_record_handle
 from precis.utils.handles import is_handle as _is_handle
 
 # Grammar moved to ``precis.utils.mentions`` so the write-time
@@ -313,8 +314,8 @@ def _anchor_html(
     work without JS) wrapped in an Alpine/htmx span that fetches a popover
     card from ``preview_url`` on hover-intent delay. ``href``,
     ``preview_url``, ``label`` must already be HTML-safe. Single source
-    for every reference surface (``kind:ref`` mentions AND ``¶``
-    draft-chunk cross-refs) so hover-preview + click-navigate stay
+    for every reference surface (``kind:ref`` mentions AND chunk
+    cross-refs) so hover-preview + click-navigate stay
     identical across kinds.
 
     ``target`` defaults ``"_blank"`` (fresh tab per click); a named window
@@ -496,7 +497,12 @@ def _render_display_link(disp: str, tgt: str, raw: str) -> str:
     (so prose like ``[see](note)`` survives untouched)."""
     label = disp or tgt
     if tgt.startswith("¶"):
-        return _render_chunk_anchor(tgt[1:], label)
+        handle = tgt[1:]
+        if not is_ambiguous_record_handle(handle):
+            universal = _render_universal_handle(handle, label)
+            if universal is not None:
+                return universal
+        return _render_chunk_anchor(handle, label)
     if tgt.startswith("§"):
         m = _DRAFT_CITE_PATTERN.fullmatch(tgt)
         if m is not None:
@@ -554,6 +560,15 @@ def _render_bare_bracket(
         return universal
     if bare.startswith("¶"):
         handle = bare[1:]
+        # A ``¶``-sigiled *universal* handle (``[¶dc5]``, ``[¶me5]``)
+        # still decodes — the citation graph and sidebar chips resolve
+        # it, so inline prose agrees (gr693825).
+        if not is_ambiguous_record_handle(handle):
+            universal = _render_universal_handle(
+                handle, bare, compact=compact, local=local, callouts=callouts
+            )
+            if universal is not None:
+                return universal
         # An invalid token (e.g. a numeric ``¶45650``) never resolves —
         # flag it in both modes rather than emit a dead 1-char sigil.
         if compact and _is_handle(handle):
@@ -852,7 +867,13 @@ def _render_universal_handle(
     kind, is_chunk, pk = parsed
     if is_chunk:
         norm = handle_registry.normalize(handle)
-        h = escape(norm)
+        # The URL carries the ORIGINAL token, not ``norm``: folding the
+        # code's case (``Dc1647`` → ``dc1647``) is fine for the decimal
+        # read, but when that pk is absent the resolver's opaque-mint
+        # fallback matches ``chunks.handle`` case-sensitively — a
+        # lowercased href would miss a case-sensitive legacy mint
+        # (gr693825). ``norm`` still keys the callout/local maps.
+        h = escape(handle.strip())
         # A render-policy part reference shows its **numeral** — the
         # display label the callout series assigns at render — in place of the
         # verbose handle / ¶ sigil, still hovering the part. Takes precedence

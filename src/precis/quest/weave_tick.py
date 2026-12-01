@@ -248,11 +248,9 @@ def weave_tick(
     placements = place_papers(store, did, batch)
 
     # ── Maintain leg: group each paper by its top-1 placement only ──────
-    # ``place_papers``' own ``handle`` field is the *legacy* ``¶`` anchor
-    # (test_placement.py's docstring note) — ``weave_section`` in turn
-    # calls ``render_eye``, which only resolves the universal ``dc<id>``
-    # handle, so this rebuilds it from ``section_chunk_id``
-    # rather than passing the legacy one through.
+    # ``weave_section`` calls ``render_eye``, which resolves the
+    # universal ``dc<id>`` handle — rebuild it from ``section_chunk_id``
+    # rather than trusting a display field.
     sections: dict[int, dict[str, Any]] = {}
     for pid, rows in placements.items():
         if not rows:

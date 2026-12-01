@@ -1151,7 +1151,7 @@ def bare_xref_hint(new_text: str, old_text: str = "") -> str:
     if not bare:
         return ""
     return "".join(
-        f"\n\n⚠ bare cross-ref {t}: write 'see [¶…]' or '([¶…])'" for t in bare[:5]
+        f"\n\n⚠ bare cross-ref {t}: write 'see [dc…]' or '([dc…])'" for t in bare[:5]
     )
 
 

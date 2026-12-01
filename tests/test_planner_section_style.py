@@ -33,14 +33,14 @@ def _build(hub: Hub, draft: DraftHandler):
         id="pat",
         chunk_kind="heading",
         text="Claims",
-        at={"after": "¶" + title.handle},
+        at={"after": title.handle},
     )
     claims = hub.live_store.drafts.reading_order(ref.id)[1]
     draft.put(
         id="pat",
         chunk_kind="paragraph",
         text="A clip.",
-        at={"into": "¶" + claims.handle, "last": True},
+        at={"into": claims.handle, "last": True},
     )
     para = hub.live_store.drafts.reading_order(ref.id)[2]
     return claims, para

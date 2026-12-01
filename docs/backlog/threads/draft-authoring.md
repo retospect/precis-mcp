@@ -67,8 +67,8 @@ All `backlog/<slug>.md`. Not hit by the October paper (reason in brackets).
   (notation drift: dr173020's only hits are the legitimate "NanoBud"
   trademark) · `authoring-tex-lint` (slice 2 is corpus chunks, not drafts) ·
   `degree-spacing-canon-vs-draft-lint-collision` (dr173020 has no tight °C) ·
-  `draft-text-route-dc-handle-wrap` (live, but the web editor posts base58
-  handles, so only direct POSTs hit it) · `draft-doi-completeness-check`
+  `draft-text-route-dc-handle-wrap` (fixed by gr693825 — the route hands the
+  posted ``dc<id>`` straight to the verb instead of wrapping it ``¶dc<id>``) · `draft-doi-completeness-check`
   (dr173020's DOIs all validate) · `draft-cite-groundwork-prepass` (hold) ·
   `dossier-paper-handles-emitted-bare-not-bracketed`
   (quest tick prompt, not drafts; still a small live bug).

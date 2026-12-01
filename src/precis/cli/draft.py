@@ -37,7 +37,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="Render a draft to LaTeX, PDF, or Word.",
         description=(
             "Resolve a draft's chunks into main.tex + refs.bib + a copy "
-            "of the standard preamble. Cross-refs (¶), citations (§/paper:), "
+            "of the standard preamble. Cross-refs (dc), citations (§/paper:), "
             "and defined abbreviations are all resolved automatically. "
             "Use --docx to write a Word document instead. "
             "Output is disposable — re-export, don't hand-edit."

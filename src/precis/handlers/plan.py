@@ -312,7 +312,7 @@ class PlanHandler(Handler):
                 f"plan node {handle!r} not found",
                 next="get(kind='plan', id='<slug>') lists live pe<id> node handles",
             )
-        internal = base.handle
+        internal = base.dc
         if move is not None:
             move = self._resolve_move_anchors(move)
             c = self.store.drafts.move_chunk(internal, move, kind="plan")
@@ -383,7 +383,7 @@ class PlanHandler(Handler):
                 f"plan node {handle!r} not found",
                 next="get(kind='plan', id='<slug>') lists live pe<id> node handles",
             )
-        self.store.drafts.retire_chunk(node.handle, mode=mode, kind="plan")
+        self.store.drafts.retire_chunk(node.dc, mode=mode, kind="plan")
         return Response(body=f"retired {node.dc}")
 
     # ── helpers ──────────────────────────────────────────────────────
@@ -435,9 +435,8 @@ class PlanHandler(Handler):
         return str(id)
 
     def _resolve_at_anchors(self, at: dict[str, Any] | None) -> dict[str, Any] | None:
-        """Rewrite any ``pe<id>`` anchor in an ``at=`` intent to the internal
-        base-58 handle the store mutator keys on (the store's ``_resolve_at``
-        resolves by the ``handle`` column, not the ``pe`` universal handle)."""
+        """Validate any ``pe<id>`` anchor in an ``at=`` intent resolves to a
+        live plan node before the store mutator keys on it."""
         if not at:
             return at
         out = dict(at)
@@ -451,7 +450,7 @@ class PlanHandler(Handler):
                         next="get(kind='plan', id='<slug>') lists live pe<id> "
                         "nodes; re-anchor at={'before': 'pe<id>'}",
                     )
-                out[key] = node.handle
+                out[key] = node.dc
         return out
 
     def _resolve_move_anchors(self, move: dict[str, Any]) -> dict[str, Any]:
@@ -544,7 +543,7 @@ class PlanHandler(Handler):
                 marker = "▸" if c.dc == cursor else "#"
             else:
                 marker = self._marker(c, is_cursor=(c.dc == cursor))
-            v = views.get(c.handle, {})
+            v = views.get(c.dc, {})
             gloss = v.get("summary") or v.get("keywords") or c.text or ""
             lines.append(f"{'  ' * c.depth}{marker} {c.dc} {_cap(gloss)}".rstrip())
         return Response(body="\n".join(lines))

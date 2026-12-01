@@ -614,7 +614,7 @@ def segment_cite_groups(text: str) -> list[CiteGroup]:
     **same kind**, whitespace-only between them, share one span (multiple
     papers, one claim) and collapse to one group.
 
-    A cite that's neither a bare pc nor pa (``[fi…]``, ``[¶…]``, ``[§…]``,
+    A cite that's neither a bare pc nor pa (``[fi…]``, ``[dc…]``, ``[§…]``,
     a pinned cite) is a hard boundary: not an anchor, but it **breaks
     contiguity**, so an anchor right after one starts its own group. A
     **kind switch** breaks contiguity the same way — a whole-paper cite

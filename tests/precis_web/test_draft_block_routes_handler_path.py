@@ -76,8 +76,9 @@ def test_delete_draft_refused_on_dossier(runtime_with_store: Any, store: Store) 
 def test_text_and_block_delete_accept_dc_and_base58_handles(
     runtime_with_store: Any, store: Store, universal: bool
 ) -> None:
-    """A posted ``dc<id>`` used to reach the verb as ``¶dc<id>`` — parsed as
-    a legacy base-58 anchor that matches no chunk (NotFound)."""
+    """A posted ``dc<id>`` reaches the verb as the universal handle; a
+    posted legacy base-58 ``chunks.handle`` still resolves through the
+    kept column (gr693825)."""
     proj = store.insert_ref(kind="todo", slug=None, title="P").id
     ref, title = store.drafts.create_draft(name="dcweb", title="T", project_ref_id=proj)
     p1, p2 = (
@@ -86,9 +87,18 @@ def test_text_and_block_delete_accept_dc_and_base58_handles(
         )[0]
         for t in ("first", "second")
     )
+    if not universal:
+        # New chunks mint no base-58 handle — forge the stored anchor a
+        # pre-retirement row would carry.
+        with store.pool.connection() as conn:
+            for ch, h in ((p1, "b5first"), (p2, "b5second")):
+                conn.execute(
+                    "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+                    (h, ch.chunk_id),
+                )
 
     def posted(chunk: Any) -> str:
-        return f"dc{chunk.chunk_id}" if universal else chunk.handle
+        return f"dc{chunk.chunk_id}" if universal else f"b5{chunk.text}"
 
     c = _client(runtime_with_store)
     r = c.post("/drafts/dcweb/text", data={"handle": posted(p1), "text": "edited"})
@@ -130,3 +140,27 @@ def test_ordinary_draft_block_flow_and_delete(
     )
     assert r.status_code == 303 and r.headers["location"] == "/drafts"
     assert store.drafts.reading_order(ref.id) == []
+
+
+def test_split_block_accepts_legacy_base58_handle(
+    runtime_with_store: Any, store: Store
+) -> None:
+    """A posted legacy ``chunks.handle`` reaches ``DraftHandler.split_block``
+    as the chunk's ``dc`` handle, not the raw value (gr693825)."""
+    proj = store.insert_ref(kind="todo", slug=None, title="P").id
+    ref, title = store.drafts.create_draft(
+        name="dcsplit", title="T", project_ref_id=proj
+    )
+    p1 = store.drafts.add_chunks(
+        ref_id=ref.id, chunk_kind="paragraph", text="ab", at={"after": title.handle}
+    )[0]
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+            ("b5split", p1.chunk_id),
+        )
+    r = _client(runtime_with_store).post(
+        "/drafts/dcsplit/block/b5split/split", data={"before": "a", "after": "b"}
+    )
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    assert _texts(store, ref.id)[-2:] == ["a", "b"]

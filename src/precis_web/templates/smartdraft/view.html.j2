@@ -650,7 +650,7 @@
                       title="pin/unpin this para (key: p)">📌 {{ 'unpin' if focus_pinned else 'pin' }}</button>
             </div>
           </div>
-          {% call draft_editors.draft_table_editor(ident, n.base58, n.sha, _seed) %}
+          {% call draft_editors.draft_table_editor(ident, n.dc, n.sha, _seed) %}
           {% if n.table %}
           <div class="overflow-x-auto">
             {{ sd_block.sd_table(n.table, claims, abbrevs, pending_claims=pending_claims, refuted_claims=refuted_claims, hypothesis_claims=hypothesis_claims, handles=handles) }}
@@ -700,27 +700,27 @@
             </div>
           </div>
           <figure class="rounded-md border border-line bg-surface p-2">
-            {{ draft_figures.figure_media(ident, n.base58, n.figure_render, n.text) }}
+            {{ draft_figures.figure_media(ident, n.dc, n.figure_render, n.text) }}
             {# The editor lives INSIDE the <figcaption> (not around it) so the
                caption stays a direct child of <figure>, as the element
                requires — the macro's own wrapper <div> is flow content the
                figcaption accepts. #}
             <figcaption class="mt-1.5 text-sm text-fg-secondary">
-              {% call draft_editors.draft_edit(ident, n.base58, n.sha, true, false, n.text, rows=4, block_keys=false) %}
+              {% call draft_editors.draft_edit(ident, n.dc, n.sha, true, false, n.text, rows=4, block_keys=false) %}
               <span class="block whitespace-pre-wrap break-words">{{ m.display | linkify_refs(markdown=True, compact=True, claims=claims, abbrevs=abbrevs, pending_claims=pending_claims, refuted_claims=refuted_claims, hypothesis_claims=hypothesis_claims, handles=handles) }}</span>
               <button @click="startEdit()" class="mt-0.5 text-[10px] text-fg-faint hover:text-info"
                       title="edit this figure's caption (key: i)">✎ edit caption</button>
               {% endcall %}
             </figcaption>
-            {{ draft_figures.clearance_badge(ident, n.base58, n.figure_origin, n.figure_cleared, n.figure_permission) }}
+            {{ draft_figures.clearance_badge(ident, n.dc, n.figure_origin, n.figure_cleared, n.figure_permission) }}
             {% if n.figure_has_data_package %}
-            {{ draft_figures.figure_refresh_form(ident, n.base58) }}
+            {{ draft_figures.figure_refresh_form(ident, n.dc) }}
             {% endif %}
           </figure>
         </div>
         {% elif m.mode == 'full' %}
         <div id="mid-focus" class="rounded border border-warning bg-warning-subtle p-2{{ ' sd-authored' if authored_idx.get(n.chunk_id) }}" data-tour="sd-focus">
-          {% call draft_editors.draft_edit(ident, n.base58, n.sha, n.editable, n.is_heading, n.text, rows=10) %}
+          {% call draft_editors.draft_edit(ident, n.dc, n.sha, n.editable, n.is_heading, n.text, rows=10) %}
           <div class="mb-1 flex items-center gap-2 text-[10px] text-warning-strong">
             <span>{{ sd_block.sd_dc_id(n.dc, cls='font-mono text-info-soft', trail='') }} {% if n.locked %}🔒{% endif %}{{ sd_block.sd_authored_chip(authored_idx.get(n.chunk_id)) }}</span>
             <div class="ml-auto flex items-center gap-2">
@@ -968,7 +968,7 @@
       {% if view.focus %}
       <div class="rounded border border-line bg-surface-subtle p-1.5">
         <div class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-fg-faint">Figure</div>
-        {{ draft_figures.figure_upload_form(ident, view.focus.base58) }}
+        {{ draft_figures.figure_upload_form(ident, view.focus.dc) }}
       </div>
       {% endif %}
       {% set fig_nodes = view.nodes | selectattr('is_figure') | list %}
@@ -981,9 +981,9 @@
           <a href="{{ qs(fn.dc) }}" data-dc="{{ fn.dc }}"
              class="min-w-0 flex-1 truncate text-fg-muted hover:text-info-strong"
              title="{{ fn.summary }}">{{ fn.summary }}</a>
-          {{ draft_figures.clearance_badge(ident, fn.base58, fn.figure_origin, fn.figure_cleared, fn.figure_permission) }}
+          {{ draft_figures.clearance_badge(ident, fn.dc, fn.figure_origin, fn.figure_cleared, fn.figure_permission) }}
           {% if fn.figure_has_data_package %}
-          {{ draft_figures.figure_refresh_form(ident, fn.base58) }}
+          {{ draft_figures.figure_refresh_form(ident, fn.dc) }}
           {% endif %}
         </div>
         {% endfor %}
@@ -1579,9 +1579,9 @@
   </div>
 
   {# nav state travels INSIDE #sd-content so a swap carries the fresh values.
-     focusHandle (base58) lets the keyboard reach the focus block's inline
+     focusHandle (dc) lets the keyboard reach the focus block's inline
      editor via window.__dEditors (i / Enter → startEdit). #}
-  <script type="application/json" id="sd-state">{{ {"order": view.order, "hits": (hits | map(attribute='node') | map(attribute='dc') | list), "focus": focus_dc, "focusHandle": (view.focus.base58 if view.focus else ""), "q": q, "eyes": eye_dcs, "v": view_version} | tojson }}</script>
+  <script type="application/json" id="sd-state">{{ {"order": view.order, "hits": (hits | map(attribute='node') | map(attribute='dc') | list), "focus": focus_dc, "focusHandle": (view.focus.dc if view.focus else ""), "q": q, "eyes": eye_dcs, "v": view_version} | tojson }}</script>
 </div>
 
 <script src="/static/smartdraft-layout.js"></script>
@@ -2236,8 +2236,8 @@ document.body.addEventListener('htmx:afterSwap', function (e) {
     }
     // Figure add / clearance-edit / data-package refresh forms
     // (drafts/_figures.html.j2, gripe 56668) — the SAME endpoints the
-    // classic /drafts reader posts to (reused as-is), but their hardcoded
-    // redirect target is the classic reader (`/drafts/{ident}#c-{handle}`).
+    // classic /drafts reader posts to (reused as-is), but their
+    // redirect target is `/drafts/{ident}?focus={handle}`.
     // Intercept these inside #sd-content and POST via fetch instead, then
     // refresh the panel in place. The "draw" endpoint (mint + open an SVG
     // canvas, `…/figure/{handle}/draw`) is deliberately NOT intercepted —
@@ -2544,7 +2544,7 @@ document.body.addEventListener('htmx:afterSwap', function (e) {
 ['draft:edited', 'draft:split', 'draft:merged', 'draft:removed', 'draft:inserted']
   .forEach((ev) => window.addEventListener(ev, (e) => {
     // gr553319: drop the cached render FOCUSED on the edited block (the
-    // detail handle is its base58, matching an entry's focusHandle) —
+    // detail handle is its dc, matching an entry's focusHandle) —
     // __sdRefresh's clear then drops the rest anyway, this is the
     // per-block piece the gripe names.
     const d = (e && e.detail) || {};

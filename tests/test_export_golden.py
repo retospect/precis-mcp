@@ -134,7 +134,7 @@ def _chunk(cid: int, kind: str, depth: int, text: str, **kw: Any) -> Any:
     return SimpleNamespace(
         chunk_id=cid,
         dc=f"dc{cid}",
-        handle=f"h{cid}",
+        base58=f"h{cid}",
         chunk_kind=kind,
         depth=depth,
         parent_chunk_id=kw.get("parent"),

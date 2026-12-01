@@ -161,6 +161,7 @@ from precis.utils.authors import (
     normalize_orcid,
     to_author_dicts,
 )
+from precis.utils.handles import is_ambiguous_record_handle
 
 # Planner tiers a change-request / review can run on, via ``meta.llm_tier``.
 # Single-sourced from the router's planner alias map so the
@@ -183,6 +184,7 @@ from precis_web.deps import (
 from precis_web.drive_redirects import search_index_redirect
 from precis_web.linkify import popover_chip
 from precis_web.paper_ident import PAPER_IDENT_KINDS, paper_head
+from precis_web.routes.preview import preview
 
 if TYPE_CHECKING:
     from precis.store.store import Store
@@ -437,19 +439,41 @@ def _ref_chips(
 
     for ref in draft_markup.parse_references(text):
         if ref.cls == draft_markup.XREF:
-            h = ref.target.lstrip("¶")
-            # A ``¶handle`` may itself be an universal handle (e.g.
-            # a paper chunk ``pc10``) — parse it lexically (no DB) so the
-            # chip carries its real kind, not a generic placeholder.
-            parsed = handle_registry.parse(h)
-            xref_kind = parsed[0] if parsed is not None else "chunk"
-            add(
-                ref.surface or ref.target,
-                f"/c/{h}",
-                f"/preview/chunk/{h}",
-                kind=xref_kind,
-                is_chunk=True,
+            token = ref.target.lstrip("¶")
+            # A record-shaped opaque mint needs the same live lookup as a
+            # chunk URL. Keep the token's case for the legacy fallback.
+            parsed = (
+                None
+                if is_ambiguous_record_handle(token)
+                else handle_registry.parse(token)
             )
+            if parsed is not None:
+                kind, is_chunk, pk = parsed
+                if is_chunk:
+                    add(
+                        ref.surface or ref.target,
+                        f"/c/{token}",
+                        f"/preview/chunk/{token}",
+                        kind=kind,
+                        is_chunk=True,
+                    )
+                else:
+                    add(
+                        ref.surface or ref.target,
+                        f"/r/{kind}/{pk}",
+                        f"/preview/{kind}/{pk}",
+                        kind=kind,
+                        is_chunk=False,
+                        warn=_warn(kind, str(pk)),
+                    )
+            else:
+                add(
+                    ref.surface or ref.target,
+                    f"/c/{token}",
+                    f"/preview/chunk/{token}",
+                    kind="chunk",
+                    is_chunk=True,
+                )
         elif ref.cls == draft_markup.CITE:
             m = mentions.DRAFT_CITE_PATTERN.fullmatch(ref.target)
             if m:
@@ -461,11 +485,12 @@ def _ref_chips(
             if parsed is not None:  # a universal handle → chunk or record
                 kind, is_chunk, pk = parsed
                 if is_chunk:
-                    h = handle_registry.normalize(ref.target)
+                    # Original token, not the normalised form — same
+                    # case-sensitivity reasoning as the XREF branch.
                     add(
                         ref.surface or ref.target,
-                        f"/c/{h}",
-                        f"/preview/chunk/{h}",
+                        f"/c/{ref.target}",
+                        f"/preview/chunk/{ref.target}",
                         kind=kind,
                         is_chunk=True,
                     )
@@ -572,11 +597,11 @@ def _list_markers(
                     ((parent.meta if parent else {}) or {}).get("start", 1) or 1
                 )
                 counters[c.parent_chunk_id] = start
-            marker[c.handle] = f"{counters[c.parent_chunk_id]}."
-            ordered[c.handle] = True
+            marker[c.dc] = f"{counters[c.parent_chunk_id]}."
+            ordered[c.dc] = True
         else:
-            marker[c.handle] = "•"
-            ordered[c.handle] = False
+            marker[c.dc] = "•"
+            ordered[c.dc] = False
     return marker, ordered
 
 
@@ -1003,8 +1028,8 @@ def _section_styles_for(store: Store, ref: Any) -> list[tuple[str, str]]:
 def _chunk_handle(store: Store, handle: str) -> str | None:
     """Canonical ``dc<chunk_id>`` handle for a posted draft-chunk handle.
 
-    The reader posts the bare ``chunks.handle`` (the base-58 chunk anchor,
-    e.g. ``u9QG86``) — which ``get_draft_chunk`` resolves but
+    The reader may post the bare ``chunks.handle`` (the base-58 chunk
+    anchor, e.g. ``u9QG86``) — which ``get_draft_chunk`` resolves but
     ``edit(kind='draft')`` rejects (its guard only accepts the universal handles
     ``dc<chunk_id>`` / legacy ``¶<base58>`` form). Resolve the chunk and
     hand back the ``dc`` handle so the per-heading style / list-kind
@@ -2312,19 +2337,26 @@ async def delete_draft(
 
 
 @router.get("/draft/{ident}")
-async def reader_alias(ident: str) -> RedirectResponse:
+async def reader_alias(request: Request, ident: str) -> RedirectResponse:
     """Singular ``/draft/<id>`` → the smartdraft reader (the sole draft reader
     since the classic reader was retired)."""
-    return RedirectResponse(url=f"/smartdraft/{ident}", status_code=307)
+    url = f"/smartdraft/{ident}"
+    if request.url.query:
+        url += f"?{request.url.query}"
+    return RedirectResponse(url=url, status_code=307)
 
 
 @router.get("/drafts/{ident}")
-async def reader(ident: str) -> RedirectResponse:
+async def reader(request: Request, ident: str) -> RedirectResponse:
     """The classic virtual-scroll reader is retired — ``/smartdraft/{ident}`` is
     the sole draft reader now. Kept as a 307 redirect so every bookmark, quest
-    link, and ``/c/<handle>`` deep-link still lands on the draft (307 preserves
-    any ``?focus=`` query the anchor path appends)."""
-    return RedirectResponse(url=f"/smartdraft/{ident}", status_code=307)
+    link, and ``/c/<handle>`` deep-link still lands on the draft. The query is
+    forwarded explicitly — a ``?focus=<dc>`` the figure-post routes append
+    names smartdraft's anchor, and a bare 307 does NOT carry it (gr693825)."""
+    url = f"/smartdraft/{ident}"
+    if request.url.query:
+        url += f"?{request.url.query}"
+    return RedirectResponse(url=url, status_code=307)
 
 
 def _draft_version(store: Store, ref_id: int) -> int:
@@ -3321,8 +3353,8 @@ async def edit_text_inline(
             status_code=422,
         )
     # Write through the edit verb (validation + link-sync + hints single-sourced).
-    # The verb takes the resolved chunk's universal handle: wrapping a posted
-    # ``dc<id>`` as ``¶dc<id>`` reads as an unresolvable legacy base-58 anchor.
+    # The verb takes the resolved chunk's universal handle: ``dc<id>`` is
+    # the canonical address it expects.
     dc = handle_registry.format_handle("draft", chunk.chunk_id, chunk=True)
     args: dict[str, Any] = {"kind": "draft", "id": dc, "text": text}
     if base_sha.strip():
@@ -3500,7 +3532,7 @@ async def add_block(
     kind = chunk_kind if chunk_kind in _EDITABLE_KINDS else "paragraph"
     handler = get_runtime(request).hub.handler_for("draft")
     new = handler.insert_blank_block(ref.id, chunk_kind=kind, after_handle=after)
-    return JSONResponse({"ok": True, "handle": new.handle, "dc": new.dc})
+    return JSONResponse({"ok": True, "handle": new.dc, "dc": new.dc})
 
 
 @router.post("/drafts/{ident}/block/{handle}/split")
@@ -3546,7 +3578,7 @@ async def split_block(
     try:
         new = handler.split_block(
             ref.id,
-            handle,
+            chunk.dc,
             before=before,
             after=after,
             tail_kind=tail_kind,
@@ -3556,7 +3588,7 @@ async def split_block(
         if "changed since you read" in str(exc):
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
         raise
-    return JSONResponse({"ok": True, "handle": new.handle, "dc": new.dc})
+    return JSONResponse({"ok": True, "handle": new.dc, "dc": new.dc})
 
 
 @router.post("/drafts/{ident}/block/{handle}/merge-prev")
@@ -3581,8 +3613,9 @@ async def merge_prev_block(
     chunk = store.drafts.get_draft_chunk(handle)
     if chunk is None or chunk.ref_id != ref.id:
         return JSONResponse({"ok": False, "error": "block not found"}, status_code=404)
+    dc = chunk.dc  # a posted legacy base-58 anchor resolves to its dc
     order = store.drafts.reading_order(ref.id)
-    idx = next((i for i, c in enumerate(order) if c.handle == handle), None)
+    idx = next((i for i, c in enumerate(order) if c.dc == dc), None)
     if idx is None or idx == 0:
         return JSONResponse({"ok": True, "noop": True})
     prev = order[idx - 1]
@@ -3600,13 +3633,13 @@ async def merge_prev_block(
     handler = get_runtime(request).hub.handler_for("draft")
     try:
         handler.merge_prev_block(
-            ref.id, handle, prev.handle, text, base_sha=content_sha(prev.text or "")
+            ref.id, dc, prev.dc, text, base_sha=content_sha(prev.text or "")
         )
     except BadInput as exc:
         if "changed since you read" in str(exc):
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
         return JSONResponse({"ok": True, "noop": True})  # childless guard etc.
-    return JSONResponse({"ok": True, "handle": prev.handle, "caret": caret})
+    return JSONResponse({"ok": True, "handle": prev.dc, "caret": caret})
 
 
 @router.post("/drafts/{ident}/block/{handle}/delete")
@@ -4120,7 +4153,7 @@ async def add_figure(
     DraftHandler's figure validation (caption / origin / third-party needs
     permission) is single-sourced with the MCP surface. A ``third_party``
     figure's permission paper-trail comes from the inline form fields."""
-    back = f"/drafts/{ident}#c-{handle}"
+    back = f"/drafts/{ident}?focus={handle}"
     data = await file.read()
     if not data:
         return RedirectResponse(url=back, status_code=303)
@@ -4178,7 +4211,7 @@ async def edit_figure_permission(
     behind the clearance badge. Routes through the ``edit`` verb so figure
     validation stays single-sourced; only ``meta.figure`` changes (caption
     and image bytes are untouched)."""
-    back = f"/drafts/{ident}#c-{handle}"
+    back = f"/drafts/{ident}?focus={handle}"
     store = get_store(request)
     dc_handle = _chunk_handle(store, handle)
     if dc_handle is None:
@@ -4214,7 +4247,7 @@ async def create_figure_drawing(request: Request, ident: str, handle: str) -> Re
     already has a linked canvas just redirects into it."""
     store = get_store(request)
     runtime = get_runtime(request)
-    back = f"/drafts/{ident}#c-{handle}"
+    back = f"/drafts/{ident}?focus={handle}"
     ref = _draft_ref(store, ident)
     if ref is None:
         return RedirectResponse(url=back, status_code=303)
@@ -4267,7 +4300,7 @@ async def refresh_figure_data_package(
     :func:`~precis.export._data_package.collect_entry` finding a schema-1
     snapshot on the chunk — the single source of "is this a data-package
     figure", shared with the export appendix that reads the same snapshot."""
-    back = f"/drafts/{ident}#c-{handle}"
+    back = f"/drafts/{ident}?focus={handle}"
     store = get_store(request)
 
     def _error(title: str, detail: str, status: int) -> Response:
@@ -4304,7 +4337,7 @@ async def refresh_figure_data_package(
     if snapshot is None:
         return _error(
             "Nothing to refresh",
-            f"¶{handle} carries no data-package snapshot to re-render from",
+            f"{handle} carries no data-package snapshot to re-render from",
             400,
         )
     src = snapshot.get("source") or {}
@@ -4315,7 +4348,7 @@ async def refresh_figure_data_package(
     if kind not in ("quest", "pathway") or not str(src.get("ref_id", "")).isdigit():
         return _error(
             "Bad snapshot source",
-            f"¶{handle}'s data-package snapshot names no refreshable "
+            f"{handle}'s data-package snapshot names no refreshable "
             "quest/pathway source",
             400,
         )
@@ -4356,22 +4389,41 @@ async def goto_chunk(request: Request, handle: str) -> Response:
     ``me5``, ``td12`` …) redirects through ``/r`` too, so ``/c/<handle>``
     is the one short-link shape every universal handle resolves through
     (gr484947). The click target of every ``¶``/``§`` anchor.
+    A record-shaped opaque token reaches its chunk when the universal
+    record lookup misses.
 
     Nothing is threaded onto the redirect target — a workbench pane asks
     for chrome-less HTML with an ``HX-Request`` header that survives this
     303, so the pane bit rides the request, not the URL (same contract as
     the ``/r`` resolver)."""
     store = get_store(request)
-    chunk = store.drafts.get_draft_chunk(handle)
-    if chunk is not None:
-        ref = store.get_ref(kind="draft", id=int(chunk.ref_id))
-        ident = ref.slug if ref and ref.slug else chunk.ref_id
-        # The sole draft reader is /smartdraft; focus by the chunk's dc<id>
-        # handle (its query-param anchor scheme, not a #c-<base58> hash).
+    # The ONE short-code resolver (universal-first precedence, gr693825):
+    # a live decimal handle — record or chunk — outranks the retired
+    # opaque mint, so a legacy mint colliding with the decimal grammar
+    # (``Pc1234`` ≈ ``pc<chunk_id>``) can never outrank the live handle.
+    target = store.drafts.resolve_chunk_token(handle)
+    if isinstance(target, DraftChunk) and target.kind == "draft":
+        ref = store.get_ref(kind="draft", id=int(target.ref_id))
+        ident = ref.slug if ref and ref.slug else target.ref_id
+        # The sole draft reader is /smartdraft; focus by the chunk's
+        # dc<id> handle (its query-param anchor scheme).
         return RedirectResponse(
-            url=f"/smartdraft/{ident}?focus={chunk.dc}",
+            url=f"/smartdraft/{ident}?focus={target.dc}",
             status_code=303,
         )
+    if target is not None:
+        # A record (``qu459585``, ``me5`` …) or a non-draft chunk
+        # (``pc<id>`` paper, ``mc``/``lc``/…) — ``/r`` does the
+        # kind-specific landing; a paper chunk carries an ord that maps
+        # to its PDF page.
+        url = f"/r/{target.kind}/{target.ref_id}"
+        if target.kind == "paper" and target.chunk_ord is not None:
+            url += f"?chunk={target.chunk_ord}"
+        return RedirectResponse(url=url, status_code=303)
+    # Lax fallback for a code prefix that disagrees with the owning
+    # ref's kind (``dc<N>`` on a paper chunk — resolve_handle's
+    # kind-match guard refuses it, universal_chunk reports the true
+    # kind).
     uc = store.drafts.universal_chunk(handle)
     if uc is not None:
         # paper chunks carry an ord the /r resolver maps to a PDF page;
@@ -4385,16 +4437,6 @@ async def goto_chunk(request: Request, handle: str) -> Response:
             url=f"/r/{uc['kind']}/{uc['ref_id']}{query}",
             status_code=303,
         )
-    # Not a chunk handle — try a record handle (``qu459585``, ``me5`` …):
-    # ``/c/<handle>`` is the one short link shape every universal handle
-    # resolves through (gr484947 — quest and other record handles 404'd
-    # here). The ``/r`` resolver does the kind-specific landing.
-    resolved = store.resolve_handle(handle)
-    if resolved is not None:
-        url = f"/r/{resolved.kind}/{resolved.ref_id}"
-        if resolved.chunk_ord is not None:
-            url += f"?chunk={resolved.chunk_ord}"
-        return RedirectResponse(url=url, status_code=303)
     return templates.TemplateResponse(
         request,
         "error.html.j2",
@@ -4412,15 +4454,41 @@ async def goto_chunk(request: Request, handle: str) -> Response:
 async def preview_chunk(request: Request, handle: str) -> HTMLResponse:
     """Hover-popover fragment for a chunk anchor (``¶``/``§``) — peer of the
     ``/preview/{kind}/{id}`` route, reusing the same popover template.
-    Resolves a draft chunk first, then **any** universal chunk handle
-    (``pc<id>`` paper, ``mc``/``lc``/…) so a paper-chunk citation hovers to
-    its quote. A dangling handle degrades to a 'missing' card."""
+    A record-shaped opaque token tries the record preview first. Otherwise
+    resolves a draft chunk or a universal chunk handle (``pc<id>`` paper,
+    ``mc``/``lc``/…) so a chunk citation hovers to its quote. A dangling
+    handle degrades to a 'missing' card."""
     store = get_store(request)
-    chunk = store.drafts.get_draft_chunk(handle)
-    if chunk is not None:
-        src_kind, text, ref_id = "draft", chunk.text, chunk.ref_id
+    # The ONE short-code resolver (universal-first precedence, gr693825) —
+    # same winner /c/<handle> picks: a live decimal handle outranks the
+    # retired opaque mint, so a legacy ``Pc1234`` mint can never shadow
+    # the live ``pc1234`` chunk's quote.
+    target = store.drafts.resolve_chunk_token(handle)
+    chunk: DraftChunk | None = None
+    if isinstance(target, DraftChunk):
+        chunk = target
+        src_kind, text, ref_id = chunk.kind, chunk.text, chunk.ref_id
+    elif target is not None and getattr(target, "chunk_id", None) is None:
+        # A record winner (``me5``, ``qu459585`` …) — the kind-specific
+        # preview card.
+        selector = (
+            str(target.chunk_ord)
+            if getattr(target, "chunk_ord", None) is not None
+            else None
+        )
+        return await preview(request, target.kind, str(target.ref_id), selector)
     else:
-        uc = store.drafts.universal_chunk(handle)
+        # A live non-draft chunk won (ResolvedHandle) or nothing claimed
+        # the token — ``universal_chunk`` fetches the winner's quote (by
+        # its resolved chunk_id, so a supersede redirect still lands) and
+        # stays the lax fallback for a code prefix that disagrees with
+        # the owning ref's kind.
+        chunk_id = getattr(target, "chunk_id", None) if target is not None else None
+        if chunk_id is not None:
+            canon = handle_registry.format_handle(target.kind, chunk_id, chunk=True)
+            uc = store.drafts.universal_chunk(canon)
+        else:
+            uc = store.drafts.universal_chunk(handle)
         if uc is None:
             return templates.TemplateResponse(
                 request,

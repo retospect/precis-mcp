@@ -299,7 +299,7 @@ def write_tables(store: Any, draft: str, section: str, data: Rows) -> None:
             if c.parent_chunk_id == heading.chunk_id and c.chunk_kind == "table"
         ]
         for chunk in old:
-            store.drafts.retire_chunk(chunk.handle, mode="cascade")
+            store.drafts.retire_chunk(chunk.dc, mode="cascade")
         for name, rows in data.items():
             table = table_data(rows)
             store.drafts.add_chunks(

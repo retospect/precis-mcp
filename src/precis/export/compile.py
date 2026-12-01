@@ -21,7 +21,7 @@ Determinism rests on three things, in order of leverage:
    LaTeX specials, translates non-ASCII to LaTeX commands (so pdflatex
    never hits a "missing character"), guarantees every ``\\gls`` has a
    ``\\newacronym`` and every ``\\cite`` a bib entry, and downgrades a
-   dangling ``¶`` cross-ref instead of emitting a broken ``\\cref``.
+   dangling cross-ref instead of emitting a broken ``\\cref``.
    That shrinks the failure surface to genuinely malformed user math.
 3. **Non-interactive, bounded invocation.** ``-interaction=nonstopmode
    -halt-on-error`` + a wall-clock cap → a deterministic exit code.

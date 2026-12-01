@@ -204,7 +204,7 @@ def test_edit_tool_sub_reaches_draft_handler(hub: Hub) -> None:
             id="subtest",
             chunk_kind="paragraph",
             text="alpha—beta",
-            at={"after": "¶" + title_handle},
+            at={"after": title_handle},
         )
         out = tools_core.edit(
             kind="draft",

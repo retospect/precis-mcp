@@ -27,7 +27,11 @@ Reference forms:
 * ``[text](https://…)``      — a web link.
 
 Legacy, still resolved during the transition: ``[¶<handle>]`` chunk
-cross-refs and bare ``kind:ref`` mentions (``paper:miller89~4``).
+cross-refs — the opaque base-58 anchor resolves through the kept
+``chunks.handle`` column until ``migrate-refs`` converts stored
+references (gr693825) — and bare ``kind:ref`` mentions
+(``paper:miller89~4``), which ``resolve_draft_link_targets`` still
+resolves via the shared mentions resolver.
 
 The classes here are *syntactic* — what a handle points at (a section, a
 glossary term, a memory) is resolved later against the target.
@@ -138,8 +142,10 @@ def resolve_draft_handle(
 
     Maps the opaque handle to its chunk's ``(ref_id, ord)`` — ``ord`` is
     the chunk position the link layer addresses by (``chunks.ord``).
-    Skips retired chunks unless asked, and rows with a NULL ``ord``.
-    Best-effort: any lookup failure logs and yields ``None``.
+    Resolves through the kept ``chunks.handle`` column until
+    ``migrate-refs`` converts stored references (gr693825). Skips retired
+    chunks unless asked, and rows with a NULL ``ord``. Best-effort: any
+    lookup failure logs and yields ``None``.
     """
     h = handle[1:] if handle.startswith("¶") else handle
     sql = "SELECT ref_id, ord FROM chunks WHERE handle = %s" + (
@@ -174,7 +180,9 @@ def _resolve_reference(store: Store, ref: Reference) -> LinkTarget | None:
     ``WEB`` is external (no graph edge); the legacy ``¶`` (XREF), ``§``
     (CITE), and bare ``kind:id`` (AUTHORING, via
     :func:`mentions.resolve_link_targets`) forms still resolve during the
-    transition.
+    transition — the opaque ``¶<base58>`` anchor through the kept
+    ``chunks.handle`` column until ``migrate-refs`` converts it
+    (gr693825).
     """
     if ref.cls in (AUTHORING, XREF):
         universal = resolve_universal_handle(store, ref.target.lstrip("¶"))
@@ -199,11 +207,13 @@ def resolve_draft_link_targets(
     """Resolve the *superset* of references in a draft's prose to live
     ``LinkTarget``s: bare ``kind:ref`` mentions (incl. those inside
     ``[txt](kind:id)`` / ``[[kind:id]]``, via the shared resolver),
-    ``¶handle`` cross-refs, and ``§slug~n`` citation sugar.
+    ``¶handle`` cross-refs (a ``¶``-sigiled universal handle or, still,
+    the opaque ``¶<base58>`` anchor through the kept ``chunks.handle``
+    column), and ``§slug~n`` citation sugar.
 
     Deduped by ``(ref_id, pos)``; skips unresolved / soft-deleted targets
     and (like the note autolinker) anything pointing back at
-    ``exclude_ref_id`` — so an intra-draft ``¶`` ref is a within-document
+    ``exclude_ref_id`` — so an intra-draft ref is a within-document
     concern (surfaced by the renderer / TOC), not a graph edge.
     """
     targets: dict[tuple[int, int | None], LinkTarget] = {}

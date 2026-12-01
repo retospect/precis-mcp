@@ -1007,30 +1007,32 @@ class TestCopySemantics:
         assert ("doi", "10.5555/copy-skip") not in _idents(store, r.ref_id)
         assert ("doi", "10.5555/copy-skip") in _idents(store, ref)
 
-    def test_minted_drops_chunk_handles(self, store: Store) -> None:
+    def test_same_restore_preserves_handles_and_new_copy_omits_them(
+        self, store: Store
+    ) -> None:
         ref = _seed(store, "reschandle2020", year=2020)
         _body(store, ref, 2)
         with store.pool.connection() as conn:
             conn.execute(
-                "UPDATE chunks SET handle = 'ressec-1' WHERE ref_id = %s AND ord = 0",
+                "UPDATE chunks SET handle = 'ressec-' || ord WHERE ref_id = %s",
                 (ref,),
             )
-        dump = _dump(store, ref)
+        first = _slice(store, ref, 0, 1)
+        rest = _slice(store, ref, 1, 0)
+        expected = ["ressec-0", "ressec-1"]
+        assert [part["chunks"][0]["handle"] for part in (first, rest)] == expected
 
-        r = _restore(store, dump, target="new", handle="reschandleb2020")
-        assert r.minted and r.completed
-        with store.pool.connection() as conn:
-            handles = conn.execute(
-                "SELECT handle FROM chunks WHERE ref_id = %s ORDER BY ord",
-                (r.ref_id,),
-            ).fetchall()
-            orig = conn.execute(
-                "SELECT handle FROM chunks WHERE ref_id = %s AND ord = 0",
-                (ref,),
-            ).fetchone()
-        # the globally-unique handle stays with the original's rows.
-        assert [h[0] for h in handles] == [None, None]
-        assert orig and orig[0] == "ressec-1"
+        _drop_body(store, ref)
+        assert not _restore(store, first).completed
+        assert _restore(store, rest).completed
+        assert [c["handle"] for c in _dump(store, ref)["chunks"]] == expected
+
+        r = _restore(store, first, target="new", handle="reschandleb2020")
+        assert r.minted and not r.completed
+        resumed = _restore(store, rest, target="new")
+        assert resumed.ref_id == r.ref_id and resumed.completed
+        assert [c["handle"] for c in _dump(store, r.ref_id)["chunks"]] == [None, None]
+        assert [c["handle"] for c in _dump(store, ref)["chunks"]] == expected
 
     def test_minted_carries_byline_tags_and_retraction_not_bib(
         self, store: Store

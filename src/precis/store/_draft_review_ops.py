@@ -306,7 +306,7 @@ class DraftReviewStore:
         with self.pool.connection() as conn:
             rows = conn.execute(
                 """
-                SELECT c.chunk_id, c.handle, c.chunk_kind, c.text
+                SELECT c.chunk_id, c.chunk_kind, c.text
                   FROM chunks c
                  WHERE c.ref_id = %(ref_id)s
                    AND c.content_sha IS NOT NULL
@@ -331,9 +331,9 @@ class DraftReviewStore:
         return [
             {
                 "chunk_id": int(r[0]),
-                "handle": r[1],
-                "chunk_kind": r[2],
-                "text": r[3] or "",
+                "handle": f"dc{int(r[0])}",
+                "chunk_kind": r[1],
+                "text": r[2] or "",
             }
             for r in rows
         ]
@@ -351,7 +351,7 @@ class DraftReviewStore:
         with self.pool.connection() as conn:
             rows = conn.execute(
                 """
-                SELECT c.chunk_id, c.handle, c.chunk_kind
+                SELECT c.chunk_id, c.chunk_kind
                   FROM chunks c
                  WHERE c.ref_id = %s
                    AND c.content_sha IS NOT NULL
@@ -362,9 +362,11 @@ class DraftReviewStore:
             ).fetchall()
         return [
             ReviewableChunk(
-                chunk_id=int(chunk_id), handle=handle, chunk_kind=chunk_kind
+                chunk_id=int(chunk_id),
+                handle=f"dc{int(chunk_id)}",
+                chunk_kind=chunk_kind,
             )
-            for chunk_id, handle, chunk_kind in rows
+            for chunk_id, chunk_kind in rows
         ]
 
     def review_status_for_chunk(self, chunk_id: int) -> list[ChunkReviewEntry]:
@@ -475,7 +477,7 @@ class DraftReviewStore:
         with self.pool.connection() as conn:
             rows = conn.execute(
                 """
-                SELECT c.chunk_id, c.handle, c.chunk_kind,
+                SELECT c.chunk_id, c.chunk_kind,
                        c.parent_chunk_id, c.pos,
                        cr.checker, cr.approved_sha, cr.verdict, cr.at,
                        (cr.approved_sha IS DISTINCT FROM c.content_sha) AS dirty
@@ -507,7 +509,6 @@ class DraftReviewStore:
         by_chunk: dict[int, dict[str, Any]] = {}
         for (
             chunk_id,
-            handle,
             chunk_kind,
             parent_chunk_id,
             pos,
@@ -521,7 +522,7 @@ class DraftReviewStore:
             entry = by_chunk.setdefault(
                 chunk_id,
                 {
-                    "handle": handle,
+                    "handle": f"dc{chunk_id}",
                     "chunk_kind": chunk_kind,
                     "parent_chunk_id": parent_chunk_id,
                     "pos": pos,

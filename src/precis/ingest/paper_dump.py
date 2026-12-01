@@ -701,16 +701,15 @@ def _insert_restore_chunk(
     ref_id: int,
     c: dict[str, Any],
     *,
-    minted: bool,
+    preserve_handles: bool,
     chunk_ords: dict[str, int],
 ) -> None:
     """One INSERT carrying every dump column but the ids — embedding stays
     NULL (no chunk_embeddings row) for the worker to refill, ``tsv``
     recomputes. ``parent_chunk_id`` remaps through the run's accumulated
     ``chunk_id -> ord`` map to the restored row's new id (the completion
-    fix-up catches parents a later slice carries). ``handle`` is dropped
-    on a minted target — the globally-unique handle stays with the
-    original's rows."""
+    fix-up catches parents a later slice carries). New copies omit the
+    original chunks' globally unique handles."""
     parent_id = None
     parent_ord = (
         chunk_ords.get(str(c["parent_chunk_id"]))
@@ -744,7 +743,7 @@ def _insert_restore_chunk(
             c.get("last_dreamt"),
             c.get("last_seen"),
             c.get("last_watched"),
-            None if minted else c.get("handle"),
+            c.get("handle") if preserve_handles else None,
             c.get("pos"),
             parent_id,
             c.get("content_sha"),
@@ -1196,7 +1195,7 @@ def _restore_dispatch(
         target_id,
         chunks,
         report,
-        minted=report.minted,
+        preserve_handles=target == "same",
         chunk_ords=ords,
         inserted_ords=inserted_ords,
     )
@@ -1801,7 +1800,7 @@ def _restore_chunks(
     chunks: list[dict[str, Any]],
     report: RestoreReport,
     *,
-    minted: bool,
+    preserve_handles: bool,
     chunk_ords: dict[str, int],
     inserted_ords: set[int],
 ) -> None:
@@ -1850,4 +1849,6 @@ def _restore_chunks(
             inserted_ords.add(ord_)
         if ord_ < 0:
             report.cards += 1
-        _insert_restore_chunk(conn, ref_id, c, minted=minted, chunk_ords=chunk_ords)
+        _insert_restore_chunk(
+            conn, ref_id, c, preserve_handles=preserve_handles, chunk_ords=chunk_ords
+        )

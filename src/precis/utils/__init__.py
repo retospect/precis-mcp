@@ -50,7 +50,7 @@ for ambiguous addresses.
   ``compile_guard``), and the draft helpers (``draft_markup``,
   ``draft_regex``, ``house_style``, ``wordcount``).
 - *Identity and addressing.* :mod:`~precis.utils.handle_registry` (the single
-  source of universal handles), :mod:`~precis.utils.handles` (opaque draft
+  source of universal handles), :mod:`~precis.utils.draft_markup` (draft
   chunk handles), :mod:`~precis.utils.mentions` (bare prose handles accept
   either case for autolinks and write receipts, in step with the retirement
   guard), :mod:`~precis.utils.slug`,

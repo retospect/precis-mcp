@@ -176,7 +176,10 @@ COMPUTED_EVIDENCE_KINDS: frozenset[str] = frozenset(
 #   [[<kind:id>]]      authoring link (provenance; renders to nothing)
 #   [text](<target>)   display link — target is ¶handle / §paper~n /
 #                      kind:id / URL; the reader sees ``text``
-#   [¶<handle>]        bare cross-ref to a chunk in this draft
+#   [¶<handle>]        bare cross-ref to a chunk in this draft — a
+#                      universal handle (¶dc5) or, still, the opaque
+#                      base-58 anchor (resolves through the kept
+#                      chunks.handle column, gr693825)
 #   [§<paper>~<n>]     bare citation to an external corpus chunk
 # ---------------------------------------------------------------------------
 

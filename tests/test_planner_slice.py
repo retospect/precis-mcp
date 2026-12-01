@@ -419,7 +419,7 @@ def test_parented_auto_check_leaf_exempt_from_llm_tier_default(
 
 
 def test_user_prompt_surfaces_anchor_chunk(hub: Hub, store: Store) -> None:
-    """A change-request todo with meta.anchor='¶<handle>' must put the
+    """A change-request todo with meta.anchor='dc<id>' must put the
     anchored chunk's text in the agent's prompt — so it acts on that
     chunk instead of yielding ask-user 'which paragraph?' (the
     see-chunk-0 loop)."""

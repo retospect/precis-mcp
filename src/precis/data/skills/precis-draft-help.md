@@ -146,7 +146,7 @@ whatever is already there. Classes: `paper`, `patent`, `report`,
 Background, Chapter 1-3, Conclusion, Bibliography), `summary` (short
 digest — Summary, Key Points, Details, References). Unknown class →
 `BadInput` listing valid ones; `id` may be the slug or any
-`dc<id>`/`¶handle` inside it. Never overwrites or reorders — only
+`dc<id>` inside it. Never overwrites or reorders — only
 appends; re-scaffolding an already-scaffolded draft adds a second copy,
 so scaffold once, early.
 
@@ -175,7 +175,7 @@ Forms capping a box in **characters** (grant portals) use `char_target`,
 same shape, via `args=`:
 `edit(id="dc<heading>", args={"char_target": {"max": 350}})` (`{}`
 clears). The count is the section's prose text with **every character
-counted, spaces and punctuation included**; inline `[dc…]`/`[¶…]` refs
+counted, spaces and punctuation included**; inline `[dc…]`/`[pc…]` refs
 are stripped and markdown links count their visible text. `view='wordcount'`
 then adds `chars` / `char_target` / `char_verdict` columns (over/under/ok)
 and a `⚠ … off char target` line; the web smartdraft rollup lists the
@@ -201,7 +201,7 @@ edit(
 ```
 
 `title=` writes `refs.title` and the title heading atomically, repairing
-drift while preserving anchors. `id` is the slug or any `dc<id>`/`¶handle`
+drift while preserving anchors. `id` is the slug or any `dc<id>`
 in it. Blank title → `BadInput`. Without a root heading, only the ref changes.
 
 `edit(kind="draft", id=<slug>, args={"language": "en-GB"})` sets the draft

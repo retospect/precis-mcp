@@ -131,7 +131,7 @@ ordinary conversion. Paid tools cache automatically (`precis-cache`).
 
 | Goal | Toolpath | Depth |
 |---|---|---|
-| Chunk-native document | `kind='draft'` (chunks addressed `¶<handle>`) | `precis-draft-help` |
+| Chunk-native document | `kind='draft'` (chunks addressed `dc<id>`) | `precis-draft-help` |
 | `.tex` file store | `kind='tex'` (section-aware blocks) | `precis-tex-help` |
 | Parametric solid model | `kind='cad'` (node-list, analytic probes) | `precis-cad-help` |
 | Atomistic cell + bonds | `kind='structure'` (DFT ladder) | `precis-structure-help` |

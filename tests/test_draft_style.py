@@ -29,7 +29,7 @@ def _second_chunk(hub: Hub, slug: str, *, kind: str, text: str):
     assert ref is not None
     title = hub.live_store.drafts.reading_order(ref.id)[0]
     DraftHandler(hub=hub).put(
-        id=slug, chunk_kind=kind, text=text, at={"after": "¶" + title.handle}
+        id=slug, chunk_kind=kind, text=text, at={"after": title.handle}
     )
     return hub.live_store.drafts.reading_order(ref.id)[1]
 

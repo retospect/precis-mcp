@@ -53,7 +53,7 @@ def _add_chunk(draft: DraftHandler, store: Store, slug: str, text: str):
         id=slug,
         chunk_kind="paragraph",
         text=text,
-        at={"after": "¶" + title_handle},
+        at={"after": title_handle},
     )
 
 

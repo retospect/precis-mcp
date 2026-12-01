@@ -43,7 +43,7 @@ def _seed(store: Store, slug: str) -> tuple[Store, str, str]:
         ref_id=ref.id,
         chunk_kind="paragraph",
         text="world",
-        at={"after": "¶" + p1.handle},
+        at={"after": p1.handle},
     )[0]
     return store, p1.handle, p2.handle
 

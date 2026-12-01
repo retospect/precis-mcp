@@ -225,7 +225,7 @@ def _draft_with_paragraphs(draft: DraftHandler, hub: Hub, slug: str) -> Store:
 def test_doc_context_table_window(draft: DraftHandler, hub: Hub) -> None:
     """doc_context centres on the anchor (verbatim) and shows neighbours.
 
-    The anchor is addressed by its base-58 ``chunks.handle`` (as a
+    The anchor is addressed by its ``dc<id>`` handle (as a
     change-request stamps it) but the table renders the canonical
     ``dc<chunk_id>`` form the prompt tells the agent to use."""
     store = _draft_with_paragraphs(draft, hub, "dctx")

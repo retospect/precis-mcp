@@ -22,7 +22,7 @@ def _anchor_handle(ctx: AssemblyContext) -> str | None:
     """The change-request anchor handle for this tick, memoised in extras.
 
     Reads ``refs.meta->>'anchor'`` (the ``dc<id>`` a web change-request
-    or per-heading menu filed against), normalising the legacy ``¶``
+    or per-heading menu filed against), addressed by the ``dc``
     prefix away. Cached under ``extras['anchor']`` so both the predicate
     and the doc_context builder share one query."""
     if "anchor" in ctx.extras:
@@ -33,7 +33,7 @@ def _anchor_handle(ctx: AssemblyContext) -> str | None:
             row = conn.execute(
                 "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ctx.ref_id,)
             ).fetchone()
-        handle = ((row[0] if row else None) or "").lstrip("¶").strip() or None
+        handle = ((row[0] if row else None) or "").strip() or None
     ctx.extras["anchor"] = handle
     return handle
 
@@ -176,7 +176,7 @@ def _backfill_targets(ctx: AssemblyContext) -> list[str]:
                 (ctx.ref_id,),
             ).fetchone()
         spec = row[0] if row else None
-        anchor = ((row[1] if row else None) or "").lstrip("¶").strip() or None
+        anchor = ((row[1] if row else None) or "").strip() or None
         if spec is not None:
             if isinstance(spec, dict):
                 raw = spec.get("targets") or []

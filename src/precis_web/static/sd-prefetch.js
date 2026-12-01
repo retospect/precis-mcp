@@ -71,8 +71,8 @@ export function createRenderCache({ max = 20, radius = 3 } = {}) {
   }
 
   // Drop every cached render FOCUSED on `handle` — the `draft:*` editor
-  // events carry the block's base58 (each entry's `focusHandle`, with
-  // `focus` matching the dc form too, belt and braces). Neighbouring
+  // events carry the block's dc handle (each entry's `focusHandle`, with
+  // `focus` matching it too, belt and braces). Neighbouring
   // cached pages that merely SHOW the edited block go stale via their
   // own `v` on the next revalidate.
   function dropFocusHandle(handle) {

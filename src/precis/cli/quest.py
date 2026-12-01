@@ -116,7 +116,7 @@ def add_parser(subparsers: Any) -> None:
     ra.add_argument(
         "--scope",
         default=None,
-        help="Narrow the fanout to one draft chunk (dc<id> or ¶<handle>): "
+        help="Narrow the fanout to one draft chunk (dc<id>): "
         "a heading's whole subtree, or a single prose chunk. Default: the "
         "whole draft.",
     )

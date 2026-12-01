@@ -65,7 +65,7 @@ def _is_table_request(verb: str, args: dict[str, Any], hub: Any = None) -> bool:
     ):
         return True
     ident = args.get("id")
-    if verb == "edit" and isinstance(ident, str) and ident.startswith(("dc", "¶")):
+    if verb == "edit" and isinstance(ident, str) and ident.startswith("dc"):
         try:
             chunk = hub.store.drafts.get_draft_chunk(ident)
             return chunk is not None and chunk.chunk_kind == "table"

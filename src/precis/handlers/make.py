@@ -328,7 +328,7 @@ class MakeHandler(Handler):
                 next="get(kind='make', id='<tree-slug>') lists the current "
                 "step handles",
             )
-        internal = base.handle
+        internal = base.dc
         if move is not None:
             resolved = self._resolve_at_anchors(move)
             assert resolved is not None
@@ -372,7 +372,7 @@ class MakeHandler(Handler):
                     next="get(kind='make', id='<tree-slug>') lists the current "
                     "step handles",
                 )
-            self.store.drafts.retire_chunk(node.handle, mode=mode, kind="make")
+            self.store.drafts.retire_chunk(node.dc, mode=mode, kind="make")
             return Response(body=f"retired {node.dc}")
         ref = resolve_live_slug_ref(self.store, kind="make", id=s)
         self.store.retire_ref(ref.id)
@@ -404,5 +404,5 @@ class MakeHandler(Handler):
                         next="get(kind='make', id='<tree-slug>') lists the "
                         "current step handles",
                     )
-                out[key] = node.handle
+                out[key] = node.dc
         return out

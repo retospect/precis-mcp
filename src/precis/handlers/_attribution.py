@@ -403,7 +403,7 @@ def _markup_handle(
 ) -> tuple[str, tuple[str, bool, int] | None]:
     """The registry handle a draft-markup match names: its written token
     and ``parse`` decode — ``None`` for a non-handle target
-    (``[text](https://…)``, ``[¶h]``)."""
+    (``[text](https://…)``, ``[§p]``)."""
     if m.group("auth") is not None:
         token = m.group("auth").strip()
     elif m.group("tgt") is not None:

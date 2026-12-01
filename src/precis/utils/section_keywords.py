@@ -32,7 +32,7 @@ _DEFAULT_TOP_K = 6
 
 
 class _Chunk(Protocol):
-    handle: str
+    dc: str
 
 
 def _doc_frequencies(views: dict[str, dict[str, str]]) -> tuple[Counter[str], int]:
@@ -63,7 +63,7 @@ def rollup_keywords(
     """The top-``top_k`` keywords characterising ``chunks`` (a collapsed run),
     ranked by c-TF-IDF against the whole document, distinctive-first (ties broken
     by first appearance). ``views`` is a ``block_views`` map
-    (``{handle: {"keywords": "a, b, c", ...}}``, keyed by the chunk's ``.handle``
+    (``{handle: {"keywords": "a, b, c", ...}}``, keyed by the chunk's ``.dc``
     like the rest of the eye machinery) covering the *whole document* — it is both
     the run's per-chunk keyword source and the background df corpus. A chunk
     missing from ``views`` or with no keywords contributes nothing; an all-empty
@@ -71,7 +71,7 @@ def rollup_keywords(
     tf: Counter[str] = Counter()  # run term frequency, presence-per-chunk
     display: dict[str, tuple[int, str]] = {}  # key -> (first-seen index, form)
     for i, chunk in enumerate(chunks):
-        kwline = (views.get(chunk.handle, {}) or {}).get("keywords", "") or ""
+        kwline = (views.get(chunk.dc, {}) or {}).get("keywords", "") or ""
         seen: set[str] = set()
         for raw in kwline.split(","):
             term = raw.strip()

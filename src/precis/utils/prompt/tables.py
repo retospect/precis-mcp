@@ -166,14 +166,9 @@ def doc_context_table(store: Store, anchor: str) -> str:
     parent, ``gist``/``keywords`` for neighbours, ``gist`` for refs.
     Returns ``""`` when the anchor chunk no longer exists.
 
-    Two handle forms are in play: the stored base-58
-    ``chunks.handle`` (what ``block_views`` / ``chunk_connections`` key
-    on) and the computed ``dc<chunk_id>`` universal handle (what relative
-    nav consumes and what the agent should write in prose). We resolve
-    everything through :class:`DraftChunk` objects — which carry both —
-    navigating by ``dc<id>``, looking up gloss by the base-58 handle, and
-    **displaying the canonical ``dc<id>``** the prompt tells the agent to
-    use."""
+    All addresses are the ``dc<chunk_id>`` universal handle — what
+    relative nav consumes and what the agent should write in prose; the
+    store lookups key on it too."""
     base = store.drafts.get_draft_chunk(anchor)
     if base is None:
         return ""
@@ -192,7 +187,7 @@ def doc_context_table(store: Store, anchor: str) -> str:
 
     neighbours = [c for c in (parent, prev, nxt) if c is not None]
     views = (
-        store.drafts.block_views(ref_id, [c.handle for c in neighbours])
+        store.drafts.block_views(ref_id, [c.dc for c in neighbours])
         if neighbours
         else {}
     )
@@ -210,19 +205,16 @@ def doc_context_table(store: Store, anchor: str) -> str:
     if parent is not None:
         _add(parent, "parent section", "path", clip(_first_line(parent.text)))
     if prev is not None:
-        how, details = _disclosure(views, prev.handle)
+        how, details = _disclosure(views, prev.dc)
         _add(prev, "prev sibling", how or "—", details)
     _add(base, "current (change-request target)", "verbatim", clip(base.text, 400))
     if nxt is not None:
-        how, details = _disclosure(views, nxt.handle)
+        how, details = _disclosure(views, nxt.dc)
         _add(nxt, "next sibling", how or "—", details)
 
     # references — outbound/inbound links from the anchor (cites, prior
-    # art, dream-memories), keyed by the base-58 handle the link graph
-    # stores. Deduped against window rows already shown.
-    for conn in store.drafts.chunk_connections(ref_id, [base.handle]).get(
-        base.handle, []
-    ):
+    # art, dream-memories). Deduped against window rows already shown.
+    for conn in store.drafts.chunk_connections(ref_id, [base.dc]).get(base.dc, []):
         ident = f"{conn['kind']}:{conn['ident']}"
         if ident in seen:
             continue

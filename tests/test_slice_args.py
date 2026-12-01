@@ -170,7 +170,7 @@ def test_draft_outline_aliases_return_the_same_rows(
             id="nt",
             chunk_kind="paragraph",
             text=f"para{i}",
-            at={"after": "¶" + th},
+            at={"after": th},
         )
     aliased = draft.get(id="nt", args={"limit": 2, "offset": 2}).body
     canonical = draft.get(id="nt", args={"page_size": 2, "page": 2}).body

@@ -139,7 +139,7 @@ COMMANDS: tuple[Command, ...] = (
     _c(
         "migrate-refs",
         "migrate_refs",
-        "Rewrite legacy kind:ref / ¶ references to universal handles.",
+        "Rewrite legacy kind:ref references to universal handles.",
         trust="computed",
     ),
     _c(

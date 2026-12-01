@@ -7505,7 +7505,6 @@ def _ctx_chunk(cid: int, text: str, *, kind: str = "paragraph", parent=None):
     return DraftChunk(
         chunk_id=cid,
         ref_id=5,
-        handle=f"h{cid}",
         chunk_kind=kind,
         text=text,
         pos="a",

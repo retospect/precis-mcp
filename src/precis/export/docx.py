@@ -982,7 +982,7 @@ def export_docx(
     if doc_type is None:
         doc_type = ws.doc_type if ws else ""
     chunks = store.drafts.reading_order(ref.id)
-    handles = {c.handle for c in chunks}
+    handles = {c.base58 for c in chunks if c.base58}
     from precis.config import load_config
 
     cfg = load_config()

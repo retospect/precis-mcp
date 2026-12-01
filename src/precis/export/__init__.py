@@ -161,7 +161,7 @@ def guard_no_secrets(store: Any, ref: Any) -> None:
         ("draft title", getattr(ref, "title", None))
     ]
     for c in store.drafts.reading_order(ref.id):
-        fields.append((f"chunk {c.handle}", c.text))
+        fields.append((f"chunk {c.dc}", c.text))
     hits: list[str] = []
     total = 0
     for label, text in fields:

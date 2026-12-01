@@ -91,7 +91,7 @@ def _para(draft: DraftHandler, hub: Hub, text: str, slug: str = "nt") -> str:
         id=slug,
         chunk_kind="paragraph",
         text=text,
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     return r.body
 
@@ -132,7 +132,7 @@ class TestConceptLabelHint:
             id="nt",
             chunk_kind="paragraph",
             text=f"The {label} binds at low potential.",
-            at={"after": "¶" + title_h},
+            at={"after": title_h},
         )
         assert "in-house label" not in r.body
 

@@ -477,6 +477,38 @@ def test_bare_bracket_xref_renders_handle_anchor() -> None:
     assert 'href="/c/5BL5xQ"' in out and ">¶5BL5xQ<" in out
 
 
+def test_pilcrow_wrapped_universal_handle_still_links() -> None:
+    # ``¶`` is a sigil, not a scheme (gr693825 review): a ``¶``-wrapped
+    # *universal* handle decodes exactly like the bare form — the citation
+    # graph and sidebar already resolve it, so inline prose agrees.
+    out = str(linkify_refs("see [¶dc41] and [¶me5]"))
+    assert 'href="/c/dc41"' in out
+    assert 'href="/r/memory/5"' in out
+    disp = str(linkify_refs("recall [the setup](¶dc41) above"))
+    assert ">the setup<" in disp and 'href="/c/dc41"' in disp
+    compact = str(linkify_refs("see [¶dc41]", compact=True))
+    assert ">¶</a>" in compact and 'href="/c/dc41"' in compact
+
+
+def test_pilcrow_mixed_case_token_keeps_its_case() -> None:
+    # A case-sensitive legacy mint (``Dc1647``) that parses as a decimal
+    # handle must reach the resolver with its ORIGINAL case: when chunk_id
+    # 1647 is absent the ``chunks.handle`` fallback matches case-
+    # sensitively, so a lowercased ``/c/dc1647`` would miss the mint.
+    out = str(linkify_refs("see [¶Dc1647]"))
+    assert 'href="/c/Dc1647"' in out
+    assert "/preview/chunk/Dc1647" in out
+    disp = str(linkify_refs("recall [the setup](¶Dc1647) above"))
+    assert 'href="/c/Dc1647"' in disp
+
+
+def test_pilcrow_record_shaped_mint_uses_chunk_fallback_urls() -> None:
+    for prose in ("[¶Me1234]", "[the setup](¶Me1234)"):
+        out = str(linkify_refs(prose))
+        assert 'href="/c/Me1234"' in out
+        assert "/preview/chunk/Me1234" in out
+
+
 def test_universal_handle_renders_anchor() -> None:
     # The one rule: a handle in brackets is a ref to something. A chunk
     # handle navigates via /c/, a record handle via /r/<kind>/<pk>.

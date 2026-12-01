@@ -207,8 +207,8 @@ def test_chunks_outside_reading_tree_do_not_flag(hub: Hub, draft: DraftHandler) 
     store = hub.live_store
     with store.drafts.tx() as conn:
         conn.execute(
-            "INSERT INTO chunks (ref_id, ord, chunk_kind, text, handle) "
-            "VALUES (%s, 10, 'paragraph', %s, 'unpositioned')",
+            "INSERT INTO chunks (ref_id, ord, chunk_kind, text) "
+            "VALUES (%s, 10, 'paragraph', %s)",
             (other_id, SENTENCE),
         )
     assert _draft_lint.find_verbatim_claim_reuse(store, "nt") == []

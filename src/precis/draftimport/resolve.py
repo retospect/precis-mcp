@@ -288,7 +288,7 @@ def import_glossary(
         short: long
         for _h, (short, long) in store.drafts.draft_terms(draft_ref_id).items()
     }
-    gloss_heading = "¶" + store.drafts.ensure_glossary_heading(draft_ref_id)
+    gloss_heading = store.drafts.ensure_glossary_heading(draft_ref_id)
     for key, (short, long) in acronyms.items():
         if short in by_short:
             res.handle[key] = by_short[short]
@@ -304,8 +304,8 @@ def import_glossary(
             meta={"short": short, "long": long},
         )
         if chunks:
-            res.handle[key] = chunks[0].handle
-            by_short[short] = chunks[0].handle
+            res.handle[key] = chunks[0].dc
+            by_short[short] = chunks[0].dc
             by_short_long[short] = long
             res.created.append(short)
     return res

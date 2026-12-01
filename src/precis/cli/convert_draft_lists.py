@@ -59,11 +59,11 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     return p
 
 
-def _candidates(store: Any, slug: str | None) -> list[tuple[int, int, str, str]]:
+def _candidates(store: Any, slug: str | None) -> list[tuple[int, int, str]]:
     """Live draft paragraphs whose text parses as a list:
-    ``(chunk_id, ref_id, handle, text)`` in document order."""
+    ``(chunk_id, ref_id, text)`` in document order."""
     sql = (
-        "SELECT c.chunk_id, c.ref_id, c.handle, c.text "
+        "SELECT c.chunk_id, c.ref_id, c.text "
         "  FROM chunks c "
         "  JOIN refs r ON r.ref_id = c.ref_id "
         " WHERE r.kind = 'draft' AND c.chunk_kind = 'paragraph' "
@@ -79,7 +79,7 @@ def _candidates(store: Any, slug: str | None) -> list[tuple[int, int, str, str]]
     sql += " ORDER BY c.chunk_id"
     with store.pool.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [r for r in rows if parse_list_block(r[3] or "") is not None]
+    return [r for r in rows if parse_list_block(r[2] or "") is not None]
 
 
 def run(args: argparse.Namespace) -> None:
@@ -112,7 +112,7 @@ def run(args: argparse.Namespace) -> None:
     # rewrite once every conversion has landed.
     remap: dict[int, int] = {}
     items_total = 0
-    for chunk_id, ref_id, handle, text in rows:
+    for chunk_id, ref_id, text in rows:
         tree = parse_list_block(text or "")
         assert tree is not None  # _candidates filtered on exactly this
         items = count_items(tree)
@@ -121,13 +121,14 @@ def run(args: argparse.Namespace) -> None:
         print(f"  dc{chunk_id}: {items} item(s)  {head!r}")
         if dry:
             continue
-        chunk = store.drafts.get_draft_chunk(f"dc{chunk_id}")
+        dc = f"dc{chunk_id}"
+        chunk = store.drafts.get_draft_chunk(dc)
         assert chunk is not None
         made = store.drafts.add_chunks(
             ref_id=ref_id,
             chunk_kind="paragraph",  # add_chunks parses the bullets
             text=text or "",
-            at={"after": handle},
+            at={"after": dc},
             meta=chunk.meta or None,
         )
         containers = [c for c in made if c.chunk_kind in ("ulist", "olist")]
@@ -135,7 +136,7 @@ def run(args: argparse.Namespace) -> None:
             print(f"    ! dc{chunk_id} did not convert; left as a paragraph")
             continue
         remap[chunk_id] = containers[0].chunk_id
-        store.drafts.retire_chunk(handle, source={"reason": "markdown-list"})
+        store.drafts.retire_chunk(dc, source={"reason": "markdown-list"})
 
     rewrites = _rewrite_xrefs(store, remap) if remap else 0
     print(
@@ -155,12 +156,12 @@ def _rewrite_xrefs(store: Any, remap: dict[int, int]) -> int:
     hits = 0
     with store.pool.connection() as conn:
         rows = conn.execute(
-            "SELECT c.handle, c.text FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
+            "SELECT c.chunk_id, c.text FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
             " WHERE r.kind = 'draft' AND c.retired_at IS NULL AND c.text LIKE '%%dc%%'"
         ).fetchall()
-    for handle, text in rows:
+    for chunk_id, text in rows:
         new = _remap_intra_draft_xrefs(text or "", remap, {})
         if new != (text or ""):
-            store.drafts.edit_text(handle, new)
+            store.drafts.edit_text(f"dc{chunk_id}", new)
             hits += 1
     return hits

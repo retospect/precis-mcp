@@ -40,4 +40,19 @@
   gr693801). A paraphrasing cite never trips it; an uncited paste does.
   The advisory uses the same live reading order as export and only names
   claim hubs and drafts visible to the export's reader.
+- Chunk addressing is the universal handle (``dc<id>`` draft / ``pe<id>``
+  plan / ``mk<id>`` make / ``fn<id>`` figure / ``mn<id>`` mermaid), keyed
+  on ``chunk_id``. ADR 0032's manuscript-only base-62 short code is
+  withdrawn (gr693825, Reto 2026-11-17). ADR 0033's opaque base-58 mint
+  is retired too. New draft chunks use ``dc`` addresses and leave
+  ``chunks.handle`` empty. The column remains available until
+  ``migrate-refs`` converts stored references. Stored pilcrow links try
+  a live universal target first, then the case-sensitive legacy anchor.
+  Request badges fold case and strip leading zeros only for addresses
+  with a universal owner, preserving exact matches for opaque mints.
+  Forks resolve source links before copies allocate chunk IDs that could
+  claim a legacy anchor's spelling. Legacy anchors can belong to
+  non-draft chunks. Their owner kind determines the canonical address.
+  The review guard shares anchor matching with badges and proposals so
+  unresolved requests keep blocking approval under their stored forms.
 """

@@ -10,14 +10,12 @@ check at *mint* time: running a checker on text that's about to change
 under an open request is a wasted LLM call the writeback would refuse to
 approve anyway — see the module's ``only_dirty``/skip-unsettled docs.
 
-Faithful extraction — the matching logic (anchor forms, the
-``meta->>'review' IS NULL`` exclusion, the done/won't-do carve-out) is
-copied verbatim from ``claude_inproc.py``, not "improved"; both call
-sites depend on identical behavior.
+Both callers use the draft store's anchor matcher so an open request
+blocks approval under the same stored forms that show a request badge.
 
 Two entry points for the two shapes of caller:
 
-- :func:`has_open_change_request` — takes a live ``psycopg.Connection``
+- :func:`has_open_change_request` — takes a store and live ``psycopg.Connection``
   (the writeback already has one open in its transaction).
 - :func:`has_open_change_request_via_store` — takes a ``store`` and opens
   its own short-lived connection (the fanout has a store, not a conn).
@@ -54,48 +52,22 @@ if TYPE_CHECKING:
     from precis.store.store import Store
 
 
-def chunk_anchor_forms(conn: Connection, chunk_id: int) -> list[str]:
-    """The anchor strings a change-request todo might carry for this chunk:
-    the universal handles ``dc<id>`` form (what the fanout + personas mint today) plus
-    the base58 ``handle`` and its legacy ``¶handle`` variant (older/other
-    write paths). Matching all three keeps the "any open request?" guard from
-    missing a finding stored under a different anchor convention."""
-    row = conn.execute(
-        "SELECT handle FROM chunks WHERE chunk_id = %s", (chunk_id,)
-    ).fetchone()
-    forms = [f"dc{chunk_id}"]
-    if row is not None and row[0]:
-        forms += [row[0], f"¶{row[0]}"]
-    return forms
-
-
-def has_open_change_request(conn: Connection, chunk_id: int) -> bool:
+def has_open_change_request(store: Store, conn: Connection, chunk_id: int) -> bool:
     """True when ``chunk_id`` carries an OPEN (not done / won't-do) anchored
-    change-request todo, matched across the ``dc<id>`` / base58-handle /
-    legacy ``¶handle`` anchor forms.
+    change-request todo, matched across stored anchor forms.
 
     ``meta->>'review' IS NULL`` excludes review-MODE todos (a review-todo's
     own ``meta.anchor`` — this tick's parent + any sibling-lens review-todos
     on the same chunk); only a genuine change-request (an anchored todo with
     no ``review`` key, the shape the reviewer files a finding as) counts."""
-    anchors = chunk_anchor_forms(conn, chunk_id)
-    row = conn.execute(
-        "SELECT 1 FROM refs r WHERE r.kind = 'todo' AND r.retired_at IS NULL "
-        "AND r.meta->>'anchor' = ANY(%s) AND r.meta->>'review' IS NULL "
-        "AND NOT EXISTS ("
-        "  SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        "  WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-        "  AND t.value IN ('done', 'won''t-do')) LIMIT 1",
-        (anchors,),
-    ).fetchone()
-    return row is not None
+    return store.drafts.has_open_change_request(chunk_id, conn=conn)
 
 
 def has_open_change_request_via_store(store: Store, chunk_id: int) -> bool:
     """:func:`has_open_change_request`, for a caller (e.g. the fanout) that
     holds a ``store`` rather than an open connection."""
     with store.pool.connection() as conn:
-        return has_open_change_request(conn, chunk_id)
+        return has_open_change_request(store, conn, chunk_id)
 
 
 #: The relations an owning *process* uses to mark a ``draft`` as its
@@ -126,7 +98,6 @@ def is_machine_owned_draft(store: Store, draft_ref_id: int) -> bool:
 
 __all__ = [
     "MACHINE_OWNED_RELATIONS",
-    "chunk_anchor_forms",
     "has_open_change_request",
     "has_open_change_request_via_store",
     "is_machine_owned_draft",

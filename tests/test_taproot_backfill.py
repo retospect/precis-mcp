@@ -394,14 +394,14 @@ def _seed_draft_para(
             ref_id=ref.id,
             chunk_kind="paragraph",
             text=text,
-            at={"after": "¶" + title_handle},
+            at={"after": title_handle},
         )
     else:
         draft.put(
             id=draft_id,
             chunk_kind="paragraph",
             text=text,
-            at={"after": "¶" + title_handle},
+            at={"after": title_handle},
         )
     order = hub.live_store.drafts.reading_order(ref.id)
     return int(order[-1].chunk_id)
@@ -427,7 +427,7 @@ def _seed_draft_figure(
         id=draft_id,
         chunk_kind="figure",
         text=caption,
-        at={"after": "¶" + title_handle},
+        at={"after": title_handle},
     )
     order = hub.live_store.drafts.reading_order(ref.id)
     return int(order[-1].chunk_id)

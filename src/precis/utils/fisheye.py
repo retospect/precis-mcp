@@ -74,7 +74,7 @@ class _Chunk(Protocol):
 def _summary_line(chunk: _Chunk, views: dict[str, dict[str, str]]) -> str:
     """A one-line summary for a node: summary → keywords → first text line,
     whitespace-collapsed and capped so a prose body can't spill the bookmark."""
-    v = views.get(chunk.handle, {})
+    v = views.get(chunk.dc, {})
     g = v.get("summary") or v.get("keywords") or chunk.text or ""
     flat = " ".join(g.split())
     return (
@@ -87,7 +87,7 @@ def _summary_line(chunk: _Chunk, views: dict[str, dict[str, str]]) -> str:
 def _summary_text(chunk: _Chunk, views: dict[str, dict[str, str]]) -> str:
     """The summary body for a ``summary`` render — the llm-v1 summary, else a
     keyword line, else the (possibly truncated) first paragraph."""
-    v = views.get(chunk.handle, {})
+    v = views.get(chunk.dc, {})
     if v.get("summary"):
         return v["summary"]
     if v.get("keywords"):

@@ -328,7 +328,7 @@ def test_scan_idem_key_rearms_after_rewrite_but_dedups_when_unchanged(
     # fresh one (a DIFFERENT backdated timestamp, still past threshold,
     # so the re-arm is directly observable this tick rather than waiting
     # for a future scan). ``retire_chunk`` only accepts the legacy
-    # ``chunks.handle`` (base58) form, not the universal ``dc<id>``
+    # ``dc<id>`` handle form
     # address — same as the job's own dispatch (``draft_refresh.py``
     # retires via ``c.handle``, not ``c.dc``).
     old_para = store.drafts.get_draft_chunk(sec["paras"][0])

@@ -267,7 +267,7 @@ def test_draft_find_scopes_by_heading_title(draft: DraftHandler, hub: Hub) -> No
         id="findme2",
         chunk_kind="heading",
         text="Section A",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     sec = next(
         c for c in hub.live_store.drafts.reading_order(ref.id) if c.text == "Section A"
@@ -276,7 +276,7 @@ def test_draft_find_scopes_by_heading_title(draft: DraftHandler, hub: Hub) -> No
         id="findme2",
         chunk_kind="paragraph",
         text="prose about plaza packing",
-        at={"into": "¶" + sec.handle},
+        at={"into": sec.handle},
     )
     out = draft.get(id="findme2~Section A", q="plaza packing").body
     assert "plaza packing" in out

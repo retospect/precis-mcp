@@ -111,8 +111,9 @@ def test_find_replace_ack_carries_landed_sha(draft: DraftHandler, hub: Hub) -> N
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("anchor_format", ["dc{id}", "Dc00{id}", "¶Dc00{id}"])
 def test_proposals_show_open_anchored_todos_as_diffs(
-    draft: DraftHandler, hub: Hub
+    draft: DraftHandler, hub: Hub, anchor_format: str
 ) -> None:
     store = hub.live_store
     p = _paragraph(store)
@@ -122,7 +123,10 @@ def test_proposals_show_open_anchored_todos_as_diffs(
         kind="todo",
         slug=None,
         title="tighten",
-        meta={"anchor": p.dc, "proposed_text": "tighter version"},
+        meta={
+            "anchor": anchor_format.format(id=p.chunk_id),
+            "proposed_text": "tighter version",
+        },
     )
     # an anchored change request without proposed_text is not a proposal
     store.insert_ref(kind="todo", slug=None, title="plain", meta={"anchor": p.dc})

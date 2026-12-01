@@ -17,7 +17,7 @@ Two macro families get principled, not ad-hoc, handling:
 Cross-references and citations become *deferred* tokens the writing pass
 resolves once chunks (and their handles) exist:
 
-* ``\ref{lab}`` / ``\cref{lab}`` -> ``[¶@lab]``  (the chunk carrying
+* ``\ref{lab}`` / ``\cref{lab}`` -> ``[dc@lab]``  (the chunk carrying
   ``\label{lab}`` — "a mention of the other chunk")
 * ``\cite{k}`` / ``\mciteboxpE{k}{p}{q}`` -> ``[§slug]`` when a keymap is
   supplied (else ``[§k]``); the verbatim quote is carried separately for
@@ -530,7 +530,7 @@ def demacro(
     #    abbreviation mechanism: the exporter's _glsify auto-converts a
     #    plain short (and its plural) back to \gls/\glspl once the term is
     #    defined. The word — not a handle — is both how \gls actually fires
-    #    and the lighter ask for an editor. (The explicit [surface](¶handle)
+    #    and the lighter ask for an editor. (The explicit [surface](dcN)
     #    form renders as a *hyperlink to the glossary entry*, a different
     #    thing, not an abbreviation use.) The writing pass still defines one
     #    `term` chunk per \newacronym entry so _glsify knows the short.
@@ -571,8 +571,8 @@ def demacro(
     )
     text = re.sub(r"\\(?:begin|end)\{[a-zA-Z*]+\}", "", text)
 
-    # 4. cross-refs -> deferred [¶@label]
-    text = _REF.sub(lambda m: f"[¶@{m.group(1).strip()}]", text)
+    # 4. cross-refs -> deferred [dc@label]
+    text = _REF.sub(lambda m: f"[dc@{m.group(1).strip()}]", text)
 
     # 5. drop noise: multi-arg editorial annotations, then single-arg noise
     #    + bare font/rule tokens.
@@ -662,7 +662,7 @@ def demacro(
 # --------------------------------------------------------------------------
 
 _LABEL_RE = re.compile(r"\\label\s*\{([^}]+)\}")
-_DEFERRED_REF = re.compile(r"\[¶@([^\]]+)\]")
+_DEFERRED_REF = re.compile(r"\[dc@([^\]]+)\]")
 
 
 def labels_in(raw: str) -> list[str]:
@@ -679,7 +679,7 @@ def resolve_deferred(
 ) -> str:
     """Rewrite deferred cross-references once chunk handles are known.
 
-    ``[¶@label]`` (from ``\\ref``/``\\cref``) -> ``[<dc-handle>]`` — the
+    ``[dc@label]`` (from ``\\ref``/``\\cref``) -> ``[<dc-handle>]`` — the
     universal-handle single-bracket reference form (``[dc456]``; ``labels`` maps each
     ``\\label`` to the ``dc<chunk_id>`` of the chunk it sits in). A missing label
     (e.g. a ``\\label`` on a dropped figure) degrades to a parenthetical mention

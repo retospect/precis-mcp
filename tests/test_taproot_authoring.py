@@ -986,7 +986,7 @@ def test_backfill_grounding_part_a_resyncs_draft_cites_edge(store: Any) -> None:
         id="bg-nt",
         chunk_kind="paragraph",
         text=f"the effect holds [{pc}]",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para = store.drafts.reading_order(ref.id)[1]
 

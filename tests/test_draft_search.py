@@ -1,5 +1,5 @@
 """Draft search — lexical / semantic over draft chunks, cross-draft and
-within-draft (slug scope or ¶handle subtree), plus headings-only."""
+within-draft (slug scope or dc-handle subtree), plus headings-only."""
 
 from __future__ import annotations
 
@@ -196,7 +196,7 @@ def test_verbatim_pred_substring_only_when_scoped() -> None:
 def test_unknown_subtree_handle_raises(draft: DraftHandler, hub: Hub) -> None:
     _seed_draft(draft, hub, slug="d1")
     with pytest.raises(NotFound):
-        draft.search(q="anything", scope="¶ZZZZZZ")
+        draft.search(q="anything", scope="dc999999999")
 
 
 def test_empty_query_rejected(draft: DraftHandler) -> None:

@@ -17,8 +17,8 @@ markup are masked to ``\\x00`` (newlines kept, so line/col stay true):
 * ``$$…$$`` / ``$…$`` math, tokenised by ``export.latex._MATH`` (the
   exporter's own regex, so ``$P_5$``, ``$\\mu_B$`` and ``g-C$_3$N$_4$``
   never read as italic). The draft grammar has no ``\\(…\\)``/``\\[…\\]``;
-* URLs, space-free ``[handle]`` brackets (``[fi191322]``, ``[¶ab12]``,
-  ``[[surface]]``) and the ``(¶term)`` target of a markdown link.
+* URLs, space-free ``[handle]`` brackets (``[fi191322]``, ``[dc42]``,
+  ``[[surface]]``) and the ``(pa5)`` target of a markdown link.
 
 ``_italic_`` is word-bounded, so ``snake_case`` never fires.
 

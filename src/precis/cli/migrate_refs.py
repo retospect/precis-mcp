@@ -8,7 +8,9 @@ reference grammars onto the single computed-handle form:
 * an authoring link ``[[memory:6184]]`` → ``[me6184]``;
 * a display link ``[label](memory:6184)`` → ``[label](me6184)``;
 * a legacy draft cross-ref ``[¶<base58>]`` → ``[dc<chunk_id>]`` (and the
-  same target inside a ``[label](¶<base58>)`` display link).
+  same target inside a ``[label](¶<base58>)`` display link; a
+  ``¶``-sigiled universal handle such as ``[¶dc5]`` loses just the
+  sigil).
 
 Deliberately **left alone**: ``paper:`` mentions and ``[§slug~n]``
 citations (these stay the bibliography-keyed citation form), bare paper
@@ -23,9 +25,12 @@ the ``memory_body`` chunk, rewritten via the memory ``edit`` verb so the
 body chunk re-embeds and auto-mention links re-sync). Papers, jobs, convs
 and other body chunks are out of scope and reported as skipped.
 
-Dry-run by default: prints the planned rewrites and writes nothing. Pass
-``--apply`` to commit. Re-running ``--apply`` is safe and idempotent
-(an already-migrated body no longer matches).
+Dry-run by default: prints the planned rewrites — how many references it
+would rewrite and how many candidate references it cannot resolve (a
+``¶`` token no live chunk claims, an allowlist ``kind:ident`` with no
+live ref) — and writes nothing. Pass ``--apply`` to commit. Re-running
+``--apply`` is safe and idempotent (an already-migrated body no longer
+matches).
 """
 
 from __future__ import annotations
@@ -39,16 +44,22 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from precis.cli._common import resolve_dsn
-from precis.utils import handle_registry, mentions
+from precis.utils import draft_markup, handle_registry, mentions
 
 if TYPE_CHECKING:
     from precis.store.store import Store
 
 # Kinds whose bare ``kind:ident`` mention we rewrite. The full linkify
-# allowlist minus ``paper`` (its mentions are citations, left as-is) and
-# the low-signal kinds the grammar already suppresses.
+# allowlist minus ``paper`` (its mentions are citations, left as-is), the
+# low-signal kinds the grammar already suppresses, and the codeless
+# kinds — a kind with no handle code can never emit the ``[xx<id>]``
+# rewrite, so ``time:30``-shaped prose is never a candidate (it is not
+# reported as unresolved either).
 _REWRITE_KINDS: frozenset[str] = frozenset(
-    mentions.LINKIFY_KINDS - mentions.LOW_SIGNAL_KINDS - {"paper"}
+    mentions.LINKIFY_KINDS
+    - mentions.LOW_SIGNAL_KINDS
+    - {"paper"}
+    - set(handle_registry.CODELESS_KINDS)
 )
 
 # One pass over the three bracket shapes (authoring / display / bare) plus
@@ -71,8 +82,8 @@ _COMBINED = re.compile(
 # corpus; ``rewrite`` makes the real decision per row.
 _PREFILTER = "(\\m(" + "|".join(sorted(_REWRITE_KINDS)) + "):)|¶"
 
-# Resolvers: ``(kind, ident) -> handle | None`` and ``base58 -> dc-handle
-# | None``.
+# Resolvers: ``(kind, ident) -> handle | None`` and ``¶-token ->
+# dc-handle | None``.
 RecordResolver = Callable[[str, str], "str | None"]
 ChunkResolver = Callable[[str], "str | None"]
 
@@ -108,34 +119,55 @@ def _address_to_handle(
     return _ref_handle(m.group("kind"), m.group("id"), m.group("chunk"), resolve_record)
 
 
+def _candidate(addr: str) -> bool:
+    """Is ``addr`` a form *meant* to migrate (so a resolver miss counts
+    as an unresolved reference, not just prose the grammar caught)?"""
+    if addr.startswith("¶"):
+        return True
+    m = mentions.REF_PATTERN.fullmatch(addr)
+    return m is not None and m.group("kind") in _REWRITE_KINDS
+
+
 def _rewrite_match(
     m: re.Match[str],
     resolve_record: RecordResolver,
     resolve_chunk: ChunkResolver,
-) -> str:
+) -> tuple[str, str | None]:
+    """One grammar match → ``(replacement, unresolved)`` — ``unresolved``
+    is the matched span when it named a rewriteable form but no resolver
+    produced a handle, else ``None``."""
     whole = m.group(0)
     # [[address]] authoring link → bare [handle]
     if m.group("auth") is not None:
-        h = _address_to_handle(m.group("auth").strip(), resolve_record, resolve_chunk)
-        return f"[{h}]" if h else whole
+        addr = m.group("auth").strip()
+        h = _address_to_handle(addr, resolve_record, resolve_chunk)
+        return (
+            f"[{h}]" if h else whole,
+            whole if h is None and _candidate(addr) else None,
+        )
     # [label](target) display link → [label](handle)
     if m.group("tgt") is not None:
-        h = _address_to_handle(m.group("tgt").strip(), resolve_record, resolve_chunk)
-        return f"[{m.group('disp')}]({h})" if h else whole
+        addr = m.group("tgt").strip()
+        h = _address_to_handle(addr, resolve_record, resolve_chunk)
+        return (
+            f"[{m.group('disp')}]({h})" if h else whole,
+            whole if h is None and _candidate(addr) else None,
+        )
     # [bare] bracketed ref — only the legacy ¶ form migrates
     if m.group("bare") is not None:
         bare = m.group("bare")
         if bare.startswith("¶"):
             h = resolve_chunk(bare[1:])
-            return f"[{h}]" if h else whole
-        return whole  # §cite or an already-migrated [xx<id>] handle
+            return (f"[{h}]" if h else whole, whole if h is None else None)
+        return whole, None  # §cite or an already-migrated [xx<id>] handle
     # bare kind:ident mention → [handle]
     if m.group("kind") is not None:
-        h = _ref_handle(
-            m.group("kind"), m.group("id"), m.group("chunk"), resolve_record
-        )
-        return f"[{h}]" if h else whole
-    return whole
+        kind = m.group("kind")
+        h = _ref_handle(kind, m.group("id"), m.group("chunk"), resolve_record)
+        if h is not None:
+            return f"[{h}]", None
+        return whole, whole if kind in _REWRITE_KINDS else None
+    return whole, None
 
 
 def rewrite(
@@ -143,19 +175,24 @@ def rewrite(
     *,
     resolve_record: RecordResolver,
     resolve_chunk: ChunkResolver,
-) -> tuple[str, list[tuple[str, str]]]:
+) -> tuple[str, list[tuple[str, str]], list[str]]:
     """Rewrite every legacy ref form in ``text``. Returns
-    ``(new_text, changes)`` where ``changes`` is the list of
-    ``(old_span, new_span)`` substitutions made (empty ⇒ no change)."""
+    ``(new_text, changes, unresolved)``: ``changes`` is the list of
+    ``(old_span, new_span)`` substitutions made (empty ⇒ no change),
+    ``unresolved`` the spans that named a rewriteable form but no live
+    target — left in place, reported for the dry-run."""
     changes: list[tuple[str, str]] = []
+    unresolved: list[str] = []
 
     def _sub(m: re.Match[str]) -> str:
-        new = _rewrite_match(m, resolve_record, resolve_chunk)
+        new, miss = _rewrite_match(m, resolve_record, resolve_chunk)
+        if miss is not None:
+            unresolved.append(miss)
         if new != m.group(0):
             changes.append((m.group(0), new))
         return new
 
-    return _COMBINED.sub(_sub, text), changes
+    return _COMBINED.sub(_sub, text), changes, unresolved
 
 
 # ── store-bound resolvers ─────────────────────────────────────────────
@@ -170,14 +207,34 @@ def _make_resolvers(store: Store) -> tuple[RecordResolver, ChunkResolver]:
         # finding formats as ``fi6184``) — matching read-time resolution.
         return handle_registry.try_format(ref.kind, ref.id)
 
-    def resolve_chunk(base58: str) -> str | None:
+    def resolve_chunk(token: str) -> str | None:
+        # Same live-target precedence as the read-time resolver
+        # (``draft_markup._resolve_reference``): a ¶-sigiled universal
+        # handle whose decimal target is gone falls through to the opaque
+        # anchor. For a live target, emit the spelling the bare-bracket
+        # grammar accepts even when the source used a mixed-case prefix.
+        parsed = handle_registry.parse(token)
+        if (
+            parsed is not None
+            and draft_markup.resolve_universal_handle(store, token) is not None
+        ):
+            kind, is_chunk, pk = parsed
+            canonical = handle_registry.format_handle(kind, pk, chunk=is_chunk)
+            _, selector = handle_registry.split_selector(token)
+            return f"{canonical}~{selector}" if selector is not None else canonical
+        # The opaque base-58 anchor resolves through the kept
+        # ``chunks.handle`` column (gr693825 — it drops only after this
+        # run converts stored references); retired chunks do not resolve.
         with store.pool.connection() as conn:
             row = conn.execute(
-                "SELECT chunk_id FROM chunks WHERE handle = %s", (base58,)
+                """SELECT c.chunk_id, r.kind
+                     FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
+                    WHERE c.handle = %s AND c.retired_at IS NULL""",
+                (token,),
             ).fetchone()
         if row is None:
             return None
-        return handle_registry.format_handle("draft", int(row[0]), chunk=True)
+        return handle_registry.try_format(row[1], int(row[0]), chunk=True)
 
     return resolve_record, resolve_chunk
 
@@ -189,12 +246,14 @@ def _make_resolvers(store: Store) -> tuple[RecordResolver, ChunkResolver]:
 class Change:
     """One target whose text changes. ``ident`` is the draft chunk handle
     or the memory ``ref_id``; ``changes`` is the clean ``(old → new)`` span
-    list for the dry-run report."""
+    list for the dry-run report, ``unresolved`` the rewriteable-form spans
+    that named no live target (left in place verbatim)."""
 
     ident: Any
     old: str
     new: str
     changes: list[tuple[str, str]]
+    unresolved: list[str]
 
 
 def _scan_drafts(store: Store) -> list[Change]:
@@ -202,20 +261,21 @@ def _scan_drafts(store: Store) -> list[Change]:
     resolve_record, resolve_chunk = _make_resolvers(store)
     with store.pool.connection() as conn:
         rows = conn.execute(
-            """SELECT c.handle, c.text
+            """SELECT c.chunk_id, c.text
                  FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
                 WHERE r.kind = 'draft' AND r.retired_at IS NULL
                   AND c.retired_at IS NULL AND c.pos IS NOT NULL
-                  AND c.text ~ %s""",
+                  AND c.text ~ %s
+                ORDER BY c.chunk_id""",
             (_PREFILTER,),
         ).fetchall()
     out: list[Change] = []
-    for handle, text in rows:
-        new, changes = rewrite(
+    for chunk_id, text in rows:
+        new, changes, unresolved = rewrite(
             text, resolve_record=resolve_record, resolve_chunk=resolve_chunk
         )
-        if changes:
-            out.append(Change(handle, text, new, changes))
+        if changes or unresolved:
+            out.append(Change(f"dc{chunk_id}", text, new, changes, unresolved))
     return out
 
 
@@ -233,18 +293,19 @@ def _scan_memories(store: Store) -> list[Change]:
                  FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
                 WHERE r.kind = 'memory' AND r.retired_at IS NULL
                   AND c.chunk_kind = 'memory_body'
-                  AND c.text ~ %s""",
+                  AND c.text ~ %s
+                ORDER BY c.chunk_id""",
             (_PREFILTER,),
         ).fetchall()
     out: list[Change] = []
     for ref_id, text in rows:
         if not text:
             continue
-        new, changes = rewrite(
+        new, changes, unresolved = rewrite(
             text, resolve_record=resolve_record, resolve_chunk=resolve_chunk
         )
-        if changes:
-            out.append(Change(int(ref_id), text, new, changes))
+        if changes or unresolved:
+            out.append(Change(int(ref_id), text, new, changes, unresolved))
     return out
 
 
@@ -260,6 +321,25 @@ def _print_samples(label: str, items: list[Change], n: int = 8) -> None:
         print(f"  {c.ident}: {shown}{more}", file=sys.stderr)
     if len(items) > n:
         print(f"  … and {len(items) - n} more", file=sys.stderr)
+
+
+def _plan_batch(
+    label: str, scanned: list[Change], limit: int | None, n: int = 8
+) -> tuple[list[Change], int]:
+    rewrites = [c for c in scanned if c.changes][:limit]
+    _print_samples(label, rewrites)
+    unresolved = [c for c in scanned if c.unresolved]
+    count = sum(len(c.unresolved) for c in unresolved)
+    if unresolved:
+        print(
+            f"{label}: {count} unresolved references across {len(unresolved)} items",
+            file=sys.stderr,
+        )
+        for c in unresolved[:n]:
+            print(f"  {c.ident}: {' '.join(c.unresolved[:3])}", file=sys.stderr)
+        if len(unresolved) > n:
+            print(f"  … and {len(unresolved) - n} more", file=sys.stderr)
+    return rewrites, count
 
 
 def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
@@ -322,21 +402,19 @@ def run(args: argparse.Namespace) -> None:
     counts: Counter[str] = Counter()
 
     if args.scope in ("all", "drafts"):
-        drafts = _scan_drafts(store)
-        if args.limit is not None:
-            drafts = drafts[: args.limit]
-        _print_samples("draft chunks", drafts)
+        drafts, counts["draft_unresolved"] = _plan_batch(
+            "draft chunks", _scan_drafts(store), args.limit
+        )
         if not dry_run:
             for c in drafts:
                 store.drafts.edit_text(c.ident, c.new, source={"tool": "migrate-refs"})
         counts["draft_chunks"] = len(drafts)
 
     if args.scope in ("all", "thoughts"):
-        memories = _scan_memories(store)
-        if args.limit is not None:
-            memories = memories[: args.limit]
-        _print_samples("memory bodies", memories)
-        if not dry_run:
+        memories, counts["memory_unresolved"] = _plan_batch(
+            "memory bodies", _scan_memories(store), args.limit
+        )
+        if not dry_run and memories:
             handler = runtime.hub.handler_for("memory")
             if handler is None:
                 print(
@@ -353,7 +431,7 @@ def run(args: argparse.Namespace) -> None:
         + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
         file=sys.stderr,
     )
-    if dry_run and counts.total():
+    if dry_run and (counts["draft_chunks"] or counts["memory_bodies"]):
         print("Re-run with --apply to commit.", file=sys.stderr)
 
 

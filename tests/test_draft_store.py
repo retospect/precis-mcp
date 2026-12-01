@@ -193,14 +193,14 @@ def test_add_chunks_unknown_anchor_raises_notfound(store: Store) -> None:
             ref_id=ref.id,
             chunk_kind="paragraph",
             text="orphan",
-            at={"after": "¶missing"},
+            at={"after": "dc999999999"},
         )
     with pytest.raises(NotFound, match="unknown parent handle"):
         store.drafts.add_chunks(
             ref_id=ref.id,
             chunk_kind="paragraph",
             text="orphan",
-            at={"into": "¶missing", "last": True},
+            at={"into": "dc999999999", "last": True},
         )
 
 
@@ -495,7 +495,7 @@ def test_merge_prev_block_happy_path(store: Store) -> None:
         ref_id=ref.id,
         chunk_kind="paragraph",
         text="world",
-        at={"after": "¶" + p1.handle},
+        at={"after": p1.handle},
     )[0]
     merged = store.drafts.merge_prev_block(
         p2.handle, p1.handle, "world", base_sha=content_sha("Hello ")
@@ -525,7 +525,7 @@ def test_merge_prev_block_stale_base_sha_raises_and_leaves_both_unchanged(
         ref_id=ref.id,
         chunk_kind="paragraph",
         text="world",
-        at={"after": "¶" + p1.handle},
+        at={"after": p1.handle},
     )[0]
     stale = content_sha(p1.text or "")  # what the caller "saw" on read
     store.drafts.edit_text(p1.handle, "Hello there ")  # a concurrent writer lands
@@ -563,7 +563,7 @@ def test_merge_prev_block_postlock_race_raises_and_leaves_both_unchanged(
         ref_id=ref.id,
         chunk_kind="paragraph",
         text="world",
-        at={"after": "¶" + p1.handle},
+        at={"after": p1.handle},
     )[0]
     caller_sha = content_sha(p1.text or "")  # fresh at call time — passes pre-lock
     real_lock = DraftStore._lock_sections
@@ -610,7 +610,7 @@ def test_merge_prev_block_childless_guard_raises_and_leaves_both_unchanged(
         ref_id=ref.id, chunk_kind="paragraph", text="Hello", at={"after": title.handle}
     )[0]
     heading = store.drafts.add_chunks(
-        ref_id=ref.id, chunk_kind="heading", text="Sec", at={"after": "¶" + p1.handle}
+        ref_id=ref.id, chunk_kind="heading", text="Sec", at={"after": p1.handle}
     )[0]
     store.drafts.add_chunks(
         ref_id=ref.id, chunk_kind="paragraph", text="kid", at={"into": heading.handle}

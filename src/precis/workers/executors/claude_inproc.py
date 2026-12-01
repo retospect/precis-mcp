@@ -1372,12 +1372,12 @@ def _maybe_record_review_pass(
         # change-request kind='todo' (meta.anchor=dc<id>), NOT a
         # kind='finding' child — so also skip approval when this chunk carries
         # any OPEN (not done / won't-do) anchored change-request, matched
-        # across the dc<id> / base58-handle / legacy ¶handle anchor forms.
+        # across stored anchor forms.
         # Conservative by design: an open request from any persona or a human
         # blocks the auto-approval, erring toward "requires review". Shared
         # with the incremental fanout's skip-unsettled check —
         # ``quest.review_guard``.
-        if review_guard.has_open_change_request(conn, chunk_id):
+        if review_guard.has_open_change_request(store, conn, chunk_id):
             return  # an open anchored change-request — requires review
         if persona == "toc":
             # The toc persona's watermark is the draft's TOC digest, not this

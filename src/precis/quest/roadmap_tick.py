@@ -1588,12 +1588,12 @@ def update_capability_ledger_chunk(
     did = ensure_dossier(store, root_id)
     found = _ledger_chunk(store, did)
     if found is not None:
-        handle = str(found.handle)
+        handle = str(found.dc)
     else:
         created = store.drafts.add_chunks(
             ref_id=did, chunk_kind="paragraph", text=_LEDGER_SEED, split=False
         )
-        handle = str(created[0].handle)
+        handle = str(created[0].dc)
         store.drafts.patch_chunk_meta(handle, {"pinned": LEDGER_PINNED})
     store.drafts.edit_text(
         handle,

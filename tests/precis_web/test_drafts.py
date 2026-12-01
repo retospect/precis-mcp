@@ -23,8 +23,9 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from starlette.requests import Request
+from starlette.responses import HTMLResponse
 
-from precis.store._draft_ops import ChunkReviewEntry, DraftReviewRow
+from precis.store._draft_ops import ChunkReviewEntry, DraftChunk, DraftReviewRow
 from precis.utils import handle_registry
 from precis_web.app import create_app
 from precis_web.config import WebConfig
@@ -39,18 +40,22 @@ _DRAFT = make_ref(id=500, kind="draft", slug="nt", title="Nano draft")
 def _chunk(
     handle, kind, text, depth, chunk_id, parent_chunk_id=None, ref_id=500, meta=None
 ):
-    return SimpleNamespace(
-        handle=handle,
+    # A real DraftChunk — ``resolve_chunk_token``'s winner contract is
+    # isinstance-checked in the routes (gr693825). ``handle`` is the
+    # retired opaque mint for legacy-mint fixtures (``TBLTBL`` …); the
+    # universal ``dc<id>`` stays the live address.
+    return DraftChunk(
+        chunk_id=chunk_id,
+        ref_id=ref_id,
         chunk_kind=kind,
         text=text,
-        depth=depth,
-        chunk_id=chunk_id,
+        pos="",
         parent_chunk_id=parent_chunk_id,
-        ref_id=ref_id,
-        meta=meta,
-        # the universal dc<id> handle — smartdraft's ?focus=
-        # anchor scheme, distinct from `handle`'s base-58 DOM key.
-        dc=handle_registry.format_handle("draft", chunk_id, chunk=True),
+        depth=depth,
+        meta=meta or {},
+        base58=None
+        if handle == handle_registry.format_handle("draft", chunk_id, chunk=True)
+        else handle,
     )
 
 
@@ -110,16 +115,16 @@ class DraftFakeStore(FakeStore):
         # round trip (see _WSConn above). {} for a ref not yet seeded.
         self._live_meta: dict[int, dict] = {}
         self.pool = _WorkspacePool(self)
-        # BBBBBB is parented under the AAAAAA heading → ancestors=[AAAAAA],
-        # so collapsing AAAAAA hides it (collapse mechanics).
+        # dc2 is parented under the dc1 heading → ancestors=[dc1],
+        # so collapsing dc1 hides it (collapse mechanics).
         self._chunks = [
-            _chunk("AAAAAA", "heading", "Nano draft", 0, chunk_id=1),
+            _chunk("dc1", "heading", "Nano draft", 0, chunk_id=1),
             _chunk(
-                "BBBBBB",
+                "dc2",
                 "paragraph",
                 # smith2024 is a paper we hold (local → sky §); ghost404 is an
                 # external reference (amber ↗). See DraftFakeStore.live_paper_cites.
-                "Intro; see [the title](¶AAAAAA) and paper:smith2024 vs "
+                "Intro; see [the title](dc1) and paper:smith2024 vs "
                 "paper:ghost404. Uses PEI.",
                 1,
                 chunk_id=2,
@@ -127,7 +132,7 @@ class DraftFakeStore(FakeStore):
             ),
             # a figure — origin chip + <img> from /drafts/blob
             _chunk(
-                "FIGFIG",
+                "dc3",
                 "figure",
                 "Fig 1. A diagram.",
                 0,
@@ -137,7 +142,7 @@ class DraftFakeStore(FakeStore):
             # a third-party figure with a permission paper-trail (badge
             # hover popover + click-to-edit).
             _chunk(
-                "FIGTPF",
+                "dc4",
                 "figure",
                 "Fig 2 (after Smith).",
                 0,
@@ -207,15 +212,15 @@ class DraftFakeStore(FakeStore):
         ]
 
     def block_views(self, ref_id, handles=None):
-        # BBBBBB has a summary; the heading has neither (→ first-line).
-        return {"BBBBBB": {"summary": "Intro gist.", "keywords": "pei, nano"}}
+        # dc2 has a summary; the heading has neither (→ first-line).
+        return {"dc2": {"summary": "Intro gist.", "keywords": "pei, nano"}}
 
     def defined_abbrevs(self, ref_id):
         return {"PEI": "polyethyleneimine"}
 
     def chunk_connections(self, ref_id, handles):
         return {
-            "BBBBBB": [
+            "dc2": [
                 {
                     "relation": "derived-from",
                     "direction": "out",
@@ -227,7 +232,7 @@ class DraftFakeStore(FakeStore):
         }
 
     def chunk_edit_stats(self, ref_id, handles):
-        return {"BBBBBB": {"edits": 2, "last_at": None}}
+        return {"dc2": {"edits": 2, "last_at": None}}
 
     def live_paper_cites(self, handles, slugs):
         # smith2024 (+ the pc77 chunk) is a paper we hold; everything else —
@@ -238,13 +243,13 @@ class DraftFakeStore(FakeStore):
     def draft_toc(self, ref_id, *, root_handle=None):
         return [
             SimpleNamespace(
-                handle="AAAAAA", depth=0, title="Nano draft", keywords=[], gist=None
+                dc="dc1", depth=0, title="Nano draft", keywords=[], gist=None
             )
         ]
 
     def get_draft_chunk(self, handle):
         for c in self._chunks:
-            if c.handle == handle:
+            if c.dc == handle:
                 return c
         return None
 
@@ -309,13 +314,13 @@ class DraftFakeStore(FakeStore):
         return None
 
     def get_chunk_blob(self, handle):
-        if handle == "FIGFIG":
+        if handle == "dc3":
             return (b"\x89PNG\r\n\x1a\n", "image/png")
         return None
 
     def chunk_blob_version(self, chunk_id) -> str | None:
         # Both fixture figures are real blob-backed images (medium
-        # resolver): FIGFIG (original) + FIGTPF (third-party granted).
+        # resolver): dc3 (original) + dc4 (third-party granted).
         found = any(
             c.chunk_id == chunk_id and c.chunk_kind == "figure" for c in self._chunks
         )
@@ -472,7 +477,7 @@ def test_edit_table_dispatches_structured_edit(
     r = draft_client.post(
         "/drafts/nt/table",
         json={
-            "handle": "TBLTBL",
+            "handle": "dc5",
             "base_sha": "sha0",
             "header": ["element", "gap_eV"],
             "rows": [["Si", "1.12"], ["Ge", "0.67"]],
@@ -497,7 +502,7 @@ def test_edit_table_coerces_only_clean_numbers(
     draft_client.post(
         "/drafts/nt/table",
         json={
-            "handle": "TBLTBL",
+            "handle": "dc5",
             "header": ["a", "b", "c", "d"],
             "rows": [["007", "1e3", "", "3.5"]],
             "caption": "",
@@ -524,21 +529,21 @@ def test_edit_table_surfaces_linter_error_422(
     draft_runtime.error_verbs.add("edit")
     r = draft_client.post(
         "/drafts/nt/table",
-        json={"handle": "TBLTBL", "header": ["a", "b"], "rows": [["1"]]},
+        json={"handle": "dc5", "header": ["a", "b"], "rows": [["1"]]},
     )
     assert r.status_code == 422
     assert r.json()["ok"] is False and "rejected by handler" in r.json()["error"]
 
 
 def test_blob_route_serves_bytes_with_mime(draft_client: TestClient) -> None:
-    r = draft_client.get("/drafts/blob/FIGFIG")
+    r = draft_client.get("/drafts/blob/dc3")
     assert r.status_code == 200
     assert r.headers["content-type"] == "image/png"
     assert r.content.startswith(b"\x89PNG")
 
 
 def test_blob_route_404_when_no_blob(draft_client: TestClient) -> None:
-    r = draft_client.get("/drafts/blob/AAAAAA")  # a heading — no blob
+    r = draft_client.get("/drafts/blob/dc1")  # a heading — no blob
     assert r.status_code == 404
 
 
@@ -546,7 +551,7 @@ def test_edit_figure_permission_dispatches_edit(
     draft_client: TestClient, draft_runtime: FakeRuntime
 ) -> None:
     r = draft_client.post(
-        "/drafts/nt/figure/FIGTPF/permission",
+        "/drafts/nt/figure/dc4/permission",
         data={
             "origin": "third_party",
             "publisher": "Elsevier",
@@ -557,9 +562,9 @@ def test_edit_figure_permission_dispatches_edit(
         follow_redirects=False,
     )
     assert r.status_code == 303
-    assert r.headers["location"] == "/drafts/nt#c-FIGTPF"
+    assert r.headers["location"] == "/drafts/nt?focus=dc4"
     verb, args = draft_runtime.calls[-1]
-    # bare ``chunks.handle`` posted → resolved to the canonical ``dc<id>``.
+    # posted ``dc<id>`` resolves through to the handler's canonical id.
     assert verb == "edit" and args["kind"] == "draft" and args["id"] == "dc4"
     assert args["origin"] == "third_party"
     assert args["permission"]["publisher"] == "Elsevier"
@@ -672,10 +677,10 @@ def test_list_markers_numbers_olist_and_bullets_ulist() -> None:
         _chunk("UL2", "item", "beta", 1, chunk_id=22, parent_chunk_id=20),
     ]
     marker, ordered = _list_markers(chunks)
-    assert marker["OL1"] == "1." and marker["OL2"] == "2."
-    assert ordered["OL1"] and ordered["OL2"]
-    assert marker["UL1"] == "•" and marker["UL2"] == "•"
-    assert not ordered["UL1"]
+    assert marker["dc11"] == "1." and marker["dc12"] == "2."
+    assert ordered["dc11"] and ordered["dc12"]
+    assert marker["dc21"] == "•" and marker["dc22"] == "•"
+    assert not ordered["dc21"]
 
 
 def test_list_markers_honours_olist_start_and_nesting() -> None:
@@ -690,8 +695,8 @@ def test_list_markers_honours_olist_start_and_nesting() -> None:
         _chunk("OL2", "item", "y", 1, chunk_id=12, parent_chunk_id=10),
     ]
     marker, _ = _list_markers(chunks)
-    assert marker["OL1"] == "5." and marker["OL2"] == "6."
-    assert marker["N1"] == "1."  # nested list restarts
+    assert marker["dc11"] == "5." and marker["dc12"] == "6."
+    assert marker["dc31"] == "1."  # nested list restarts
 
 
 # A DISTINCT draft ref (id 701, slug "lst") so its chunks never collide
@@ -755,17 +760,17 @@ def test_figure_upload_dispatches_put(
     png = b"\x89PNG\r\n\x1a\n"
     r = draft_client.post(
         "/drafts/nt/figure",
-        data={"handle": "BBBBBB", "caption": "Fig 1.", "origin": "original"},
+        data={"handle": "dc2", "caption": "Fig 1.", "origin": "original"},
         files={"file": ("x.png", png, "image/png")},
         follow_redirects=False,
     )
     assert r.status_code == 303
-    assert r.headers["location"] == "/drafts/nt#c-BBBBBB"
+    assert r.headers["location"] == "/drafts/nt?focus=dc2"
     verb, args = draft_runtime.calls[-1]
     assert verb == "put" and args["kind"] == "draft"
     assert args["chunk_kind"] == "figure" and args["origin"] == "original"
     assert args["image"] == _b64.b64encode(png).decode()
-    assert args["at"] == {"after": "BBBBBB"}
+    assert args["at"] == {"after": "dc2"}
     assert args["mime"] == "image/png"
     assert "permission" not in args
 
@@ -776,7 +781,7 @@ def test_figure_upload_third_party_assembles_permission(
     r = draft_client.post(
         "/drafts/nt/figure",
         data={
-            "handle": "BBBBBB",
+            "handle": "dc2",
             "caption": "Fig 2 (after Smith).",
             "origin": "third_party",
             "publisher": "Springer Nature",
@@ -801,6 +806,16 @@ def test_singular_alias_redirects(draft_client: TestClient) -> None:
     r = draft_client.get("/draft/nt", follow_redirects=False)
     assert r.status_code == 307
     assert r.headers["location"] == "/smartdraft/nt"
+
+
+def test_reader_redirect_carries_focus_query(draft_client: TestClient) -> None:
+    """gr693825 review: a 307 redirect does NOT carry the query string —
+    the ``?focus=<dc>`` the figure-post ``back`` URLs append used to die at
+    this hop, landing the user on an unfocused smartdraft page."""
+    for path in ("/drafts/nt?focus=dc4", "/draft/nt?focus=dc4"):
+        r = draft_client.get(path, follow_redirects=False)
+        assert r.status_code == 307
+        assert r.headers["location"] == "/smartdraft/nt?focus=dc4"
 
 
 def test_delete_draft_with_matching_name_soft_deletes(
@@ -855,7 +870,7 @@ def test_delete_draft_blank_confirm_does_nothing(
 
 
 def test_chunk_handle_redirects_into_reader(draft_client: TestClient) -> None:
-    r = draft_client.get("/c/BBBBBB", follow_redirects=False)
+    r = draft_client.get("/c/dc2", follow_redirects=False)
     assert r.status_code == 303
     location = r.headers["location"]
     assert location.startswith("/smartdraft/nt")
@@ -863,8 +878,41 @@ def test_chunk_handle_redirects_into_reader(draft_client: TestClient) -> None:
 
 
 def test_unknown_chunk_handle_404s(draft_client: TestClient) -> None:
-    r = draft_client.get("/c/ZZZZZZ", follow_redirects=False)
+    r = draft_client.get("/c/dc999", follow_redirects=False)
     assert r.status_code == 404
+
+
+def test_record_shaped_mint_click_and_preview(
+    draft_client: TestClient,
+    draft_runtime: FakeRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = cast(DraftFakeStore, draft_runtime.store)
+    get_chunk = store.get_draft_chunk
+    monkeypatch.setattr(
+        store,
+        "get_draft_chunk",
+        lambda handle: get_chunk("dc2" if handle == "Me1234" else handle),
+    )
+
+    click = draft_client.get("/c/Me1234", follow_redirects=False)
+    assert click.headers["location"] == "/smartdraft/nt?focus=dc2"
+    assert "Uses PEI." in draft_client.get("/preview/chunk/Me1234").text
+
+    async def record_preview(
+        request: Request, kind: str, ref_id: str, chunk: str | None
+    ) -> HTMLResponse:
+        return HTMLResponse(f"{kind}:{ref_id}")
+
+    monkeypatch.setattr(drafts_routes, "preview", record_preview)
+    monkeypatch.setattr(
+        store,
+        "resolve_handle",
+        lambda handle: SimpleNamespace(kind="memory", ref_id=1234, chunk_ord=None),
+    )
+    click = draft_client.get("/c/Me1234", follow_redirects=False)
+    assert click.headers["location"] == "/r/memory/1234"
+    assert draft_client.get("/preview/chunk/Me1234").text == "memory:1234"
 
 
 def test_paper_chunk_handle_redirects_through_resolver(
@@ -911,17 +959,17 @@ def test_unknown_universal_chunk_preview_is_missing(draft_client: TestClient) ->
 def test_chunk_preview_fragment(draft_client: TestClient) -> None:
     # A chunk hover leads with the content + a friendly *source-kind*
     # label ("draft"), not the raw handle or the machine chunk_kind
-    # ("paragraph #BBBBBB") it used to show.
-    r = draft_client.get("/preview/chunk/BBBBBB")
+    # ("paragraph #dc2") it used to show.
+    r = draft_client.get("/preview/chunk/dc2")
     assert r.status_code == 200
     assert "Uses PEI." in r.text  # the chunk's own text (the quote)
     assert "draft" in r.text  # friendly source-kind chip
     assert "paragraph" not in r.text  # machine chunk_kind dropped
-    assert "BBBBBB" not in r.text  # raw handle no longer surfaced as id/title
+    assert "dc2" not in r.text  # raw handle no longer surfaced as id/title
 
 
 def test_chunk_preview_missing_is_graceful(draft_client: TestClient) -> None:
-    r = draft_client.get("/preview/chunk/ZZZZZZ")
+    r = draft_client.get("/preview/chunk/dc999")
     assert r.status_code == 200
     assert "no such" in r.text  # popover 'missing' branch
 
@@ -2693,7 +2741,7 @@ def test_human_review_route_accepts_base58_handle_and_custom_verdict(
 ) -> None:
     _rt, client = _review_client(tmp_path)
     r = client.post(
-        "/drafts/nt/human-review", json={"dc": "BBBBBB", "verdict": "needs-rework"}
+        "/drafts/nt/human-review", json={"dc": "dc2", "verdict": "needs-rework"}
     )
     assert r.status_code == 200
     verb, args = _rt.calls[-1]
@@ -2720,7 +2768,7 @@ def test_human_review_route_404s_for_missing_draft(tmp_path) -> None:
 
 def test_retract_review_route_dispatches_edit_retract(tmp_path) -> None:
     _rt, client = _review_client(tmp_path)
-    _rt.store.drafts.record_review(2, "human", verdict="approved")  # dc2 == BBBBBB
+    _rt.store.drafts.record_review(2, "human", verdict="approved")  # dc2 == dc2
 
     r = client.post("/drafts/nt/review/retract", json={"dc": "dc2"})
     assert r.status_code == 200
@@ -2858,7 +2906,7 @@ def test_review_status_by_chunk_clean_row_reports_zero_churn(tmp_path) -> None:
 def test_heading_record_carries_section_churn(tmp_path) -> None:
     """A HEADING block's per-checker record reports the whole SECTION's
     churn (CHURN2), not just the heading text's — chunk 1 is
-    ``DraftFakeStore``'s ``AAAAAA`` heading."""
+    ``DraftFakeStore``'s ``dc1`` heading."""
     from precis_web.routes.drafts import _review_status_by_chunk
 
     store = ChurnFakeStore(0.9)
@@ -2880,7 +2928,7 @@ def test_human_review_post_stale_matches_get(tmp_path) -> None:
     app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
     client = TestClient(app)
     store.record_review(2, "human")  # dirty 'old' row already in place
-    store.record_review(1, "human")  # the AAAAAA heading, same dirty row
+    store.record_review(1, "human")  # the dc1 heading, same dirty row
 
     r = client.post("/drafts/nt/human-review", json={"dc": "dc2"})
     assert r.status_code == 200
@@ -3052,6 +3100,20 @@ def test_ref_chips_dedup_sigil_and_kindref() -> None:
     assert "/preview/paper/kong24?chunk=2" in html
 
 
+def test_ref_chips_mixed_case_mint_keeps_its_case() -> None:
+    """A ``¶Dc1647``-style token parses as a decimal handle but the chip's
+    ``/c/`` target keeps the ORIGINAL case — when the pk is absent the
+    resolver's ``chunks.handle`` fallback is case-sensitive (gr693825)."""
+    from precis_web.routes.drafts import _ref_chips
+
+    chips = _ref_chips("see [¶Dc1647] and [the note](¶Dc1647)")
+    assert len(chips) == 1
+    html = str(chips[0])
+    assert "/c/Dc1647" in html
+    assert "/preview/chunk/Dc1647" in html
+    assert "dc1647" not in html.replace("Dc1647", "")
+
+
 def test_ref_chips_distinct_chunks_stay_separate() -> None:
     from precis_web.routes.drafts import _ref_chips
 
@@ -3091,8 +3153,7 @@ def test_ref_chips_carry_structured_kind_discriminant() -> None:
     (:class:`precis_web.routes.drafts.RefChip`) — a caller like smartdraft's
     ``_cited_sources`` filters on that, not the rendered href. A ``§`` paper
     citation is ``kind="paper", is_chunk=False``; a ``¶`` intra-draft xref
-    (not a paper citation at all) is excluded by that predicate even though
-    it also navigates via an anchor."""
+    (not a paper citation at all) is excluded by that predicate."""
     from precis_web.routes.drafts import RefChip, _ref_chips
 
     chips = _ref_chips("see [§kong24~2] and also [¶abc123]")
@@ -3103,9 +3164,48 @@ def test_ref_chips_carry_structured_kind_discriminant() -> None:
     # (kind == "paper" and not is_chunk) must reject it despite it also
     # rendering as an anchor chip.
     assert by_kind["chunk"].is_chunk is True
+    # … and its chip links ``/c/<base58>`` — the opaque anchor still
+    # resolves through the kept ``chunks.handle`` column (gr693825).
+    assert "/c/abc123" in str(by_kind["chunk"])
     selected = [c for c in chips if c.kind == "paper" and not c.is_chunk]
     assert len(selected) == 1
     assert selected[0] is by_kind["paper"]
+
+
+def test_ref_chips_pilcrow_wrapped_universal_handle_still_links() -> None:
+    """gr693825 retired the opaque ``¶<base58>`` anchor for NEW writes —
+    but a ``¶``-sigiled *universal* handle (``[¶pc10]``) still resolves,
+    so its chip keeps linking ``/c/pc10`` and carries the parsed kind."""
+    from precis_web.routes.drafts import _ref_chips
+
+    chips = _ref_chips("see [¶pc10] above")
+    assert len(chips) == 1
+    assert chips[0].kind == "paper"
+    assert chips[0].is_chunk is True
+    assert "/c/pc10" in str(chips[0])
+
+
+def test_ref_chips_pilcrow_wrapped_record_handle_links_record() -> None:
+    """``[¶me5]`` decodes to the *record* it names — a ``/r/memory/5``
+    chip with a ``/preview/memory/5`` popover, never a ``/preview/chunk/``
+    that cannot resolve a memory record (gr693825 review)."""
+    from precis_web.routes.drafts import _ref_chips
+
+    chips = _ref_chips("recall [¶me5]")
+    assert len(chips) == 1
+    assert chips[0].kind == "memory"
+    assert chips[0].is_chunk is False
+    html = str(chips[0])
+    assert "/r/memory/5" in html and "/preview/memory/5" in html
+
+
+def test_ref_chips_record_shaped_mint_uses_chunk_fallback_urls() -> None:
+    from precis_web.routes.drafts import _ref_chips
+
+    (chip,) = _ref_chips("recall [¶Me1234]")
+    assert chip.is_chunk
+    assert "/c/Me1234" in str(chip)
+    assert "/preview/chunk/Me1234" in str(chip)
 
 
 def test_ref_chips_paper_chunk_handle_excluded_from_paper_source_filter() -> None:
@@ -3713,7 +3813,7 @@ def _seed_convert_draft(runtime_with_store) -> tuple[str, str]:
         id="cvdraft",
         chunk_kind="paragraph",
         text=f"Ribbons are semiconducting [pc{pc}].",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para = store.drafts.reading_order(draft_ref.id)[-1]
     return "cvdraft", para.dc

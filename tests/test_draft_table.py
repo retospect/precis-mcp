@@ -1866,7 +1866,7 @@ def test_edit_table_structural_op_dry_run_still_rejects_with_table_aware_hint(
     title_h = order[0].handle
 
     with pytest.raises(BadInput, match="dry_run has no preview") as exc:
-        draft.edit(id=tc.dc, move={"before": "¶" + title_h}, dry_run=True)
+        draft.edit(id=tc.dc, move={"before": title_h}, dry_run=True)
     assert exc.value.next is not None
     assert "find=" in exc.value.next and "text=" in exc.value.next
     assert tc.dc in exc.value.next

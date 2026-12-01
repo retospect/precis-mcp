@@ -2457,26 +2457,25 @@ def rewrite_fi_cites(text: str, loser_ref_id: int, winner_ref_id: int) -> str:
 def _plan_cite_rewrites(
     conn: Any, *, loser_ref_id: int, winner_ref_id: int
 ) -> list[MergeCiteRewrite]:
-    """Every live draft chunk (no LIMIT) citing the loser. A chunk with no
-    ``handle`` (the edit primitive's address) is skipped, so ``retire_ref``'s
-    cited-finding guard still refuses it loudly."""
+    """Every live draft chunk (no LIMIT) citing the loser, keyed by its
+    ``dc<id>`` handle (the edit primitive's address)."""
     rows = conn.execute(
-        "SELECT c.chunk_id, c.handle, c.ref_id, c.text "
+        "SELECT c.chunk_id, c.ref_id, c.text "
         "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
         "WHERE c.retired_at IS NULL AND c.ord >= 0 AND r.retired_at IS NULL "
-        "AND r.kind = 'draft' AND c.handle IS NOT NULL AND c.text ~ %s "
+        "AND r.kind = 'draft' AND c.text ~ %s "
         "ORDER BY c.ref_id, c.chunk_id",
         (fi_cite_pattern(loser_ref_id),),
     ).fetchall()
     return [
         MergeCiteRewrite(
             chunk_id=int(cid),
-            handle=str(handle),
+            handle=f"dc{int(cid)}",
             draft_ref_id=int(ref_id),
             old_text=text,
             new_text=rewrite_fi_cites(text, loser_ref_id, winner_ref_id),
         )
-        for cid, handle, ref_id, text in rows
+        for cid, ref_id, text in rows
     ]
 
 

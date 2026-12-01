@@ -103,7 +103,7 @@ Project context`** block (your idea + personnel brief), and proceeds.
 
 `view='wordcount'` counts **visible prose** — paragraphs and asides —
 and excludes headings, equations, figures, tables, code, and glossary
-terms. Inline reference markers (`[dc…]`, `[pc…]`, `[surface](¶term)`)
+terms. Inline reference markers (`[dc…]`, `[pc…]`, `[surface](§term)`)
 are stripped before counting, so a citation-dense paragraph is not
 inflated by its handles. A section's count includes its subsections.
 Set a target with `edit(id='dc<heading>', word_target={'min':200,'max':400})`;

@@ -48,14 +48,14 @@ def test_sci_methods_injects_real_body(draft: DraftHandler, hub: Hub) -> None:
         id="rp",
         chunk_kind="heading",
         text="Methods",
-        at={"after": "¶" + title.handle},
+        at={"after": title.handle},
     )
     methods = hub.live_store.drafts.reading_order(ref.id)[1]
     draft.put(
         id="rp",
         chunk_kind="paragraph",
         text="We ran it.",
-        at={"into": "¶" + methods.handle, "last": True},
+        at={"into": methods.handle, "last": True},
     )
     para = hub.live_store.drafts.reading_order(ref.id)[2]
     draft.edit(id=methods.dc, style="sci-methods")

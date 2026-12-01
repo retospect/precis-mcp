@@ -16,7 +16,7 @@ draft equation chunks:
 
 Cross-refs survive: ``\\label{…}`` in each raw body is mapped to the chunk's
 handle *before* the label is stripped, and any ``\\ref``/``\\eqref`` to it (in
-any draft chunk) is rewritten to the draft ``[¶<handle>]`` handle-reference form.
+any draft chunk) is rewritten to the draft ``[dc<id>]`` handle-reference form.
 
 **Scope: drafts only.** Paper-ingest ``equation`` chunks (~99.5% of the corpus)
 are a different pipeline (Marker PDF ingest, deliberately un-embedded) and are
@@ -91,7 +91,7 @@ def run(args: argparse.Namespace) -> None:
 
     with store.pool.connection() as conn:
         eq_rows = conn.execute(
-            "SELECT c.chunk_id, c.handle, c.text "
+            "SELECT c.chunk_id, c.text "
             "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
             "WHERE c.chunk_kind = 'equation' AND r.kind = 'draft' "
             "AND c.retired_at IS NULL "
@@ -103,10 +103,10 @@ def run(args: argparse.Namespace) -> None:
     label_to_handle: dict[str, str] = {}
     converted = 0
     skipped_empty = 0
-    for chunk_id, handle, text in eq_rows:
+    for chunk_id, text in eq_rows:
         raw = text or ""
         for lab in labels_in(raw):
-            label_to_handle[lab] = handle
+            label_to_handle[lab] = f"dc{chunk_id}"
         norm = normalize_math(raw)
         if not norm:
             skipped_empty += 1
@@ -115,7 +115,7 @@ def run(args: argparse.Namespace) -> None:
         converted += 1
         print(f"  chunk {chunk_id}: {raw[:48]!r} -> {norm[:64]!r}")
         if not dry:
-            store.drafts.edit_text(handle, norm)
+            store.drafts.edit_text(f"dc{chunk_id}", norm)
             with store.pool.connection() as conn:
                 conn.execute(
                     "UPDATE chunks SET chunk_kind = 'paragraph' WHERE chunk_id = %s",
@@ -123,18 +123,18 @@ def run(args: argparse.Namespace) -> None:
                 )
 
     # Cross-ref rewrite: any draft chunk with \ref{L}/\eqref{L} where L labels a
-    # converted equation → the draft [¶<handle>] handle-reference form.
+    # converted equation → the draft [dc<id>] handle-reference form.
     rewrites = 0
     unresolved: set[str] = set()
     if label_to_handle:
         with store.pool.connection() as conn:
             ref_rows = conn.execute(
-                "SELECT c.chunk_id, c.handle, c.text "
+                "SELECT c.chunk_id, c.text "
                 "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
                 "WHERE r.kind = 'draft' AND c.retired_at IS NULL "
                 "AND c.text LIKE '%ref{%'"
             ).fetchall()
-        for chunk_id, handle, text in ref_rows:
+        for chunk_id, text in ref_rows:
             raw = text or ""
 
             def _sub(m: re.Match[str]) -> str:
@@ -142,7 +142,7 @@ def run(args: argparse.Namespace) -> None:
                 h = label_to_handle.get(lab)
                 if h is None:
                     return m.group(0)
-                return f"[¶{h}]"
+                return f"[{h}]"
 
             new = _REF_RE.sub(_sub, raw)
             # Record any eq-ref we could not resolve (label not among converted).
@@ -154,7 +154,7 @@ def run(args: argparse.Namespace) -> None:
                 rewrites += 1
                 print(f"  ref-rewrite chunk {chunk_id}")
                 if not dry:
-                    store.drafts.edit_text(handle, new)
+                    store.drafts.edit_text(f"dc{chunk_id}", new)
 
     print(
         f"\nretire-draft-equations [{mode}] done: "

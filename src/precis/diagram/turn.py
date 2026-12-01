@@ -209,7 +209,7 @@ def run_turn(
     if new_src is not None:
         # new_src is already sanitized + compiles (guaranteed by _ask_with_heal).
         if source_chunk is not None:
-            store.drafts.edit_text(source_chunk.handle, new_src, kind=lang.kind)
+            store.drafts.edit_text(source_chunk.dc, new_src, kind=lang.kind)
         else:
             created = store.drafts.add_chunks(
                 ref_id=ref.id,
@@ -350,7 +350,7 @@ def _persist_doc(
     if new_text is None or not new_text.strip() or new_text == current:
         return current
     if chunk is not None:
-        store.drafts.edit_text(chunk.handle, new_text, kind=lang.kind)
+        store.drafts.edit_text(chunk.dc, new_text, kind=lang.kind)
     else:
         store.drafts.add_chunks(
             ref_id=ref_id,

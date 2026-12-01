@@ -36,11 +36,10 @@ retirement procedure's publish record, and the inbound ``supersedes``
 tombstone edge — each verified to resolve to a live finding, hop by hop.
 
 **Chunk handles.** The write goes through ``store.drafts.edit_text_in_tx``,
-whose address is the chunk ``handle``; a live chunk with a dangling cite
-but no handle cannot be repaired by this pass and is reported unresolved
-rather than silently skipped (the merge's planner skips these so the
-retire guard refuses loudly; here there is no later guard, so the report
-is the loudness).
+addressed by the chunk's universal ``dc<chunk_id>`` handle; a chunk with
+a dangling cite and no recorded successor is reported unresolved rather
+than silently skipped (here there is no later guard, so the report is
+the loudness).
 
 Idempotent: a repointed cite names a live hub, so a re-plan finds nothing.
 """
@@ -123,11 +122,11 @@ class CiteRepair:
 @dataclass(frozen=True)
 class UnresolvedCite:
     """A dangling ``[fi<ref_id>]`` cite this pass cannot repoint: no
-    recorded successor (reground by hand) or no chunk handle to write
-    through. The cite stays exactly as it was."""
+    recorded successor — the prose needs regrounding by hand. The cite
+    stays exactly as it was."""
 
     chunk_id: int
-    handle: str | None
+    handle: str
     draft_ref_id: int
     ref_id: int
     reason: str
@@ -174,7 +173,7 @@ def _candidate_chunks(conn: Any, draft_ref_id: int | None) -> list[Any]:
     """Live body chunks of live drafts whose text cites any ``fi`` hub —
     the detection query of gr265228, widened to any ref_id."""
     sql = (
-        "SELECT c.chunk_id, c.handle, c.ref_id, c.text "
+        "SELECT c.chunk_id, c.ref_id, c.text "
         "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
         "WHERE c.retired_at IS NULL AND c.ord >= 0 AND r.retired_at IS NULL "
         "AND r.kind = 'draft' AND c.text ~ %s"
@@ -211,7 +210,7 @@ def plan_cite_repairs(
         states = _ref_states(conn, cited)
         successors: dict[int, int | None] = {}
         plan = CiteRepairPlan()
-        for chunk_id, handle, doc_ref_id, text in chunks:
+        for chunk_id, doc_ref_id, text in chunks:
             dangling = []
             for fid in _chunk_fi_ids(text):
                 retired, kind = states.get(fid, (True, None))
@@ -234,36 +233,29 @@ def plan_cite_repairs(
             new_text = text
             for loser, winner in moves:
                 new_text = rewrite_fi_cites(new_text, loser, winner)
-            written = moves and handle is not None and new_text != text
+            written = moves and new_text != text
             if written:
                 plan.rewrites.append(
                     CiteRepair(
                         chunk_id=int(chunk_id),
-                        handle=str(handle),
+                        handle=f"dc{int(chunk_id)}",
                         draft_ref_id=int(doc_ref_id),
                         old_text=text,
                         new_text=new_text,
                         moves=tuple(moves),
                     )
                 )
+            moved_losers = {loser for loser, _ in moves}
             for fid in dangling:
-                if written and fid in {loser for loser, _ in moves}:
+                if written and fid in moved_losers:
                     continue
-                # A successor the records name but no handle to write it
-                # through is a different job (manual) than no successor at
-                # all (reground) — keep them apart in the report.
-                reason = (
-                    "no-chunk-handle"
-                    if fid in {loser for loser, _ in moves}
-                    else "no-successor"
-                )
                 plan.unresolved.append(
                     UnresolvedCite(
                         chunk_id=int(chunk_id),
-                        handle=str(handle) if handle is not None else None,
+                        handle=f"dc{int(chunk_id)}",
                         draft_ref_id=int(doc_ref_id),
                         ref_id=fid,
-                        reason=reason,
+                        reason="no-successor",
                     )
                 )
         return plan

@@ -131,7 +131,7 @@ def test_count_chars_counts_spaces_and_strips_refs() -> None:
 
     assert count_chars("ab cd") == 5
     assert count_chars("see [dc42] now") == len("see now")
-    assert count_chars("a [link](¶x) b") == len("a link b")
+    assert count_chars("a [link](x) b") == len("a link b")
     assert count_chars(None) == 0
 
 

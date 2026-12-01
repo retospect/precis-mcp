@@ -83,6 +83,98 @@ def test_get_chunk_blob_none_for_text_chunk(store: Store) -> None:
     assert store.drafts.get_chunk_blob(title.handle) is None
 
 
+def test_get_chunk_blob_legacy_and_shadowing_handles(store: Store) -> None:
+    """gr693825 follow-up: a figure URL carrying the retired opaque anchor
+    still serves through the kept ``chunks.handle`` column — including a
+    mint that collides with the decimal grammar (``dc<digits>``,
+    gr582947): pk lookup misses, the ``is_handle`` fallback lands it."""
+    ref, title = _draft(store)
+    fig = store.drafts.add_figure(
+        ref_id=ref.id,
+        caption="legacy",
+        origin="original",
+        image=_PNG,
+        mime="image/png",
+        at={"after": title.handle},
+    )
+    with store.pool.connection() as conn:
+        # the pre-retirement opaque anchor forms (new mints store NULL)
+        conn.execute(
+            "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+            ("5BL5xQ", fig.chunk_id),
+        )
+    assert store.drafts.get_chunk_blob("5BL5xQ") == (_PNG, "image/png")
+    assert store.drafts.get_chunk_blob("¶5BL5xQ") == (_PNG, "image/png")
+
+    # a mint shaped like the decimal grammar whose decimal target is
+    # absent still resolves through the handle column (handle-shaped ⇒
+    # ``dc`` + 4 digits, 0 excluded from the base-58 alphabet)
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT n FROM generate_series(1111, 9999) n"
+            " WHERE n::text !~ '0'"
+            "   AND NOT EXISTS (SELECT 1 FROM chunks WHERE chunk_id = n)"
+            " LIMIT 1"
+        ).fetchone()
+        assert row is not None
+        shadow = f"dc{int(row[0])}"
+        conn.execute(
+            "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+            (shadow, fig.chunk_id),
+        )
+    assert store.drafts.get_chunk_blob(shadow) == (_PNG, "image/png")
+    foreign = store.insert_ref(kind="paper", slug="foreign-shadow", title="Foreign").id
+    with store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO chunks (chunk_id, ref_id, set_by, ord, chunk_kind, text)"
+            " VALUES (%s, %s, 'agent', 0, 'paragraph', 'foreign prose')",
+            (int(shadow[2:]), foreign),
+        )
+    assert store.drafts.get_chunk_blob(shadow) == (_PNG, "image/png")
+    # decimal-first precedence is untouched: the real dc<N> address wins
+    assert store.drafts.get_chunk_blob(fig.dc) == (_PNG, "image/png")
+
+
+def test_get_chunk_blob_live_chunk_blocks_opaque_fallback(store: Store) -> None:
+    """A ``dc<N>`` naming a LIVE chunk with no blob returns ``None`` — the
+    decimal address claims the token, so the read never falls through to
+    an unrelated legacy figure whose opaque mint happens to read
+    ``dc<N>`` (gr693825 review)."""
+    ref, title = _draft(store)
+    fig = store.drafts.add_figure(
+        ref_id=ref.id,
+        caption="shadowed mint",
+        origin="original",
+        image=_PNG,
+        mime="image/png",
+        at={"after": title.handle},
+    )
+    with store.pool.connection() as conn:
+        # a live text chunk whose decimal address is handle-shaped
+        # (``dc`` + 4 digits, 0 excluded from base-58): the figure's
+        # opaque mint reads exactly that address
+        row = conn.execute(
+            "SELECT n FROM generate_series(1111, 9999) n"
+            " WHERE n::text !~ '0'"
+            "   AND NOT EXISTS (SELECT 1 FROM chunks WHERE chunk_id = n)"
+            " LIMIT 1"
+        ).fetchone()
+        assert row is not None
+        n = int(row[0])
+        conn.execute(
+            "INSERT INTO chunks (chunk_id, ref_id, set_by, ord, chunk_kind, text)"
+            " VALUES (%s, %s, 'agent', 90, 'paragraph', 'plain prose')",
+            (n, ref.id),
+        )
+        conn.execute(
+            "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+            (f"dc{n}", fig.chunk_id),
+        )
+    assert store.drafts.get_chunk_blob(f"dc{n}") is None
+    # the figure's own dc address still serves its image
+    assert store.drafts.get_chunk_blob(fig.dc) == (_PNG, "image/png")
+
+
 def test_blob_row_count_and_size(store: Store) -> None:
     ref, title = _draft(store)
     fig = store.drafts.add_figure(
@@ -300,7 +392,7 @@ def test_edit_permission_via_handler(draft: DraftHandler, hub: Hub) -> None:
     draft.put(id="nt", title="T", project=_proj(hub))
     draft.put(id="nt", chunk_kind="figure", text="c", image=_PNG_B64, origin="original")
     fig = _figures(hub, "nt")[0]
-    r = draft.edit(id=f"¶{fig.handle}", origin="third_party", permission=_PERM)
+    r = draft.edit(id=f"{fig.handle}", origin="third_party", permission=_PERM)
     assert "updated figure provenance" in r.body
     upd = hub.live_store.drafts.get_draft_chunk(fig.handle)
     assert upd is not None
@@ -313,7 +405,7 @@ def test_edit_bad_origin_rejected(draft: DraftHandler, hub: Hub) -> None:
     draft.put(id="nt", chunk_kind="figure", text="c", image=_PNG_B64, origin="original")
     fig = _figures(hub, "nt")[0]
     with pytest.raises(BadInput, match="origin="):
-        draft.edit(id=f"¶{fig.handle}", origin="bogus")
+        draft.edit(id=f"{fig.handle}", origin="bogus")
 
 
 # ── blob-SVG figures (the figure medium axis — sniff + sanitize at rest) ─────────────

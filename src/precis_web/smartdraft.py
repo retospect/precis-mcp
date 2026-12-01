@@ -451,7 +451,7 @@ def _build_nodes_uncached(store: Store, ref_id: int) -> list[ChunkNode]:
     nodes: list[ChunkNode] = []
     for i, c in enumerate(chunks):
         b = blocks.get(c.chunk_id)
-        v = views.get(c.handle, {}) or {}
+        v = views.get(c.dc, {}) or {}
         kws = list(b.keywords) if (b and b.keywords) else _kw_from_view(v)
         summary = v.get("summary") or _first_line(c.text)
         if not summary and c.chunk_kind in ("ulist", "olist"):
@@ -479,7 +479,7 @@ def _build_nodes_uncached(store: Store, ref_id: int) -> list[ChunkNode]:
             ChunkNode(
                 idx=i,
                 dc=c.dc,
-                base58=c.handle,
+                base58=c.base58 or "",
                 chunk_id=c.chunk_id,
                 depth=c.depth,
                 chunk_kind=c.chunk_kind,
@@ -501,7 +501,7 @@ def _build_nodes_uncached(store: Store, ref_id: int) -> list[ChunkNode]:
                 else [],
                 provenance=provenance_state(c.text or "") if is_paragraph else "",
                 parent_chunk_id=getattr(c, "parent_chunk_id", None),
-                item_marker=marker_map.get(c.handle, ""),
+                item_marker=marker_map.get(c.dc, ""),
                 list_items=item_counts.get(c.chunk_id, 0),
                 style=str((getattr(c, "meta", None) or {}).get("style") or ""),
             )
@@ -1995,17 +1995,18 @@ def request_badges_for(
     a filed change request must be visible on the block it was filed on, or
     the reader can't tell "sent" from "vanished".
 
-    One ``store.drafts.anchored_todos`` call over BOTH handle forms of every
-    node — the stored ``meta.anchor`` may be a legacy ``¶<base58>``/bare
-    base-58 (older mints) or ``dc<id>`` (current), and the lookup matches on
-    the form literally. Rows merge by ``ref_id``; the most-active wins the
-    badge, ``extra`` carries the remainder count for the tooltip.
+    One ``store.drafts.anchored_todos`` call over every node's ``dc``
+    handle — the stored ``meta.anchor`` may be a legacy ``¶<base58>``/bare
+    base-58 (older mints) or ``dc<id>`` (current), and the store expands a
+    ``dc`` input to every stored form through the kept ``chunks.handle``
+    column. Rows merge by ``ref_id``; the most-active wins the badge,
+    ``extra`` carries the remainder count for the tooltip.
 
     State comes from :func:`request_state` (queued / running / done /
     wont-do / failed). An ``OPEN:ask-user:*`` yield keeps ``running`` —
     the question text rides the tooltip. Failure must never break the
     render: any store error degrades to no badges."""
-    handles = [h for n in nodes for h in (n.dc, n.base58) if h]
+    handles = [n.dc for n in nodes if n.dc]
     if not handles:
         return {}
     try:
@@ -2017,7 +2018,7 @@ def request_badges_for(
     for n in nodes:
         seen: set[Any] = set()
         reqs: list[dict[str, Any]] = []
-        for form in (n.dc, n.base58):
+        for form in (n.dc,):
             for r in groups.get(form, []):
                 rid = r.get("ref_id")
                 if rid not in seen:

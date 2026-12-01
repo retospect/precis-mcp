@@ -1,6 +1,6 @@
 """Store ops for the `draft` kind: create/add/read core (edit/move/retire alongside).
 
-Drafts use chunk columns ingest never touches — `handle`, `pos`
+Drafts use chunk columns ingest never touches — `pos`
 (fractional sibling order), `parent_chunk_id`, `content_sha`,
 `retired_at` — hence their own composed sub-store, :class:`DraftStore`
 (`store.drafts`), holding a :class:`~precis.store.core.StoreCore` ref
@@ -23,6 +23,22 @@ down, the same carve is mid-flight: the review ledger (``record_review``,
 method flatly (``store.drafts.record_review(...)``) via a transitional
 delegation block below, deleted per call site as callers migrate to
 ``store.drafts.review.*``.
+
+Chunk addressing is the universal handle — ``dc<id>`` (draft), ``pe<id>``
+(plan), ``mk<id>`` (make), ``fn<id>`` (figure), ``mn<id>`` (mermaid) —
+keyed on ``chunk_id``. ADR 0032's manuscript-only base-62 encoding is
+withdrawn (gr693825, Reto 2026-11-17). ADR 0033's opaque
+``¶<base58>`` mint is retired from the write path. The
+``chunks.handle`` column itself stays until a follow-up drops it:
+stored ``¶<base58>`` / bare-base58 references keep resolving through it
+(:meth:`DraftStore.get_draft_chunk`'s fallback, the export ``¶`` paths,
+``migrate-refs``'s converter) until ``precis migrate-refs`` has rewritten
+them to the owner's universal chunk handle. The prefix is part of the
+address. Mutators verify it against the owning ref's kind
+(``_pk_kind``/``_row`` — ``pe5`` cannot
+name a draft-owned chunk 5, a ``pc`` address is foreign), and
+:meth:`DraftStore.get_draft_chunk` resolves a handle only inside its
+declared namespace.
 """
 
 from __future__ import annotations
@@ -32,7 +48,7 @@ import io
 import logging
 import re
 import struct
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cached_property, wraps
@@ -53,10 +69,11 @@ from precis.store._draft_review_ops import (
 )
 from precis.store._secret_scope import secret_fence, secret_fence_for
 from precis.store.core import StoreCore
+from precis.store.types import ResolvedHandle
 from precis.utils import handle_registry
 from precis.utils.db_retry import retry_locked
 from precis.utils.fractional import key_between, n_keys_between
-from precis.utils.handles import is_handle, new_handle
+from precis.utils.handles import is_handle
 
 _log = logging.getLogger(__name__)
 
@@ -73,8 +90,6 @@ if TYPE_CHECKING:
 #: with the rest of the review surface; the explicit ``as`` re-export
 #: below keeps this an intentional public name, not dead code.
 from precis.utils.wordcount import PROSE_CHUNK_KINDS as PROSE_CHUNK_KINDS
-
-_HANDLE_RETRIES = 6
 
 #: ``expect_table`` sentinel for :meth:`DraftStore.edit_text` — marks
 #: "no meta.table compare-and-swap requested" so a plain ``None`` stays
@@ -93,6 +108,14 @@ _SEE_CHUNK_RE = re.compile(r"^see-chunk-(\d+)$")
 #: chunks still populate the glossary; only the auto-detected inline pairs
 #: are dropped for very large drafts.
 _ABBREV_INLINE_SCAN_CAP = 300_000
+
+_TODO_ANCHOR_JOIN = (
+    "CROSS JOIN LATERAL (VALUES (regexp_replace("
+    "  LOWER(r.meta->>'anchor'), '^(¶?[a-z]{2})0+([0-9]+)$', "
+    r"  '\1\2'))) AS a(decimal_anchor) "
+)
+_TODO_ANCHOR_MATCH = "(r.meta->>'anchor' = ANY(%s) OR a.decimal_anchor = ANY(%s))"
+
 
 #: Request lifecycle ordering for :meth:`DraftStore.anchored_todos` — active
 #: first, then done/abandoned (which now *persist* so you can click in and
@@ -173,14 +196,17 @@ _MOVE_FORMS: tuple[str, ...] = (
 
 #: Intra-draft chunk cross-refs as they appear *in prose* — the bare
 #: bracket handle ``[dc41]``, the display-link target ``](dc41)`` (the
-#: ``[cap]`` half is left intact), and the legacy ``[¶<base58>]`` anchor.
-#: Only these forms are document-internal (not graph edges), so
-#: :meth:`fork_draft`'s link remap never touches them — see
-#: :func:`_remap_intra_draft_xrefs`.
+#: ``[cap]`` half is left intact), and the two retired ``¶``-sigiled
+#: forms (``[¶dc41]`` / ``](¶dc41)``, and the opaque ``[¶<base58>]`` /
+#: ``](¶<base58>)`` anchor that still resolves through the kept
+#: ``chunks.handle`` column, gr693825). Only these forms are
+#: document-internal (not graph edges), so :meth:`fork_draft`'s link
+#: remap never touches them — see :func:`_remap_intra_draft_xrefs`.
 _DRAFT_XREF_REMAP_RE = re.compile(
     r"\[dc(?P<bare>\d+)\]"
     r"|\]\(dc(?P<tgt>\d+)"
     r"|\[¶(?P<legacy>[^\[\]]+)\]"
+    r"|\]\(¶(?P<plegacy>[^\s\)]+)"
 )
 
 
@@ -188,14 +214,59 @@ def _remap_intra_draft_xrefs(
     text: str,
     id_map: dict[int, int],
     handle_to_new_id: dict[str, int],
+    claimed_elsewhere: Mapping[str, str] | None = None,
+    claimed_mints: Mapping[str, str] | None = None,
 ) -> str:
-    """Rewrite in-prose intra-draft cross-refs (``[dc<id>]``, ``[cap](dc<id>)``,
-    legacy ``[¶<base58>]``) onto copied chunks, for :meth:`fork_draft`. These
-    are document-internal (chunk text, not ``links``), so the fork's link
-    remap can't reach them — copied verbatim they'd point at the source
-    draft. ``id_map`` (old chunk_id → new) remaps ``dc<id>``; legacy ``¶``
-    anchors remap via ``handle_to_new_id``, normalised to ``[dc<id>]``. A
-    cross-draft ``[dc<id>]`` (chunk_id absent from both maps) is left alone."""
+    """Rewrite in-prose intra-draft cross-refs (``[dc<id>]``,
+    ``[cap](dc<id>)``, ``[¶dc<id>]`` / ``[cap](¶dc<id>)``, legacy
+    ``[¶<base58>]`` / ``[cap](¶<base58>)``) onto copied chunks, for
+    :meth:`fork_draft`. These are document-internal (chunk text, not
+    ``links``), so the fork's link remap can't reach them — copied
+    verbatim they'd point at the source draft. ``id_map`` (old chunk_id →
+    new) remaps ``dc<id>``; legacy ``¶`` anchors remap via
+    ``handle_to_new_id``, and every ``¶``-sigiled form normalises to the
+    bare ``[dc<id>]``. A cross-draft ``[dc<id>]`` (chunk_id absent from
+    both maps) is left alone. ``claimed_elsewhere`` maps each
+    decimal-claimed token's NORMALIZED form to the canonical handle its
+    live owner resolves to OUTSIDE the source draft (the same
+    universal-first precedence :meth:`resolve_chunk_token` applies — a
+    legacy mint can collide with the decimal grammar, gr582947): a
+    ``¶Me1234`` resolving to a live memory normalises to ``[me1234]``
+    and a ``¶dc<N>`` owned by another draft to ``[dcN]`` — never the copy
+    of the source chunk that happens to carry the colliding mint.
+    ``claimed_mints`` is the same claim for winners reached through the
+    retired ``chunks.handle`` mint — keyed by the token's EXACT spelling
+    because a mint is case-sensitive (``chunks.handle`` is unique but not
+    case-folded: ``Me1234`` and ``me1234`` can mint different chunks)."""
+
+    def _pilcrow(token: str) -> str | None:
+        """A ``¶``-sigiled target → its new handle, or ``None``:
+        ``¶dc<N>`` is the universal handle in disguise — the source's own
+        chunk N remaps via ``id_map`` first; then ``claimed_elsewhere``
+        names the winner the decimal grammar resolves OUTSIDE the source
+        (a ``¶Me1234`` on a live memory, a ``¶dc<N>`` on another draft, a
+        ``¶Pc1234`` on a live paper chunk); then ``claimed_mints`` the
+        winner an external OPAQUE mint resolves to (exact spelling — a
+        case-fold would rewrite two distinct mints to one chunk); only
+        what neither claims falls to the opaque map — a legacy mint can
+        collide with the decimal grammar (gr582947), and the copied ref
+        would otherwise keep pointing at the source draft. A ``~<sel>``
+        selector survives every rewrite."""
+        base, tilde, sel = token.partition("~")
+        suffix = f"~{sel}" if tilde else ""
+        m = re.fullmatch(r"(?i)dc(\d+)", base)
+        if m is not None:
+            new = id_map.get(int(m.group(1)))
+            if new is not None:
+                return f"dc{new}{suffix}"
+        claimed = (claimed_elsewhere or {}).get(handle_registry.normalize(token))
+        if claimed is not None:
+            return claimed
+        claimed = (claimed_mints or {}).get(token)
+        if claimed is not None:
+            return claimed
+        new = handle_to_new_id.get(base)
+        return f"dc{new}{suffix}" if new is not None else None
 
     def _sub(m: re.Match[str]) -> str:
         bare = m.group("bare")
@@ -206,8 +277,14 @@ def _remap_intra_draft_xrefs(
         if tgt is not None:
             new = id_map.get(int(tgt))
             return f"](dc{new}" if new is not None else m.group(0)
-        new = handle_to_new_id.get(m.group("legacy"))
-        return f"[dc{new}]" if new is not None else m.group(0)
+        legacy = m.group("legacy")
+        if legacy is not None:
+            new_h = _pilcrow(legacy)
+            return f"[{new_h}]" if new_h is not None else m.group(0)
+        ptgt = m.group("plegacy")
+        assert ptgt is not None
+        new_h = _pilcrow(ptgt)
+        return f"]({new_h}" if new_h is not None else m.group(0)
 
     return _DRAFT_XREF_REMAP_RE.sub(_sub, text)
 
@@ -216,14 +293,13 @@ def _remap_intra_draft_xrefs(
 class DraftChunk:
     chunk_id: int
     ref_id: int
-    handle: str  # legacy base-58 anchor (internal key, retiring)
     chunk_kind: str
     text: str
     pos: str
     parent_chunk_id: int | None
     depth: int
     meta: dict[str, Any] = field(default_factory=dict)
-    #: Owning ref kind — ``'draft'`` (default) or ``'plan'``.
+    #: Owning ref kind. Legacy mints can also belong to non-draft chunks.
     #: Drives the ``.dc`` handle code so plan chunks render ``pe<id>`` while
     #: drafts stay ``dc<id>``. The chunk *columns* are identical; only the
     #: handle namespace differs.
@@ -235,13 +311,28 @@ class DraftChunk:
     #: filter retired rows in SQL and leave the default False (gr192827:
     #: an undisclosed retired chunk reads as a search bug).
     retired: bool = False
+    #: The retired opaque ``chunks.handle`` value (the ``¶<base58>``
+    #: anchor, gr693825) — read-only, ``None`` for chunks minted after the
+    #: address moved to ``dc<id>``; kept so stored ``¶<base58>`` references
+    #: still resolve (export ``legacy_map``, the ``chunks.handle``
+    #: fallbacks) until ``migrate-refs`` converts them.
+    base58: str | None = None
+    #: Ordinal for direct-address readers (e.g. the paper PDF redirect).
+    chunk_ord: int | None = None
 
     @property
     def dc(self) -> str:
         """Universal handle for this chunk (``dc42`` for a draft,
-        ``pe42`` for a plan). The agent-facing address; supersedes the legacy
-        ``¶<base58>``."""
+        ``pe42`` for a plan). The agent-facing address."""
         return handle_registry.format_handle(self.kind, self.chunk_id, chunk=True)
+
+    @property
+    def handle(self) -> str:
+        """Alias of :attr:`dc` — the universal handle is the address a
+        draft chunk answers to; the opaque ``chunks.handle`` column value
+        (retired, gr693825) is :attr:`base58`, populated only for chunks
+        minted under the old scheme."""
+        return self.dc
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,7 +341,6 @@ class TocEntry:
     when present. ``depth`` is relative to the TOC root; the §-number is
     computed by the renderer from the depth sequence."""
 
-    handle: str  # legacy base-58 anchor (internal)
     depth: int
     title: str
     keywords: list[str]
@@ -265,6 +355,11 @@ class TocEntry:
         """Universal handle for this heading (``dc42`` draft /
         ``pe42`` plan)."""
         return handle_registry.format_handle(self.kind, self.chunk_id, chunk=True)
+
+    @property
+    def handle(self) -> str:
+        """Alias of :attr:`dc` (see :attr:`DraftChunk.handle`)."""
+        return self.dc
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,7 +468,7 @@ class _AbbrevMixin:
         emptied duplicates."""
         with self.pool.connection() as conn:
             rows = conn.execute(
-                "SELECT chunk_id, handle FROM chunks WHERE ref_id = %s "
+                "SELECT chunk_id FROM chunks WHERE ref_id = %s "
                 "AND chunk_kind = 'heading' AND retired_at IS NULL "
                 "AND pos IS NOT NULL AND meta->>'registry' = %s "
                 "ORDER BY pos",
@@ -383,21 +478,19 @@ class _AbbrevMixin:
             return  # the common path — one home, nothing to fold
         canonical_id = int(rows[0][0])
         canonical = handle_registry.format_handle("draft", canonical_id, chunk=True)
-        # ``move_chunk``/``retire_chunk`` key on the legacy ``chunks.handle``
-        # (via ``_row``), so the *acting* handle must be legacy; the ``into``
-        # target resolves through ``get_draft_chunk`` which accepts ``dc…``.
-        for _dup_id, dup_handle in rows[1:]:
+        for (dup_id,) in rows[1:]:
+            dup = handle_registry.format_handle("draft", int(dup_id), chunk=True)
             with self.pool.connection() as conn:
-                kids = self._children(conn, ref_id, int(_dup_id))
+                kids = self._children(conn, ref_id, int(dup_id))
             # Move each child under the canonical home (its subtree follows).
             for kid in kids:
                 self.move_chunk(
-                    kid.handle,
+                    kid.dc,
                     {"into": canonical, "last": True},
                     source={"reconcile": f"registry:{role}"},
                 )
-            # Retire the now-empty duplicate heading (legacy handle).
-            self.retire_chunk(str(dup_handle), source={"reconcile": f"registry:{role}"})
+            # Retire the now-empty duplicate heading.
+            self.retire_chunk(dup, source={"reconcile": f"registry:{role}"})
 
     def parts_callout_map(self, ref_id: int, role: str = "parts") -> dict[str, int]:
         """``{normalized dc-handle: numeral}`` for an ``assign="render"``
@@ -750,59 +843,45 @@ class DraftStore(_AbbrevMixin):
         source: dict[str, Any] | None = None,
         kind: str = "draft",
     ) -> DraftChunk:
-        """Insert one draft chunk: mint a unique handle (savepoint-retry),
-        assign insertion-serial `ord`, set pos/parent/content_sha/meta, log
-        a `created` event. ``meta`` e.g. a ``term``'s ``{short, long,
-        surface_forms}`` or a ``figure``'s provenance."""
+        """Insert one draft chunk: assign insertion-serial `ord`, set
+        pos/parent/content_sha/meta, log a `created` event. ``meta`` e.g. a
+        ``term``'s ``{short, long, surface_forms}`` or a ``figure``'s
+        provenance."""
         sha = content_sha(text)
         meta = dict(meta or {})
-        last_exc: Exception | None = None
-        for _ in range(_HANDLE_RETRIES):
-            handle = new_handle()
-            try:
-                with conn.transaction():  # savepoint
-                    row = conn.execute(
-                        """
-                        INSERT INTO chunks
-                            (ref_id, set_by, ord, chunk_kind, text,
-                             handle, pos, parent_chunk_id, content_sha, meta)
-                        VALUES (%s, 'agent',
-                            (SELECT COALESCE(MAX(ord), -1) + 1
-                               FROM chunks WHERE ref_id = %s),
-                            %s, %s, %s, %s, %s, %s, %s)
-                        RETURNING chunk_id
-                        """,
-                        (
-                            ref_id,
-                            ref_id,
-                            chunk_kind,
-                            text,
-                            handle,
-                            pos,
-                            parent_chunk_id,
-                            sha,
-                            Jsonb(meta),
-                        ),
-                    ).fetchone()
-                break
-            except psycopg.errors.UniqueViolation as exc:
-                last_exc = exc
-                continue
-            except psycopg.errors.ForeignKeyViolation as exc:
-                # gr638519: an unregistered ``chunk_kind=`` (e.g. 'paper')
-                # tripped ``chunks_chunk_kind_fkey`` and escaped as
-                # ``[error:Internal] ForeignKeyViolation``. The savepoint
-                # already rolled back, so the tx is still usable for the
-                # did-you-mean lookup.
-                if getattr(exc.diag, "constraint_name", None) != (
-                    "chunks_chunk_kind_fkey"
-                ):
-                    raise
-                raise self._unknown_chunk_kind(conn, chunk_kind) from exc
-        else:  # pragma: no cover - astronomically unlikely
-            raise RuntimeError(
-                f"could not mint a unique handle in {_HANDLE_RETRIES} tries"
-            ) from last_exc
+        try:
+            with conn.transaction():  # savepoint
+                row = conn.execute(
+                    """
+                    INSERT INTO chunks
+                        (ref_id, set_by, ord, chunk_kind, text,
+                         pos, parent_chunk_id, content_sha, meta)
+                    VALUES (%s, 'agent',
+                        (SELECT COALESCE(MAX(ord), -1) + 1
+                           FROM chunks WHERE ref_id = %s),
+                        %s, %s, %s, %s, %s, %s)
+                    RETURNING chunk_id
+                    """,
+                    (
+                        ref_id,
+                        ref_id,
+                        chunk_kind,
+                        text,
+                        pos,
+                        parent_chunk_id,
+                        sha,
+                        Jsonb(meta),
+                    ),
+                ).fetchone()
+        except psycopg.errors.ForeignKeyViolation as exc:
+            # gr638519: an unregistered ``chunk_kind=`` (e.g. 'paper')
+            # tripped ``chunks_chunk_kind_fkey`` and escaped as
+            # ``[error:Internal] ForeignKeyViolation``. The savepoint
+            # already rolled back, so the tx is still usable for the
+            # did-you-mean lookup.
+            if getattr(exc.diag, "constraint_name", None) != ("chunks_chunk_kind_fkey"):
+                raise
+            raise self._unknown_chunk_kind(conn, chunk_kind) from exc
 
         assert row is not None
         chunk_id = int(row[0])
@@ -817,7 +896,6 @@ class DraftStore(_AbbrevMixin):
         return DraftChunk(
             chunk_id=chunk_id,
             ref_id=ref_id,
-            handle=handle,
             chunk_kind=chunk_kind,
             text=text,
             pos=pos,
@@ -899,16 +977,22 @@ class DraftStore(_AbbrevMixin):
         return {r[0] for r in rows if r[0]}
 
     def draft_terms(self, ref_id: int) -> dict[str, tuple[str, str]]:
-        """``handle → (short, long)`` for live glossary ``term`` chunks —
-        the ``short`` lives in ``meta`` (not exposed on ``DraftChunk``),
+        """``dc-handle → (short, long)`` for live glossary ``term`` chunks
+        — the ``short`` lives in ``meta`` (not exposed on ``DraftChunk``),
         so exporters fetch it here to render "SHORT — long"."""
         with self.pool.connection() as conn:
             rows = conn.execute(
-                "SELECT handle, meta->>'short', text FROM chunks "
+                "SELECT chunk_id, meta->>'short', text FROM chunks "
                 "WHERE ref_id = %s AND chunk_kind = 'term' AND retired_at IS NULL",
                 (ref_id,),
             ).fetchall()
-        return {str(r[0]): (str(r[1] or ""), str(r[2] or "")) for r in rows}
+        return {
+            handle_registry.format_handle("draft", int(r[0]), chunk=True): (
+                str(r[1] or ""),
+                str(r[2] or ""),
+            )
+            for r in rows
+        }
 
     def draft_chunk_meta(self, handle: str) -> dict[str, Any]:
         """The raw ``chunks.meta`` JSON for a draft chunk (``{}`` if none).
@@ -916,7 +1000,9 @@ class DraftStore(_AbbrevMixin):
         markdown from its canonical ``meta.table``."""
         with self.pool.connection() as conn:
             row = conn.execute(
-                "SELECT meta FROM chunks WHERE handle = %s", (_bare(handle),)
+                "SELECT meta FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
         return dict(row[0]) if row and row[0] else {}
 
@@ -1033,10 +1119,12 @@ class DraftStore(_AbbrevMixin):
         """A single live-or-retired draft/plan chunk by its address.
 
         Accepts the universal handle (``dc<chunk_id>`` draft / ``pe<chunk_id>``
-        plan — looked up by ``chunk_id``) or the legacy ``¶<base58>`` / bare
-        base-58 anchor (looked up by ``chunks.handle``). ``kind`` sets the
-        returned chunk's handle namespace (``pe<id>`` for a plan) and, for a
-        universal-handle address, the code prefix that must match.
+        plan — looked up by ``chunk_id``) or the retired ``¶<base58>`` /
+        bare base-58 anchor (looked up by ``chunks.handle``, which stays
+        until ``migrate-refs`` converts the stored references, gr693825).
+        ``kind`` sets the returned chunk's handle namespace (``pe<id>``
+        for a plan) and, for a universal-handle address, the code prefix
+        that must match.
 
         A legacy mint can collide with the decimal grammar (``Dc1647`` ≈
         ``dc<chunk_id>`` — ``parse`` is code-case-insensitive): the decimal
@@ -1045,42 +1133,135 @@ class DraftStore(_AbbrevMixin):
         minted before ``new_handle`` learned to skip parseable candidates
         stay reachable (gr582947)."""
         bare = _bare(handle)
-        parsed = handle_registry.parse(handle.strip())
-        key: str | int
+        parsed = handle_registry.parse(bare.strip())
         if parsed is not None and parsed[0] == kind and parsed[1]:
-            where, key = "chunk_id = %s", parsed[2]
-        else:
-            where, key = "handle = %s", bare
-        scope = secret_fence_for("chunks.ref_id", path="draft_chunk")
-        with self.pool.connection() as conn:
-            row = conn.execute(
-                f"""SELECT chunk_id, handle, chunk_kind, text, pos,
-                          parent_chunk_id, ref_id, meta, retired_at
-                     FROM chunks WHERE {where} AND {scope}""",
-                (key,),
-            ).fetchone()
-            if row is None and where == "chunk_id = %s" and is_handle(bare):
-                row = conn.execute(
-                    f"""SELECT chunk_id, handle, chunk_kind, text, pos,
-                              parent_chunk_id, ref_id, meta, retired_at
-                         FROM chunks WHERE handle = %s AND {scope}""",
-                    (bare,),
-                ).fetchone()
-        if row is None:
-            return None
+            chunk = self._draft_chunk_by_id(parsed[2], kind=kind)
+            if chunk is not None:
+                return chunk
+            if not is_handle(bare):
+                return None
+        return self._minted_chunk(bare, kind=kind)
+
+    def _conn(
+        self, conn: psycopg.Connection | None
+    ) -> AbstractContextManager[psycopg.Connection]:
+        """``conn`` when the caller is already inside ``tx()``, else one
+        pooled read checkout."""
+        return nullcontext(conn) if conn is not None else self.pool.connection()
+
+    @staticmethod
+    def _row_to_draft_chunk(row: Any) -> DraftChunk:
+        """Build a :class:`DraftChunk` from the shared ``SELECT`` row
+        shape (:meth:`_draft_chunk_by_id` / :meth:`_minted_chunk`)."""
         return DraftChunk(
             chunk_id=row[0],
             ref_id=row[6],
-            handle=row[1],
             chunk_kind=row[2],
             text=row[3],
             pos=row[4],
             parent_chunk_id=row[5],
             depth=0,
             meta=dict(row[7] or {}),
-            kind=kind,
+            kind=row[9],
             retired=row[8] is not None,
+            base58=row[1],
+            chunk_ord=row[10],
         )
+
+    def _draft_chunk_by_id(
+        self,
+        chunk_id: int,
+        *,
+        kind: str = "draft",
+        conn: psycopg.Connection | None = None,
+    ) -> DraftChunk | None:
+        """The chunk ``chunk_id`` when it lives under a ``kind`` ref —
+        :meth:`get_draft_chunk`'s decimal path (live-or-retired) factored
+        out so :meth:`resolve_chunk_token` shares the one row fetch."""
+        scope = secret_fence_for("c.ref_id", path="draft_chunk")
+        with self._conn(conn) as c:
+            row = c.execute(
+                f"""SELECT c.chunk_id, c.handle, c.chunk_kind, c.text, c.pos,
+                           c.parent_chunk_id, c.ref_id, c.meta, c.retired_at, r.kind, c.ord
+                      FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
+                     WHERE c.chunk_id = %s AND r.kind = %s AND {scope}""",
+                (chunk_id, kind),
+            ).fetchone()
+        return self._row_to_draft_chunk(row) if row is not None else None
+
+    def _minted_chunk(
+        self,
+        token: str,
+        *,
+        kind: str | None = None,
+        conn: psycopg.Connection | None = None,
+    ) -> DraftChunk | None:
+        """The retired opaque-anchor path: the chunk whose
+        ``chunks.handle`` column equals ``token`` (live-or-retired —
+        :meth:`get_draft_chunk`'s mint fallback, kept so stored
+        ``¶<base58>`` references resolve until ``migrate-refs`` converts
+        them, gr693825)."""
+        scope = secret_fence_for("c.ref_id", path="draft_chunk")
+        kind_filter = "AND r.kind = %s" if kind is not None else ""
+        params = (token, kind) if kind is not None else (token,)
+        with self._conn(conn) as c:
+            row = c.execute(
+                f"""SELECT c.chunk_id, c.handle, c.chunk_kind, c.text, c.pos,
+                           c.parent_chunk_id, c.ref_id, c.meta, c.retired_at, r.kind, c.ord
+                      FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
+                     WHERE c.handle = %s AND {scope} {kind_filter}""",
+                params,
+            ).fetchone()
+        return self._row_to_draft_chunk(row) if row is not None else None
+
+    def resolve_chunk_token(
+        self, token: str, *, conn: psycopg.Connection | None = None
+    ) -> ResolvedHandle | DraftChunk | None:
+        """The ONE winner for a short-code token, under the documented
+        universal-first precedence (gr693825) — the same order graph
+        resolution (``draft_markup._resolve_reference``) and the
+        ``migrate-refs`` prose migration already use:
+
+        1. a ``dc<N>`` token resolves to the draft-owned chunk N — the
+           live-or-retired direct address :meth:`get_draft_chunk` gives
+           it (gr49153);
+        2. any other well-formed handle resolves through
+           ``resolve_handle`` — the live, kind-validated record or chunk,
+           convert/supersede redirects included;
+        3. only then does the retired opaque ``chunks.handle`` mint get a
+           say — it claims just what the decimal grammar does not. A
+           legacy mint can collide with that grammar (``Pc1234`` ≈
+           ``pc<chunk_id>``, ``dc1234`` ≈ ``dc<chunk_id>``,
+           ``Me1234`` ≈ ``me<ref_id>`` — ``parse`` folds the code's
+           case), so shape alone never picks the winner (gr582947).
+
+        Every short-code surface resolves through here so a legacy mint
+        can never outrank a live handle: ``/c/<handle>`` clicks,
+        ``/preview/chunk/<handle>`` hovers, :meth:`fork_draft`'s xref
+        remap, and :meth:`anchored_todos` badge grouping.
+
+        Returns a :class:`DraftChunk` for direct draft addresses and mint
+        winners (steps 1 and 3, with the actual owning ref kind and possible
+        ``retired=True``) and a
+        :class:`~precis.store.types.ResolvedHandle` for universal
+        winners (step 2 — a record when ``chunk_id`` is ``None``, else a
+        chunk with ``chunk_ord`` set); ``None`` when nothing claims the
+        token."""
+        tok = _bare(str(token).strip())
+        if not tok:
+            return None
+        parsed = handle_registry.parse(tok)
+        with self._conn(conn) as c:
+            if parsed is not None:
+                kind, is_chunk, pk = parsed
+                if is_chunk and kind == "draft":
+                    chunk = self._draft_chunk_by_id(pk, conn=c)
+                    if chunk is not None:
+                        return chunk
+                resolved = self._host.resolve_handle(tok, conn=c)
+                if resolved is not None:
+                    return resolved
+            return self._minted_chunk(tok, conn=c)
 
     def _span_window(
         self, base: DraftChunk, rest: list[Any], clamp_heading: bool
@@ -1204,7 +1385,7 @@ class DraftStore(_AbbrevMixin):
     ) -> list[DraftChunk]:
         """Live children of a parent (NULL = roots), ordered by pos."""
         rows = conn.execute(
-            """SELECT chunk_id, handle, chunk_kind, text, pos, parent_chunk_id
+            """SELECT chunk_id, chunk_kind, text, pos, parent_chunk_id, handle
                  FROM chunks
                 WHERE ref_id = %s
                   AND parent_chunk_id IS NOT DISTINCT FROM %s
@@ -1216,13 +1397,13 @@ class DraftStore(_AbbrevMixin):
             DraftChunk(
                 chunk_id=r[0],
                 ref_id=ref_id,
-                handle=r[1],
-                chunk_kind=r[2],
-                text=r[3],
-                pos=r[4],
-                parent_chunk_id=r[5],
+                chunk_kind=r[1],
+                text=r[2],
+                pos=r[3],
+                parent_chunk_id=r[4],
                 depth=0,
                 kind=kind,
+                base58=r[5],
             )
             for r in rows
         ]
@@ -1244,8 +1425,8 @@ class DraftStore(_AbbrevMixin):
         as the CTE also only walked live chunks from a NULL-parent root."""
         with self.pool.connection() as conn:
             rows = conn.execute(
-                "SELECT chunk_id, handle, chunk_kind, text, pos, "
-                "       parent_chunk_id, meta "
+                "SELECT chunk_id, chunk_kind, text, pos, "
+                "       parent_chunk_id, meta, handle "
                 "  FROM chunks "
                 " WHERE ref_id = %s AND retired_at IS NULL AND pos IS NOT NULL AND "
                 + secret_fence_for("chunks.ref_id", path="draft_reading_order"),
@@ -1256,9 +1437,9 @@ class DraftStore(_AbbrevMixin):
         # so it (and its subtree) drop out — matching the old CTE.
         children: dict[Any, list[Any]] = {}
         for r in rows:
-            children.setdefault(r[5], []).append(r)
+            children.setdefault(r[4], []).append(r)
         for lst in children.values():
-            lst.sort(key=lambda r: r[4])  # by pos, byte order
+            lst.sort(key=lambda r: r[3])  # by pos, byte order
         out: list[DraftChunk] = []
         # iterative DFS pre-order; push siblings reversed so they pop ascending.
         stack: list[tuple[Any, int]] = [
@@ -1270,14 +1451,14 @@ class DraftStore(_AbbrevMixin):
                 DraftChunk(
                     chunk_id=r[0],
                     ref_id=ref_id,
-                    handle=r[1],
-                    chunk_kind=r[2],
-                    text=r[3],
-                    pos=r[4],
-                    parent_chunk_id=r[5],
+                    chunk_kind=r[1],
+                    text=r[2],
+                    pos=r[3],
+                    parent_chunk_id=r[4],
                     depth=depth,
-                    meta=dict(r[6] or {}),
+                    meta=dict(r[5] or {}),
                     kind=kind,
+                    base58=r[6],
                 )
             )
             kids = children.get(r[0])
@@ -1311,11 +1492,22 @@ class DraftStore(_AbbrevMixin):
         chunk, grouped by handle (where ``derived-from`` provenance and
         dream-memories referencing a paragraph surface in the reader). Each
         entry: ``{relation, direction, kind, ident, title}`` (``ident`` =
-        slug or numeric id). Deduped per (handle, other-ref, relation)."""
-        if not handles:
+        slug or numeric id). Deduped per (handle, other-ref, relation).
+
+        ``handles`` are draft-family chunk addresses (``dc<id>``/
+        ``pe<id>``); each row groups under the address the caller passed.
+        The handle's kind code must be the owning ref's true kind — a
+        ``pe<N>`` posted against a draft must not read chunk ``N``'s data
+        back under a plan address (gr693825)."""
+        by_id: dict[int, tuple[str, str]] = {}
+        for h in handles:
+            parsed = handle_registry.parse(h.strip())
+            if parsed is not None and parsed[1]:
+                by_id[parsed[2]] = (h.strip(), parsed[0])
+        if not by_id:
             return {}
         sql = """
-            SELECT c.handle, l.relation,
+            SELECT c.chunk_id, cr.kind AS owner_kind, l.relation,
                    CASE WHEN l.src_chunk_id = c.chunk_id THEN 'out' ELSE 'in' END AS dir,
                    o.ref_id, o.kind,
                    (SELECT ri.id_value FROM ref_identifiers ri
@@ -1323,20 +1515,24 @@ class DraftStore(_AbbrevMixin):
                      ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug,
                    o.title
               FROM chunks c
+              JOIN refs cr ON cr.ref_id = c.ref_id
               JOIN links l
                 ON l.src_chunk_id = c.chunk_id OR l.dst_chunk_id = c.chunk_id
               JOIN refs o
                 ON o.ref_id = CASE WHEN l.src_chunk_id = c.chunk_id
                                    THEN l.dst_ref_id ELSE l.src_ref_id END
-             WHERE c.ref_id = %s AND c.handle = ANY(%s)
+             WHERE c.ref_id = %s AND c.chunk_id = ANY(%s)
                AND c.retired_at IS NULL AND o.retired_at IS NULL
-             ORDER BY c.handle, l.created_at
+             ORDER BY c.chunk_id, l.created_at
         """
         out: dict[str, list[dict[str, Any]]] = {}
         seen: set[tuple[str, int, str]] = set()
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, (ref_id, handles)).fetchall()
-        for handle, relation, direction, oid, kind, slug, title in rows:
+            rows = conn.execute(sql, (ref_id, list(by_id))).fetchall()
+        for cid, owner_kind, relation, direction, oid, kind, slug, title in rows:
+            handle, hkind = by_id[int(cid)]
+            if hkind != owner_kind:
+                continue
             key = (handle, int(oid), relation)
             if key in seen:
                 continue
@@ -1397,14 +1593,84 @@ class DraftStore(_AbbrevMixin):
             )
         return out
 
+    def _todo_anchor_groups(
+        self, handles: list[str], *, conn: psycopg.Connection
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        # Expand each input handle to every anchor form it may be stored
+        # under; ``anchor_to_group`` maps a stored form back to the
+        # caller's (bare) handle so results group under what was asked.
+        # Each handle resolves one at a time; that per-handle cost is tracked as gr825757.
+        anchor_to_group: dict[str, str] = {}
+        decimal_anchor_to_group: dict[str, str] = {}
+        id_to_group: dict[int, str] = {}
+        b58_to_group: dict[str, str] = {}
+        for h in handles:
+            tok = str(h).strip().lstrip("¶")
+            if not tok:
+                continue
+            anchor_to_group.setdefault(tok, tok)
+            anchor_to_group.setdefault(f"¶{tok}", tok)
+            parsed = handle_registry.parse(tok)
+            winner = self.resolve_chunk_token(tok, conn=conn) if parsed else None
+            if parsed is None or not (
+                isinstance(winner, ResolvedHandle)
+                or (
+                    isinstance(winner, DraftChunk)
+                    and parsed == (winner.kind, True, winner.chunk_id)
+                )
+            ):
+                b58_to_group.setdefault(tok, tok)
+                continue
+            # Only a resolved decimal address claims alternate
+            # spellings. Unclaimed opaque mints stay exact.
+            kind, is_chunk, pk = parsed
+            base = handle_registry.format_handle(kind, pk, chunk=is_chunk)
+            decimal_anchor_to_group.setdefault(base, tok)
+            decimal_anchor_to_group.setdefault(f"¶{base}", tok)
+            if is_chunk:
+                id_to_group.setdefault(pk, tok)
+        if id_to_group or b58_to_group:
+            # Check the opaque anchor forms for the requested chunks.
+            for cid, b58 in conn.execute(
+                "SELECT chunk_id, handle FROM chunks "
+                "WHERE (chunk_id = ANY(%s) OR handle = ANY(%s))",
+                (list(id_to_group), list(b58_to_group)),
+            ).fetchall():
+                for group in (
+                    id_to_group.get(int(cid)),
+                    b58_to_group.get(str(b58)) if b58 is not None else None,
+                ):
+                    if group is None or b58 is None:
+                        continue
+                    # Universal-first precedence (gr693825, the one
+                    # resolver): a mint that collides with the decimal
+                    # grammar is claimed by its live owner — an anchor
+                    # written ``dc1234`` means chunk 1234, never this
+                    # chunk whose legacy mint happens to be ``dc1234``.
+                    winner = self.resolve_chunk_token(str(b58), conn=conn)
+                    if winner is not None and winner.chunk_id != int(cid):
+                        continue
+                    anchor_to_group.setdefault(str(b58), group)
+                    anchor_to_group.setdefault(f"¶{b58}", group)
+        return anchor_to_group, decimal_anchor_to_group
+
     def anchored_todos(self, handles: list[str]) -> dict[str, list[dict[str, Any]]]:
-        """ALL change-request todos anchored at each chunk (``meta.anchor =
-        '¶<handle>'`` or the newer bare ``dc<id>``), grouped by (bare)
-        handle — including **done/won't-do**, so a finished request stays
+        """ALL change-request todos anchored at each chunk (``meta.anchor``
+        in any stored form), grouped by the handle the caller passed —
+        including **done/won't-do**, so a finished request stays
         clickable (its ``plan_tick`` job's LLM transcript is the debugging
         surface). Active requests sort first. ``started``+``done``+``failed``
         drive the close-X: shown on not-yet-started/done/failed, suppressed
         only while actively running.
+
+        Stored anchors predate the universal handle: a ``dc<N>`` input also
+        matches ``¶dc<N>``, case variants and zero-padded decimal spellings
+        of either (they resolve to the same winner; gr693825), and the
+        chunk's bare ``<base58>`` and ``¶<base58>`` forms (the retired
+        opaque anchor still resolves
+        through the kept ``chunks.handle`` column until ``migrate-refs``
+        converts it); a base-58 input matches only its own exact
+        bare/``¶`` pair — distinct opaque mints can differ in case alone.
 
         An anchored todo is **not a `links` row** (gripe 178766) — invisible
         to the fisheye ring and the graph-connection surface unless read
@@ -1414,9 +1680,11 @@ class DraftStore(_AbbrevMixin):
         one data path both draft readers assemble from."""
         if not handles:
             return {}
-        # Match both the new bare ``dc<id>`` anchors and any legacy ``¶<handle>``
-        # ones still stored (transition); the group key below normalises to bare.
-        anchors = list(handles) + [f"¶{h}" for h in handles]
+        with self.pool.connection() as conn:
+            anchor_to_group, decimal_anchor_to_group = self._todo_anchor_groups(
+                handles, conn=conn
+            )
+        anchors = list(anchor_to_group)
         sql = (
             "SELECT r.ref_id, r.title, r.meta->>'anchor' AS anchor, "
             "  r.meta->>'request_sha' AS request_sha, "
@@ -1434,14 +1702,17 @@ class DraftStore(_AbbrevMixin):
             # change-request todo so the reader badges the chunk by category.
             "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
             "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'AUDIT' LIMIT 1) AS audit, "
-            "  r.created_at "
+            "  r.created_at, a.decimal_anchor "
             "FROM refs r "
-            "WHERE r.kind = 'todo' AND r.retired_at IS NULL "
-            "  AND r.meta->>'anchor' = ANY(%s)"
+            + _TODO_ANCHOR_JOIN
+            + "WHERE r.kind = 'todo' AND r.retired_at IS NULL AND "
+            + _TODO_ANCHOR_MATCH
         )
         out: dict[str, list[dict[str, Any]]] = {}
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, (anchors,)).fetchall()
+            rows = conn.execute(
+                sql, (anchors, list(decimal_anchor_to_group))
+            ).fetchall()
         for (
             ref_id,
             title,
@@ -1453,9 +1724,12 @@ class DraftStore(_AbbrevMixin):
             failed_tag,
             audit,
             created_at,
+            decimal_anchor,
         ) in rows:
             status = status or "open"
-            handle = (anchor or "").lstrip("¶")
+            handle = (
+                anchor_to_group.get(anchor) or decimal_anchor_to_group[decimal_anchor]
+            )
             # ``OPEN:ask-user:<value>`` → the human question. The value is
             # either the literal question or a ``see-chunk-N`` redirect handle
             # for prose that overflowed the 80-char tag cap into a chunk;
@@ -1589,21 +1863,21 @@ class DraftStore(_AbbrevMixin):
         with self.pool.connection() as conn:
             rows = conn.execute(
                 """WITH RECURSIVE sub AS (
-                        SELECT c.chunk_id, c.handle, c.chunk_kind, c.text, c.pos,
+                        SELECT c.chunk_id, c.chunk_kind, c.text, c.pos,
                                c.parent_chunk_id, c.meta, c.retired_at,
                                c.pos AS sort_path, 0 AS depth
                           FROM chunks c JOIN chunks p ON p.chunk_id = c.parent_chunk_id
                          WHERE p.chunk_id = %s AND c.pos IS NOT NULL
                            AND c.retired_at = p.retired_at
                         UNION ALL
-                        SELECT c.chunk_id, c.handle, c.chunk_kind, c.text,
+                        SELECT c.chunk_id, c.chunk_kind, c.text,
                                c.pos, c.parent_chunk_id, c.meta, c.retired_at,
                                sub.sort_path || '/' || c.pos, sub.depth + 1
                           FROM chunks c JOIN sub
                             ON c.parent_chunk_id = sub.chunk_id
                          WHERE c.pos IS NOT NULL AND c.retired_at = sub.retired_at
                     )
-                    SELECT chunk_id, handle, chunk_kind, text, pos,
+                    SELECT chunk_id, chunk_kind, text, pos,
                            parent_chunk_id, meta, depth
                       FROM sub ORDER BY sort_path COLLATE "C" ASC""",
                 (chunk.chunk_id,),
@@ -1612,24 +1886,42 @@ class DraftStore(_AbbrevMixin):
             DraftChunk(
                 chunk_id=int(r[0]),
                 ref_id=chunk.ref_id,
-                handle=r[1],
-                chunk_kind=r[2],
-                text=r[3],
-                pos=r[4],
-                parent_chunk_id=r[5],
-                depth=int(r[7]),
-                meta=dict(r[6] or {}),
+                chunk_kind=r[1],
+                text=r[2],
+                pos=r[3],
+                parent_chunk_id=r[4],
+                depth=int(r[6]),
+                meta=dict(r[5] or {}),
                 kind=chunk.kind,
                 retired=True,
             )
             for r in rows
         ]
 
+    def has_open_change_request(
+        self, chunk_id: int, *, conn: psycopg.Connection
+    ) -> bool:
+        """Check for an unresolved change request using the stored anchor forms."""
+        exact, decimal = self._todo_anchor_groups([f"dc{chunk_id}"], conn=conn)
+        row = conn.execute(
+            "SELECT 1 FROM refs r "
+            + _TODO_ANCHOR_JOIN
+            + "WHERE r.kind = 'todo' AND r.retired_at IS NULL AND "
+            + _TODO_ANCHOR_MATCH
+            + " AND r.meta->>'review' IS NULL "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+            "  WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
+            "  AND t.value IN ('done', 'won''t-do')) LIMIT 1",
+            (list(exact), list(decimal)),
+        ).fetchone()
+        return row is not None
+
     def open_proposals(self, chunk_id: int) -> list[dict[str, Any]]:
         """Open anchored todos on ``chunk_id`` that carry
         ``meta.proposed_text``, oldest first — ``[{ref_id, title,
         proposed_text}]``. Anchor forms match :meth:`anchored_todos`
-        (``dc<id>``, bare base-58 handle, legacy ``¶handle``). A todo with
+        (including case variants and zero-padded decimal spellings). A todo with
         a terminal ``STATUS`` (done / won't-do / wontfix / auto-timeout) is
         excluded; review-mode todos (``meta.review`` set) are not change
         requests and are skipped."""
@@ -1639,15 +1931,14 @@ class DraftStore(_AbbrevMixin):
             ).fetchone()
             if row is None:
                 raise NotFound(f"no chunk {chunk_id}")
-            anchors = [f"dc{chunk_id}"]
-            if row[0]:
-                anchors += [row[0], f"¶{row[0]}"]
+            exact, decimal = self._todo_anchor_groups([f"dc{chunk_id}"], conn=conn)
             rows = conn.execute(
                 "SELECT r.ref_id, r.title, r.meta->>'proposed_text' "
                 "FROM refs r "
-                "WHERE r.kind = 'todo' AND r.retired_at IS NULL "
-                "  AND r.meta->>'anchor' = ANY(%s) "
-                "  AND r.meta->>'proposed_text' IS NOT NULL "
+                + _TODO_ANCHOR_JOIN
+                + "WHERE r.kind = 'todo' AND r.retired_at IS NULL AND "
+                + _TODO_ANCHOR_MATCH
+                + " AND r.meta->>'proposed_text' IS NOT NULL "
                 "  AND r.meta->>'review' IS NULL "
                 "  AND NOT EXISTS ("
                 "    SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
@@ -1655,7 +1946,7 @@ class DraftStore(_AbbrevMixin):
                 "      AND t.value IN ('done', 'won''t-do', 'wontfix', "
                 "                      'auto-timeout')) "
                 "ORDER BY r.ref_id",
-                (anchors,),
+                (list(exact), list(decimal)),
             ).fetchall()
         return [
             {"ref_id": r[0], "title": r[1] or "", "proposed_text": r[2] or ""}
@@ -1955,22 +2246,36 @@ class DraftStore(_AbbrevMixin):
         """Per-chunk edit churn from ``chunk_events`` — ``{handle:
         {edits, last_at}}`` where ``edits`` counts ``edited`` events (the
         "changed Nx" chip) and ``last_at`` is the most recent event time.
-        A chunk with only its ``created`` event has ``edits=0``."""
-        if not handles:
+        A chunk with only its ``created`` event has ``edits=0``.
+
+        ``handles`` are draft-family chunk addresses; each row groups
+        under the address the caller passed. The handle's kind code must
+        be the owning ref's true kind — a ``pe<N>`` posted against a draft
+        must not read chunk ``N``'s data back under a plan address
+        (gr693825)."""
+        by_id: dict[int, tuple[str, str]] = {}
+        for h in handles:
+            parsed = handle_registry.parse(h.strip())
+            if parsed is not None and parsed[1]:
+                by_id[parsed[2]] = (h.strip(), parsed[0])
+        if not by_id:
             return {}
         sql = """
-            SELECT c.handle,
+            SELECT c.chunk_id, r.kind AS owner_kind,
                    count(*) FILTER (WHERE ce.event_kind = 'edited') AS edits,
                    max(ce.ts) AS last_at
               FROM chunks c
+              JOIN refs r ON r.ref_id = c.ref_id
               JOIN chunk_events ce ON ce.chunk_id = c.chunk_id
-             WHERE c.ref_id = %s AND c.handle = ANY(%s)
-             GROUP BY c.handle
+             WHERE c.ref_id = %s AND c.chunk_id = ANY(%s)
+             GROUP BY c.chunk_id, r.kind
         """
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, (ref_id, handles)).fetchall()
+            rows = conn.execute(sql, (ref_id, list(by_id))).fetchall()
         return {
-            h: {"edits": int(edits), "last_at": last_at} for h, edits, last_at in rows
+            by_id[int(cid)][0]: {"edits": int(edits), "last_at": last_at}
+            for cid, owner_kind, edits, last_at in rows
+            if by_id[int(cid)][1] == owner_kind
         }
 
     def block_views(
@@ -1990,35 +2295,54 @@ class DraftStore(_AbbrevMixin):
         callers fall back (summary → keywords → truncated text). Shared by
         the web reader's view slider and the outline render. ``handles``
         scopes the result (the on-demand row path must not re-scan the
-        whole draft per row); ``None`` = whole draft."""
+        whole draft per row); ``None`` = whole draft. Whole-draft keys are
+        the owning ref's chunk code (``dc<id>`` draft, ``pe<id>`` plan, …)
+        so plan/figure/mermaid callers looking chunks up by their own
+        handle namespace hit, not miss. A scoped handle's kind code must
+        likewise be the owning ref's true kind — a ``pe<N>`` posted
+        against a draft must not read chunk ``N``'s data back under a
+        plan address (gr693825)."""
         where = "c.ref_id = %s AND c.retired_at IS NULL AND c.pos IS NOT NULL AND c.ord >= 0"
         params: tuple[Any, ...] = (ref_id,)
+        by_id: dict[int, tuple[str, str]] = {}
         if handles is not None:
-            if not handles:
+            for h in handles:
+                parsed = handle_registry.parse(h.strip())
+                if parsed is not None and parsed[1]:
+                    by_id[parsed[2]] = (h.strip(), parsed[0])
+            if not by_id:
                 return {}
-            where += " AND c.handle = ANY(%s)"
-            params = (ref_id, handles)
+            where += " AND c.chunk_id = ANY(%s)"
+            params = (ref_id, list(by_id))
         with self.pool.connection() as conn:
             rows = conn.execute(
                 f"""
-                SELECT c.handle, c.keywords,
+                SELECT c.chunk_id, r.kind, c.keywords,
                        (SELECT s.text FROM chunk_summaries s
                           WHERE s.chunk_id = c.chunk_id
                             AND s.summarizer = 'llm-v1'
                             AND s.status = 'ok'
                             AND s.content_sha = c.content_sha
                           LIMIT 1) AS summary
-                  FROM chunks c
+                  FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
                  WHERE {where}
                 """,
                 params,
             ).fetchall()
         return {
-            handle: {
+            (
+                by_id[int(cid)][0]
+                if by_id
+                else (
+                    handle_registry.try_format(str(rkind), int(cid), chunk=True)
+                    or f"dc{cid}"
+                )
+            ): {
                 "keywords": ", ".join((kws or [])[:12]),
                 "summary": (summary or "").strip(),
             }
-            for handle, kws, summary in rows
+            for cid, rkind, kws, summary in rows
+            if not by_id or by_id[int(cid)][1] == rkind
         }
 
     def draft_toc(
@@ -2040,7 +2364,7 @@ class DraftStore(_AbbrevMixin):
                 -- Headings form their own tree (only headings have
                 -- children), so walk chunk_kind='heading' by parent.
                 WITH RECURSIVE h AS (
-                    SELECT chunk_id, handle, text, keywords, pos, content_sha,
+                    SELECT chunk_id, text, keywords, pos, content_sha,
                            meta->>'style' AS style,
                            pos AS sort_path, 0 AS depth
                       FROM chunks
@@ -2048,14 +2372,14 @@ class DraftStore(_AbbrevMixin):
                        AND retired_at IS NULL AND pos IS NOT NULL
                        AND parent_chunk_id IS NOT DISTINCT FROM %s
                     UNION ALL
-                    SELECT c.chunk_id, c.handle, c.text, c.keywords, c.pos,
+                    SELECT c.chunk_id, c.text, c.keywords, c.pos,
                            c.content_sha, c.meta->>'style',
                            h.sort_path || '/' || c.pos, h.depth + 1
                       FROM chunks c JOIN h ON c.parent_chunk_id = h.chunk_id
                      WHERE c.chunk_kind = 'heading' AND c.retired_at IS NULL
                        AND c.pos IS NOT NULL
                 )
-                SELECT h.handle, h.depth, h.text, h.keywords,
+                SELECT h.chunk_id, h.depth, h.text, h.keywords,
                        (SELECT s.text FROM chunk_summaries s
                          WHERE s.chunk_id = h.chunk_id
                            AND s.summarizer = 'llm-v1'
@@ -2071,12 +2395,11 @@ class DraftStore(_AbbrevMixin):
             ).fetchall()
         return [
             TocEntry(
-                handle=r[0],
+                chunk_id=int(r[0]),
                 depth=r[1],
                 title=r[2],
                 keywords=list(r[3] or []),
                 gist=r[4],
-                chunk_id=int(r[5]),
             )
             for r in rows
         ]
@@ -2109,6 +2432,8 @@ class DraftStore(_AbbrevMixin):
         conn: psycopg.Connection,
         ref_id: int,
         at: dict[str, Any] | None,
+        *,
+        kind: str = "draft",
     ) -> tuple[int | None, str | None, str | None, int | None]:
         """Resolve an `at` intent → (parent_chunk_id, lo_pos, hi_pos,
         anchor_chunk_id). New chunks get fractional keys strictly between
@@ -2120,7 +2445,7 @@ class DraftStore(_AbbrevMixin):
         at = at or {}
         anchor = at.get("before") or at.get("after")
         if anchor is not None:
-            tgt = self.get_draft_chunk(_bare(anchor))
+            tgt = self.get_draft_chunk(anchor, kind=kind)
             if tgt is None:
                 raise NotFound(f"at: unknown chunk handle {anchor!r}")
             sibs = self._children(conn, ref_id, tgt.parent_chunk_id)
@@ -2146,7 +2471,7 @@ class DraftStore(_AbbrevMixin):
 
         into = at.get("into")
         if into is not None:
-            parent = self.get_draft_chunk(_bare(into))
+            parent = self.get_draft_chunk(into, kind=kind)
             if parent is None:
                 raise NotFound(f"at: unknown parent handle {into!r}")
             kids = self._children(conn, ref_id, parent.chunk_id)
@@ -2618,50 +2943,35 @@ class DraftStore(_AbbrevMixin):
         Preserves ``ord``/``pos``/``chunk_kind``/``text``/``section_path``/
         ``content_sha``/``meta``/``keywords``/``retired_at`` verbatim (a
         retired source copies retired; a live one's ``content_sha`` still
-        matches its text for the embed/summarize workers), but mints a
-        FRESH handle (never the source's — globally unique), same
-        savepoint-retry as :meth:`_insert_draft_chunk`. ``parent_chunk_id``
-        is left NULL — insertion order doesn't guarantee parent-before-child
-        — so :meth:`fork_draft` fixes hierarchy in a second pass once every
-        chunk has a new id. Returns the new ``chunk_id``."""
-        last_exc: Exception | None = None
-        row = None
-        for _ in range(_HANDLE_RETRIES):
-            handle = new_handle()
-            try:
-                with conn.transaction():  # savepoint
-                    row = conn.execute(
-                        """
-                        INSERT INTO chunks
-                            (ref_id, set_by, ord, chunk_kind, text, handle,
-                             pos, parent_chunk_id, content_sha, meta,
-                             section_path, keywords, retired_at)
-                        VALUES (%s, 'agent', %s, %s, %s, %s, %s, NULL, %s,
-                                %s, %s, %s, %s)
-                        RETURNING chunk_id
-                        """,
-                        (
-                            ref_id,
-                            src["ord"],
-                            src["chunk_kind"],
-                            src["text"],
-                            handle,
-                            src["pos"],
-                            src["content_sha"],
-                            Jsonb(src["meta"]),
-                            src["section_path"],
-                            src["keywords"],
-                            src["retired_at"],
-                        ),
-                    ).fetchone()
-                break
-            except psycopg.errors.UniqueViolation as exc:
-                last_exc = exc
-                continue
-        else:  # pragma: no cover - astronomically unlikely
-            raise RuntimeError(
-                f"could not mint a unique handle in {_HANDLE_RETRIES} tries"
-            ) from last_exc
+        matches its text for the embed/summarize workers).
+        ``parent_chunk_id`` is left NULL — insertion order doesn't guarantee
+        parent-before-child — so :meth:`fork_draft` fixes hierarchy in a
+        second pass once every chunk has a new id. Returns the new
+        ``chunk_id``."""
+        with conn.transaction():  # savepoint
+            row = conn.execute(
+                """
+                INSERT INTO chunks
+                    (ref_id, set_by, ord, chunk_kind, text,
+                     pos, parent_chunk_id, content_sha, meta,
+                     section_path, keywords, retired_at)
+                VALUES (%s, 'agent', %s, %s, %s, %s, NULL, %s,
+                        %s, %s, %s, %s)
+                RETURNING chunk_id
+                """,
+                (
+                    ref_id,
+                    src["ord"],
+                    src["chunk_kind"],
+                    src["text"],
+                    src["pos"],
+                    src["content_sha"],
+                    Jsonb(src["meta"]),
+                    src["section_path"],
+                    src["keywords"],
+                    src["retired_at"],
+                ),
+            ).fetchone()
 
         assert row is not None
         new_chunk_id = int(row[0])
@@ -2700,7 +3010,7 @@ class DraftStore(_AbbrevMixin):
 
         1. the ``refs`` row (title/meta/authors/year) under ``new_slug``;
         2. every chunk (live *and* retired), hierarchy intact — fresh
-           handle per copy, everything else (``ord``/``pos``/``chunk_kind``/
+           ``chunk_id`` per copy, everything else (``ord``/``pos``/``chunk_kind``/
            ``text``/``content_sha``/``meta``/``keywords``/``section_path``/
            ``retired_at``) verbatim;
         3. ``chunk_blobs``/``chunk_tags`` side tables keyed on the copies.
@@ -2740,6 +3050,85 @@ class DraftStore(_AbbrevMixin):
                 raise NotFound(f"no live draft ref id={src_ref_id}")
             src_title, src_meta, src_authors, src_year = src_row
 
+            # -- 2/3. chunks + side tables ------------------------------
+            # Read the source event cutoff in the same snapshot as the text.
+            chunk_rows = conn.execute(
+                """
+                SELECT chunk_id, ord, chunk_kind, text, pos, parent_chunk_id,
+                       content_sha, meta, section_path, keywords, retired_at,
+                       handle,
+                       coalesce((SELECT max(e.event_id) FROM chunk_events e
+                                 WHERE e.chunk_id = c.chunk_id), 0)
+                  FROM chunks c WHERE ref_id = %s ORDER BY chunk_id
+                """,
+                (src_ref_id,),
+            ).fetchall()
+
+            # Universal-first precedence (gr693825, the one resolver
+            # ``resolve_chunk_token``): a live decimal owner OUTSIDE the
+            # source claims a ``¶``-sigiled token before the opaque mint
+            # map does — a ``¶Me1234`` resolving to a live memory keeps
+            # ``[me1234]``, a ``¶dc<N>`` owned by another draft keeps
+            # ``[dcN]``, a ``¶Pc1234`` on a live paper chunk keeps
+            # ``[pc1234]`` — never the copy of the chunk that happens to
+            # carry the colliding mint. ``claimed_elsewhere`` is keyed on
+            # the token's normalized form (``parse`` folds the code's
+            # case — every spelling resolves to the same decimal winner);
+            # ``claimed_mints`` on the EXACT spelling — a legacy mint is
+            # case-sensitive, so ``Me1234`` and ``me1234`` can mint
+            # different chunks and must not share a claim key.
+            # Resolve before allocating copy IDs, which may claim a token
+            # currently owned by a legacy mint.
+            source_ids = {row[0] for row in chunk_rows}
+            claimed_elsewhere: dict[str, str] = {}
+            claimed_mints: dict[str, str] = {}
+            # Winners that are chunks of the source draft itself (an old
+            # memory handle redirecting into it): remapped to the copy
+            # once ``id_map`` exists, not kept pointing at the source.
+            claimed_in_source: dict[str, tuple[int, str]] = {}
+            xref_tokens = {
+                (m.group("legacy") or m.group("plegacy") or "").strip()
+                for r in chunk_rows
+                for m in _DRAFT_XREF_REMAP_RE.finditer(r[3] or "")
+                if m.group("legacy") is not None or m.group("plegacy") is not None
+            }
+            for tok in xref_tokens:
+                parsed = handle_registry.parse(tok)
+                if parsed is None:
+                    continue
+                winner = self.resolve_chunk_token(tok, conn=conn)
+                canon: str | None = None
+                _, sel = handle_registry.split_selector(tok)
+                suffix = f"~{sel}" if sel is not None else ""
+                if (
+                    isinstance(winner, ResolvedHandle)
+                    and winner.chunk_id is not None
+                    and winner.chunk_id in source_ids
+                ):
+                    claimed_in_source[handle_registry.normalize(tok)] = (
+                        winner.chunk_id,
+                        suffix,
+                    )
+                elif isinstance(winner, ResolvedHandle):
+                    # The canonical spelling the bare-bracket grammar
+                    # accepts — parsed kind/code, same as ``migrate-refs``
+                    # emits (a convert redirect keeps the parsed code).
+                    canon = (
+                        handle_registry.format_handle(
+                            parsed[0], parsed[2], chunk=parsed[1]
+                        )
+                        + suffix
+                    )
+                    claimed_elsewhere[handle_registry.normalize(tok)] = canon
+                elif (
+                    isinstance(winner, DraftChunk) and winner.chunk_id not in source_ids
+                ):
+                    address = handle_registry.try_format(
+                        winner.kind, winner.chunk_id, chunk=True
+                    )
+                    if address is not None:
+                        claimed_mints[tok] = address + suffix
+
             new_ref = self._host.insert_ref(
                 kind="draft",
                 slug=new_slug,
@@ -2750,23 +3139,9 @@ class DraftStore(_AbbrevMixin):
                 conn=conn,
             )
 
-            # -- 2/3. chunks + side tables ------------------------------
-            # Read the source event cutoff in the same snapshot as the text.
-            chunk_rows = conn.execute(
-                """
-                SELECT chunk_id, ord, chunk_kind, text, pos, parent_chunk_id,
-                       content_sha, meta, section_path, keywords, retired_at,
-                       handle, coalesce((SELECT max(e.event_id) FROM chunk_events e
-                                        WHERE e.chunk_id = c.chunk_id), 0)
-                  FROM chunks c WHERE ref_id = %s ORDER BY chunk_id
-                """,
-                (src_ref_id,),
-            ).fetchall()
-
             id_map: dict[int, int] = {}
-            old_parents: dict[int, int | None] = {}
-            # legacy ``¶<base58>`` anchor → new chunk_id, for the xref remap
             handle_to_new_id: dict[str, int] = {}
+            old_parents: dict[int, int | None] = {}
             for r in chunk_rows:
                 src_chunk = {
                     "chunk_id": r[0],
@@ -2785,8 +3160,15 @@ class DraftStore(_AbbrevMixin):
                     conn, ref_id=new_ref.id, src=src_chunk
                 )
                 id_map[r[0]] = new_chunk_id
+                if r[11]:
+                    # ``r[11]`` is the source row's retired opaque
+                    # ``chunks.handle`` (the copy mints none) — lets a
+                    # ``[¶<base58>]`` in copied prose follow its chunk.
+                    handle_to_new_id[str(r[11])] = new_chunk_id
                 old_parents[r[0]] = r[5]
-                handle_to_new_id[r[11]] = new_chunk_id
+
+            for norm_tok, (src_cid, sfx) in claimed_in_source.items():
+                claimed_elsewhere[norm_tok] = f"dc{id_map[src_cid]}{sfx}"
 
             # second pass: fix up parent_chunk_id now every chunk has a
             # new id (a parent can be inserted after its child above).
@@ -2810,7 +3192,13 @@ class DraftStore(_AbbrevMixin):
             # has no chunk_embeddings/chunk_summaries yet — they're re-derived.
             for r in chunk_rows:
                 src_text = r[3]
-                new_text = _remap_intra_draft_xrefs(src_text, id_map, handle_to_new_id)
+                new_text = _remap_intra_draft_xrefs(
+                    src_text,
+                    id_map,
+                    handle_to_new_id,
+                    claimed_elsewhere,
+                    claimed_mints,
+                )
                 if new_text == src_text:
                     continue
                 new_id = id_map[r[0]]
@@ -2968,7 +3356,7 @@ class DraftStore(_AbbrevMixin):
         derived events)."""
         blocks = _split_blocks(text) if split else [text]
         with self.tx() as conn:
-            parent, lo, hi, anchor_id = self._resolve_at(conn, ref_id, at)
+            parent, lo, hi, anchor_id = self._resolve_at(conn, ref_id, at, kind=kind)
             self._lock_sections(conn, ref_id, parent)
             event_source: dict[str, Any] = {"reason": "add", **(source or {})}
             if anchor_id is not None:
@@ -3044,7 +3432,7 @@ class DraftStore(_AbbrevMixin):
 
         elements = top_level_elements(svg)
         rows = conn.execute(
-            """SELECT meta->>'element_key', chunk_id, handle, text, pos
+            """SELECT meta->>'element_key', chunk_id, text, pos
                  FROM chunks WHERE parent_chunk_id = %s
                   AND chunk_kind = 'figure_element' AND retired_at IS NULL""",
             (source_id,),
@@ -3067,9 +3455,14 @@ class DraftStore(_AbbrevMixin):
                     kind="figure",
                 )
                 continue
-            chunk_id, handle, text, old_pos = prior
+            chunk_id, text, old_pos = prior
             if text != fragment:
-                self.edit_text_in_tx(conn, handle, fragment, source=event)
+                self.edit_text_in_tx(
+                    conn,
+                    handle_registry.format_handle("figure", chunk_id, chunk=True),
+                    fragment,
+                    source=event,
+                )
             if old_pos != pos:
                 conn.execute(
                     "UPDATE chunks SET pos = %s WHERE chunk_id = %s", (pos, chunk_id)
@@ -3137,6 +3530,7 @@ class DraftStore(_AbbrevMixin):
         at: dict[str, Any] | None = None,
         figure_meta: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
+        kind: str = "draft",
     ) -> DraftChunk:
         """Add a single ``figure`` chunk: caption is the face (``text`` —
         embedded, searchable), image bytes go to ``chunk_blobs``,
@@ -3148,7 +3542,7 @@ class DraftStore(_AbbrevMixin):
         width, height = _image_dims(image)
         fig = {"origin": origin, **(figure_meta or {})}
         with self.tx() as conn:
-            parent, lo, hi, anchor_id = self._resolve_at(conn, ref_id, at)
+            parent, lo, hi, anchor_id = self._resolve_at(conn, ref_id, at, kind=kind)
             self._lock_sections(conn, ref_id, parent)
             source: dict[str, Any] = {"reason": "add-figure", "origin": origin}
             if anchor_id is not None:
@@ -3174,15 +3568,35 @@ class DraftStore(_AbbrevMixin):
     def get_chunk_blob(self, handle: str) -> tuple[bytes, str] | None:
         """Raw ``(bytes, mime)`` for a chunk's blob (a figure image), or
         ``None`` if the chunk has none. The only path that de-TOASTs the
-        bytes — used by the web blob route and (later) export."""
+        bytes — used by the web blob route and (later) export. Accepts the
+        ``dc<chunk_id>`` handle or a legacy ``¶<base58>``/bare base-58
+        anchor (read through the kept ``chunks.handle`` column), with
+        :meth:`get_draft_chunk`'s decimal-first precedence: the decimal
+        address is claimed when the chunk exists under the decoded kind.
+        A matching text chunk claims the address even without a blob.
+        A missing or foreign-owned decimal target permits the legacy
+        lookup for an opaque mint (gr582947).
+        """
+        bare = _bare(handle)
+        parsed = handle_registry.parse(bare.strip())
+        row = None
         with self.pool.connection() as conn:
-            row = conn.execute(
-                """SELECT b.bytes, b.mime FROM chunk_blobs b
-                     JOIN chunks c ON c.chunk_id = b.chunk_id
-                    WHERE c.handle = %s""",
-                (_bare(handle),),
-            ).fetchone()
-        if row is None:
+            if parsed is not None and parsed[1]:
+                row = conn.execute(
+                    """SELECT b.bytes, b.mime FROM chunks c
+                         JOIN refs r ON r.ref_id = c.ref_id
+                         LEFT JOIN chunk_blobs b ON b.chunk_id = c.chunk_id
+                        WHERE c.chunk_id = %s AND r.kind = %s""",
+                    (parsed[2], parsed[0]),
+                ).fetchone()
+            if row is None and (parsed is None or not parsed[1] or is_handle(bare)):
+                row = conn.execute(
+                    """SELECT b.bytes, b.mime FROM chunk_blobs b
+                         JOIN chunks c ON c.chunk_id = b.chunk_id
+                        WHERE c.handle = %s""",
+                    (bare,),
+                ).fetchone()
+        if row is None or row[0] is None:
             return None
         return bytes(row[0]), row[1]
 
@@ -3672,17 +4086,18 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = conn.execute(
                 "SELECT chunk_id, chunk_kind, meta, retired_at "
-                "FROM chunks WHERE handle = %s",
-                (_bare(handle),),
+                "FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             chunk_id, chunk_kind, meta, retired = row
             if chunk_kind != "figure":
-                raise BadInput(f"¶{_bare(handle)} is a {chunk_kind}, not a figure")
+                raise BadInput(f"{handle.strip()} is a {chunk_kind}, not a figure")
             if retired is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             meta = dict(meta or {})
@@ -3715,20 +4130,21 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = conn.execute(
                 "SELECT chunk_id, chunk_kind, meta, retired_at "
-                "FROM chunks WHERE handle = %s",
-                (_bare(handle),),
+                "FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             chunk_id, chunk_kind, meta, retired = row
             if chunk_kind != "heading":
                 raise BadInput(
-                    f"style applies to a heading section; {_bare(handle)} "
+                    f"style applies to a heading section; {handle.strip()} "
                     f"is a {chunk_kind}"
                 )
             if retired is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             meta = dict(meta or {})
@@ -3789,15 +4205,16 @@ class DraftStore(_AbbrevMixin):
         the outer op."""
         row = conn.execute(
             "SELECT chunk_id, meta, retired_at FROM chunks "
-            "WHERE handle = %s FOR UPDATE",
-            (_bare(handle),),
+            "WHERE chunk_id = %s "
+            "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s) FOR UPDATE",
+            _pk_kind(handle),
         ).fetchone()
         if row is None:
-            raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+            raise NotFound(f"no draft chunk {handle.strip()}")
         chunk_id, meta, retired = row
         if retired is not None:
             raise Gone(
-                f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                f"{handle.strip()} is retired — it was removed or replaced; "
                 "edit the current live chunk instead"
             )
         new_meta = dict(meta or {})
@@ -3846,20 +4263,21 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = conn.execute(
                 "SELECT chunk_id, chunk_kind, meta, retired_at "
-                "FROM chunks WHERE handle = %s",
-                (_bare(handle),),
+                "FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             chunk_id, chunk_kind, meta, retired = row
             if chunk_kind != "term":
                 raise BadInput(
-                    f"term attributes apply to a term leaf; {_bare(handle)} "
+                    f"term attributes apply to a term leaf; {handle.strip()} "
                     f"is a {chunk_kind}"
                 )
             if retired is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             meta = dict(meta or {})
@@ -3956,20 +4374,21 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = conn.execute(
                 "SELECT chunk_id, ref_id, chunk_kind, parent_chunk_id, retired_at "
-                "FROM chunks WHERE handle = %s",
-                (_bare(handle),),
+                "FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             chunk_id, ref_id, chunk_kind, parent, retired = row
             if retired is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             if chunk_kind not in ("ulist", "olist"):
                 raise BadInput(
-                    f"list kind applies to a list container; {_bare(handle)} "
+                    f"list kind applies to a list container; {handle.strip()} "
                     f"is a {chunk_kind}"
                 )
             if kind in ("ulist", "olist"):
@@ -4003,7 +4422,7 @@ class DraftStore(_AbbrevMixin):
             sibs = self._children(conn, ref_id, parent)
             idx = next((i for i, s in enumerate(sibs) if s.chunk_id == chunk_id), None)
             if idx is None:  # invariant: a live container is among its siblings
-                raise BadInput(f"¶{_bare(handle)} is not a live positioned chunk")
+                raise BadInput(f"{handle.strip()} is not a live positioned chunk")
             lo = sibs[idx - 1].pos if idx > 0 else None
             hi = sibs[idx + 1].pos if idx + 1 < len(sibs) else None
             keys = n_keys_between(lo, hi, len(kids))
@@ -4045,20 +4464,21 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = conn.execute(
                 "SELECT chunk_id, chunk_kind, meta, retired_at "
-                "FROM chunks WHERE handle = %s",
-                (_bare(handle),),
+                "FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             chunk_id, chunk_kind, meta, retired = row
             if chunk_kind != "heading":
                 raise BadInput(
-                    f"{key} applies to a heading section; {_bare(handle)} "
+                    f"{key} applies to a heading section; {handle.strip()} "
                     f"is a {chunk_kind}"
                 )
             if retired is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             meta = dict(meta or {})
@@ -4091,24 +4511,28 @@ class DraftStore(_AbbrevMixin):
         declaration: ``view='cite-gap'`` suggests the section whose covers
         match a pending paper's topics strongest. ``covers`` falsy clears
         the key (the section falls back to derives-from-its-cites).
-        Heading-only, metadata-only, no re-embed."""
+        Heading-only, metadata-only, no re-embed. ``handle`` is the
+        universal chunk address (``dc<id>``/``pe<id>``), resolved by
+        ``chunk_id`` like every mutator here — a retired opaque
+        ``¶<base58>`` anchor is refused the same way."""
         with self.tx() as conn:
             row = conn.execute(
                 "SELECT chunk_id, chunk_kind, meta, retired_at "
-                "FROM chunks WHERE handle = %s",
-                (_bare(handle),),
+                "FROM chunks WHERE chunk_id = %s "
+                "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)",
+                _pk_kind(handle),
             ).fetchone()
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             chunk_id, chunk_kind, meta, retired = row
             if chunk_kind != "heading":
                 raise BadInput(
-                    f"covers applies to a heading section; {_bare(handle)} "
+                    f"covers applies to a heading section; {handle.strip()} "
                     f"is a {chunk_kind}"
                 )
             if retired is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             meta = dict(meta or {})
@@ -4134,8 +4558,7 @@ class DraftStore(_AbbrevMixin):
         """The nearest enclosing heading's section style (``meta.style``),
         or ``None``. Walks ``parent_chunk_id`` upward (the chunk itself
         counts if a styled heading) — a style governs its heading's whole
-        subtree, so the editor injects the *nearest* enclosing one. Accepts
-        any handle form (``dc<id>``/``¶base58``/bare)."""
+        subtree, so the editor injects the *nearest* enclosing one. Accepts a ``dc<id>``/``pe<id>`` chunk address."""
         start = self.get_draft_chunk(handle)
         if start is None:
             return None
@@ -4216,9 +4639,11 @@ class DraftStore(_AbbrevMixin):
         return conn.execute(
             """SELECT chunk_id, ref_id, chunk_kind, parent_chunk_id, pos,
                       text, retired_at
-                 FROM chunks WHERE handle = %s"""
+                 FROM chunks
+                WHERE chunk_id = %s
+                  AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s)"""
             + (" FOR UPDATE" if for_update else ""),
-            (_bare(handle),),
+            _pk_kind(handle),
         ).fetchone()
 
     def _live_count(self, conn: psycopg.Connection, ref_id: int) -> int:
@@ -4274,10 +4699,8 @@ class DraftStore(_AbbrevMixin):
         with `prev_text`. The handle (and references to it) survive;
         derived data re-derives on the sha mismatch.
 
-        ``handle`` must be the legacy base-58 anchor (``DraftChunk.handle``,
-        optionally ``¶``-prefixed), looked up via ``chunks.handle`` — the
-        universal ``.dc`` handle (``dc42``/``pe42``) raises ``NotFound``
-        here.
+        ``handle`` is the chunk's universal address (``dc42``/``pe42``),
+        looked up via ``chunk_id``.
 
         Optimistic concurrency: pass ``base_sha`` (the ``content_sha`` the
         caller saw on read) to fail the edit if the chunk changed
@@ -4300,23 +4723,25 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             if expect_table is not _TABLE_UNSET:
                 row = conn.execute(
-                    "SELECT meta, retired_at FROM chunks WHERE handle = %s FOR UPDATE",
-                    (_bare(handle),),
+                    "SELECT meta, retired_at FROM chunks WHERE chunk_id = %s "
+                    "AND ref_id IN (SELECT ref_id FROM refs WHERE kind = %s) "
+                    "FOR UPDATE",
+                    _pk_kind(handle),
                 ).fetchone()
                 if row is None:
-                    raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                    raise NotFound(f"no draft chunk {handle.strip()}")
                 if row[1] is not None:
                     raise Gone(
-                        f"¶{_bare(handle)} is retired — it was removed or "
+                        f"{handle.strip()} is retired — it was removed or "
                         "replaced; edit the current live chunk instead"
                     )
                 if (row[0] or {}).get("table") != expect_table:
                     raise BadInput(
-                        f"¶{_bare(handle)}'s table changed since this edit "
+                        f"{handle.strip()}'s table changed since this edit "
                         "read it — the write was refused rather than "
                         "clobber the newer one",
                         next=(
-                            f"get(kind='draft', id='¶{_bare(handle)}', "
+                            f"get(kind='draft', id='{handle.strip()}', "
                             "view='toon') for the current table + hash, "
                             "then redo the edit"
                         ),
@@ -4353,10 +4778,10 @@ class DraftStore(_AbbrevMixin):
         sha = content_sha(text)
         row = self._row(conn, handle, for_update=True)
         if row is None:
-            raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+            raise NotFound(f"no draft chunk {handle.strip()}")
         if row[6] is not None:
             raise Gone(
-                f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                f"{handle.strip()} is retired — it was removed or replaced; "
                 "edit the current live chunk instead"
             )
         if base_sha is not None:
@@ -4370,15 +4795,15 @@ class DraftStore(_AbbrevMixin):
                 raise BadInput(
                     f"base_sha {base_sha!r} too short — need ≥8 hex chars "
                     "(the sha prefix shown on read)",
-                    next=f"get(kind='draft', id='¶{_bare(handle)}') for the sha",
+                    next=f"get(kind='draft', id='{handle.strip()}') for the sha",
                 )
             if not current.startswith(nb):
                 raise BadInput(
-                    f"¶{_bare(handle)} changed since you read it "
+                    f"{handle.strip()} changed since you read it "
                     f"(you read {nb[:8]}…, now {current[:8]}…) — "
                     "re-read and retry so you don't clobber the newer edit",
                     next=(
-                        f"get(kind='draft', id='¶{_bare(handle)}') for the "
+                        f"get(kind='draft', id='{handle.strip()}') for the "
                         "current text + sha, then edit with the new base_sha="
                     ),
                 )
@@ -4472,17 +4897,17 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = self._row(conn, handle)
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             ref_id = int(row[1])
             self._lock_sections(conn, ref_id, row[3], int(row[0]))
             # Re-read under the section lock — the pre-lock read could be
             # stale (same discipline as merge_prev_block).
             row = self._row(conn, handle)
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             if row[6] is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or "
+                    f"{handle.strip()} is retired — it was removed or "
                     "replaced; edit the current live chunk instead"
                 )
             chunk_id, ck, parent, cur_text = (
@@ -4494,7 +4919,6 @@ class DraftStore(_AbbrevMixin):
             base = DraftChunk(
                 chunk_id=chunk_id,
                 ref_id=ref_id,
-                handle=_bare(handle),
                 chunk_kind=ck,
                 text=cur_text,
                 pos=row[4],
@@ -4877,15 +5301,15 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = self._row(conn, handle)
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             if row[6] is not None:
                 raise Gone(
-                    f"¶{_bare(handle)} is retired — it was removed or replaced; "
+                    f"{handle.strip()} is retired — it was removed or replaced; "
                     "edit the current live chunk instead"
                 )
             chunk_id, ref_id, old_parent, old_pos = row[0], row[1], row[3], row[4]
             new_parent, lo, hi = self._resolve_move(
-                conn, ref_id, move, moving_id=chunk_id
+                conn, ref_id, move, moving_id=chunk_id, kind=kind
             )
             self._lock_sections(conn, ref_id, old_parent, new_parent)
             if new_parent is not None:
@@ -4928,7 +5352,7 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             row = self._row(conn, handle)
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             if row[6] is not None:
                 return  # already retired — idempotent
             chunk_id, ref_id, parent = row[0], row[1], row[3]
@@ -5024,15 +5448,15 @@ class DraftStore(_AbbrevMixin):
         with self.tx() as conn:
             prev_row = self._row(conn, prev_handle)
             if prev_row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(prev_handle)}")
+                raise NotFound(f"no draft chunk {prev_handle.strip()}")
             if prev_row[6] is not None:
                 raise Gone(
-                    f"¶{_bare(prev_handle)} is retired — it was removed or "
+                    f"{prev_handle.strip()} is retired — it was removed or "
                     "replaced; re-read the current previous block"
                 )
             row = self._row(conn, handle)
             if row is None:
-                raise NotFound(f"no draft chunk ¶{_bare(handle)}")
+                raise NotFound(f"no draft chunk {handle.strip()}")
             if row[6] is not None:
                 return self.get_draft_chunk(prev_handle)  # already retired — idempotent
             chunk_id, ref_id, parent = row[0], row[1], row[3]
@@ -5048,7 +5472,7 @@ class DraftStore(_AbbrevMixin):
             prev_row = self._row(conn, prev_handle)
             if prev_row is None or prev_row[6] is not None:
                 raise Gone(
-                    f"¶{_bare(prev_handle)} is retired — it was removed or "
+                    f"{prev_handle.strip()} is retired — it was removed or "
                     "replaced; re-read the current previous block"
                 )
             row = self._row(conn, handle)
@@ -5058,7 +5482,7 @@ class DraftStore(_AbbrevMixin):
                 )  # retired meanwhile — idempotent
             if (row[3], prev_row[3]) != (parent, prev_parent):
                 raise BadInput(
-                    f"¶{_bare(handle)}/¶{_bare(prev_handle)} moved while the "
+                    f"{handle.strip()}/{prev_handle.strip()} moved while the "
                     "merge waited for the section lock — re-read and retry"
                 )
             if base_sha is not None:
@@ -5068,15 +5492,15 @@ class DraftStore(_AbbrevMixin):
                     raise BadInput(
                         f"base_sha {base_sha!r} too short — need ≥8 hex chars "
                         "(the sha prefix shown on read)",
-                        next=f"get(kind='draft', id='¶{_bare(prev_handle)}') for the sha",
+                        next=f"get(kind='draft', id='{prev_handle.strip()}') for the sha",
                     )
                 if not current.startswith(nb):
                     raise BadInput(
-                        f"¶{_bare(prev_handle)} changed since you read it "
+                        f"{prev_handle.strip()} changed since you read it "
                         f"(you read {nb[:8]}…, now {current[:8]}…) — "
                         "re-read and retry so you don't clobber the newer edit",
                         next=(
-                            f"get(kind='draft', id='¶{_bare(prev_handle)}') for the "
+                            f"get(kind='draft', id='{prev_handle.strip()}') for the "
                             "current text + sha, then retry the merge"
                         ),
                     )
@@ -5121,6 +5545,7 @@ class DraftStore(_AbbrevMixin):
         move: dict[str, Any] | None,
         *,
         moving_id: int,
+        kind: str = "draft",
     ) -> tuple[int | None, str | None, str | None]:
         """Like ``_resolve_at`` but for an existing chunk — excludes
         ``moving_id`` from the sibling computation. Every key must drive
@@ -5160,9 +5585,9 @@ class DraftStore(_AbbrevMixin):
                     "fixes the slot; drop it or drop the anchor",
                     options=list(_MOVE_FORMS),
                 )
-            tgt = self.get_draft_chunk(_bare(anchor))
+            tgt = self.get_draft_chunk(anchor, kind=kind)
             if tgt is None:
-                raise NotFound(f"move: no draft chunk ¶{_bare(anchor)}")
+                raise NotFound(f"move: no draft chunk {anchor.strip()}")
             sibs = [
                 s
                 for s in self._children(conn, ref_id, tgt.parent_chunk_id)
@@ -5183,9 +5608,9 @@ class DraftStore(_AbbrevMixin):
             return tgt.parent_chunk_id, lo, hi
         into = move.get("into")
         if into is not None:
-            parent = self.get_draft_chunk(_bare(into))
+            parent = self.get_draft_chunk(into, kind=kind)
             if parent is None:
-                raise NotFound(f"move: no parent chunk ¶{_bare(into)}")
+                raise NotFound(f"move: no parent chunk {into.strip()}")
             kids = [
                 k
                 for k in self._children(conn, ref_id, parent.chunk_id)
@@ -5202,9 +5627,37 @@ class DraftStore(_AbbrevMixin):
         return None, (roots[-1].pos if roots else None), None
 
 
+#: Ref kinds whose chunks live in the draft-family tree and resolve
+#: through :class:`DraftStore` — ``dc`` (draft), ``pe`` (plan), ``mk``
+#: (make), ``fn`` (figure), ``mn`` (mermaid). A chunk handle outside the
+#: family (``pc``, ``lc``, ``mc``, …) is a foreign address: ``_pk_kind``
+#: refuses it the same way the retired ``chunks.handle`` unique-key
+#: lookup missed. The prefix is part of the address, not a hint: writes
+#: also verify it against the owning ref's kind (``_row`` and the
+#: handle-keyed mutators below), so ``pe5`` on a draft-owned chunk 5 is a
+#: miss, never a write into the plan tree.
+_DRAFT_FAMILY_KINDS = frozenset({"draft", "plan", "make", "figure", "mermaid"})
+
+
 def _bare(handle: str) -> str:
     """Strip a leading ``¶`` sigil from a chunk handle if present."""
     return handle[1:] if handle.startswith("¶") else handle
+
+
+def _pk_kind(handle: str) -> tuple[int, str]:
+    """``(chunk_id, owning kind)`` decoded from a draft-family chunk
+    address (``dc<id>``/``pe<id>``/``mk<id>``/…) — ``chunk_id`` is the
+    column every draft chunk read and write keys on. The kind is the
+    handle's 2-char prefix decoded — the caller checks it against the
+    row's ``refs.kind`` so a borrowed prefix (``dc<N>`` naming a plan
+    chunk) cannot reach a row it doesn't own. ``NotFound`` for a
+    malformed address, a record handle, or a chunk code outside
+    :data:`_DRAFT_FAMILY_KINDS` — the same refusal the retired
+    ``chunks.handle`` lookup gave."""
+    parsed = handle_registry.parse(str(handle).strip())
+    if parsed is None or not parsed[1] or parsed[0] not in _DRAFT_FAMILY_KINDS:
+        raise NotFound(f"no draft chunk {str(handle).strip()}")
+    return parsed[2], parsed[0]
 
 
 def _image_dims(data: bytes) -> tuple[int | None, int | None]:

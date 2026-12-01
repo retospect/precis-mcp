@@ -418,7 +418,7 @@ completely differently. The meta keys that matter:
 | `schedule` | a recurring's cadence (cron / `every:`) — its presence IS "recurring" | watch never fires |
 | `auto_check` | the wait-for condition on a leaf | leaf stuck "waiting" |
 | `workspace` | project `path` / `format` / `brief` | wrong output dir / no brief |
-| `anchor` | the draft `¶handle` a change-request targets | edit lands on the wrong chunk |
+| `anchor` | the draft chunk (`dc<id>`) a change-request targets | edit lands on the wrong chunk |
 
 `raw` is **universal** — it works on every numeric-ref kind (`memory`,
 `gripe`, `job`, `finding`, …), not just `todo`, so `meta` is always

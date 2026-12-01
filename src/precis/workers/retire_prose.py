@@ -214,20 +214,18 @@ def _reword_sentence(
 def _citing_chunks(
     conn: Connection, hub_ref_id: int
 ) -> list[tuple[int, str, int, str]]:
-    """Every live draft chunk (with its edit ``handle``) carrying this
-    hub's ``[fi<id>]`` marker — the citer census the retire stage
-    computes, plus the addressing the edit primitive needs. Chunks with
-    no handle are unreadable by the edit door and are left for a human,
-    exactly the cite-rewrite planner's rule."""
+    """Every live draft chunk (with its ``dc<id>`` edit handle) carrying
+    this hub's ``[fi<id>]`` marker — the citer census the retire stage
+    computes, plus the addressing the edit primitive needs."""
     rows = conn.execute(
-        "SELECT c.chunk_id, c.handle, c.ref_id, c.text "
+        "SELECT c.chunk_id, c.ref_id, c.text "
         "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
         "WHERE r.kind = 'draft' AND r.retired_at IS NULL AND c.ord >= 0 "
-        "AND c.retired_at IS NULL AND c.handle IS NOT NULL "
+        "AND c.retired_at IS NULL "
         "AND c.text ~ %s ORDER BY c.ref_id, c.chunk_id",
         (fi_cite_pattern(hub_ref_id),),
     ).fetchall()
-    return [(int(cid), str(h), int(rid), str(t)) for cid, h, rid, t in rows]
+    return [(int(cid), f"dc{int(cid)}", int(rid), str(t)) for cid, rid, t in rows]
 
 
 def _lock_drafts(conn: Connection, draft_ref_ids: list[int]) -> None:

@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse
 
 from precis.agentlog import list_recent
 from precis.errors import NotFound
+from precis.utils import handle_registry
 from precis_web.deps import get_store, record_drive_open, templates
 from precis_web.timefmt import ago as _ago
 
@@ -60,15 +61,14 @@ async def agentlogs(request: Request) -> HTMLResponse:
 
 
 def _touched_chunks(store: Store, log_id: int) -> list[dict[str, Any]]:
-    """Draft chunks this run wrote/moved — slug + handle + a text clip,
-    linking back to the block in the draft reader."""
+    """Chunks this run wrote or moved, with a link to the owning reader."""
     sql = """
         SELECT d.ref_id,
                (SELECT ri.id_value FROM ref_identifiers ri
                  WHERE ri.ref_id = d.ref_id AND ri.id_kind = 'cite_key'
                  ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug,
                d.kind,
-               c.handle,
+               c.chunk_id,
                left(c.text, 200) AS clip
           FROM links l
           JOIN chunks c ON c.chunk_id = l.dst_chunk_id
@@ -82,8 +82,14 @@ def _touched_chunks(store: Store, log_id: int) -> list[dict[str, Any]]:
     with store.pool.connection() as conn:
         rows = conn.execute(sql, (log_id,)).fetchall()
     out: list[dict[str, Any]] = []
-    for ref_id, slug, kind, handle, clip in rows:
+    for ref_id, slug, kind, chunk_id, clip in rows:
         ident = slug or str(ref_id)
+        # Memory and other kinds without chunk codes open at the owning record.
+        handle = (
+            handle_registry.try_format(kind, chunk_id, chunk=True)
+            or handle_registry.try_format(kind, ref_id)
+            or str(chunk_id)
+        )
         href = (
             f"/smartdraft/{ident}?focus={handle}"
             if kind == "draft"

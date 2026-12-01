@@ -579,13 +579,13 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         )
         for c in retire_targets:
             ctx.store.drafts.retire_chunk(
-                c.handle,
+                c.dc,
                 mode="cascade",
                 source={"reason": "draft_refresh", "derived": True},
             )
         if new_heading_text and new_heading_text != (heading.text or "").strip():
             ctx.store.drafts.edit_text(
-                heading.handle,
+                heading.dc,
                 new_heading_text,
                 source={"reason": "draft_refresh", "derived": True},
             )

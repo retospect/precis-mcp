@@ -61,7 +61,7 @@ def test_escaped_star_not_flagged() -> None:
 def test_identifiers_handles_urls_code_do_not_fire() -> None:
     text = (
         "Use snake_case and my_var_name, cite [fi123] and [¶ab_12], see "
-        "https://x.org/a_b_c--d and `--flag` or `_x_` and [t](¶a_b_c) ok."
+        "https://x.org/a_b_c--d and `--flag` or `_x_` and [t](a_b_c) ok."
     )
     assert find_style_flags(text) == []
 

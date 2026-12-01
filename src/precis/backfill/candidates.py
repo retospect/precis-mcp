@@ -290,7 +290,7 @@ def seed_from_targets(
             views = views_by_ref[tc.ref_id] = store.drafts.block_views(tc.ref_id)
         for c in _subtree_chunks(chunks, tc):
             texts.append(c.text or "")
-            kwline = (views.get(c.handle, {}) or {}).get("keywords", "") or ""
+            kwline = (views.get(c.dc, {}) or {}).get("keywords", "") or ""
             for raw in kwline.split(","):
                 k = raw.strip()
                 key = k.lower()

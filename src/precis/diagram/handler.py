@@ -285,7 +285,7 @@ class DiagramHandler(Handler):
             )
         else:
             self.store.drafts.edit_text(
-                chunk.handle, text, base_sha=base_sha, kind=self.LANG.kind
+                chunk.dc, text, base_sha=base_sha, kind=self.LANG.kind
             )
 
     # ── get ───────────────────────────────────────────────────────────
@@ -872,7 +872,7 @@ class DiagramHandler(Handler):
                 )
             else:
                 self.store.drafts.edit_text(
-                    source.handle, clean, base_sha=base_sha, kind=lang.kind
+                    source.dc, clean, base_sha=base_sha, kind=lang.kind
                 )
             box = lang.read_bounds(clean)
             if box is not None:

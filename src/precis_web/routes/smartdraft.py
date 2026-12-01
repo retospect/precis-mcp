@@ -210,7 +210,7 @@ async def reader(
     # (one small query), mirroring how cited_sources/term_occurrences above
     # are computed for just the focus, not cached into every node.
     focus_links = (
-        chunk_links(store, ref.id, view.focus.base58)
+        chunk_links(store, ref.id, view.focus.dc)
         if view.focus is not None
         else {"links_out": [], "links_in": [], "flags": []}
     )

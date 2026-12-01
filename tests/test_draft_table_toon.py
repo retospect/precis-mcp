@@ -814,8 +814,8 @@ def test_edit_table_cas_blocks_on_row_lock(draft: DraftHandler, hub: Hub) -> Non
 
     with hub.live_store.pool.connection() as aconn:
         aconn.execute(
-            "SELECT meta FROM chunks WHERE handle = %s FOR UPDATE",
-            (tc.handle,),
+            "SELECT meta FROM chunks WHERE chunk_id = %s FOR UPDATE",
+            (tc.chunk_id,),
         ).fetchone()
         t = threading.Thread(target=loser)
         t.start()
@@ -840,8 +840,8 @@ def test_edit_table_cas_blocks_on_row_lock(draft: DraftHandler, hub: Hub) -> Non
         concurrent = copy.deepcopy(_meta(hub, tc))
         concurrent["rows"][0][0] = "SiX"
         aconn.execute(
-            "UPDATE chunks SET meta = meta || %s::jsonb WHERE handle = %s",
-            (Jsonb({"table": concurrent}), tc.handle),
+            "UPDATE chunks SET meta = meta || %s::jsonb WHERE chunk_id = %s",
+            (Jsonb({"table": concurrent}), tc.chunk_id),
         )
         aconn.commit()
         t.join(timeout=15)
@@ -989,8 +989,8 @@ def test_edit_stored_ctrl_cell_names_the_cell_fix(
     meta["rows"][0][0] = "a\x1bb"
     with hub.live_store.pool.connection() as aconn:
         aconn.execute(
-            "UPDATE chunks SET meta = meta || %s::jsonb WHERE handle = %s",
-            (Jsonb({"table": meta}), tc.handle),
+            "UPDATE chunks SET meta = meta || %s::jsonb WHERE chunk_id = %s",
+            (Jsonb({"table": meta}), tc.chunk_id),
         )
         aconn.commit()
     # a clean append still refuses — the stored cell trips the gate —
@@ -1013,8 +1013,8 @@ def _store_meta(hub: Hub, tc: Any, meta: dict[str, Any]) -> None:
     gate's back, the only way a pre-gate stored cell can exist."""
     with hub.live_store.pool.connection() as aconn:
         aconn.execute(
-            "UPDATE chunks SET meta = meta || %s::jsonb WHERE handle = %s",
-            (Jsonb({"table": meta}), tc.handle),
+            "UPDATE chunks SET meta = meta || %s::jsonb WHERE chunk_id = %s",
+            (Jsonb({"table": meta}), tc.chunk_id),
         )
         aconn.commit()
 

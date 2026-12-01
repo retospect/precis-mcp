@@ -429,7 +429,7 @@ def test_forward_ref_round_trip() -> None:
     raw = r"See Section~\ref{sec:later}. \label{sec:here}"
     assert labels_in(raw) == ["sec:here"]
     cleaned = demacro(raw)
-    assert "[¶@sec:later]" in cleaned
+    assert "[dc@sec:later]" in cleaned
     # writing pass builds the full label map across all chunks (dc<id> handles),
     # then resolves to the single-bracket [[handle]] form:
     label_map = {"sec:later": "dc742", "sec:here": "dc31"}
@@ -443,7 +443,7 @@ def test_unresolved_ref_degrades_and_is_flagged() -> None:
     cleaned = demacro(r"see \cref{fig:dropped}.")
     missing: list[str] = []
     final = resolve_deferred(cleaned, labels={}, unresolved=missing)
-    assert "[¶@" not in final  # no dangling token
+    assert "[dc@" not in final  # no dangling token
     assert missing == ["fig:dropped"]
 
 

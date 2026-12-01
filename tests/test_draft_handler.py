@@ -128,30 +128,30 @@ def test_dry_run_previews_text_edit_without_writing(
         id="nt",
         chunk_kind="paragraph",
         text="The original paragraph text.",
-        at={"after": "¶" + _order(hub, "nt")[0].handle},
+        at={"after": _order(hub, "nt")[0].handle},
     )
     para_h = _order(hub, "nt")[1].handle
 
     # whole-chunk rewrite, dry-run → diff preview, no write
     r = draft.edit(
-        id=f"¶{para_h}", text="A completely rewritten paragraph.", dry_run=True
+        id=f"{para_h}", text="A completely rewritten paragraph.", dry_run=True
     )
     assert "[dry-run]" in r.body
     assert "original paragraph" in r.body and "rewritten paragraph" in r.body
     assert _chunk_text(hub, para_h) == "The original paragraph text."
 
     # find-replace, dry-run → preview, no write
-    r2 = draft.edit(id=f"¶{para_h}", find="original", text="pristine", dry_run=True)
+    r2 = draft.edit(id=f"{para_h}", find="original", text="pristine", dry_run=True)
     assert "[dry-run]" in r2.body
     assert _chunk_text(hub, para_h) == "The original paragraph text."
 
     # dry_run='full' shows the whole post-edit text
-    r3 = draft.edit(id=f"¶{para_h}", text="Brand new body.", dry_run="full")
+    r3 = draft.edit(id=f"{para_h}", text="Brand new body.", dry_run="full")
     assert "Brand new body." in r3.body
     assert _chunk_text(hub, para_h) == "The original paragraph text."
 
     # Applying for real (no dry_run) still writes.
-    draft.edit(id=f"¶{para_h}", text="Committed text.")
+    draft.edit(id=f"{para_h}", text="Committed text.")
     assert _chunk_text(hub, para_h) == "Committed text."
 
 
@@ -169,21 +169,21 @@ def test_edit_review_verdict_retract_deletes_ledger_row(
         id="nt",
         chunk_kind="paragraph",
         text="A paragraph.",
-        at={"after": "¶" + _order(hub, "nt")[0].handle},
+        at={"after": _order(hub, "nt")[0].handle},
     )
     para = _order(hub, "nt")[1]
 
-    draft.edit(id=f"¶{para.handle}", review="human", verdict="approved")
+    draft.edit(id=f"{para.handle}", review="human", verdict="approved")
     assert [
         r.checker for r in hub.live_store.drafts.review_status_for_chunk(para.chunk_id)
     ] == ["human"]
 
-    r = draft.edit(id=f"¶{para.handle}", review="human", verdict="retract")
+    r = draft.edit(id=f"{para.handle}", review="human", verdict="retract")
     assert "retracted human review" in r.body
     assert hub.live_store.drafts.review_status_for_chunk(para.chunk_id) == []
 
     # Retracting again (nothing left to retract) is a clean no-op, not an error.
-    r2 = draft.edit(id=f"¶{para.handle}", review="human", verdict="retract")
+    r2 = draft.edit(id=f"{para.handle}", review="human", verdict="retract")
     assert "no human review to retract" in r2.body
 
 
@@ -204,7 +204,7 @@ def test_put_claim_chunk_kind_inserts_without_fk_violation(
         id="nt",
         chunk_kind="claim",
         text="1. A widget comprising a frobnicator.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "added 1 chunk" in r1.body
     dc1 = _dc(r1.body)
@@ -242,7 +242,7 @@ def test_put_code_chunk_kind_is_verbatim(draft: DraftHandler, hub: Hub) -> None:
             id="nt",
             chunk_kind="paragraph",
             text="see [dc999999999]",
-            at={"after": "¶" + title_h},
+            at={"after": title_h},
         )
     # … but inside a code payload it is literal source.
     r = draft.put(
@@ -254,7 +254,7 @@ def test_put_code_chunk_kind_is_verbatim(draft: DraftHandler, hub: Hub) -> None:
             "second block stays in ONE chunk"
         ),
         meta={"language": "python"},
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "added 1 chunk" in r.body
     assert "⚠" not in r.body
@@ -298,12 +298,12 @@ def test_dry_run_rejected_on_structural_op(draft: DraftHandler, hub: Hub) -> Non
         id="nt",
         chunk_kind="paragraph",
         text="Body.",
-        at={"after": "¶" + _order(hub, "nt")[0].handle},
+        at={"after": _order(hub, "nt")[0].handle},
     )
     order = _order(hub, "nt")
     title_h, para_h = order[0].handle, order[1].handle
     with pytest.raises(BadInput, match="dry_run has no preview"):
-        draft.edit(id=f"¶{para_h}", move={"before": "¶" + title_h}, dry_run=True)
+        draft.edit(id=f"{para_h}", move={"before": title_h}, dry_run=True)
     # Order unchanged — the move was refused.
     assert [c.handle for c in _order(hub, "nt")][0] == title_h
 
@@ -319,11 +319,11 @@ def test_move_unknown_key_refused(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="heading",
         text="Intro",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     intro_h = _order(hub, "nt")[1].handle
     with pytest.raises(BadInput, match="unknown key") as ei:
-        draft.edit(id=f"¶{intro_h}", move={"parent": "¶" + title_h})
+        draft.edit(id=f"{intro_h}", move={"parent": title_h})
     assert "'into'" in str(ei.value)  # refusal names the reparent form
     # Order unchanged — the move was refused.
     assert [c.handle for c in _order(hub, "nt")][1] == intro_h
@@ -339,26 +339,26 @@ def test_add_read_edit_move_delete(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="heading",
         text="Introduction",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "added 1 chunk" in r.body
     intro_h = _order(hub, "nt")[1].handle
 
     # read it back verbatim (chunk addressing)
-    assert "Introduction" in draft.get(id=f"¶{intro_h}").body
+    assert "Introduction" in draft.get(id=f"{intro_h}").body
 
     # edit its text in place
-    draft.edit(id=f"¶{intro_h}", text="Intro v2")
+    draft.edit(id=f"{intro_h}", text="Intro v2")
     intro_chunk = hub.live_store.drafts.get_draft_chunk(intro_h)
     assert intro_chunk is not None
     assert intro_chunk.text == "Intro v2"
 
     # move it before the title
-    draft.edit(id=f"¶{intro_h}", move={"before": "¶" + title_h})
+    draft.edit(id=f"{intro_h}", move={"before": title_h})
     assert [c.handle for c in _order(hub, "nt")][0] == intro_h
 
     # retire it (soft-delete)
-    draft.delete(id=f"¶{intro_h}")
+    draft.delete(id=f"{intro_h}")
     assert intro_h not in [c.handle for c in _order(hub, "nt")]
 
 
@@ -369,7 +369,7 @@ def test_get_accepts_draft_tilde_chunk_selector(draft: DraftHandler, hub: Hub) -
         id="selt",
         chunk_kind="heading",
         text="Introduction",
-        at={"after": "¶" + _order(hub, "selt")[0].handle},
+        at={"after": _order(hub, "selt")[0].handle},
     )
     ref = hub.live_store.get_ref(kind="draft", id="selt")
     assert ref is not None
@@ -399,13 +399,13 @@ def test_edit_introducing_dangling_ref_raises_before_write(
         id="nt",
         chunk_kind="paragraph",
         text="A clean paragraph.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para_h = _order(hub, "nt")[1].handle
 
     # introducing a dead ref → refused, naming the offending token…
     with pytest.raises(BadInput, match=r"dc999999"):
-        draft.edit(id=f"¶{para_h}", text="Now cites [dc999999].")
+        draft.edit(id=f"{para_h}", text="Now cites [dc999999].")
     # …and the chunk is untouched (the raise happened before the write)
     assert _chunk_text(hub, para_h) == "A clean paragraph."
 
@@ -415,17 +415,17 @@ def test_edit_introducing_dangling_ref_raises_before_write(
             id="nt",
             chunk_kind="paragraph",
             text="As shown in [45650], the effect holds.",
-            at={"after": "¶" + title_h},
+            at={"after": title_h},
         )
 
     # the find-replace path is gated too
     with pytest.raises(BadInput, match=r"dc999999"):
-        draft.edit(id=f"¶{para_h}", find="clean", text="clean [dc999999]")
+        draft.edit(id=f"{para_h}", find="clean", text="clean [dc999999]")
 
     # a dead ref seeded by a legacy path (direct store write) doesn't block
     # a later rewrite that merely keeps it — and isn't re-nagged either
     hub.live_store.drafts.edit_text(para_h, "Legacy dead ref [dc999999] here.")
-    r2 = draft.edit(id=f"¶{para_h}", text="Reworded, still cites [dc999999].")
+    r2 = draft.edit(id=f"{para_h}", text="Reworded, still cites [dc999999].")
     assert "this edit introduced unresolved reference(s)" not in r2.body
 
 
@@ -439,14 +439,12 @@ def test_add_empty_block_inserts_paragraph_after_anchor(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    draft.put(
-        id="nt", chunk_kind="paragraph", text="First.", at={"after": "¶" + title_h}
-    )
+    draft.put(id="nt", chunk_kind="paragraph", text="First.", at={"after": title_h})
     para_h = _order(hub, "nt")[1].handle
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
     chunks = hub.live_store.drafts.add_chunks(
-        ref_id=ref.id, chunk_kind="paragraph", text="", at={"after": "¶" + para_h}
+        ref_id=ref.id, chunk_kind="paragraph", text="", at={"after": para_h}
     )
     assert len(chunks) == 1 and chunks[0].text == ""
     order = [c.handle for c in _order(hub, "nt")]
@@ -463,7 +461,7 @@ def test_split_keeps_handle_and_inserts_tail_after(
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
     draft.put(
-        id="nt", chunk_kind="paragraph", text="Hello world", at={"after": "¶" + title_h}
+        id="nt", chunk_kind="paragraph", text="Hello world", at={"after": title_h}
     )
     para_h = _order(hub, "nt")[1].handle
     ref = hub.live_store.get_ref(kind="draft", id="nt")
@@ -473,7 +471,7 @@ def test_split_keeps_handle_and_inserts_tail_after(
         ref_id=ref.id,
         chunk_kind="paragraph",
         text="world",
-        at={"after": "¶" + para_h},
+        at={"after": para_h},
         split=False,
     )[0]
     para_chunk = hub.live_store.drafts.get_draft_chunk(para_h)
@@ -494,14 +492,12 @@ def test_merge_prev_joins_text_and_deletes_block(draft: DraftHandler, hub: Hub) 
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    draft.put(
-        id="nt", chunk_kind="paragraph", text="Hello", at={"after": "¶" + title_h}
-    )
+    draft.put(id="nt", chunk_kind="paragraph", text="Hello", at={"after": title_h})
     p1 = _order(hub, "nt")[1].handle
     hub.live_store.drafts.edit_text(
         p1, "Hello "
     )  # the editor saves verbatim (put would strip)
-    draft.put(id="nt", chunk_kind="paragraph", text="world", at={"after": "¶" + p1})
+    draft.put(id="nt", chunk_kind="paragraph", text="world", at={"after": p1})
     p2 = _order(hub, "nt")[2].handle
 
     prev = hub.live_store.drafts.get_draft_chunk(p1)
@@ -541,9 +537,7 @@ def test_outline_prefers_summary_then_keywords_then_text(
     title_h = _order(hub, "nt")[0].handle
     # three paragraphs: one summarised, one keyworded, one bare
     for body in ("Para with summary.", "Para with keywords.", "Bare paragraph text."):
-        draft.put(
-            id="nt", chunk_kind="paragraph", text=body, at={"after": "¶" + title_h}
-        )
+        draft.put(id="nt", chunk_kind="paragraph", text=body, at={"after": title_h})
     order = _order(hub, "nt")  # T, then the 3 paras (newest-after-title first)
     by_text = {c.text: c for c in order}
     summ = by_text["Para with summary."]
@@ -576,7 +570,7 @@ def test_stale_gist_falls_back_to_text(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text="Fresh proposal text the gist predates.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para = _order(hub, "nt")[1]
     store = hub.live_store
@@ -680,7 +674,7 @@ def test_numeric_paper_ref_hints_chunk_handle_form(
         id="nt",
         chunk_kind="paragraph",
         text=f"The rate rises sharply, as paper:{paper.id}~3 reports.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert f"paper:{paper.id}~3" in r.body  # the offending mention is named
     assert "[pc<id>]" in r.body  # suggests the chunk-handle citation form
@@ -689,7 +683,7 @@ def test_numeric_paper_ref_hints_chunk_handle_form(
         id="nt",
         chunk_kind="paragraph",
         text=f"A second mechanism is plausible [{_paper_chunk_handle(hub, paper.id)}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "paper: mention" not in r2.body  # a bare [pc<id>] handle is fine
 
@@ -706,7 +700,7 @@ def test_whole_paper_citation_hints_toward_chunk(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text=f"This follows the approach of [pa{paper.id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert f"[pa{paper.id}]" in r.body
     assert "whole-paper citation" in r.body
@@ -716,7 +710,7 @@ def test_whole_paper_citation_hints_toward_chunk(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text=f"A second mechanism is plausible [{_paper_chunk_handle(hub, paper.id)}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "whole-paper citation" not in r2.body
 
@@ -734,7 +728,7 @@ def test_whole_paper_citation_hint_scoped_to_new_write(
         id="nt",
         chunk_kind="paragraph",
         text=f"This follows [pa{paper.id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     dc = "dc" + str(_order(hub, "nt")[-1].chunk_id)
 
@@ -755,7 +749,7 @@ def test_literal_cite_in_draft_is_flagged(draft: DraftHandler, hub: Hub) -> None
         id="nt",
         chunk_kind="paragraph",
         text=r"As reported \cite{smith2020}, the rate rises.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "literal \\cite" in r.body  # the lint fires
 
@@ -763,7 +757,7 @@ def test_literal_cite_in_draft_is_flagged(draft: DraftHandler, hub: Hub) -> None
         id="nt",
         chunk_kind="paragraph",
         text=f"The rate rises further [{_paper_chunk_handle(hub, paper.id)}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "literal \\cite" not in r2.body  # a bare [pc<id>] handle is clean
 
@@ -772,7 +766,7 @@ def test_edit_requires_chunk_handle(draft: DraftHandler, hub: Hub) -> None:
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     with pytest.raises(BadInput, match="targets a chunk"):
-        draft.edit(id="nt", text="x")  # a slug, not a ¶handle
+        draft.edit(id="nt", text="x")  # a slug, not a dc handle
 
 
 def test_edit_refusal_options_name_the_drafts_chunk_ids(
@@ -785,7 +779,7 @@ def test_edit_refusal_options_name_the_drafts_chunk_ids(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="paragraph", text="body", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="paragraph", text="body", at={"after": th})
     dcs = [c.dc for c in _order(hub, "nt")]
 
     with pytest.raises(BadInput, match="targets a chunk") as exc:
@@ -811,7 +805,7 @@ def test_delete_ref_level_id_soft_deletes_whole_draft(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="paragraph", text="body", at={"after": "¶" + title_h})
+    draft.put(id="nt", chunk_kind="paragraph", text="body", at={"after": title_h})
 
     ref_id = hub.live_store.get_ref(kind="draft", id="nt").id  # type: ignore[union-attr]
 
@@ -843,12 +837,12 @@ def test_delete_accepts_reason_audit(draft: DraftHandler, hub: Hub) -> None:
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="paragraph", text="doomed", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="paragraph", text="doomed", at={"after": th})
     doomed = _handle_of(hub, "doomed")
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
 
-    draft.delete(id="¶" + doomed, reason="superseded")
+    draft.delete(id=doomed, reason="superseded")
     with hub.live_store.pool.connection() as conn:
         row = conn.execute(
             "SELECT source FROM chunk_events "
@@ -872,7 +866,7 @@ def test_reading_window(draft: DraftHandler, hub: Hub) -> None:
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
     draft.put(
-        id="nt", chunk_kind="paragraph", text="a\n\nb\n\nc", at={"after": "¶" + title_h}
+        id="nt", chunk_kind="paragraph", text="a\n\nb\n\nc", at={"after": title_h}
     )
     order = _order(hub, "nt")  # T, a, b, c
     mid = order[2].dc  # "b"
@@ -899,13 +893,11 @@ def test_relative_navigation_sibling_ancestor_span(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": "¶" + title_h})
+    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": title_h})
     intro_h = _handle_of(hub, "Intro")
-    draft.put(id="nt", chunk_kind="paragraph", text="p1", at={"into": "¶" + intro_h})
-    draft.put(id="nt", chunk_kind="paragraph", text="p2", at={"into": "¶" + intro_h})
-    draft.put(
-        id="nt", chunk_kind="heading", text="Methods", at={"after": "¶" + intro_h}
-    )
+    draft.put(id="nt", chunk_kind="paragraph", text="p1", at={"into": intro_h})
+    draft.put(id="nt", chunk_kind="paragraph", text="p2", at={"into": intro_h})
+    draft.put(id="nt", chunk_kind="heading", text="Methods", at={"after": intro_h})
 
     p1, p2 = _dc_of(hub, "p1"), _dc_of(hub, "p2")
     intro, methods = _dc_of(hub, "Intro"), _dc_of(hub, "Methods")
@@ -936,7 +928,7 @@ def test_span_is_a_reading_order_window(draft: DraftHandler, hub: Hub) -> None:
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": th})
     intro = _dc_of(hub, "Intro")
     draft.put(id="nt", chunk_kind="paragraph", text="lead", at={"into": intro})
     draft.put(
@@ -985,7 +977,7 @@ def test_span_cut_names_last_chunk_and_continuation(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": th})
     intro = _dc_of(hub, "Intro")
     for i in range(6):
         draft.put(
@@ -1011,7 +1003,7 @@ def test_span_cut_keeps_warnings_for_shown_chunks(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": th})
     intro = _dc_of(hub, "Intro")
     for i in range(6):
         draft.put(
@@ -1172,7 +1164,7 @@ def test_heading_selector_resolves_to_its_chunk(draft: DraftHandler, hub: Hub) -
         id="nt",
         chunk_kind="heading",
         text="Statement on AI Use",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     dc = _dc_of(hub, "Statement on AI Use")
     ref = hub.live_store.get_ref(kind="draft", id="nt")
@@ -1199,8 +1191,8 @@ def test_heading_selector_ambiguous_names_handles(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="heading", text="Dup", at={"after": "¶" + th})
-    draft.put(id="nt", chunk_kind="heading", text="Dup", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="heading", text="Dup", at={"after": th})
+    draft.put(id="nt", chunk_kind="heading", text="Dup", at={"after": th})
     dcs = sorted(c.dc for c in _order(hub, "nt") if c.text == "Dup")
     assert len(dcs) == 2
     with pytest.raises(BadInput, match="2 live headings") as ei:
@@ -1226,7 +1218,7 @@ def test_chunk_read_names_live_children(draft: DraftHandler, hub: Hub) -> None:
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="heading", text="Intro", at={"after": th})
     intro = _dc_of(hub, "Intro")
     draft.put(id="nt", chunk_kind="paragraph", text="lead", at={"into": intro})
     draft.put(
@@ -1257,7 +1249,7 @@ def test_put_via_chunk_anchor_inserts_after(draft: DraftHandler, hub: Hub) -> No
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="paragraph", text="first", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="paragraph", text="first", at={"after": th})
     a = _dc_of(hub, "first")
 
     # Anchor-form insert: the dc id names the draft AND the position.
@@ -1277,7 +1269,7 @@ def test_put_via_chunk_anchor_inserts_after(draft: DraftHandler, hub: Hub) -> No
     # the draft. ``after:`` queues behind the anchor's queue (gr592767) —
     # ``first``/``second``/``created`` all anchored inside it, so
     # ``at-end`` lands last.
-    draft.put(id=a, chunk_kind="paragraph", text="at-end", at={"after": "¶" + th})
+    draft.put(id=a, chunk_kind="paragraph", text="at-end", at={"after": th})
     texts = [c.text for c in _order(hub, "nt")]
     assert texts[-1] == "at-end"
 
@@ -1295,8 +1287,8 @@ def test_batch_get_of_dc_handles(draft: DraftHandler, hub: Hub) -> None:
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(id="nt", chunk_kind="paragraph", text="alpha", at={"after": "¶" + th})
-    draft.put(id="nt", chunk_kind="paragraph", text="beta", at={"after": "¶" + th})
+    draft.put(id="nt", chunk_kind="paragraph", text="alpha", at={"after": th})
+    draft.put(id="nt", chunk_kind="paragraph", text="beta", at={"after": th})
     a, b = _dc_of(hub, "alpha"), _dc_of(hub, "beta")
 
     body = draft.get(id=[a, b]).body
@@ -1337,7 +1329,7 @@ def test_outline_pages_and_caps(
             id="nt",
             chunk_kind="paragraph",
             text=f"para{i}",
-            at={"after": "¶" + th},
+            at={"after": th},
         )
 
     # Under the cap: every row renders, no pager footer.
@@ -1413,23 +1405,19 @@ def test_toc_view_headings_only_numbered_and_subtree(
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     th = _order(hub, "nt")[0].handle
-    draft.put(
-        id="nt", chunk_kind="heading", text="Introduction", at={"after": "¶" + th}
-    )
+    draft.put(id="nt", chunk_kind="heading", text="Introduction", at={"after": th})
     intro = _handle_of(hub, "Introduction")
-    draft.put(
-        id="nt", chunk_kind="heading", text="Background", at={"into": "¶" + intro}
-    )
-    draft.put(id="nt", chunk_kind="heading", text="Methods", at={"after": "¶" + intro})
+    draft.put(id="nt", chunk_kind="heading", text="Background", at={"into": intro})
+    draft.put(id="nt", chunk_kind="heading", text="Methods", at={"after": intro})
     draft.put(
         id="nt",
         chunk_kind="paragraph",
         text="prose body here",
-        at={"into": "¶" + intro, "last": True},
+        at={"into": intro, "last": True},
     )
 
     toc = draft.get(id="nt", view="toc").body
-    # TOON table: headings only, addressed by ¶handle, depth in a `level`
+    # TOON table: headings only, addressed by dc handle, depth in a `level`
     # column; the paragraph is excluded
     assert "level" in toc  # TOON schema column
     assert "Introduction" in toc and "Methods" in toc
@@ -1438,7 +1426,7 @@ def test_toc_view_headings_only_numbered_and_subtree(
     assert bg.dc in toc and "Background" in toc
 
     # TOC rooted at a heading (any hierarchy level)
-    sub = draft.get(id="¶" + intro, view="toc").body
+    sub = draft.get(id=intro, view="toc").body
     assert "Background" in sub
     assert "Methods" not in sub and "prose body here" not in sub
 
@@ -1453,9 +1441,7 @@ def test_edit_base_sha_blocks_stale_overwrite(draft: DraftHandler, hub: Hub) -> 
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    draft.put(
-        id="nt", chunk_kind="paragraph", text="original", at={"after": "¶" + title_h}
-    )
+    draft.put(id="nt", chunk_kind="paragraph", text="original", at={"after": title_h})
     para_h = _order(hub, "nt")[1].dc
 
     stale = content_sha("original")
@@ -1479,7 +1465,7 @@ def test_chunk_read_surfaces_sha(draft: DraftHandler, hub: Hub) -> None:
     proj = _proj(hub)
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    out = draft.get(id=f"¶{title_h}").body
+    out = draft.get(id=f"{title_h}").body
     # Read shows a 12-char sha prefix, not the full 64-hex digest.
     assert f"sha:{content_sha('T')[:12]}" in out
     assert content_sha("T") not in out  # full digest is not shown
@@ -1514,7 +1500,7 @@ def test_retired_chunk_read_discloses_retired_state(
     assert "no draft chunk matches" in r.body
 
     # a live chunk carries no retired marker
-    live = draft.get(id=f"¶{_order(hub, 'nt')[0].handle}").body
+    live = draft.get(id=f"{_order(hub, 'nt')[0].handle}").body
     assert "RETIRED" not in live
 
 
@@ -1858,7 +1844,7 @@ def test_abbrev_loop_hint_define_and_silence(draft: DraftHandler, hub: Hub) -> N
         id="nt",
         chunk_kind="paragraph",
         text="We graft KSJW onto the MOF at 1 bar.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "undefined abbreviation" in r.body and "KSJW" in r.body and "MOF" in r.body
     para_h = next(c.dc for c in _order(hub, "nt") if c.text.startswith("We graft"))
@@ -1897,7 +1883,7 @@ def test_abbrev_loop_skips_species_and_slice_labels(
         text=(
             "Slices S1 to S7, B1 and A1 to A5: NO, NH3, OH and N2O rise over the MOF."
         ),
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "MOF" in r.body
     for tok in ("NO", "NH3", "OH", "N2O", "S1", "S7", "B1", "A1", "A5"):
@@ -1924,9 +1910,7 @@ def test_temperature_form_hint(draft: DraftHandler, hub: Hub) -> None:
         "Hold to +/- 1 of the setpoint.",  # +/- tolerance
     ]
     for text in bad:
-        r = draft.put(
-            id="nt", chunk_kind="paragraph", text=text, at={"after": "¶" + title_h}
-        )
+        r = draft.put(id="nt", chunk_kind="paragraph", text=text, at={"after": title_h})
         assert "temperature/unit formatting" in r.body, text
 
     # the canonical forms trip nothing — including a bare angle, which is
@@ -1936,9 +1920,7 @@ def test_temperature_form_hint(draft: DraftHandler, hub: Hub) -> None:
         "Hold to ±1 °C over 63–65 °C.",
         "The tilt angle reaches 85° at saturation.",
     ):
-        r = draft.put(
-            id="nt", chunk_kind="paragraph", text=ok, at={"after": "¶" + title_h}
-        )
+        r = draft.put(id="nt", chunk_kind="paragraph", text=ok, at={"after": title_h})
         assert "temperature/unit formatting" not in r.body, ok
 
 
@@ -1956,7 +1938,7 @@ def test_math_form_hint(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=r"The ratio $\sqrt{2/\sqrt{3}$ holds.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "math that won't render" in r.body and "unbalanced" in r.body
     para_h = next(c.dc for c in _order(hub, "nt") if c.text.startswith("The ratio"))
@@ -1966,7 +1948,7 @@ def test_math_form_hint(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=r"Euler: $e^{i\pi} = -1$.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "math that won't render" not in r2.body
 
@@ -2002,7 +1984,7 @@ def test_defined_abbrevs_collects_terms_and_inline(
         id="nt",
         chunk_kind="paragraph",
         text="We use polyethyleneimine (PEI) as the amine.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     # an explicit term chunk for a different abbrev
     draft.put(
@@ -2030,7 +2012,7 @@ def test_requests_by_handle_runs_against_real_pg(draft: DraftHandler, hub: Hub) 
     para_h = _order(hub, "nt")[0].handle
     # an anchored change-request todo, tagged asking-the-user
     todo = hub.live_store.insert_ref(kind="todo", slug=None, title="tighten")
-    hub.live_store.stamp_ref_meta(todo.id, {"anchor": f"¶{para_h}"})
+    hub.live_store.stamp_ref_meta(todo.id, {"anchor": f"{para_h}"})
     hub.live_store.add_tag(todo.id, Tag.open("ask-user:which-para"))
 
     out = _requests_by_handle(hub.live_store, [para_h])  # must not raise
@@ -2085,7 +2067,7 @@ def test_requests_by_handle_surfaces_question_and_fail_reason(
 
     # (1) a request waiting on the user, with an overflowed question.
     asking = store.insert_ref(kind="todo", slug=None, title="fix the bolding")
-    store.stamp_ref_meta(asking.id, {"anchor": f"¶{para_h}"})
+    store.stamp_ref_meta(asking.id, {"anchor": f"{para_h}"})
     q = (
         "Which did you mean? (A) fold the label-headings back inline "
         "(B) point me at a specific chunk (C) a renderer/export setting."
@@ -2104,7 +2086,7 @@ def test_requests_by_handle_surfaces_question_and_fail_reason(
 
     # (2) a request blocked by a failed child job carrying the reason.
     failing = store.insert_ref(kind="todo", slug=None, title="add citations")
-    store.stamp_ref_meta(failing.id, {"anchor": f"¶{para_h}"})
+    store.stamp_ref_meta(failing.id, {"anchor": f"{para_h}"})
     job = store.insert_ref(
         kind="job", slug=None, title="plan_tick", parent_id=failing.id, meta={}
     )
@@ -2150,7 +2132,7 @@ def test_requests_by_handle_fail_reason_falls_back_to_job_event(
     para_h = _order(hub, "nt2")[0].handle
 
     failing = store.insert_ref(kind="todo", slug=None, title="add citations")
-    store.stamp_ref_meta(failing.id, {"anchor": f"¶{para_h}"})
+    store.stamp_ref_meta(failing.id, {"anchor": f"{para_h}"})
     job = store.insert_ref(
         kind="job", slug=None, title="plan_tick", parent_id=failing.id, meta={}
     )
@@ -2188,7 +2170,7 @@ def test_chunk_connections_and_edit_stats(draft: DraftHandler, hub: Hub) -> None
     draft.put(id="nt", title="T", project=proj)
     title_h = _order(hub, "nt")[0].handle
     draft.put(
-        id="nt", chunk_kind="paragraph", text="A claim.", at={"after": f"¶{title_h}"}
+        id="nt", chunk_kind="paragraph", text="A claim.", at={"after": f"{title_h}"}
     )
     para = next(c for c in _order(hub, "nt") if c.text == "A claim.")
     dref = hub.live_store.get_ref(kind="draft", id="nt")
@@ -2208,9 +2190,31 @@ def test_chunk_connections_and_edit_stats(draft: DraftHandler, hub: Hub) -> None
     assert conns[para.handle][0]["direction"] == "out"
 
     # edit the chunk → an 'edited' event is logged
-    draft.edit(id=f"¶{para.handle}", text="A revised claim.")
+    draft.edit(id=f"{para.handle}", text="A revised claim.")
     stats = hub.live_store.drafts.chunk_edit_stats(dref.id, [para.handle])
     assert stats[para.handle]["edits"] >= 1
+
+
+def test_scoped_chunk_reads_verify_handle_kind(draft: DraftHandler, hub: Hub) -> None:
+    """gr693825: the scoped chunk readers key on ``chunk_id`` — so a
+    foreign-namespace handle (``pe<N>`` where ``N`` is a draft chunk's id)
+    must NOT read that chunk's data back under a false plan address. The
+    handle's kind code is verified against the owning ref's true kind in
+    ``chunk_connections``, ``chunk_edit_stats`` and ``block_views``."""
+    from precis.utils import handle_registry
+
+    proj = _proj(hub)
+    draft.put(id="nt", title="T", project=proj)
+    para = _order(hub, "nt")[0]
+    dref = hub.live_store.get_ref(kind="draft", id="nt")
+    assert dref is not None
+    pe = handle_registry.format_handle("plan", para.chunk_id, chunk=True)
+
+    assert hub.live_store.drafts.chunk_connections(dref.id, [pe]) == {}
+    assert hub.live_store.drafts.chunk_edit_stats(dref.id, [pe]) == {}
+    assert hub.live_store.drafts.block_views(dref.id, [pe]) == {}
+    # … while the same chunk under its own ``dc<N>`` resolves.
+    assert para.dc in hub.live_store.drafts.block_views(dref.id, [para.dc])
 
 
 def test_anchored_todos_groups_by_handle_and_keeps_done(
@@ -2221,7 +2225,7 @@ def test_anchored_todos_groups_by_handle_and_keeps_done(
     thin wrapper) and ``precis_web.draft_links.chunk_links``'s ``flags``
     read — a standalone anchored todo (no project link, no job) is
     otherwise invisible outside the block it's pinned to. Matches the
-    legacy ``¶<handle>`` anchor AND the newer bare ``dc<id>``/handle form,
+    ``dc<id>`` handle anchor form,
     groups by the bare handle, and keeps done/won't-do (clickable, just
     de-emphasised) rather than dropping them."""
     from precis.store.types import Tag
@@ -2230,7 +2234,7 @@ def test_anchored_todos_groups_by_handle_and_keeps_done(
     draft.put(id="nt", title="T", project=proj)
     para_h = _order(hub, "nt")[0].handle
     open_todo = hub.live_store.insert_ref(kind="todo", slug=None, title="tighten this")
-    hub.live_store.stamp_ref_meta(open_todo.id, {"anchor": f"¶{para_h}"})
+    hub.live_store.stamp_ref_meta(open_todo.id, {"anchor": f"{para_h}"})
     done_todo = hub.live_store.insert_ref(kind="todo", slug=None, title="already fixed")
     hub.live_store.stamp_ref_meta(done_todo.id, {"anchor": para_h})  # bare form too
     hub.live_store.add_tag(done_todo.id, Tag.closed("STATUS", "done"))
@@ -2359,13 +2363,15 @@ def test_draft_link_verb_redirects_to_prose(hub: Hub) -> None:
     from precis.runtime import PrecisRuntime
 
     store = hub.live_store
+    DraftHandler(hub=hub).put(id="nt", title="T", project=_proj(hub), text="body")
+    dcs = [c.dc for c in _order(hub, "nt")]
     rt = PrecisRuntime(
         config=PrecisConfig(),
         hub=boot(
             store=store, embedder=make_embedder("mock", dim=store.embedding_dim())
         ),
     )
-    out = rt.dispatch("link", {"kind": "draft", "id": "¶ABC", "target": "¶DEF"})
+    out = rt.dispatch("link", {"kind": "draft", "id": dcs[0], "target": dcs[0]})
     assert "only rel='parent'" in out
     assert "[dc<target>]" in out
 
@@ -2460,7 +2466,7 @@ def test_outline_surfaces_hygiene_debt(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=f"The GFET switches slowly, per [pa{paper.id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -2489,7 +2495,7 @@ def test_hygiene_footer_surfaces_missing_doi(draft: DraftHandler, hub: Hub) -> N
         id="nt",
         chunk_kind="paragraph",
         text=f"Background per [pa{paper.id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -2513,7 +2519,7 @@ def test_hygiene_footer_all_clear_when_dois_validated(
         id="nt",
         chunk_kind="paragraph",
         text=f"Background per [pa{paper.id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -2529,7 +2535,7 @@ def _cite_paper(draft: DraftHandler, hub: Hub, paper_id: int) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=f"Background per [pa{paper_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
 
@@ -2582,7 +2588,7 @@ def test_hygiene_authors_line_silent_when_crossref_or_verified(
         id="nt",
         chunk_kind="paragraph",
         text=f"Per [pa{good.id}] and [pa{hand.id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     assert "authors not yet Crossref-resolved" not in draft.get(id="nt").body
@@ -2834,7 +2840,7 @@ def test_hygiene_view_returns_full_lists_unelided(
         id="nt",
         chunk_kind="paragraph",
         text=prose,
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     # The outline footer still elides — behavior preserved.
@@ -2882,7 +2888,7 @@ def test_hygiene_flags_drifted_cite_with_both_statements(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     dc = _order(hub, "nt")[1].dc
 
@@ -2923,7 +2929,7 @@ def test_hygiene_drift_cleared_by_rewriting_the_citing_chunk(
         id="nt",
         chunk_kind="paragraph",
         text=f"as shown in [{fi}], the effect holds",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     para_h = _order(hub, "nt")[1].handle
 
@@ -2934,7 +2940,7 @@ def test_hygiene_drift_cleared_by_rewriting_the_citing_chunk(
     )
     assert "drifted cite" in draft.get(id="nt", view="hygiene").body
 
-    draft.edit(id=f"¶{para_h}", text=f"as reported in [{fi}], the effect still holds")
+    draft.edit(id=f"{para_h}", text=f"as reported in [{fi}], the effect still holds")
     assert "drifted cite" not in draft.get(id="nt", view="hygiene").body
 
 
@@ -3026,7 +3032,7 @@ def test_dangling_finding_marker_flagged(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text="See [finding #amdursky-azurin-review] and [finding #dahl-cytochrome].",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para_h = _order(hub, "nt")[1].dc
     out = draft.get(id=para_h).body
@@ -3043,7 +3049,7 @@ def test_clean_chunk_has_no_finding_warning(draft: DraftHandler, hub: Hub) -> No
         id="nt",
         chunk_kind="paragraph",
         text="Plain prose with no markers at all.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     para_h = _order(hub, "nt")[1].dc
     out = draft.get(id=para_h).body
@@ -3243,7 +3249,7 @@ def test_chunk_cite_of_retired_source_is_a_tombstone_not_a_hard_block(
         id="nt",
         chunk_kind="paragraph",
         text=f"Carried over from a retired source [{cite}].",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "dc" in r.body  # the write landed
 
@@ -3388,10 +3394,10 @@ def test_edit_retired_or_unknown_chunk_is_typed(draft: DraftHandler, hub: Hub) -
     # Retire it out from under the caller, then edit the now-stale handle.
     hub.live_store.drafts.retire_chunk(para_h)
     with pytest.raises(Gone, match="retired"):
-        draft.edit(id="¶" + para_h, text="new text")
+        draft.edit(id=para_h, text="new text")
     # An unknown / garbage handle → typed NotFound (not the opaque fallback).
     with pytest.raises(NotFound):
-        draft.edit(id="¶zzzznotarealhandle", text="x")
+        draft.edit(id="dc999999999", text="x")
 
 
 def test_edit_text_store_op_typed_errors(store: Store) -> None:
@@ -3653,12 +3659,12 @@ def test_scaffold_edit_unknown_class(draft: DraftHandler, hub: Hub) -> None:
 
 
 def test_scaffold_edit_by_chunk_handle(draft: DraftHandler, hub: Hub) -> None:
-    # scaffold is a draft-level op — a ¶handle inside the draft resolves to
+    # scaffold is a draft-level op — a chunk handle inside the draft resolves to
     # its owning draft, same as authors=/not_abbrev= (``_resolve_draft_any``).
     proj = _proj(hub)
     draft.put(id="via-chunk", title="T", project=proj)
     title_handle = _order(hub, "via-chunk")[0].handle
-    r = draft.edit(id="¶" + title_handle, scaffold="report")
+    r = draft.edit(id=title_handle, scaffold="report")
     assert "scaffolded 5 sections on via-chunk (report)" in r.body
 
 
@@ -3889,9 +3895,7 @@ def test_title_edit_retitles_the_first_heading_not_a_later_one(
     proj = _proj(hub)
     draft.put(id="nt", title="Original Title", project=proj)
     title_h = _order(hub, "nt")[0].handle
-    draft.put(
-        id="nt", chunk_kind="heading", text="Glossary", at={"after": "¶" + title_h}
-    )
+    draft.put(id="nt", chunk_kind="heading", text="Glossary", at={"after": title_h})
     glossary_h = _handle_of(hub, "Glossary")
 
     r = draft.edit(id="nt", title="New Title")
@@ -3899,8 +3903,8 @@ def test_title_edit_retitles_the_first_heading_not_a_later_one(
 
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None and ref.title == "New Title"
-    assert _chunk_text(hub, "¶" + title_h) == "New Title"
-    assert _chunk_text(hub, "¶" + glossary_h) == "Glossary"
+    assert _chunk_text(hub, title_h) == "New Title"
+    assert _chunk_text(hub, glossary_h) == "Glossary"
 
 
 def test_title_edit_refuses_when_root_headings_tie_on_position(
@@ -3919,9 +3923,9 @@ def test_title_edit_refuses_when_root_headings_tie_on_position(
     with hub.live_store.drafts.tx() as conn:
         conn.execute(
             """INSERT INTO chunks
-                 (ref_id, ord, chunk_kind, text, handle, pos, parent_chunk_id)
-               VALUES (%s, %s, 'heading', 'Glossary', %s, %s, NULL)""",
-            (ref.id, 1, "tiedheading1", title_chunk.pos),
+                 (ref_id, ord, chunk_kind, text, pos, parent_chunk_id)
+               VALUES (%s, %s, 'heading', 'Glossary', %s, NULL)""",
+            (ref.id, 1, title_chunk.pos),
         )
 
     with pytest.raises(BadInput, match="ambiguous"):
@@ -4246,15 +4250,13 @@ def test_hygiene_view_on_heading_scopes_to_subtree_and_window_view_is_clear(
     subtree); a window + ladder view is a clear BadInput, not 'unresolvable'."""
     draft.put(id="nt", title="T", project=_proj(hub))
     th = _order(hub, "nt")[0].handle
-    draft.put(
-        id="nt", chunk_kind="heading", text="Introduction", at={"after": "¶" + th}
-    )
+    draft.put(id="nt", chunk_kind="heading", text="Introduction", at={"after": th})
     intro = _handle_of(hub, "Introduction")
     draft.put(
         id="nt",
         chunk_kind="paragraph",
         text="The GFET switches slowly.",
-        at={"into": "¶" + intro, "last": True},
+        at={"into": intro, "last": True},
     )
     intro_dc = next(c.dc for c in _order(hub, "nt") if c.text == "Introduction")
     out = draft.get(id=intro_dc, view="hygiene").body
@@ -4277,15 +4279,13 @@ def test_bare_identifier_hint(draft: DraftHandler, hub: Hub) -> None:
         "See arXiv:hep-th/9901001 for details.",
         "Measured in doi 10.1038/s41586-020-2649-2 originally.",
     ):
-        r = draft.put(
-            id="nt", chunk_kind="paragraph", text=text, at={"after": "¶" + title_h}
-        )
+        r = draft.put(id="nt", chunk_kind="paragraph", text=text, at={"after": title_h})
         assert "bare identifier in prose" in r.body, text
     r = draft.put(
         id="nt",
         chunk_kind="paragraph",
         text="The value rose to 2604.13729 units in 2024.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "bare identifier in prose" not in r.body
 
@@ -4304,7 +4304,7 @@ def test_house_style_write_hint_and_hygiene_view(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text="Level $P_5$ in snake_case.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "house style" not in ok.body
     assert "✓ house style" in draft.get(id="nt", view="hygiene").body
@@ -4313,7 +4313,7 @@ def test_house_style_write_hint_and_hygiene_view(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text="It is **best** — and tailor -- improve.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "⚠ house style" in bad.body
     assert "em_dash at 1:16" in bad.body
@@ -4348,7 +4348,7 @@ def test_sentence_start_identifier_hint_and_hygiene(
         id="nt",
         chunk_kind="paragraph",
         text="The nanobud synthesis works, and precis stores it.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "lowercase identifier" not in ok.body
     assert "lowercase identifier" not in draft.get(id="nt").body
@@ -4357,7 +4357,7 @@ def test_sentence_start_identifier_hint_and_hygiene(
         id="nt",
         chunk_kind="paragraph",
         text="nanobud, the coined fullerene, works. land_slice then ships it.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "sentence opens with lowercase identifier(s): land_slice" in bad.body
 
@@ -4367,33 +4367,35 @@ def test_sentence_start_identifier_hint_and_hygiene(
 
 
 def test_bare_xref_hint(draft: DraftHandler, hub: Hub) -> None:
-    """A ``[¶…]`` cross-ref with no lead-in word warns; 'see'/'section'/
-    ' + (' /',' lead-ins and chained refs are silent."""
+    """A ``[dc…]``/``[¶dc…]`` cross-ref with no lead-in word warns;
+    'see'/'section'/'(' /',' lead-ins and chained refs are silent."""
     proj = _proj(hub)
     draft.put(id="bx", title="T", project=proj)
     title_h = _order(hub, "bx")[0].handle
     title_dc = _order(hub, "bx")[0].dc
 
-    r = draft.put(
-        id="bx",
-        chunk_kind="paragraph",
-        text="Atoms sit within a continuous covalent lattice [¶dc123].",
-        at={"after": "¶" + title_h},
-    )
-    assert "bare cross-ref [¶dc123]" in r.body
-    assert "write 'see [¶…]' or '([¶…])'" in r.body
+    # Both the bare ``dc<N>`` and the sigiled ``¶dc<N>`` forms resolve and
+    # (in docx) render as a numbered cross-ref — both warn when dropped
+    # bare into prose.
+    for xref in (f"[{title_dc}]", f"[¶{title_dc}]"):
+        r = draft.put(
+            id="bx",
+            chunk_kind="paragraph",
+            text=f"Atoms sit within a continuous covalent lattice {xref}.",
+            at={"after": title_h},
+        )
+        assert f"bare cross-ref {xref}" in r.body
+        assert "write 'see [dc…]' or '([dc…])'" in r.body
 
     for ok in (
-        "Atoms sit in a lattice, see [¶dc123].",
-        "Atoms sit in a lattice (see section [¶dc123]).",
-        "Atoms sit in a lattice ([¶dc123]).",
-        "Atoms sit in a lattice, [¶dc123].",
-        "Atoms sit in a lattice, see [¶dc1] and [¶dc2].",
+        f"Atoms sit in a lattice, see [{title_dc}].",
+        f"Atoms sit in a lattice (see section [{title_dc}]).",
+        f"Atoms sit in a lattice ([{title_dc}]).",
+        f"Atoms sit in a lattice, [{title_dc}].",
+        f"Atoms sit in a lattice, see [{title_dc}] and [{title_dc}].",
         f"Atoms sit in Fig. [{title_dc}].",
     ):
-        r2 = draft.put(
-            id="bx", chunk_kind="paragraph", text=ok, at={"after": "¶" + title_h}
-        )
+        r2 = draft.put(id="bx", chunk_kind="paragraph", text=ok, at={"after": title_h})
         assert "bare cross-ref" not in r2.body, ok
 
 
@@ -4723,20 +4725,21 @@ def test_put_chunks_placement(draft: DraftHandler, hub: Hub) -> None:
     assert [c.text for c in _order(hub, "nt")] == ["T", "before", "seed", "root"]
 
 
-def test_put_chunks_resolves_earlier_entry(
-    draft: DraftHandler, hub: Hub, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_put_chunks_resolves_earlier_entry(draft: DraftHandler, hub: Hub) -> None:
+    """One batch, one transaction: a later entry's ``at`` may anchor to a
+    chunk an earlier entry just minted — the heading's ``dc<N>`` is the
+    next ``chunk_id`` the batch allocates."""
     draft.put(id="nt", title="T", project=_proj(hub))
-    handles = iter(["HeadingAnchor", "ChildAnchor"])
-    monkeypatch.setattr("precis.store._draft_ops.new_handle", lambda: next(handles))
+    heading_dc = f"dc{_order(hub, 'nt')[-1].chunk_id + 1}"
     draft.put(
         id="nt",
         chunks=[
             {"text": "Section", "chunk_kind": "heading", "meta": {"level": 2}},
-            {"text": "Child", "at": {"into": "¶HeadingAnchor"}},
+            {"text": "Child", "at": {"into": heading_dc}},
         ],
     )
     _, heading, child = _order(hub, "nt")
+    assert heading.dc == heading_dc
     assert child.parent_chunk_id == heading.chunk_id
 
 

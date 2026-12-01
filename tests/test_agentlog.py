@@ -13,6 +13,8 @@ import pytest
 from precis import agentlog
 from precis.dispatch import Hub
 from precis.handlers.draft import DraftHandler
+from precis.store.types import ChunkInsert
+from precis.utils import handle_registry
 
 
 @pytest.fixture
@@ -207,9 +209,7 @@ def test_draft_edit_attributes_touch_when_env_set(
 
     # Add a paragraph — the handler should attribute it to the run.
     title_h = hub.live_store.drafts.reading_order(ref.id)[0].handle
-    draft.put(
-        id="nt", chunk_kind="paragraph", text="A new para", at={"after": "¶" + title_h}
-    )
+    draft.put(id="nt", chunk_kind="paragraph", text="A new para", at={"after": title_h})
 
     links = hub.live_store.links_for(log_id, direction="out", relation="touched")
     assert len(links) >= 1
@@ -229,7 +229,7 @@ def test_draft_edit_no_touch_without_env(
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
     title_h = hub.live_store.drafts.reading_order(ref.id)[0].handle
-    draft.put(id="nt", chunk_kind="paragraph", text="x", at={"after": "¶" + title_h})
+    draft.put(id="nt", chunk_kind="paragraph", text="x", at={"after": title_h})
     # No agentlog exists, so no touched link anywhere.
     with hub.live_store.pool.connection() as conn:
         row = conn.execute(
@@ -478,7 +478,13 @@ def test_web_list_and_detail_render(draft: DraftHandler, hub: Hub) -> None:
         job_ref_id=999,
     )
     chunk = hub.live_store.drafts.reading_order(ref.id)[0]
-    agentlog.attach_touch(hub.live_store, log_id=log_id, chunk_ids=[chunk.chunk_id])
+    memory = hub.live_store.insert_ref(kind="memory", slug=None, title="Run note")
+    (memory_chunk,) = hub.live_store.chunks.insert_chunks(
+        memory.id, [ChunkInsert(ord=0, text="A touched memory passage.")]
+    )
+    agentlog.attach_touch(
+        hub.live_store, log_id=log_id, chunk_ids=[chunk.chunk_id, memory_chunk.id]
+    )
 
     app = create_app(
         runtime=types.SimpleNamespace(store=hub.live_store),
@@ -494,9 +500,13 @@ def test_web_list_and_detail_render(draft: DraftHandler, hub: Hub) -> None:
         assert "Assembled prompt" in r2.text
         assert "do the thing" in r2.text  # prompt captured
         # the touched chunk links back into the (smartdraft) draft reader,
-        # focused at the chunk by its base58 handle (the classic /drafts reader
-        # was retired; focus_index resolves the base58 form)
+        # focused at the chunk by its dc handle
         assert f"/smartdraft/smoke?focus={chunk.handle}" in r2.text
+        assert f"/r/memory/{memory.id}" in r2.text
+        assert (
+            f"memory:{memory.id} {handle_registry.format_handle('memory', memory.id)}"
+            in r2.text
+        )
 
 
 # ── run-result model attribution (gr514232) ─────────────────────────

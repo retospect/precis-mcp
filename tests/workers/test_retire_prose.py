@@ -71,10 +71,14 @@ def _draft_with(store: Any, text: str) -> tuple[int, str]:
 
 
 def _chunk_text_by_handle(store: Any, handle: str) -> str:
+    from precis.utils import handle_registry
+
+    parsed = handle_registry.parse(handle)
+    assert parsed is not None
     with store.pool.connection() as conn:
         return conn.execute(
-            "SELECT text FROM chunks WHERE handle = %s ORDER BY chunk_id DESC LIMIT 1",
-            (handle,),
+            "SELECT text FROM chunks WHERE chunk_id = %s ORDER BY chunk_id DESC LIMIT 1",
+            (parsed[2],),
         ).fetchone()[0]
 
 

@@ -478,8 +478,9 @@ class TestScope:
 
 
 class TestSkipUnsettled:
+    @pytest.mark.parametrize("anchor_form", ["decimal", "padded", "opaque", "pilcrow"])
     def test_open_change_request_skipped_then_remints_once_resolved(
-        self, store: Store
+        self, store: Store, anchor_form: str
     ) -> None:
         ref_id = _draft_with_chunks(store, name="unsettled", n_paragraphs=1)
         p = next(
@@ -488,6 +489,16 @@ class TestSkipUnsettled:
             if c.chunk_kind == "paragraph"
         )
         anchor = handle_registry.format_handle("draft", p.chunk_id, chunk=True)
+        if anchor_form == "padded":
+            anchor = f"¶Dc00{p.chunk_id}"
+        elif anchor_form in {"opaque", "pilcrow"}:
+            mint = "5BL5xQ"
+            with store.pool.connection() as conn:
+                conn.execute(
+                    "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+                    (mint, p.chunk_id),
+                )
+            anchor = f"¶{mint}" if anchor_form == "pilcrow" else mint
         req = store.insert_ref(
             kind="todo", slug=None, title="fix this", meta={"anchor": anchor}
         )

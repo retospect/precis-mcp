@@ -44,9 +44,8 @@ def _sd_chunk(
     meta: dict[str, object] | None = None,
     parent_chunk_id: int | None = None,
 ) -> SimpleNamespace:
-    handle = f"H{chunk_id:06d}"
     return SimpleNamespace(
-        handle=handle,
+        base58=f"H{chunk_id:06d}",
         dc=handle_registry.format_handle("draft", chunk_id, chunk=True),
         chunk_kind=kind,
         text=text,
@@ -195,10 +194,10 @@ class SmartDraftFakeStore(FakeStore):
         return list(self._chunks)
 
     def block_views(self, ref_id, handles=None):
-        # keyed by handle (matches _build_nodes_uncached's views.get(c.handle))
+        # keyed by dc (matches _build_nodes_uncached's views.get(c.dc))
         return {
-            "H000002": {"summary": "Alpha gist.", "keywords": "alpha"},
-            "H000003": {"summary": "Beta gist.", "keywords": "beta"},
+            "dc2": {"summary": "Alpha gist.", "keywords": "alpha"},
+            "dc3": {"summary": "Beta gist.", "keywords": "beta"},
         }
 
     def fetch_refs_by_ids(self, ids, *, include_deleted=False):
@@ -216,7 +215,7 @@ class SmartDraftFakeStore(FakeStore):
         return [
             DraftReviewRow(
                 chunk_id=2,
-                handle="H000002",
+                handle="dc2",
                 chunk_kind="paragraph",
                 section_chunk_id=1,
                 checker=None,
@@ -227,7 +226,7 @@ class SmartDraftFakeStore(FakeStore):
             ),
             DraftReviewRow(
                 chunk_id=3,
-                handle="H000003",
+                handle="dc3",
                 chunk_kind="paragraph",
                 section_chunk_id=1,
                 checker="human",
@@ -239,7 +238,7 @@ class SmartDraftFakeStore(FakeStore):
         ]
 
     def get_chunk_blob(self, handle):
-        if handle == "H000005":
+        if handle == "dc5":
             return (b"\x89PNG\r\n\x1a\n", "image/png")
         return None
 
@@ -341,7 +340,7 @@ class ReviewMatrixFakeStore(SmartDraftFakeStore):
         ):
             return DraftReviewRow(
                 chunk_id=chunk_id,
-                handle=f"H{chunk_id:06d}",
+                handle=f"dc{chunk_id}",
                 chunk_kind=kind,
                 section_chunk_id=section,
                 checker=checker,
@@ -464,7 +463,7 @@ class CitedBigDraftFakeStore(BigDraftFakeStore):
         return [
             DraftReviewRow(
                 chunk_id=c.chunk_id,
-                handle=c.handle,
+                handle=c.dc,
                 chunk_kind=c.chunk_kind,
                 section_chunk_id=None if c.chunk_kind == "heading" else 1,
                 checker=None,
@@ -728,7 +727,7 @@ def test_smartdraft_full_doc_figure_emits_placeholder_then_media(
     block = _dc_block(r2.text, "dc102")
     assert "<figure" in block
     assert "<img" in block and 'loading="lazy"' in block
-    assert "/drafts/blob/H000102?v=" in block
+    assert "/drafts/blob/dc102?v=" in block
     assert "Fig tail. A chart of results." in block
     assert "<figcaption" in block
 
@@ -1060,7 +1059,7 @@ class ClaimTrustFakeStore(SmartDraftFakeStore):
         return [
             DraftReviewRow(
                 chunk_id=c.chunk_id,
-                handle=c.handle,
+                handle=c.dc,
                 chunk_kind=c.chunk_kind,
                 section_chunk_id=1,
                 checker=None,
@@ -1196,7 +1195,7 @@ class AllHumanReviewedFakeStore(SmartDraftFakeStore):
         return [
             DraftReviewRow(
                 chunk_id=cid,
-                handle=f"H{cid:06d}",
+                handle=f"dc{cid}",
                 chunk_kind="paragraph",
                 section_chunk_id=1,
                 checker="human",
@@ -1251,7 +1250,7 @@ def test_smartdraft_focus_shows_connections_links_and_flags(
 
     def fake_conns(ref_id, handles):
         return {
-            "H000002": [  # chunk 2's base58 (the default focus)
+            "dc2": [  # chunk 2's dc (the default focus)
                 {
                     "relation": "derived-from",
                     "direction": "out",
@@ -1271,7 +1270,7 @@ def test_smartdraft_focus_shows_connections_links_and_flags(
 
     def fake_flags(handles):
         return {
-            "H000002": [{"ref_id": 99, "title": "tighten this claim", "status": "open"}]
+            "dc2": [{"ref_id": 99, "title": "tighten this claim", "status": "open"}]
         }
 
     monkeypatch.setattr(store, "chunk_connections", fake_conns)
@@ -1368,6 +1367,21 @@ def test_smartdraft_request_badge_wont_do_is_neutral_not_done(
     assert "wont-do" in badge.group(2)  # its own state word
     assert "bg-surface-subtle" in badge.group(1)  # neutral, not success green
     assert "bg-success-subtle" not in badge.group(1)
+
+
+def test_smartdraft_focus_accepts_dc_handle(
+    smartdraft_client: TestClient,
+) -> None:
+    """``?focus=dc<id>`` lands on that chunk instead of degrading to the
+    first body chunk."""
+    # dc3 is NOT the default focus (the reader defaults to the first prose
+    # body chunk, dc2) — so the hidden focus field proves the param drove
+    # the resolution, not the fallback.
+    dc3 = handle_registry.format_handle("draft", 3, chunk=True)  # "dc3"
+    r = smartdraft_client.get(f"/smartdraft/sdt?focus={dc3}")
+    assert r.status_code == 200
+    # the resolved focus is chunk 3 — its dc drives the hidden focus field.
+    assert f'name="focus" value="{dc3}"' in r.text
 
 
 def test_smartdraft_focus_accepts_base58_handle(
@@ -1821,7 +1835,7 @@ def test_smartdraft_reader_figure_focus_renders_image_and_clearance_badge(
     # the actual <img> pointed at the blob route (not raw caption text as a
     # <p>) — versioned with the blob's sha256 so a "refresh"-swapped blob
     # busts the browser's 5-minute Cache-Control.
-    assert '<img src="/drafts/blob/H000005?v=fixturesha00"' in body
+    assert '<img src="/drafts/blob/dc5?v=fixturesha00"' in body
     # origin chip + clearance badge (cleared — an "original" blob-backed figure)
     assert ">original<" in body
     assert "✓ cleared" in body
@@ -1846,10 +1860,10 @@ def test_smartdraft_reader_figure_focus_caption_is_inline_editable(
     body = r.text
     # the ✎ trigger, and the shared editor scope wrapping this figure's handle
     assert "✎ edit caption" in body
-    assert "draftEdit('sdt', 'H000005'" in body
+    assert "draftEdit('sdt', 'dc5'" in body
     # …with the block-boundary keys off (the 6th arg), unlike a prose block
     assert re.search(
-        r"draftEdit\('sdt', 'H000005', '[0-9a-f]+', true, false, false\)", body
+        r"draftEdit\('sdt', 'dc5', '[0-9a-f]+', true, false, false\)", body
     )
     # the editing surface is really there (not just the trigger), seeded with
     # the caption text
@@ -1858,11 +1872,11 @@ def test_smartdraft_reader_figure_focus_caption_is_inline_editable(
     # handed (x-show="!editing"), so a scope around the whole block would
     # black out the picture the moment you clicked ✎ and leave you captioning
     # blind. The <img> must therefore render BEFORE the editor scope opens.
-    img = body.index('<img src="/drafts/blob/H000005?v=fixturesha00"')
-    assert img < body.index("draftEdit('sdt', 'H000005'")
+    img = body.index('<img src="/drafts/blob/dc5?v=fixturesha00"')
+    assert img < body.index("draftEdit('sdt', 'dc5'")
     # …and the caption stays a direct child of <figure>, as the element
     # requires — the macro's wrapper <div> goes inside the <figcaption>.
-    assert "<figcaption" in body[img : body.index("draftEdit('sdt', 'H000005'")]
+    assert "<figcaption" in body[img : body.index("draftEdit('sdt', 'dc5'")]
 
 
 def test_smartdraft_collaborate_pane_has_figure_upload_and_clearance_list(
@@ -1880,7 +1894,7 @@ def test_smartdraft_collaborate_pane_has_figure_upload_and_clearance_list(
     assert 'name="file"' in body and 'accept="image/*"' in body
     # the clearance-surfacing list (shared draft_figures.clearance_badge,
     # keyed to the fixture figure's own handle — not the current focus)
-    assert 'action="/drafts/sdt/figure/H000005/permission"' in body
+    assert 'action="/drafts/sdt/figure/dc5/permission"' in body
     assert "Figures · clearance" in body
 
 
@@ -2055,13 +2069,13 @@ def test_smartdraft_links_panel_lists_in_out_edges_and_anchored_flag(
     ``precis_web.draft_links.chunk_links`` data path the classic reader
     assembles from (``store.drafts.chunk_connections`` split by direction +
     ``store.drafts.anchored_todos``)."""
-    store = smartdraft_runtime.store  # default focus = chunk 2, handle H000002
+    store = smartdraft_runtime.store  # default focus = chunk 2, handle dc2
 
     def fake_conns(
         ref_id: object, handles: object
     ) -> dict[str, list[dict[str, object]]]:
         return {
-            "H000002": [
+            "dc2": [
                 {
                     "relation": "derived-from",
                     "direction": "out",
@@ -2081,7 +2095,7 @@ def test_smartdraft_links_panel_lists_in_out_edges_and_anchored_flag(
 
     def fake_flags(handles: object) -> dict[str, list[dict[str, object]]]:
         return {
-            "H000002": [
+            "dc2": [
                 {
                     "ref_id": 99,
                     "title": "tighten this claim",

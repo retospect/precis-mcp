@@ -147,7 +147,7 @@ def figure_export_asset(store: Store, chunk: Any) -> tuple[bytes, str] | None:
         asset = store.drafts.figure_png(canvas_ref_id)
         return (asset[0], "png") if asset is not None else None
 
-    blob = store.drafts.get_chunk_blob(chunk.handle)
+    blob = store.drafts.get_chunk_blob(chunk.dc)
     if blob is not None:
         data, mime = blob
         mime = (mime or "").split(";", 1)[0].strip()
@@ -165,7 +165,7 @@ def figure_asset_is_rasterised_vector(store: Store, chunk: Any) -> bool:
     width, so a resolution check does not apply to it."""
     if store.drafts.figure_canvas_ref(chunk.chunk_id) is not None:
         return True
-    blob = store.drafts.get_chunk_blob(chunk.handle)
+    blob = store.drafts.get_chunk_blob(chunk.dc)
     if blob is None:
         return False
     return (blob[1] or "").split(";", 1)[0].strip() == "image/svg+xml"
@@ -219,7 +219,7 @@ def resolve_figure_source(store: Store, chunk: Any) -> FigureSource:
         return FigureSource(
             medium="graph" if is_graph else "blob",
             render=RenderSpec(
-                mode="image", url=f"/drafts/blob/{chunk.handle}?v={blob_sha[:12]}"
+                mode="image", url=f"/drafts/blob/{chunk.dc}?v={blob_sha[:12]}"
             ),
             cleared=ok,
             reason=reason,

@@ -1935,7 +1935,7 @@ class DraftHandler(Handler):
             # between scoping and this write raises BadInput instead of
             # silently clobbering it (gr176088).
             res = self.store.drafts.edit_text(
-                c.handle, new_text, base_sha=content_sha(c.text or "")
+                c.dc, new_text, base_sha=content_sha(c.text or "")
             )
             if res is not None:
                 # One write, one facts budget — shared across chunks so
@@ -2638,7 +2638,7 @@ class DraftHandler(Handler):
             handle = at[key]
             if not isinstance(handle, str) or not handle.strip():
                 raise BadInput(f"at[{key!r}] must be a chunk handle", next=nxt)
-            anchor = self.store.drafts.get_draft_chunk(handle.removeprefix("¶"))
+            anchor = self.store.drafts.get_draft_chunk(handle)
             if (
                 anchor is None
                 or anchor.ref_id != ref_id
@@ -4036,8 +4036,7 @@ class DraftHandler(Handler):
                 body=f"updated {ref.slug or ref.id} meta: {', '.join(sorted(meta_patch))}"
             )
         handle = self._require_chunk_id(id, verb="edit")
-        # Normalize a ``dc<id>`` address to the legacy base-58 anchor the
-        # store mutators still key on; the agent-facing emit uses ``.dc``.
+        # The store mutators key on the universal ``dc<id>`` handle.
         _base = self.store.drafts.get_draft_chunk(handle)
         if _base is None:
             raise NotFound(
@@ -4046,7 +4045,7 @@ class DraftHandler(Handler):
                 "chunk handles",
             )
         self._refuse_if_machine_owned(int(_base.ref_id))
-        handle = _base.handle
+        handle = _base.dc
         # dry_run previews the text-mutation paths (find-replace / rewrite,
         # handled below) AND the table-chunk data paths (handed to
         # ``_edit_table`` just below, which renders its own diff/full
@@ -4331,7 +4330,7 @@ class DraftHandler(Handler):
                         "text='')  # delete the span"
                     ),
                 )
-            prior = self.store.drafts.get_draft_chunk(str(handle).lstrip("¶"))
+            prior = self.store.drafts.get_draft_chunk(str(handle))
             old_text = prior.text if prior else ""
             if find not in old_text:
                 raise NotFound(
@@ -4420,7 +4419,7 @@ class DraftHandler(Handler):
             # Capture the prior text *before* the rewrite so the abbrev
             # hints fire only on what this edit introduced (not on
             # acronyms already living in the chunk — the MOF re-nag).
-            prior = self.store.drafts.get_draft_chunk(str(handle).lstrip("¶"))
+            prior = self.store.drafts.get_draft_chunk(str(handle))
             old_text = prior.text if prior else ""
             if dry_mode is not None:
                 return self._render_draft_dry_run(
@@ -4562,7 +4561,7 @@ class DraftHandler(Handler):
             # (registry home, stale base_sha, non-prose span) against the
             # locked rows and writes nothing.
             self.store.drafts.replace_block_content(
-                chunk.handle,
+                chunk.dc,
                 new_raw,
                 base_sha=base_sha,
                 source=source,
@@ -4585,7 +4584,7 @@ class DraftHandler(Handler):
                 old_shown = old_text
             return self._render_draft_dry_run(chunk.dc, old_shown, shown, mode=dry_mode)
         block, n_retired, inserted, span_sha = self.store.drafts.replace_block_content(
-            chunk.handle, new_raw, base_sha=base_sha, source=source
+            chunk.dc, new_raw, base_sha=base_sha, source=source
         )
         self.sync_draft_links(int(block.ref_id))
         self._attribute_touch([block.chunk_id, *(c.chunk_id for c in inserted)])
@@ -4741,7 +4740,7 @@ class DraftHandler(Handler):
             )
         self._refuse_if_machine_owned(int(chunk.ref_id))
         self.store.drafts.retire_chunk(
-            chunk.handle,
+            chunk.dc,
             mode=mode,
             source={"actor": "draft-delete", "reason": r} if r else None,
         )
@@ -4768,7 +4767,7 @@ class DraftHandler(Handler):
             ref_id=ref_id,
             chunk_kind=chunk_kind,
             text="",
-            at={"after": f"¶{after_handle}"},
+            at={"after": after_handle},
         )
         self._attribute_touch([c.chunk_id for c in chunks])
         return chunks[0]
@@ -4794,7 +4793,7 @@ class DraftHandler(Handler):
             ref_id=ref_id,
             chunk_kind=tail_kind,
             text=after,
-            at={"after": f"¶{handle}"},
+            at={"after": handle},
             split=False,
         )[0]
         self.sync_draft_links(ref_id)
@@ -6789,7 +6788,7 @@ class DraftHandler(Handler):
                 if c.depth > skip_below:
                     continue
                 skip_below = None
-            v = views.get(c.handle, {})
+            v = views.get(c.dc, {})
             gloss = v.get("summary") or v.get("keywords") or ""
             if not gloss:
                 gloss = c.text.splitlines()[0] if c.text else ""
@@ -6942,7 +6941,7 @@ class DraftHandler(Handler):
             spans.append((i, end, heads, nbytes))
 
         def _summary(c: Any) -> str:
-            v = views.get(c.handle, {})
+            v = views.get(c.dc, {})
             g = v.get("summary") or v.get("keywords") or ""
             if not g:
                 g = c.text.splitlines()[0] if c.text else ""
@@ -7726,7 +7725,7 @@ class DraftHandler(Handler):
         meta = chunk.meta or {}
         render = meta.get("render")
         if not isinstance(render, dict):
-            blob = self.store.drafts.get_chunk_blob(chunk.handle)
+            blob = self.store.drafts.get_chunk_blob(chunk.dc)
             size = f"{len(blob[0]):,} bytes {blob[1]}" if blob else "no image blob"
             return Response(
                 body=(
@@ -7741,7 +7740,7 @@ class DraftHandler(Handler):
         outcome = render_figure_chunk(self.store, chunk.chunk_id)
         if outcome.ok:
             self.store.drafts.clear_render_pending(chunk.chunk_id)
-            blob = self.store.drafts.get_chunk_blob(chunk.handle)
+            blob = self.store.drafts.get_chunk_blob(chunk.dc)
             size = f"{len(blob[0]):,} bytes {blob[1]}" if blob else "no blob"
             state = (
                 "was render-pending/stale"

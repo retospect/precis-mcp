@@ -93,7 +93,7 @@ only at `fisheye` and up.
 
 | Family | Kinds | `fisheye` shows | `fisheye+1hop` adds |
 |---|---|---|---|
-| Tree | `draft`, `plan` — **section handles** `dc<id>` / `pe<id>` / `¶…` | the reading-order span under the ancestor heading | stored links under their section (Cited / Cross-refs / Notes / Claims), the focused section first and in full; the 1-hop ring keeps body-mined refs and links on sections outside the span |
+| Tree | `draft`, `plan` — **section handles** `dc<id>` / `pe<id>` | the reading-order span under the ancestor heading | stored links under their section (Cited / Cross-refs / Notes / Claims), the focused section first and in full; the 1-hop ring keeps body-mined refs and links on sections outside the span |
 | Document | `paper`, `patent`, `datasheet`, `cfp`, `edgar`, `web`, `youtube` — whole handle or chunk handle | whole: the cluster map; chunk: the split within its cluster | links under their attachment — whole-record links under the header, chunk links under their chunk row (focused chunk first and in full); the 1-hop ring holds only links on chunks the eye didn't display |
 | Link | everything else with a handle — `memory`, `finding`, `quest`, `todo`, `taxon`, `concept`, `component`, `structure`, `gripe`, `folder`, `job`, `websearch`, `perplexity-*`, … | the card (title → gist → body) | the link neighborhood by ring |
 | Skill | `skill` (`sk:<slug>` or a section `sk:<slug>~N`) | whole: the **section map** — one `~N` row per H2, never the body; section: the reading-order span | the wikilink ring — `see-also` out, `see-also-by` in |

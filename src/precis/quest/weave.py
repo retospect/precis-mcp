@@ -108,22 +108,20 @@ def _ord_for_chunk_id(store: Store, chunk_id: int) -> int:
 
 
 def _find_woven_body(store: Store, heading_chunk_id: int) -> tuple[str, str] | None:
-    """The ``(legacy handle, content_sha)`` of the heading's marked
+    """The ``(dc<id> handle, content_sha)`` of the heading's marked
     ``weave_body`` child, or ``None`` if this section has never been
-    woven. The **legacy** ``¶`` handle (``chunks.handle``) — ``edit_text``
-    keys on that, not the universal ``dc<id>`` display handle (mirrors
-    ``quest.dossier``'s same note). The ``content_sha`` lets the caller
-    pass ``base_sha=`` on re-weave so a concurrent edit isn't silently
-    clobbered (rung 6d-2 review fix)."""
+    woven. The ``content_sha`` lets the caller pass ``base_sha=`` on
+    re-weave so a concurrent edit isn't silently clobbered (rung 6d-2
+    review fix)."""
     with store.pool.connection() as conn:
         row = conn.execute(
-            """SELECT handle, content_sha FROM chunks
+            """SELECT chunk_id, content_sha FROM chunks
                 WHERE parent_chunk_id = %s AND retired_at IS NULL
                   AND meta->>'weave_body' = 'true'
                 ORDER BY pos COLLATE "C" ASC LIMIT 1""",
             (heading_chunk_id,),
         ).fetchone()
-    return None if row is None else (str(row[0]), str(row[1]))
+    return None if row is None else (f"dc{int(row[0])}", str(row[1]))
 
 
 def _drop_matching_topic_tags(

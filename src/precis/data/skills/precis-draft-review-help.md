@@ -85,8 +85,8 @@ to rebuild their original section or list. If you read a child first,
 follow the pointer to its retired parent. A cascade recipe includes only
 the chunks retired by that event.
 
-`delete` reads its granularity off the id: a chunk address (`dc<id>` /
-`¶<base58>`) retires that chunk, a **ref-level** id (the slug, or the
+`delete` reads its granularity off the id: a chunk address (`dc<id>`)
+retires that chunk, a **ref-level** id (the slug, or the
 numeric ref id) soft-deletes the **whole document** — ref plus every
 chunk, one transaction, recoverable. The owning project todo is left
 intact: that deletes the document, not the project.

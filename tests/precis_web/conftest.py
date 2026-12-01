@@ -810,6 +810,32 @@ class FakeStore(_FakeStoreBase):
         slug = getattr(ref, "slug", None)
         return ResolvedHandle(ref_id=pk, kind=kind, public_id=slug or str(pk))
 
+    def resolve_chunk_token(self, token, *, conn: Any = None):
+        """Fake mirror of ``DraftStore.resolve_chunk_token``'s
+        universal-first precedence (gr693825): a ``dc<N>`` decimal
+        address → its draft chunk; any other well-formed handle → the
+        live ``resolve_handle`` target; only then the opaque-mint
+        fallback (``get_draft_chunk``'s handle-column lookup) — so a
+        legacy mint colliding with the decimal grammar can never outrank
+        the live handle."""
+        from precis.utils import handle_registry
+
+        get_chunk = getattr(self, "get_draft_chunk", None)
+        tok = str(token).strip()
+        if tok.startswith("¶"):
+            tok = tok[1:]
+        parsed = handle_registry.parse(tok)
+        if parsed is not None:
+            kind, is_chunk, pk = parsed
+            if is_chunk and kind == "draft" and get_chunk is not None:
+                chunk = get_chunk(tok)
+                if chunk is not None:
+                    return chunk
+            resolved = self.resolve_handle(tok)
+            if resolved is not None:
+                return resolved
+        return get_chunk(tok) if get_chunk is not None else None
+
     @contextmanager
     def tx(self):
         # Write-path transaction (alert dismiss route). The empty-result

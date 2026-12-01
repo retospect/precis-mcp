@@ -256,7 +256,7 @@ def test_refresh_swaps_blob_and_snapshot(
         f"/drafts/{ref.slug}/figure/{fig.handle}/refresh", follow_redirects=False
     )
     assert r.status_code == 303
-    assert r.headers["location"] == f"/drafts/{ref.slug}#c-{fig.handle}"
+    assert r.headers["location"] == f"/drafts/{ref.slug}?focus={fig.handle}"
 
     blob = store.drafts.get_chunk_blob(fig.handle)
     assert blob is not None

@@ -60,7 +60,7 @@ def test_pc_cite_hints_grounded_hub(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=f"On-currents are strong [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     hub_handle = handle_registry.format_handle("finding", out["hub_ref_id"])
@@ -90,7 +90,7 @@ def test_pc_cite_hint_via_edit(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text="A placeholder sentence.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     dc = "dc" + str(_order(hub, "nt")[-1].chunk_id)
 
@@ -134,7 +134,7 @@ def test_pc_cite_many_to_many_lists_both_hubs(draft: DraftHandler, hub: Hub) -> 
         id="nt",
         chunk_kind="paragraph",
         text=f"Both effects are reported [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     hub_a_handle = handle_registry.format_handle("finding", out_a["hub_ref_id"])
@@ -174,7 +174,7 @@ def test_pc_cite_hint_clean_hub_has_no_posture_marker(
         id="nt",
         chunk_kind="paragraph",
         text=f"On-currents are strong [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     hub_handle = handle_registry.format_handle("finding", out["hub_ref_id"])
@@ -216,7 +216,7 @@ def test_pc_cite_hint_marks_refuted_hub(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=f"Some effect is claimed [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     hub_handle = handle_registry.format_handle("finding", out["hub_ref_id"])
@@ -260,7 +260,7 @@ def test_pc_cite_hint_marks_disputed_hub(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=f"Z reportedly accelerates W [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     hub_handle = handle_registry.format_handle("finding", out["hub_ref_id"])
@@ -280,7 +280,7 @@ def test_pc_cite_no_hub_emits_no_hint(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="paragraph",
         text=f"A claim with no hub yet [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     assert "taproot" not in r.body
@@ -321,7 +321,7 @@ def test_pc_cite_only_hubs_pinned_to_that_chunk(draft: DraftHandler, hub: Hub) -
         id="nt",
         chunk_kind="paragraph",
         text=f"Claim from passage one [pc{chunk1}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert f"pc{chunk1} grounds claim hub [{hub_a}]" in r.body
     assert f"[{hub_b}]" not in r.body
@@ -330,7 +330,7 @@ def test_pc_cite_only_hubs_pinned_to_that_chunk(draft: DraftHandler, hub: Hub) -
         id="nt",
         chunk_kind="paragraph",
         text=f"Claim from passage three [pc{chunk3}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert "taproot" not in r.body
     assert "grounds claim hub" not in r.body
@@ -339,7 +339,7 @@ def test_pc_cite_only_hubs_pinned_to_that_chunk(draft: DraftHandler, hub: Hub) -
         id="nt",
         chunk_kind="paragraph",
         text=f"Claim from the whole paper [pa{paper}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
     assert f"paper [pa{paper}] grounds claim hub" in r.body
     assert f"[{hub_a}]" in r.body
@@ -368,7 +368,7 @@ def test_outline_scoreboard_present_when_hub_grounded(
         id="nt",
         chunk_kind="paragraph",
         text=f"On-currents are strong [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -396,7 +396,7 @@ def test_outline_scoreboard_skips_figure_caption_credit(
         id="nt",
         chunk_kind="figure",
         text=f"Transfer curves of a top-gated device. Reproduced from [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -414,7 +414,7 @@ def test_outline_scoreboard_absent_when_no_hub(draft: DraftHandler, hub: Hub) ->
         id="nt",
         chunk_kind="paragraph",
         text=f"A claim with no hub yet [pc{chunk_id}].",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -499,7 +499,7 @@ def test_hygiene_flags_refuted_disputed_but_not_clean_cited_hub(
             f"See [{refuted_h}], [{disputed_h}], and [{clean_h}] for "
             "the state of the art."
         ),
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body
@@ -540,7 +540,7 @@ def test_hygiene_silent_when_every_cited_hub_is_clean(
         id="nt",
         chunk_kind="paragraph",
         text=f"See [{clean_h}] for background.",
-        at={"after": "¶" + th},
+        at={"after": th},
     )
 
     out = draft.get(id="nt").body

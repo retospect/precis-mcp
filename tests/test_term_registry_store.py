@@ -154,7 +154,7 @@ def test_defined_abbrevs_inline_pair_unaffected_by_stripping(
         id="nt",
         chunk_kind="paragraph",
         text="We use Fourier Transform Infrared (FTIR) here.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     abbrevs = hub.live_store.drafts.defined_abbrevs(ref_id)
     assert abbrevs["FTIR"] == "Fourier Transform Infrared"
@@ -167,7 +167,7 @@ def test_defined_terms_explicit_wins_over_inline(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text="We use polyethyleneimine (PEI) here.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     draft.put(
         id="nt", chunk_kind="term", text="a different expansion", meta={"short": "PEI"}
@@ -399,7 +399,7 @@ def test_defined_abbrevs_drops_ignored_tokens(draft: DraftHandler, hub: Hub) -> 
         id="nt",
         chunk_kind="paragraph",
         text="We use Fourier Transform Infrared (FTIR) here.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "FTIR" in hub.live_store.drafts.defined_abbrevs(ref_id)
     hub.live_store.drafts.add_abbrev_ignore(ref_id, ["FTIR"])
@@ -441,7 +441,7 @@ def test_defined_terms_drops_ignored_inline_pair(draft: DraftHandler, hub: Hub) 
         id="nt",
         chunk_kind="paragraph",
         text="We use Fourier Transform Infrared (FTIR) here.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     assert "FTIR" in hub.live_store.drafts.defined_terms(ref_id)
     hub.live_store.drafts.add_abbrev_ignore(ref_id, ["FTIR"])
@@ -461,7 +461,7 @@ def test_is_abbrev_unsilences_inline_pair_and_hint(
         id="nt",
         chunk_kind="paragraph",
         text="We use Fourier Transform Infrared (FTIR) here.",
-        at={"after": "¶" + title_h},
+        at={"after": title_h},
     )
     draft.edit(id="nt", not_abbrev=["FTIR"])
     assert "FTIR" not in hub.live_store.drafts.defined_abbrevs(ref_id)

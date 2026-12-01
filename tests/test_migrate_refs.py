@@ -7,8 +7,10 @@ rewrite core is the risky part of the migration.
 
 from __future__ import annotations
 
+import pytest
+
 from precis.cli import migrate_refs
-from precis.utils import handle_registry
+from precis.utils import handle_registry, mentions
 from tests.conftest import id_of
 
 
@@ -27,83 +29,84 @@ def _rw(text):
 
 
 def test_bare_kind_ref_becomes_handle() -> None:
-    out, ch = _rw("as shown in memory:6184, the effect holds")
+    out, ch, _ = _rw("as shown in memory:6184, the effect holds")
     assert out == "as shown in [me6184], the effect holds"
     assert ch == [("memory:6184", "[me6184]")]
 
 
 def test_authoring_link_collapses_to_handle() -> None:
-    out, _ = _rw("provenance [[memory:6184]] here")
+    out, _, _ = _rw("provenance [[memory:6184]] here")
     assert out == "provenance [me6184] here"
 
 
 def test_display_link_target_rewrites_text_preserved() -> None:
-    out, _ = _rw("see [the note](memory:6184) now")
+    out, _, _ = _rw("see [the note](memory:6184) now")
     assert out == "see [the note](me6184) now"
 
 
 def test_pilcrow_bare_bracket_becomes_dc() -> None:
-    out, _ = _rw("compare [¶abc123] above")
+    out, _, _ = _rw("compare [¶abc123] above")
     assert out == "compare [dc41] above"
 
 
 def test_pilcrow_display_link_becomes_dc() -> None:
-    out, _ = _rw("compare [the intro](¶abc123)")
+    out, _, _ = _rw("compare [the intro](¶abc123)")
     assert out == "compare [the intro](dc41)"
 
 
 def test_paper_mention_left_as_citation() -> None:
-    out, ch = _rw("per paper:kong24 and paper:smith2024~3")
+    out, ch, unres = _rw("per paper:kong24 and paper:smith2024~3")
     assert out == "per paper:kong24 and paper:smith2024~3"
-    assert ch == []
+    assert ch == [] and unres == []
 
 
 def test_section_citation_left_untouched() -> None:
-    out, ch = _rw("as in [§kong24~3] and [§smith2024]")
+    out, ch, unres = _rw("as in [§kong24~3] and [§smith2024]")
     assert out == "as in [§kong24~3] and [§smith2024]"
-    assert ch == []
+    assert ch == [] and unres == []
 
 
 def test_unresolvable_mention_stays_legacy() -> None:
     # ``time:30`` over-fires the kind:ref regex but isn't an allowlist
-    # kind; ``memory:9999`` is an allowlist kind that doesn't resolve.
-    out, ch = _rw("at time:30 see memory:9999")
+    # kind; ``memory:9999`` is an allowlist kind that doesn't resolve —
+    # reported unresolved, left in place.
+    out, ch, unres = _rw("at time:30 see memory:9999")
     assert out == "at time:30 see memory:9999"
-    assert ch == []
+    assert ch == [] and unres == ["memory:9999"]
 
 
 def test_already_migrated_handle_is_idempotent() -> None:
-    out, ch = _rw("see [me6184] and [dc41]")
+    out, ch, unres = _rw("see [me6184] and [dc41]")
     assert out == "see [me6184] and [dc41]"
-    assert ch == []
+    assert ch == [] and unres == []
 
 
 def test_url_display_link_untouched() -> None:
-    out, _ = _rw("[DDG](https://duckduckgo.com)")
+    out, _, _ = _rw("[DDG](https://duckduckgo.com)")
     assert out == "[DDG](https://duckduckgo.com)"
 
 
 def test_chunk_addressed_mention_left_alone() -> None:
     # a ~chunk suffix has no bare-handle form, so it stays legacy.
-    out, ch = _rw("see memory:6184~2 there")
+    out, ch, _ = _rw("see memory:6184~2 there")
     assert out == "see memory:6184~2 there"
     assert ch == []
 
 
 def test_dangling_pilcrow_stays_legacy() -> None:
-    out, ch = _rw("compare [¶missing]")
+    out, ch, unres = _rw("compare [¶missing]")
     assert out == "compare [¶missing]"
-    assert ch == []
+    assert ch == [] and unres == ["[¶missing]"]
 
 
 def test_kind_resolves_to_actual_kind() -> None:
     # written ``memory:kong24`` but the row is really a finding → fi42.
-    out, _ = _rw("see memory:kong24 here")
+    out, _, _ = _rw("see memory:kong24 here")
     assert out == "see [fi42] here"
 
 
 def test_mixed_forms_in_one_body() -> None:
-    out, ch = _rw(
+    out, ch, _ = _rw(
         "see memory:6184, [[todo:7]], [¶abc123], paper:kong24 and [§kong24~1]"
     )
     assert out == "see [me6184], [td7], [dc41], paper:kong24 and [§kong24~1]"
@@ -162,7 +165,15 @@ def test_scan_and_apply_draft(hub) -> None:
     proj = store.insert_ref(kind="todo", slug=None, title="Proj").id
     draft.put(id="nt", title="T", project=proj)
     ref = store.get_ref(kind="draft", id="nt")
-    title_h = store.drafts.reading_order(ref.id)[0].handle  # legacy base-58
+    title = store.drafts.reading_order(ref.id)[0]
+    # New chunks mint no base-58 handle — forge the stored anchor a
+    # pre-retirement row carries.
+    title_h = "t1tAb58"
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunks SET handle = %s WHERE chunk_id = %s",
+            (title_h, title.chunk_id),
+        )
     draft.put(
         id="nt",
         chunk_kind="paragraph",
@@ -176,7 +187,7 @@ def test_scan_and_apply_draft(hub) -> None:
         "draft", _chunk_id(store, title_h), chunk=True
     )
     plan = {c.ident: c.new for c in found}
-    assert plan[para.handle] == f"see [{me}] and [{dc_title}]"
+    assert plan[para.dc] == f"see [{me}] and [{dc_title}]"
 
     for c in found:
         store.drafts.edit_text(c.ident, c.new, source={"tool": "migrate-refs"})
@@ -192,3 +203,73 @@ def _chunk_id(store, base58):
                 "SELECT chunk_id FROM chunks WHERE handle = %s", (base58,)
             ).fetchone()[0]
         )
+
+
+def _draft_chunk(hub, name: str, text: str = "x"):
+    from precis.handlers.draft import DraftHandler
+
+    store = hub.store
+    proj = store.insert_ref(kind="todo", slug=None, title="Proj").id
+    DraftHandler(hub=hub).put(id=name, title="T", project=proj)
+    ref = store.get_ref(kind="draft", id=name)
+    return store, store.drafts.reading_order(ref.id)[0]
+
+
+def _set_handle(store, chunk_id: int, handle: str) -> None:
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunks SET handle = %s WHERE chunk_id = %s", (handle, chunk_id)
+        )
+
+
+def test_resolver_legacy_handle_shadowing_missing_decimal_target(hub) -> None:
+    """``Dc<n>`` parses as the decimal grammar but names no live chunk ``n``;
+    the kept ``chunks.handle`` fallback must still convert it."""
+    store, title = _draft_chunk(hub, "shadow")
+    missing = title.chunk_id + 900000
+    legacy = f"Dc{missing}"
+    _set_handle(store, title.chunk_id, legacy)
+    _, resolve_chunk = migrate_refs._make_resolvers(store)
+    assert resolve_chunk(legacy) == f"dc{title.chunk_id}"
+
+
+def test_resolver_live_decimal_handle_is_kept(hub) -> None:
+    store, title = _draft_chunk(hub, "livedc")
+    resolve_record, resolve_chunk = migrate_refs._make_resolvers(store)
+    assert resolve_chunk(f"dc{title.chunk_id}") == f"dc{title.chunk_id}"
+    rewritten, _, misses = migrate_refs.rewrite(
+        f"see [¶Dc000{title.chunk_id}]",
+        resolve_record=resolve_record,
+        resolve_chunk=resolve_chunk,
+    )
+    assert not misses
+    assert rewritten == f"see [dc{title.chunk_id}]"
+    assert mentions.BARE_BRACKET_REF_PATTERN.search(rewritten)
+
+
+def test_resolver_skips_retired_chunk_anchor(hub) -> None:
+    store, title = _draft_chunk(hub, "retd")
+    _set_handle(store, title.chunk_id, "t1Retired")
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chunks SET retired_at = now() WHERE chunk_id = %s",
+            (title.chunk_id,),
+        )
+    _, resolve_chunk = migrate_refs._make_resolvers(store)
+    assert resolve_chunk("t1Retired") is None
+
+
+def test_batch_limit_only_counts_rewrites(capsys: pytest.CaptureFixture[str]) -> None:
+    unresolved = migrate_refs.Change("dc1", "old", "old", [], ["[¶missing]"])
+    first = migrate_refs.Change("dc2", "old", "new", [("old", "new")], [])
+    second = migrate_refs.Change("dc3", "old", "new", [("old", "new")], ["[¶other]"])
+
+    batch, misses = migrate_refs._plan_batch(
+        "draft chunks", [unresolved, first, second], 1
+    )
+
+    assert batch == [first]
+    assert misses == 2
+    report = capsys.readouterr().err
+    assert "1 to rewrite" in report
+    assert "2 unresolved references across 2 items" in report

@@ -262,11 +262,11 @@ def _ensure_ledger_chunk_for_ref(store: Store, dossier_id: int) -> str:
     chunks = store.drafts.reading_order(dossier_id)
     found = _find_pinned_chunk(chunks, "ledger")
     if found is not None:
-        return str(found.handle)
+        return str(found.dc)
     created = store.drafts.add_chunks(
         ref_id=dossier_id, chunk_kind="paragraph", text=_LEDGER_SEED, split=False
     )
-    handle = str(created[0].handle)
+    handle = str(created[0].dc)
     store.drafts.patch_chunk_meta(handle, {"pinned": "ledger"})
     return handle
 
@@ -280,14 +280,14 @@ def _ensure_frontier_tree_chunk_for_ref(store: Store, dossier_id: int) -> str:
     chunks = store.drafts.reading_order(dossier_id)
     found = _find_pinned_chunk(chunks, _FRONTIER_TREE_PINNED)
     if found is not None:
-        return str(found.handle)
+        return str(found.dc)
     created = store.drafts.add_chunks(
         ref_id=dossier_id,
         chunk_kind="paragraph",
         text=_FRONTIER_TREE_SEED,
         split=False,
     )
-    handle = str(created[0].handle)
+    handle = str(created[0].dc)
     store.drafts.patch_chunk_meta(handle, {"pinned": _FRONTIER_TREE_PINNED})
     return handle
 
@@ -357,8 +357,19 @@ def ensure_dossier(store: Store, owner_id: int, *, title: str | None = None) -> 
     return int(ref.id)
 
 
+def _chunk_pk(handle: str) -> int:
+    """A draft chunk's ``dc<id>`` handle → its ``chunk_id``."""
+    from precis.utils import handle_registry
+
+    parsed = handle_registry.parse(str(handle).strip())
+    if parsed is None or not parsed[1]:
+        raise AssertionError(f"chunk handle {handle!r} is not a dc address")
+    return parsed[2]
+
+
 def _chunk_ord(store: Store, ref_id: int, handle: str) -> int:
-    """The integer ``chunks.ord`` for ``handle`` — the identity
+    """The integer ``chunks.ord`` for ``handle`` (a ``dc<id>`` address) —
+    the identity
     :meth:`TagsMixin.add_tag`'s ``pos=`` addresses (it resolves ``(ref_id,
     pos)`` straight to ``chunks.ord``, confirmed against
     ``_resolve_chunk_id``/``_lookup_chunk_id`` in ``store/_tags_ops.py`` /
@@ -372,8 +383,8 @@ def _chunk_ord(store: Store, ref_id: int, handle: str) -> int:
     ``workers/classify.py``'s claim query)."""
     with store.pool.connection() as conn:
         row = conn.execute(
-            "SELECT ord FROM chunks WHERE ref_id = %s AND handle = %s",
-            (ref_id, handle),
+            "SELECT ord FROM chunks WHERE ref_id = %s AND chunk_id = %s",
+            (ref_id, _chunk_pk(handle)),
         ).fetchone()
     assert row is not None, f"chunk handle {handle!r} not found on ref {ref_id}"
     return int(row[0])
@@ -430,8 +441,8 @@ def _write_node_chunk(
     meta: dict[str, Any] = {"pinned": _LEDGER_NODE_PINNED}
     if parent_unresolved:
         meta["parent_unresolved"] = parent_unresolved
-    store.drafts.patch_chunk_meta(chunk.handle, meta)
-    ord_ = _chunk_ord(store, dossier_id, chunk.handle)
+    store.drafts.patch_chunk_meta(chunk.dc, meta)
+    ord_ = _chunk_ord(store, dossier_id, chunk.dc)
     store.add_tag(
         dossier_id, Tag.closed("ATTEMPT", status), pos=ord_, replace_prefix=True
     )
@@ -464,7 +475,7 @@ def _node_children(
                 text=c.text,
                 status=statuses.get(c.chunk_id, "open"),
                 children=[],
-                handle=str(c.handle),
+                handle=str(c.dc),
             ),
             c.chunk_id,
         )
@@ -506,7 +517,7 @@ def _materialize_legacy_forest(
                 created = _write_node_chunk(
                     store, dossier_id, parent_handle, n.text, n.status
                 )
-                handle, chunk_id = str(created.handle), created.chunk_id
+                handle, chunk_id = str(created.dc), created.chunk_id
             walk(handle, chunk_id, n.children)
 
     walk(container_handle, container_chunk_id, forest)
@@ -530,11 +541,9 @@ def _migrate_legacy_ledger(store: Store, dossier_id: int, container: Any) -> Non
     forest = _parse_ledger(container.text)
     if forest:
         _materialize_legacy_forest(
-            store, dossier_id, str(container.handle), container.chunk_id, forest
+            store, dossier_id, str(container.dc), container.chunk_id, forest
         )
-    store.drafts.edit_text(
-        container.handle, "", source={"reason": "quest-ledger-migrate"}
-    )
+    store.drafts.edit_text(container.dc, "", source={"reason": "quest-ledger-migrate"})
 
 
 def _load_ledger_nodes(
@@ -612,7 +621,7 @@ def _nodes_from_chunks(
             text=c.text,
             status=statuses.get(c.chunk_id, "open"),
             children=[],
-            handle=str(c.handle),
+            handle=str(c.dc),
             seq=c.chunk_id,
             parent_unresolved=(c.meta or {}).get("parent_unresolved") or None,
         )
@@ -1098,7 +1107,7 @@ def rewrite_dossier(store: Store, owner_id: int, markdown: str) -> int:
     ledger_handle = _ensure_ledger_chunk_for_ref(store, did)
     paragraphs = _split_narrative_paragraphs(markdown)
     for c in old_body:
-        store.drafts.retire_chunk(c.handle, source={"reason": "quest-tick"})
+        store.drafts.retire_chunk(c.dc, source={"reason": "quest-tick"})
     for p in paragraphs:
         store.drafts.add_chunks(
             ref_id=did,
@@ -1182,11 +1191,11 @@ def _ensure_dialectic_chunk_for_ref(store: Store, dossier_id: int) -> str:
     chunks = store.drafts.reading_order(dossier_id)
     found = _find_pinned_chunk(chunks, _DIALECTIC_PINNED)
     if found is not None:
-        return str(found.handle)
+        return str(found.dc)
     created = store.drafts.add_chunks(
         ref_id=dossier_id, chunk_kind="paragraph", text=_DIALECTIC_SEED, split=False
     )
-    handle = str(created[0].handle)
+    handle = str(created[0].dc)
     store.drafts.patch_chunk_meta(handle, {"pinned": _DIALECTIC_PINNED})
     return handle
 
@@ -1221,7 +1230,7 @@ def _load_dialectic_blocks(store: Store, dossier_id: int) -> list[DialecticBlock
             block = DialecticBlock(
                 hypothesis_id=hid,
                 settled=str(meta.get("settled") or ""),
-                handle=str(c.handle),
+                handle=str(c.dc),
                 chunk_id=c.chunk_id,
             )
             by_chunk_id[c.chunk_id] = block
@@ -1234,7 +1243,7 @@ def _load_dialectic_blocks(store: Store, dossier_id: int) -> list[DialecticBlock
                     DialecticEntry(
                         role=role,
                         text=c.text,
-                        handle=str(c.handle),
+                        handle=str(c.dc),
                         rulings=dict(raw_rulings)
                         if isinstance(raw_rulings, dict)
                         else {},
@@ -1451,12 +1460,12 @@ def _ensure_dialectic_block(
     )
     chunk = created[0]
     store.drafts.patch_chunk_meta(
-        chunk.handle,
+        chunk.dc,
         {"pinned": _DIALECTIC_HYP_PINNED, "hypothesis": hypothesis_id},
     )
     block = DialecticBlock(
         hypothesis_id=hypothesis_id,
-        handle=str(chunk.handle),
+        handle=str(chunk.dc),
         chunk_id=chunk.chunk_id,
     )
     return block, True
@@ -1625,7 +1634,7 @@ def _apply_dialectic_experiment(
         split=False,
     )
     store.drafts.patch_chunk_meta(
-        created_chunks[0].handle,
+        created_chunks[0].dc,
         {"pinned": _DIALECTIC_ENTRY_PINNED, "role": "experiment"},
     )
     return True

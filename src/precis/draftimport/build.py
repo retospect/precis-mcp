@@ -212,7 +212,7 @@ def run_import(
     * **citations** -> ``[pc<chunk_id>]`` (quote-matched to the exact paper
       passage) or ``[pa<ref_id>]`` (the paper) — the cite_resolver does the
       store-backed quote-match; an unresolved key stays ``[§key]``;
-    * **cross-refs** are left as deferred ``[¶@label]`` and the chunk's
+    * **cross-refs** are left as deferred ``[dc@label]`` and the chunk's
       ``dc<chunk_id>`` handle is recorded per ``\\label``.
     Phase 2 rewrites the deferred cross-refs to single-bracket ``[dc<id>]`` and
     re-links external-ref ``[§key]`` cites to ``[dc<id>]`` of their reference
@@ -382,7 +382,7 @@ def run_import(
                 )
                 if not nmade:
                     continue
-                anchor = nmade[0].handle
+                anchor = nmade[0].dc
                 tags = [("flag", "issue"), ("note", nd["type"])]
                 if nd.get("sev"):
                     tags.append(("sev", nd["sev"]))
@@ -390,8 +390,8 @@ def run_import(
                 counts["note"] += 1
             return anchor
 
-        # parent is threaded as (base-58 handle for store placement, dc<id>
-        # handle for cross-ref emission — the universal handles agent-facing address).
+        # parent is threaded as (dc<id> handle for store placement, dc<id>
+        # for cross-ref emission — the universal handle is the only address).
         def _emit(node: Chunk, parent_handle: str, parent_dc: str) -> None:
             for child in node.children:
                 raw = child.text or ""
@@ -459,7 +459,7 @@ def run_import(
                     meta=meta,
                 )
                 counts[child.kind] += 1
-                handle = made[0].handle if made else parent_handle
+                handle = made[0].dc if made else parent_handle
                 dc = made[0].dc if made else parent_dc
                 if child.meta.get("label"):
                     labels[child.meta["label"]] = dc
@@ -469,7 +469,7 @@ def run_import(
                     _emit_notes(note_ids, handle)
                 _emit(child, handle, dc)
 
-        _emit(tree, title_chunk.handle, title_chunk.dc)
+        _emit(tree, title_chunk.dc, title_chunk.dc)
 
         # External References: cited keys with no corpus paper and no DOI/arXiv
         # (books, patents, standards). Capture what the .bib knows as chunks in
@@ -482,9 +482,9 @@ def run_import(
                 ref_id=draft_ref.id,
                 chunk_kind="heading",
                 text="External References (books, patents, and standards not in the paper corpus)",
-                at={"into": title_chunk.handle, "last": True},
+                at={"into": title_chunk.dc, "last": True},
             )
-            sec_handle = sec[0].handle if sec else title_chunk.handle
+            sec_handle = sec[0].dc if sec else title_chunk.dc
             for k in ext_keys:
                 ref_text = (
                     demacro(
@@ -515,12 +515,12 @@ def run_import(
         for ch in store.drafts.reading_order(draft_ref.id):
             text = ch.text or ""
             new = text
-            if "[¶@" in new:
+            if "[dc@" in new:
                 new = resolve_deferred(new, labels=labels, unresolved=refs_missing)
             if ext_re and "[§" in new:
                 new = ext_re.sub(lambda m: f"[{ext_map[m.group(1)]}]", new)
             if new != text:
-                store.drafts.edit_text(ch.handle, new)
+                store.drafts.edit_text(ch.dc, new)
                 refs_done += 1
             # Any [§key] still here is a citation with NO backing reference
             # anywhere — not in the corpus, not in any bib the document

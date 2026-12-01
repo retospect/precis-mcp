@@ -436,7 +436,7 @@ def test_edit_review_records(draft: DraftHandler, hub: Hub) -> None:
     assert ref is not None
     order = hub.live_store.drafts.reading_order(ref.id)
     title = order[0]
-    r = draft.edit(id=f"¶{title.handle}", review="human")
+    r = draft.edit(id=f"{title.handle}", review="human")
     assert "human" in r.body and title.dc in r.body
 
     statuses = hub.live_store.drafts.review_status_for_chunk(title.chunk_id)
@@ -444,7 +444,7 @@ def test_edit_review_records(draft: DraftHandler, hub: Hub) -> None:
     assert statuses[0].verdict == "approved"
 
     # explicit verdict
-    r2 = draft.edit(id=f"¶{title.handle}", review="cites", verdict="fail")
+    r2 = draft.edit(id=f"{title.handle}", review="cites", verdict="fail")
     assert "fail" in r2.body
     statuses = hub.live_store.drafts.review_status_for_chunk(title.chunk_id)
     by_checker = {s.checker: s for s in statuses}
@@ -459,7 +459,7 @@ def test_edit_review_dry_run_rejected(draft: DraftHandler, hub: Hub) -> None:
     order = hub.live_store.drafts.reading_order(ref.id)
     title = order[0]
     with pytest.raises(BadInput):
-        draft.edit(id=f"¶{title.handle}", review="human", dry_run=True)
+        draft.edit(id=f"{title.handle}", review="human", dry_run=True)
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +481,7 @@ def test_view_review_renders_dirty_for_human(draft: DraftHandler, hub: Hub) -> N
     assert title.dc in out
 
     # approve it → clears
-    draft.edit(id=f"¶{title.handle}", review="human")
+    draft.edit(id=f"{title.handle}", review="human")
     out = draft.get(id="rv", view="review").body
     assert "nothing dirty-for-human" in out
 
@@ -504,7 +504,7 @@ def test_view_review_diff_shows_change_since_human_approval(
     out = draft.get(id=title.dc, view="review-diff").body
     assert "never approved" in out
 
-    draft.edit(id=f"¶{title.handle}", review="human")
+    draft.edit(id=f"{title.handle}", review="human")
     hub.live_store.drafts.edit_text(title.handle, "T (revised)")
     out = draft.get(id=title.dc, view="review-diff").body
     assert "-T" in out
