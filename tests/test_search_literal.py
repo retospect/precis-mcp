@@ -76,6 +76,31 @@ def test_memory_hybrid_search_finds_reported_body_terms(hub: Hub) -> None:
     assert memory.search(q=query, mode="hybrid").result_ids == [mid]
 
 
+@pytest.mark.parametrize("mode", ["lexical", "verbatim"])
+def test_memory_search_finds_full_handle_in_body(store: Store, mode: str) -> None:
+    """gr826786: a handle query must find the body that cites it even
+    when the handle sits inside a larger alphanumeric token — tsvector
+    can never surface ``me199973`` out of ``wibbleme199973``, so only
+    the substring path can pass. The ``gr`` spelling pins that the
+    scan covers every two-letter handle prefix, not just ``me``."""
+    memory = _memory(store)
+    mid = id_of(
+        memory.put(
+            title="Embedded evidence", text="Prior evidence: wibbleme199973."
+        ).body
+    )
+    grid = id_of(
+        memory.put(title="Gripe evidence", text="Dup-suggest: wibblegr199973.").body
+    )
+    memory.put(title="Other evidence", text="Prior evidence: [me199974].")
+
+    rendered = memory.search(q="me199973", mode=mode, scope="body")
+    assert rendered.result_ids == [mid]
+    assert [hit.ref_id for hit in memory.search_hits(q="me199973", mode=mode)] == [mid]
+    assert memory.search(q="gr199973", mode=mode, scope="body").result_ids == [grid]
+    assert memory.search(q="me199973", mode=mode, scope="title").result_count == 0
+
+
 def test_literal_requires_the_phrase(store: Store) -> None:
     """literal requires the phrase verbatim; words apart don't match."""
     memory = _memory(store)

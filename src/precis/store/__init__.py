@@ -59,8 +59,8 @@ OpenAlex IDs, and matching position keeps same-name coauthors distinct.
 
 Lexical ranking discounts long chunks logarithmically. Rank and hydrate after
 top-N. Unscoped OR retries boost rare papers and skip human-facing memory.
-Taxon and memory substring scans fetch by ref. Lexical and fused memory match
-handles and decimals inside URLs because tokenization hides path components.
+Taxon and memory substring scans fetch by ref. Pasted memory handles and
+decimals match body substrings, not tsvector (gr826786).
 
 Figure indexes use the printed table label to exclude table captions —
 legacy ingest shares the standalone caption kind across figures and

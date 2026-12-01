@@ -741,6 +741,10 @@ _TSQUERY_OP_RE = re.compile(r'"|(?:^|\s)-(?![A-Z0-9])\S')
 #: and the spread-terms failure the bench measured — begin.
 _OR_RETRY_MIN_WORDS = 3
 
+#: A pasted entity handle (``me52888``) — two letters + digits, the shape
+#: :func:`precis.utils.entity_courtesy.entity_handles` extracts from prose.
+_HANDLE_NEEDLE = re.compile(r"[a-z]{2}\d+", re.IGNORECASE)
+
 
 def _lexical_chunk_source(kind: str | None, *, memory_substring: bool = False) -> str:
     """Fetch selected small corpora by ref before applying text predicates.
@@ -760,9 +764,20 @@ def _lexical_chunk_source(kind: str | None, *, memory_substring: bool = False) -
 def _lexical_match(
     q: str, kind: str | None, kinds: list[str] | None
 ) -> tuple[str, list[Any]]:
-    """Find literal memory handles even inside an FTS token such as a URL."""
+    """Match handle-shaped memory queries as body substrings.
+
+    Any pasted handle (``me52888``, ``gr826786``) or bare decimal is a
+    reference, not prose: the FTS leg tokenizes the needle, so a decimal
+    spelling (``199973``) never matches the stored handle lexeme and a
+    bracketed or token-embedded handle hides inside a URL. Per gr826786
+    no handle spelling should depend on tsvector tokenization at all —
+    the substring scan is the honest contract for a pasted handle.
+    """
     needle = q.strip()
-    if _memory_only(kind, kinds) and re.fullmatch(r"(?:me)?[0-9]+", needle, re.I):
+    if _memory_only(kind, kinds) and (
+        needle.isascii()
+        and (needle.isdecimal() or _HANDLE_NEEDLE.fullmatch(needle) is not None)
+    ):
         return "c.text ILIKE %s ESCAPE '\\'", [_ilike_contains(needle)]
     return "c.tsv @@ qq.qq", []
 
