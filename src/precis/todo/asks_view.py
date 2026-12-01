@@ -43,7 +43,7 @@ row is stamped, and the ones that aren't are counted out loud.
 The Reto queue (gr653289). ``view='reto-queue'`` is every non-discussion
 row — showstoppers, asks and bare ``waiting-for:reto`` — plus three
 sources the asks tag set never covered: ``STATUS:needs_spec`` gripes
-carrying ``reto:ask``/``fix:reto`` (a ruling only Reto can give), open
+carrying ``reto:ask``/``fix:reto`` (a ruling only Reto can give), unacknowledged open
 alerts at ``severity:warn`` or higher outside
 :data:`_NOISY_ALERT_SOURCES` (a human condition, not hygiene noise), and
 one synthetic ``kind='release'`` row per release pass whose landed main
@@ -63,6 +63,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from precis.alerts import ACKED_SQL
 from precis.errors import BadInput
 from precis.plans.gates import MIN_SHA_LEN, read_prod_head
 from precis.response import Response
@@ -567,6 +568,8 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
                -- only alerts ever stamp resolved_at: a resolved alert
                -- leaves the list even without a terminal STATUS tag
                AND r.resolved_at IS NULL
+               -- An ack silences every route into the asks model until expiry.
+               AND (r.kind <> 'alert' OR NOT {ACKED_SQL})
                AND (pending.ask_id IS NOT NULL OR (EXISTS (
                        SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
                         WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
@@ -963,7 +966,7 @@ def reto_queue(store: Store, *, q: str | None = None) -> list[AskRow]:
     pure ``discussion``: showstoppers, asks (``ask-user``,
     ``needs:ruling``, ``for-reto:``), a bare ``waiting-for:reto`` row, a
     needs-spec gripe carrying ``reto:ask``/``fix:reto`` and a
-    warn-or-higher open alert — plus one synthetic row per release pass
+    warn-or-higher unacknowledged open alert — plus one synthetic row per release pass
     whose landed main shas the prod head doesn't cover (gr653289).
     TERMINAL first, then CHAT, then HANDS (:data:`NEED_ORDER`); most
     blocked first, then oldest first inside a group. The walk order is

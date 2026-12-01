@@ -19,6 +19,8 @@ their named scope.
 The shared asks model uses current status before classifying waiting tags.
 Closed asks can retain those tags, and gripes awaiting automatic release
 verification leave the owner's queue as soon as they enter that state.
+The asks model uses the alerts reader's expiry predicate so acknowledged
+alerts leave the human queues while their conditions remain open.
 The Reto queue counts and filters automatic asks triage using the worker's
 eligibility predicate before pagination, so the count covers every page.
 The queue groups duplicate ruling asks while the keeper and grouping link

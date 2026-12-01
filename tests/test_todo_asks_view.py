@@ -5,6 +5,7 @@ a question for the owner is an ``ask-user`` todo carrying ``meta.ask``."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ import precis.settings as psettings
 from precis import alerts as alerts_mod
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
+from precis.handlers.alert import AlertHandler
 from precis.handlers.gripe import GripeHandler
 from precis.handlers.todo import _TREE_SEARCH_VIEWS, TodoHandler, TodoView
 from precis.plans import gates
@@ -604,6 +606,39 @@ def test_a_resolved_alert_leaves_the_model(hub: Hub, store: Store) -> None:
     assert alerts_mod.resolve_alert(store, alert.id, resolved_by="test")
     assert all(r.ref_id != alert.id for r in asks_view.asks_model(store).rows)
     assert alert.id not in {r.ref_id for r in asks_view.reto_queue(store)}
+
+
+@pytest.mark.parametrize(
+    ("source", "title", "explicit_ask"),
+    [
+        ("run_slice:kept:maple", "build folder kept: attempt", False),
+        ("memory_recall", "Memory recall regression", True),
+    ],
+)
+def test_acknowledged_alert_leaves_the_queue_until_expiry(
+    handler: TodoHandler,
+    hub: Hub,
+    store: Store,
+    source: str,
+    title: str,
+    explicit_ask: bool,
+) -> None:
+    alert_id, _ = alerts_mod.raise_alert(
+        store, source=source, fingerprint="attempt", title=title, severity="warn"
+    )
+    if explicit_ask:
+        store.add_tag(alert_id, Tag.open("for-reto:review"))
+
+    assert title in handler.search(view="reto-queue").body
+
+    AlertHandler(hub=hub).tag(id=alert_id, add=["ack:90d"])
+    assert title not in handler.search(view="reto-queue").body
+    assert all(row.ref_id != alert_id for row in asks_view.asks_model(store).rows)
+
+    assert alerts_mod.ack_alert(
+        store, alert_id, until=datetime.now(UTC) - timedelta(days=1)
+    )
+    assert title in handler.search(view="reto-queue").body
 
 
 def test_stamped_routed_hidden_and_untriaged_counted(
