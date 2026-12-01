@@ -5830,8 +5830,17 @@ class MemoryHandler(AuditedRetirementHandler):
             )
         if status is not None:
             kw["status"] = status
+        semantic_exclude_ref_ids = None
         if view in (None, "index") and (out_of_force := hidden_ids(self.store)):
-            exclude_ref_ids = sorted({*(exclude_ref_ids or ()), *out_of_force})
+            # Retirement sweeps need text mentions in out-of-force rulings.
+            # Keep those rulings out of the embedding candidate pool.
+            q_is_handle = isinstance(q, str) and handle_registry.is_well_formed(
+                q.strip()
+            )
+            if q_is_handle and (mode or "").strip().lower() != "semantic":
+                semantic_exclude_ref_ids = out_of_force
+            else:
+                exclude_ref_ids = sorted({*(exclude_ref_ids or ()), *out_of_force})
         created_after = created_before = None
         if (
             domain is not None
@@ -5856,6 +5865,7 @@ class MemoryHandler(AuditedRetirementHandler):
             view=view,
             group_by=group_by,
             exclude_ref_ids=exclude_ref_ids,
+            semantic_exclude_ref_ids=semantic_exclude_ref_ids,
             include_ref_ids=include_ref_ids,
             scope=scope,
             under=under,
@@ -6104,6 +6114,7 @@ class MemoryHandler(AuditedRetirementHandler):
         mode: str | None = None,
         view: str | None = None,
         exclude_ref_ids: list[int] | None = None,
+        semantic_exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         scope: str | None = None,
         under: str | int | None = None,
@@ -6157,6 +6168,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 mode=mode,
                 view=view,
                 exclude_ref_ids=exclude_ref_ids,
+                semantic_exclude_ref_ids=semantic_exclude_ref_ids,
                 include_ref_ids=include_ref_ids,
                 chunk_scope=chunk_scope,
                 id_min=id_min,
@@ -6218,6 +6230,7 @@ class MemoryHandler(AuditedRetirementHandler):
             page=page,
             mode=mode,
             exclude_ref_ids=exclude_ref_ids,
+            semantic_exclude_ref_ids=semantic_exclude_ref_ids,
             include_ref_ids=include_ref_ids,
             chunk_scope=chunk_scope,
             hard_cut=True,

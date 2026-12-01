@@ -1329,7 +1329,9 @@ edit(kind="memory", id=N, args={"meta": {"status": "absorbed"}})          # inte
 The view groups by status, rulings due within 3 days (or overdue)
 first, then newest, each with the nodes it decides. Non-in-force
 rulings stay readable by `get` but drop out of recall (`search` default
-and `view='index'`). `q=`/`page=`/`mode=`/`scope=` are refused on the view.
+and `view='index'`). A handle query (`q='me<N>'`) can still find their
+text mentions in lexical, verbatim, literal, and hybrid search.
+`q=`/`page=`/`mode=`/`scope=` are refused on the view.
 
 ## A memory I recalled turned out wrong
 ## A recalled memory misled me

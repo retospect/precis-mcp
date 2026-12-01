@@ -2288,6 +2288,7 @@ class ChunkStore:
         semantic_only_cut: bool = False,
         exclude_tags: list[str] | None = None,
         exclude_ref_ids: list[int] | None = None,
+        semantic_exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         include_speculative: bool = False,
         year_from: int | None = None,
@@ -2484,6 +2485,11 @@ class ChunkStore:
                 rare_refs = _rare_paper_refs(conn, q)
         if lexical_info_out is not None:
             lexical_info_out["or_fallback"] = or_leg
+        sem_where = where_extra
+        sem_params = params
+        if semantic_exclude_ref_ids:
+            sem_where += " AND c.ref_id <> ALL(%s)"
+            sem_params = [*params, semantic_exclude_ref_ids]
         sem_core, order_vec = _ann_core_sql(
             route,
             route_kind,
@@ -2493,7 +2499,7 @@ class ChunkStore:
                 "JOIN refs r ON r.ref_id = c.ref_id "
                 "JOIN chunk_embeddings ce "
                 "  ON ce.chunk_id = c.chunk_id AND ce.embedder = %s "
-                f"WHERE ce.vector IS NOT NULL AND ce.status = 'ok'{where_extra}"
+                f"WHERE ce.vector IS NOT NULL AND ce.status = 'ok'{sem_where}"
             ),
             dist="d",
         )
@@ -2678,7 +2684,7 @@ class ChunkStore:
             full_params.append(inner_limit)
         full_params.append(qv)
         full_params.append(embedder)
-        full_params.extend(params)
+        full_params.extend(sem_params)
         if order_vec:
             full_params.append(qv)
         full_params.append(inner_limit)
@@ -3184,6 +3190,7 @@ class ChunkStore:
         semantic_only_cut: bool = False,
         exclude_tags: list[str] | None = None,
         exclude_ref_ids: list[int] | None = None,
+        semantic_exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         include_speculative: bool = False,
         year_from: int | None = None,
@@ -3277,7 +3284,11 @@ class ChunkStore:
                 offset=offset,
                 max_distance=max_distance,
                 exclude_tags=exclude_tags,
-                exclude_ref_ids=exclude_ref_ids,
+                exclude_ref_ids=(
+                    sorted({*(exclude_ref_ids or ()), *semantic_exclude_ref_ids})
+                    if semantic_exclude_ref_ids
+                    else exclude_ref_ids
+                ),
                 include_ref_ids=include_ref_ids,
                 include_speculative=include_speculative,
                 year_from=year_from,
@@ -3321,6 +3332,7 @@ class ChunkStore:
             semantic_only_max_distance=semantic_only_max_distance,
             semantic_only_cut=semantic_only_cut,
             exclude_ref_ids=exclude_ref_ids,
+            semantic_exclude_ref_ids=semantic_exclude_ref_ids,
             include_ref_ids=include_ref_ids,
             include_speculative=include_speculative,
             year_from=year_from,

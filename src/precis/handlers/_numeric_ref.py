@@ -1700,6 +1700,7 @@ class NumericRefHandler(Handler):
         # drops the filter — see the read-for-question loop (skill precis-read-for-question)
         # slice 4.
         exclude_ref_ids: list[int] | None = None,
+        semantic_exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         # Pre-validated by the kind (memory: 'title' | 'body'); see
         # :meth:`_best_body_hits`.
@@ -2108,6 +2109,7 @@ class NumericRefHandler(Handler):
                 mode=mode,
                 exclude_tags=excluded or None,
                 exclude_ref_ids=exclude_ref_ids,
+                semantic_exclude_ref_ids=semantic_exclude_ref_ids,
                 include_ref_ids=include_ref_ids,
                 chunk_scope=chunk_scope,
                 compact=compact,
@@ -3877,6 +3879,7 @@ class NumericRefHandler(Handler):
         mode: str | None = None,
         exclude_tags: list[str] | None = None,
         exclude_ref_ids: list[int] | None = None,
+        semantic_exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         chunk_scope: str | None = None,
         hard_cut: bool = False,
@@ -3970,6 +3973,7 @@ class NumericRefHandler(Handler):
             semantic_only_cut=hard_cut,
             exclude_tags=exclude_tags,
             exclude_ref_ids=exclude_ref_ids,
+            semantic_exclude_ref_ids=semantic_exclude_ref_ids,
             include_ref_ids=include_ref_ids,
             card_kinds=card_kinds,
             chunk_kinds=chunk_kinds,
@@ -4055,6 +4059,7 @@ class NumericRefHandler(Handler):
         mode: str | None = None,
         exclude_tags: list[str] | None = None,
         exclude_ref_ids: list[int] | None = None,
+        semantic_exclude_ref_ids: list[int] | None = None,
         include_ref_ids: list[int] | None = None,
         chunk_scope: str | None = None,
         compact: str | None = None,
@@ -4079,6 +4084,7 @@ class NumericRefHandler(Handler):
             mode=mode,
             exclude_tags=exclude_tags,
             exclude_ref_ids=exclude_ref_ids,
+            semantic_exclude_ref_ids=semantic_exclude_ref_ids,
             include_ref_ids=include_ref_ids,
             chunk_scope=chunk_scope,
             rerank=True,

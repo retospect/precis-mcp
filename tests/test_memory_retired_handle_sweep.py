@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from precis.dispatch import Hub
+from precis.embedder import MockEmbedder
 from precis.handlers.memory import MemoryHandler
 from precis.store import Store
 from precis.workers.memory_retirement import run_memory_retirement_pass
@@ -45,6 +46,97 @@ def test_retired_handle_mentions_found_in_every_mode(store: Store) -> None:
         assert expected <= stream, f"mode={mode} missed: {expected - stream}"
         rendered = memory.search(q=handle, mode=mode, page_size=25)
         assert set(rendered.result_ids or ()) == expected
+
+
+@pytest.mark.parametrize("status", ["absorbed", "archived", "retired"])
+def test_handle_query_finds_mentions_in_out_of_force_rulings(
+    store: Store, status: str
+) -> None:
+    """gr826652: the sweep's prescribed replay is ``q=<retired handle>`` on
+    the default view — a handle is an address lookup, not recall, so a
+    ruling node that is no longer in force but still cites the handle is
+    a hit. Without it the replay misses exactly the mentions the pass
+    itself scans (``scan_mentions`` reads raw ``memory_body`` chunks and
+    counts hidden rulings), so the todo's find-every-mention step could
+    never confirm the rewrite."""
+    memory = _handler(store)
+    retiring = id_of(memory.put(text="the node that got retired").body)
+    store.retire_ref(retiring)
+    handle = f"me{retiring}"
+    hidden = id_of(
+        memory.put(
+            text=f"Prior evidence: [{handle}].",
+            tags=["ruling"],
+            meta={"status": status},
+        ).body
+    )
+    for mode in ("lexical", "verbatim", "literal", "hybrid"):
+        rendered = memory.search(q=handle, mode=mode)
+        assert hidden in (rendered.result_ids or ()), mode
+        indexed = memory.search(q=handle, mode=mode, view="index")
+        assert hidden in (indexed.result_ids or ()), mode
+
+
+def test_non_handle_query_still_hides_out_of_force_rulings(store: Store) -> None:
+    """The hide still holds for ordinary recall: a free-text ``q`` that
+    matches an out-of-force ruling's body keeps it out of the default
+    view — only the address-lookup shape exempts it."""
+    memory = _handler(store)
+    hidden = id_of(
+        memory.put(
+            text="the shadedqueue feeds every retry",
+            tags=["ruling"],
+            meta={"status": "absorbed"},
+        ).body
+    )
+    live = id_of(memory.put(text="the shadedqueue feeds every retry").body)
+    for mode in ("lexical", "verbatim"):
+        rendered = memory.search(q="shadedqueue", mode=mode)
+        assert live in (rendered.result_ids or ()), mode
+        assert hidden not in (rendered.result_ids or ()), mode
+
+
+@pytest.mark.parametrize("view", [None, "index"])
+def test_handle_query_excludes_out_of_force_rulings_from_vector_leg(
+    store: Store, view: str | None
+) -> None:
+    embedder = MockEmbedder(dim=store.embedding_dim())
+    memory = MemoryHandler(hub=Hub(store=store, embedder=embedder))
+    retiring = id_of(memory.put(text="the node that got retired").body)
+    store.retire_ref(retiring)
+    handle = f"me{retiring}"
+    vector = embedder.embed_one(handle)
+
+    def seed(text: str, status: str | None = None) -> int:
+        ref_id = id_of(
+            memory.put(
+                text=text,
+                tags=["ruling"] if status else None,
+                meta={"status": status} if status else None,
+            ).body
+        )
+        (body,) = store.chunks.list_chunks_for_ref(ref_id)
+        store.chunks.update_chunk_embedding(body.id, vector)
+        return ref_id
+
+    mention = seed(f"Prior evidence: [{handle}].", "absorbed")
+    hidden = {
+        seed(f"Previous evidence for {status} policy.", status)
+        for status in ("absorbed", "archived", "retired")
+    }
+    live = seed("Current evidence for active policy.")
+
+    assert set(
+        memory.search(q=handle, mode="semantic", view=view).result_ids or ()
+    ) == {live}
+    for mode in (None, "hybrid"):
+        hits = set(memory.search(q=handle, mode=mode, view=view).result_ids or ())
+        assert hits == {mention, live}
+        assert hits.isdisjoint(hidden)
+    excluded = memory.search(
+        q=handle, mode="hybrid", view=view, exclude_ref_ids=[mention]
+    )
+    assert set(excluded.result_ids or ()) == {live}
 
 
 def test_sweep_replay_pages_to_the_pass_set(store: Store) -> None:

@@ -137,9 +137,9 @@ Anchors retry folded after a literal miss. Attribution reads cited decimals.
 Route audits follow the stored edge's source across link doors.
 See :mod:`precis.handlers.memory` for transaction and resolver details.
 
-Memory fusion deduplication retains the closest semantic distance across
-each ref's candidate chunks. Otherwise a lexical chunk can represent the
-ref and erase a sibling's rank-one semantic evidence before recall rescue.
+Memory fusion retains each ref's closest semantic distance for recall rescue.
+Retirement sweeps find out-of-force ruling citations through handle text
+matches. Vector ranking still excludes those rulings.
 
 Stored-route/ledger-count rationale: :mod:`precis.handlers.llm`,
 :mod:`precis.handlers.job`.
