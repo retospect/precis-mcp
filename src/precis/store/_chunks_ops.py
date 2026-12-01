@@ -742,19 +742,29 @@ _TSQUERY_OP_RE = re.compile(r'"|(?:^|\s)-(?![A-Z0-9])\S')
 _OR_RETRY_MIN_WORDS = 3
 
 
-def _lexical_chunk_source(kind: str | None) -> str:
-    """Fetch Anki and taxon chunks by ref before applying full-text predicates.
+def _lexical_chunk_source(kind: str | None, *, memory_substring: bool = False) -> str:
+    """Fetch selected small corpora by ref before applying text predicates.
 
-    These kinds are a small fraction of the corpus. OFFSET 0 keeps a long query's
-    OR fallback from driving the join through the corpus-wide tsv index.
+    OFFSET 0 keeps PostgreSQL from flattening the lateral join and scanning
+    corpus-wide chunk indexes for memory substrings or small-kind OR retries.
     """
-    if kind in {"anki", "taxon"}:
+    if memory_substring or kind in {"anki", "taxon"}:
         return (
             "refs r CROSS JOIN LATERAL ("
             "SELECT c.* FROM chunks c WHERE c.ref_id = r.ref_id OFFSET 0"
             ") c"
         )
     return "chunks c JOIN refs r ON r.ref_id = c.ref_id"
+
+
+def _lexical_match(
+    q: str, kind: str | None, kinds: list[str] | None
+) -> tuple[str, list[Any]]:
+    """Match decimal memory queries inside handles such as `[me199973]`."""
+    needle = q.strip()
+    if _memory_only(kind, kinds) and (needle.isascii() and needle.isdecimal()):
+        return "c.text ILIKE %s ESCAPE '\\'", [_ilike_contains(needle)]
+    return "c.tsv @@ qq.qq", []
 
 
 def _or_retry(
@@ -857,8 +867,12 @@ def _verbatim_backstop(
     return (
         scope_ref_id is not None
         or include_ref_ids is not None
-        or (kind == "memory" if kinds is None else set(kinds) == {"memory"})
+        or _memory_only(kind, kinds)
     )
+
+
+def _memory_only(kind: str | None, kinds: list[str] | None) -> bool:
+    return kind == "memory" if kinds is None else set(kinds) == {"memory"}
 
 
 _VERBATIM_TSV_CAP = 1000
@@ -1365,6 +1379,8 @@ class ChunkStore:
         if totals_out is not None:
             count_expr = "count(*), count(DISTINCT c.ref_id)"
         capped = cap is not None and totals_out is not None
+        match_sql, match_params = _lexical_match(q, kind, kinds)
+        source = _lexical_chunk_source(None, memory_substring=bool(match_params))
         clauses = [
             secret_fence("r", path="lexical_count"),
             "r.retired_at IS NULL",
@@ -1375,11 +1391,11 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             *_chunk_scope_clauses(chunk_kinds, None),
-            "c.tsv @@ qq.qq",
+            match_sql,
             _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
-        params: list[Any] = [lexical_q(q)]
+        params: list[Any] = [lexical_q(q), *match_params]
         if kinds is not None:
             params.append(list(kinds))
             clauses.append("r.kind = ANY(%s)")
@@ -1412,15 +1428,13 @@ class ChunkStore:
         if capped:
             sql = (
                 "SELECT count(*), count(DISTINCT ref_id) FROM ("
-                "SELECT c.ref_id FROM chunks c "
-                "JOIN refs r ON r.ref_id = c.ref_id, "
+                f"SELECT c.ref_id FROM {source}, "
                 "websearch_to_tsquery('english', %s) qq(qq) "
                 f"WHERE {' AND '.join(clauses)} LIMIT {int(cap or 0) + 1}) capped_m"
             )
         else:
             sql = (
-                f"SELECT {count_expr} FROM chunks c "
-                "JOIN refs r ON r.ref_id = c.ref_id, "
+                f"SELECT {count_expr} FROM {source}, "
                 "websearch_to_tsquery('english', %s) qq(qq) "
                 f"WHERE {' AND '.join(clauses)}"
             )
@@ -1726,6 +1740,7 @@ class ChunkStore:
         """
         if lexical_info_out is not None:
             lexical_info_out["or_fallback"] = False
+        match_sql, match_params = _lexical_match(q, kind, kinds)
         clauses = [
             "r.retired_at IS NULL",
             # Ghost-chunk guard: a retired draft chunk keeps its embedding +
@@ -1734,11 +1749,11 @@ class ChunkStore:
             # (never retired). Paired with _resolve_at's retired-anchor recovery.
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
-            "c.tsv @@ qq.qq",
+            match_sql,
             _CAST_SEARCH_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
-        params: list[Any] = [q]
+        params: list[Any] = [q, *match_params]
         kd_clauses, kd_params = _kind_date_where(kinds, kind, created_from, created_to)
         clauses.extend(kd_clauses)
         params.extend(kd_params)
@@ -1780,7 +1795,9 @@ class ChunkStore:
         params.append(offset)
 
         proj = _CHUNK_PROJ.format(embedding="NULL::vector")
-        source = _lexical_chunk_source(kind if kinds is None else None)
+        source = _lexical_chunk_source(
+            kind if kinds is None else None, memory_substring=bool(match_params)
+        )
 
         def _sql(tsquery_expr: str, *, promote_rare: bool = False) -> str:
             rank = f"ts_rank_cd(c.tsv, qq.qq, {LEX_RANK_NORMALIZATION})"
@@ -1976,10 +1993,10 @@ class ChunkStore:
         params.append(offset)
 
         proj = _CHUNK_PROJ.format(embedding="NULL::vector")
+        source = _lexical_chunk_source(None, memory_substring=_memory_only(kind, kinds))
         sql = (
             f"SELECT {proj}, {_REFS_COLS_ALIASED}, 0.0::float AS rank "
-            "FROM chunks c "
-            "JOIN refs r ON r.ref_id = c.ref_id "
+            f"FROM {source} "
             f"WHERE {' AND '.join(clauses)} "
             "ORDER BY c.chunk_id DESC LIMIT %s OFFSET %s"
         )

@@ -57,10 +57,11 @@ Human byline edits preserve OpenAlex linkage, source tier and verification
 stamp when normalized name, ORCID and position still match. The form omits
 OpenAlex IDs, and matching position keeps same-name coauthors distinct.
 
-Lexical ranking discounts long chunks logarithmically. To bound sort
-memory, hydrate after paging and assign fused ranks after top-N selection.
-Unscoped OR retries boost papers matching rare lexemes. Taxon search
-fetches by ref first, and human-facing unscoped memory skips OR retries.
+Lexical ranking discounts long chunks logarithmically. Hydrate after paging.
+Assign fused ranks after top-N. Unscoped OR retries boost rare paper matches
+and skip human-facing memory. Taxon search and memory substring scans fetch
+by ref. Tokenization keeps handles intact, so decimal memory queries match
+substrings.
 
 Figure indexes use the printed table label to exclude table captions —
 legacy ingest shares the standalone caption kind across figures and

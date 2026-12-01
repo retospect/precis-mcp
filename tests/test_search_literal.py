@@ -10,6 +10,8 @@ corpus unscoped (gr662452).
 
 from __future__ import annotations
 
+import pytest
+
 from precis.dispatch import Hub
 from precis.handlers.memory import MemoryHandler
 from precis.store import Store
@@ -32,6 +34,20 @@ def test_literal_finds_exact_substring(store: Store) -> None:
     assert mid in literal
     verbatim = {h.ref_id for h in memory.search_hits(q=path, mode="verbatim")}
     assert mid in verbatim
+
+
+@pytest.mark.parametrize("mode", ["lexical", "verbatim"])
+def test_memory_search_finds_digits_inside_body_handle(store: Store, mode: str) -> None:
+    memory = _memory(store)
+    mid = id_of(
+        memory.put(title="Retirement evidence", text="Prior evidence: [me199973].").body
+    )
+    memory.put(title="Other evidence", text="Prior evidence: [me199974].")
+
+    rendered = memory.search(q="199973", mode=mode, scope="body")
+    assert rendered.result_ids == [mid]
+    assert [hit.ref_id for hit in memory.search_hits(q="199973", mode=mode)] == [mid]
+    assert memory.search(q="199973", mode=mode, scope="title").result_count == 0
 
 
 def test_literal_requires_the_phrase(store: Store) -> None:
