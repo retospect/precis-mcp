@@ -256,9 +256,8 @@ COMMANDS: tuple[Command, ...] = (
         "memory",
         "memory",
         "Import / render harness memory as SPACE:repo-dev graph nodes.",
-        # model-written harness memory files; the memory CLIs are
-        # review-pinned (test_memory_mirror_acceptance), so the context is
-        # set here rather than in them
+        # model-written harness memory files; the memory CLIs' context
+        # is set here rather than in them
         trust="generated",
     ),
     _c(

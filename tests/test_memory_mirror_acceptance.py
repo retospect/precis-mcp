@@ -25,7 +25,6 @@ from precis.utils.text import slugify
 from tests.conftest import PG_TEST_DSN, _active_dsn, _pg_available
 
 SOURCE_SHA = "0662bc0cfcae6c8038e24ef7b50373e931049ce8"
-REVIEWED_SHA = "9e246588ab1d16d0ab962c38ded4ac93f29fb629"
 # Golden digest of the generated 121-file fixture (name + sha256 of bytes,
 # sorted). Pins the *input* so the fixture generator cannot drift together
 # with the importer; replaces the git-blob pins on the mirror sources.
@@ -340,7 +339,6 @@ def test_synthetic_orchestrator_roundtrip_acceptance(
     report = {
         "status": "PASS_SYNTHETIC_TEST_DB_ONLY",
         "source_sha": SOURCE_SHA,
-        "reviewed_source_sha": REVIEWED_SHA,
         "fixture_digest": FIXTURE_DIGEST,
         "test_sha256": _hash(Path(__file__).read_bytes()),
         "source_provenance": "generated shape fixture; actual orchestrator source path not established; no real content read",
