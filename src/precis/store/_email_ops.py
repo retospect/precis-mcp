@@ -13,6 +13,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from precis.errors import Conflict
+from precis.store._secret_scope import SECRET_PREFIX
+from precis.store.types import Tag
+
 
 @dataclass(frozen=True, slots=True)
 class EmailAccount:
@@ -210,6 +214,9 @@ class EmailAccountMixin:
     """``email_account`` reads/writes for :class:`precis.store.Store`."""
 
     pool: Any  # provided by Store
+    insert_ref: Any
+    get_ref: Any
+    add_tag: Any
 
     def upsert_email_account(
         self,
@@ -416,3 +423,94 @@ class EmailAccountMixin:
                 _SCAN_VERDICTS, (account, folder, uidvalidity, list(uids))
             ).fetchall()
         return {int(r[0]): str(r[1]) for r in rows}
+
+    def ensure_email_ref(
+        self,
+        *,
+        account: str,
+        folder: str,
+        uidvalidity: int,
+        uid: int,
+        owner_login: str,
+        owner_abbrev: str,
+    ) -> int:
+        """Find-or-mint the lazy anchor ``refs(kind='email', slug=<key>)``.
+
+        gr702976: email messages are IMAP-live — the handler mirrors
+        nothing, so the row is only an anchor for links. Chunkless, so the
+        embed/summary cascade never sees it. The anchor is minted only for
+        the account's owner (the ``_lazy_link_target`` caller checks) and is
+        tagged ``user_secret:<owner>`` in the same transaction, so every
+        read path (get/list/search/backlinks/fisheye) hides it from every
+        other viewer. The CALLER validates the account and ownership — an
+        account the caller does not own must never mint. Race: two first
+        links both miss the probe and both insert; the loser's ``cite_key``
+        claim is refused (:meth:`insert_ref`'s ``Conflict``), its savepoint
+        rolls back and it re-probes onto the winner (as
+        ``ensure_part_ref``). The ``user_secret`` re-tag on the race path is
+        skipped: the winner's transaction already wrote it.
+        """
+        slug = email_ref_slug(account, folder=folder, uidvalidity=uidvalidity, uid=uid)
+        with self.pool.connection() as conn:
+            hit = self.email_ref_id(slug, conn=conn)
+            if hit is not None:
+                return hit
+            try:
+                with conn.transaction():
+                    ref = self.insert_ref(
+                        kind="email",
+                        slug=slug,
+                        title=f"{folder}/{uid} ({account})",
+                        meta={
+                            "set_by": "system",
+                            "account": account,
+                            "folder": folder,
+                            "uidvalidity": uidvalidity,
+                            "uid": uid,
+                        },
+                        owner_login=owner_login,
+                        conn=conn,
+                    )
+                    self.add_tag(
+                        ref.id,
+                        Tag.open(f"{SECRET_PREFIX}{owner_abbrev}"),
+                        set_by="system",
+                        conn=conn,
+                    )
+                    return int(ref.id)
+            except Conflict:
+                won = self.email_ref_id(slug, conn=conn)
+                if won is not None:
+                    return won
+                raise
+
+    def email_ref_id(self, slug: str, *, conn: Any | None = None) -> int | None:
+        """The live ``kind='email'`` anchor's ref_id for ``slug``, or None.
+
+        Unfenced on purpose: the ``user_secret:`` gate belongs to readers;
+        the mint must see its own row even when the calling context carries
+        a principal but no ``user:`` revision actor (the ``user_secret``
+        read fence resolves viewers from the actor, not the principal —
+        :func:`precis.store._secret_scope.viewer_handle`). Callers needing
+        the viewer-gated read use :meth:`get_ref`.
+        """
+        sql = (
+            "SELECT r.ref_id FROM refs r "
+            "JOIN ref_identifiers ri ON ri.ref_id = r.ref_id "
+            "AND ri.id_kind = 'cite_key' "
+            "WHERE r.kind = 'email' AND r.retired_at IS NULL "
+            "AND ri.id_value = %s"
+        )
+        if conn is not None:
+            row = conn.execute(sql, (slug,)).fetchone()
+        else:
+            with self.pool.connection() as c:
+                row = c.execute(sql, (slug,)).fetchone()
+        return int(row[0]) if row is not None else None
+
+
+def email_ref_slug(account: str, *, folder: str, uidvalidity: int, uid: int) -> str:
+    """The cite_key an email anchor carries — keyed on account + uidvalidity +
+    uid (gr702976), so a resync (new uidvalidity) never re-keys an anchor onto
+    a different message."""
+    return f"{account}:{folder}/{uidvalidity}/{uid}"

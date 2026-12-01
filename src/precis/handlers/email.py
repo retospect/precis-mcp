@@ -19,6 +19,12 @@ Injection-scan gating is built (slice 4): listings badge scanned messages
 (🚫/⚠ from ``email_scan``), a ``suspect`` body renders under an
 untrusted-data banner, and a ``high`` verdict withholds the body entirely
 (metadata only). Send (SMTP) and search land in later slices.
+
+Linking (gr702976): ``link='email:<account>:<folder>/<uidvalidity>/<uid>'``
+mints a lazy, chunkless anchor ref keyed on account + uidvalidity + uid.
+Only the account's owner can mint or see it — the anchor carries a
+``user_secret:<owner>`` tag (gr556002), so backlinks, fisheye and search
+hide it from every other viewer. Learning keeps its no-refs contract.
 """
 
 from __future__ import annotations

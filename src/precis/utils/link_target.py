@@ -507,7 +507,11 @@ def mint_lazy_link_target(target: str, *, store: Store, hub: Any = None) -> None
     ``python:<module>::<member>`` target whose dotted left side is no
     registered root mints the joined ``module.member`` qualname instead
     (gr743290) — but only once the caller has rewritten the target with
-    :func:`canonical_python_target`; this function does not. The DB-free index
+    :func:`canonical_python_target`; this function does not. An
+    ``email:<account>:<folder>/<uidvalidity>/<uid>`` target mints the
+    owner-private anchor (gr702976) — only the account's owner, so the
+    ``user_secret:``-tagged ref is invisible to every other reader. The
+    DB-free index
     kinds carry no refs rows at all; an
     ``md:`` target can never resolve, so the door refuses early with the
     linkable sibling named — otherwise :func:`parse_link_target` reports
@@ -591,6 +595,8 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
         store.ensure_python_ref(identifier, alias=anchor[0], file=anchor[1])
         return None
     identifier = rest.partition("~")[0].strip()
+    if kind == "email":
+        return _email_lazy_link_target(target, identifier, store=store, mint=mint)
     if kind in ("markdown", "plaintext", "tex"):
         handler = hub.handler_for(kind) if hub is not None else None
         if handler is None:
@@ -675,6 +681,100 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
                 ]
                 raise
         store.ensure_part_ref(key)
+    return None
+
+
+def _email_target_slug(identifier: str) -> tuple[str, str, str, int, int]:
+    """``<account>:<folder>/<uidvalidity>/<uid>`` -> parsed parts + slug.
+
+    Raises BadInput on any malformed shape — the mint and its dry-run twin
+    share this, so the probe refuses exactly what the mint refuses.
+    """
+    account, sep, rest = identifier.partition(":")
+    folder, slash1, rest2 = rest.partition("/") if sep else ("", "", "")
+    uidvalidity_s, slash2, uid_s = rest2.partition("/") if slash1 else ("", "", "")
+    if not account or not folder or not slash2:
+        raise BadInput(
+            f"link target {identifier!r}: an email target is "
+            "'email:<account>:<folder>/<uidvalidity>/<uid>'",
+            next=(
+                "get(kind='email') lists accounts; read a message with "
+                "id='<folder>/<uid>', then link it as "
+                "email:<account>:<folder>/<uidvalidity>/<uid>"
+            ),
+        )
+    try:
+        uidvalidity = int(uidvalidity_s)
+        uid = int(uid_s)
+    except ValueError:
+        raise BadInput(
+            f"link target {identifier!r}: uidvalidity and uid must be integers",
+            next="link='email:<account>:<folder>/<uidvalidity>/<uid>'",
+        ) from None
+    from precis.store._email_ops import email_ref_slug
+
+    return (
+        account,
+        folder,
+        email_ref_slug(account, folder=folder, uidvalidity=uidvalidity, uid=uid),
+        uidvalidity,
+        uid,
+    )
+
+
+def _email_account_for_target(store: Store, account: str) -> Any:
+    """The account row, or raise the same NotFound a missing ref gives.
+
+    An account the caller does not own, an unowned legacy row, and a caller
+    with no authenticated principal all read as ``not found`` — a wrong
+    owner never learns the address is configured (gr702976: the anchor is
+    private to the mailbox owner).
+    """
+    from precis.user_context import current_principal
+
+    row = store.get_email_account(account)
+    principal = current_principal()
+    if (
+        row is None
+        or row.owner_id is None
+        or principal is None
+        or principal.user_id != row.owner_id
+    ):
+        raise NotFound(
+            f"link target {account!r} not found",
+            next="get(kind='email') lists the caller's own accounts",
+        )
+    return row
+
+
+def _email_lazy_link_target(
+    target: str, identifier: str, *, store: Store, mint: bool
+) -> str | None:
+    """Mint (``mint=True``) the owner-private ``kind='email'`` anchor.
+
+    gr702976: the anchor is keyed on account + folder + uidvalidity + uid
+    so a mailbox resync never re-keys it; ``ensure_email_ref`` tags it
+    ``user_secret:<owner>`` in the same transaction, and ``parse_link_target``
+    then resolves it only for that owner — other viewers get the same
+    ``not found`` an unminted slug gives. ``mint=False`` is the dry-run
+    probe: same validation, no write, returns ``"email"`` when a real add
+    would mint and ``None`` when the anchor already exists.
+    """
+    account, folder, slug, uidvalidity, uid = _email_target_slug(identifier)
+    row = _email_account_for_target(store, account)
+    if not mint:
+        return "email" if store.email_ref_id(slug) is None else None
+    owner = store.get_web_user_by_id(int(row.owner_id or 0))
+    if owner is None:
+        raise NotFound(f"link target {target!r} not found")
+    store.ensure_email_ref(
+        account=account,
+        folder=folder,
+        uidvalidity=uidvalidity,
+        uid=uid,
+        owner_login=owner.login,
+        owner_abbrev=owner.abbrev,
+    )
     return None
 
 
