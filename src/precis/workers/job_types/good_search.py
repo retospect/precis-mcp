@@ -18,7 +18,9 @@ Two job_types live here:
     pool, partition into triage batches, ``ctx.spawn_child`` one
     ``good_search_triage`` child per batch, and ``Yield`` on an
     ``at_time`` heartbeat (§Liveness: a bare ``children_done`` parks
-    forever on a child stuck at ``STATUS:queued``).
+    forever on a child stuck at ``STATUS:queued``). A budgeted run releases
+    one batch at a time and reads billed spend before releasing another.
+    The cap applies between calls because the ledger records cost on return.
   * **triage** (heartbeat wakes): check the listed children's terminal
     status; all terminal → gather; past the deadline / slice cap →
     force a best-effort gather (``timed_out=True``, non-terminal
@@ -55,6 +57,7 @@ import json
 import logging
 import math
 import time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from precis.utils.env import env_int
@@ -129,9 +132,7 @@ PARAMS_SCHEMA: dict[str, Any] = {
         "answers": {"type": ["array", "null"]},
         "context": {"type": ["string", "null"]},
         "max_children": {"type": ["integer", "null"]},
-        # Stored for phase 2's budget enforcement; the thin slice
-        # records it in the envelope note but doesn't enforce it.
-        "budget_usd": {"type": ["number", "null"]},
+        "budget_usd": {"type": ["number", "null"], "minimum": 0},
         "want": {"enum": ["citations", "chunks", "papers"]},
         # Triage-child model (cheap default via claude_p's env knobs).
         "model": {"type": ["string", "null"]},
@@ -210,12 +211,9 @@ def _phase_plan(ctx: Any) -> Any:
         return Done(summary="good_search: params.q is required", success=False)
     queries = _clean_str_list(params.get("queries"))
     answers = _clean_str_list(params.get("answers"))
-    context = str(params.get("context") or "").strip()
     want = params.get("want") or "chunks"
     if want not in ("citations", "chunks", "papers"):
         want = "chunks"
-    model = params.get("model")
-
     # Tier-1 fusion. Lexical legs only in the thin slice (no embedder
     # handle on the worker pass — see the module docstring); the HyDE
     # ``answers`` still contribute as extra lexical legs. Leg count is
@@ -249,6 +247,7 @@ def _phase_plan(ctx: Any) -> Any:
                     "timed_out": False,
                     "partial": False,
                     "note": note,
+                    "spend_usd": 0.0,
                 }
             },
         )
@@ -282,43 +281,96 @@ def _phase_plan(ctx: Any) -> Any:
         else _default_max_children()
     )
     n_children = max(1, min(math.ceil(len(candidates) / batch_size), max_children))
-    child_ids: list[int] = []
-    for i in range(n_children):
-        batch = candidates[i * batch_size : (i + 1) * batch_size]
-        if not batch:
-            break
-        child_ids.append(
-            ctx.spawn_child(
-                "good_search_triage",
-                params={
-                    "q": q,
-                    "context": context,
-                    "want": want,
-                    "candidates": batch,
-                },
-                model=model,
-                idem_key=f"good_search:{ctx.ref_id}:triage:{i}",
-            )
-        )
-
+    batches = [
+        candidates[i * batch_size : (i + 1) * batch_size] for i in range(n_children)
+    ]
     now = time.time()
+    state: dict[str, Any] = {
+        "phase": "triage",
+        "child_job_ids": [],
+        "started_ts": now,
+        "deadline_ts": now + _deadline_s(),
+        "slice_count": 1,
+        "pool": pool,
+        "considered": len(pool),
+        "want": want,
+    }
+    if params.get("budget_usd") is not None:
+        return _phase_triage(ctx, {**state, "slice_count": 0, "batches": batches})
+
+    child_ids = [_spawn_batch(ctx, i, batch) for i, batch in enumerate(batches)]
     ctx.append_chunk(
         "job_event",
         f"plan: fused {len(hits)} candidates over "
         f"{1 + len(queries) + len(answers)} lexical legs → "
         f"{len(child_ids)} triage child(ren) {child_ids}",
     )
+    state["child_job_ids"] = child_ids
+    return _heartbeat(state, now)
+
+
+def _spawn_batch(
+    ctx: Any,
+    index: int,
+    batch: list[dict[str, Any]],
+    *,
+    remaining: Decimal | None = None,
+) -> int:
+    params = ctx.meta["params"]
+    child_params = {
+        "q": str(params["q"]).strip(),
+        "context": str(params.get("context") or "").strip(),
+        "want": params.get("want")
+        if params.get("want") in ("citations", "papers")
+        else "chunks",
+        "candidates": batch,
+    }
+    if remaining is not None:
+        child_params["budget_usd"] = float(remaining)
+    return int(
+        ctx.spawn_child(
+            "good_search_triage",
+            params=child_params,
+            model=params.get("model"),
+            idem_key=f"good_search:{ctx.ref_id}:triage:{index}",
+        )
+    )
+
+
+def _recover_batch(store: Store, parent_id: int, index: int) -> int | None:
+    """Recover a mint that committed before its coordinator checkpoint."""
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT ref_id FROM refs
+             WHERE parent_id = %s AND kind = 'job'
+               AND meta->>'idem_key' = %s
+             ORDER BY ref_id LIMIT 1
+            """,
+            (parent_id, f"good_search:{parent_id}:triage:{index}"),
+        ).fetchone()
+    return int(row[0]) if row else None
+
+
+def _spend_usd(store: Store, child_ids: list[int]) -> Decimal:
+    """Sum actual billed spend, falling back to price for older ledger rows."""
+    if not child_ids:
+        return Decimal(0)
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(COALESCE(billed_usd, cost_usd::numeric)), 0)
+              FROM llm_call_log
+             WHERE ref_id = ANY(%s) AND source = 'good_search:triage'
+            """,
+            (child_ids,),
+        ).fetchone()
+    return Decimal(row[0]) if row else Decimal(0)
+
+
+def _heartbeat(state: dict[str, Any], now: float) -> Yield:
     return Yield(
-        state={
-            "phase": "triage",
-            "child_job_ids": child_ids,
-            "started_ts": now,
-            "deadline_ts": now + _deadline_s(),
-            "slice_count": 1,
-            "pool": pool,
-            "considered": len(pool),
-            "want": want,
-        },
+        state=state,
         wake_when=WakeWhen("at_time", {"ts": int(now + _heartbeat_s())}),
     )
 
@@ -336,23 +388,47 @@ def _phase_triage(ctx: Any, state: dict[str, Any]) -> Any:
         )
 
     child_ids = [int(c) for c in (state.get("child_job_ids") or [])]
+    batches = state.get("batches") or []
+    if len(child_ids) < len(batches):
+        recovered = _recover_batch(ctx.store, ctx.ref_id, len(child_ids))
+        if recovered is not None:
+            child_ids.append(recovered)
+    state["child_job_ids"] = child_ids
     statuses = _child_states(ctx.store, child_ids)
     # Absent (hard/soft-deleted) counts terminal — wake_runner semantics.
     pending = [
         cid for cid in child_ids if cid in statuses and statuses[cid] not in _TERMINAL
     ]
 
-    if not pending:
-        return _gather(ctx, state, statuses, timed_out=False, dropped=[])
-
     now = time.time()
-    timed_out = now >= float(state.get("deadline_ts") or 0)
-    if timed_out or slice_count >= _max_slices():
-        return _gather(ctx, state, statuses, timed_out=True, dropped=pending)
+    expired = (
+        now >= float(state.get("deadline_ts") or 0) or slice_count >= _max_slices()
+    )
+    raw_budget = ctx.meta["params"].get("budget_usd")
+    budget = Decimal(str(raw_budget)) if raw_budget is not None else None
+    if pending and not expired:
+        return _heartbeat(state, now)
 
-    return Yield(
-        state=state,
-        wake_when=WakeWhen("at_time", {"ts": int(now + _heartbeat_s())}),
+    spend = _spend_usd(ctx.store, child_ids)
+    reached = budget is not None and spend >= budget
+    unstarted = len(child_ids) < len(batches)
+    if unstarted and not pending and not expired and budget is not None and not reached:
+        child_ids.append(
+            _spawn_batch(
+                ctx, len(child_ids), batches[len(child_ids)], remaining=budget - spend
+            )
+        )
+        return _heartbeat(state, now)
+
+    return _gather(
+        ctx,
+        state,
+        statuses,
+        timed_out=expired and bool(pending or (unstarted and not reached)),
+        dropped=pending,
+        spend_usd=float(spend),
+        budget_reached=reached,
+        budget_truncated=reached and unstarted,
     )
 
 
@@ -385,6 +461,9 @@ def _gather(
     *,
     timed_out: bool,
     dropped: list[int],
+    spend_usd: float,
+    budget_reached: bool,
+    budget_truncated: bool,
 ) -> Done:
     """Merge child verdicts into the ranked result envelope → ``Done``."""
     child_ids = [int(c) for c in (state.get("child_job_ids") or [])]
@@ -441,7 +520,11 @@ def _gather(
     all_failed = bool(child_ids) and children_failed == len(child_ids)
 
     notes: list[str] = []
-    if timed_out:
+    if budget_reached:
+        notes.append(f"budget reached (ledger spend: ${spend_usd:.6g})")
+    if timed_out and not dropped:
+        notes.append("timed out before all triage batches could start")
+    if timed_out and dropped:
         notes.append(
             f"timed out with {len(dropped)} child(ren) still pending "
             "(counted as dropped batches)"
@@ -461,7 +544,8 @@ def _gather(
         "children": len(child_ids),
         "children_failed": children_failed,
         "timed_out": timed_out,
-        "partial": timed_out or children_failed > 0,
+        "partial": timed_out or children_failed > 0 or budget_truncated,
+        "spend_usd": spend_usd,
         "note": "; ".join(notes) or None,
         "wall_seconds": wall,
     }
@@ -477,7 +561,8 @@ def _gather(
             summary=(
                 f"deep search failed: all {len(child_ids)} triage children "
                 "failed — no verdicts to merge. "
-                f"child statuses: { {c: statuses.get(c, 'gone') for c in child_ids} }"
+                f"child statuses: { {c: statuses.get(c, 'gone') for c in child_ids} }. "
+                + "; ".join(notes)
             ),
             success=False,
             summary_meta={"result": result, "timed_out": timed_out},
@@ -529,6 +614,7 @@ TRIAGE_PARAMS_SCHEMA: dict[str, Any] = {
         # [{handle, text, paper}, ...] — validated loosely (the
         # hand-rolled validator has no array-item support).
         "candidates": {"type": "array"},
+        "budget_usd": {"type": "number", "minimum": 0},
         "model": {"type": ["string", "null"]},
     },
     "required": ["q", "candidates"],
@@ -647,7 +733,15 @@ def _triage_dispatch(ctx: Any, spec: Any) -> None:
 
     verdicts: list[dict[str, Any]] | None = None
     last_err = "no parseable verdicts"
+    raw_budget = params.get("budget_usd")
     for attempt in (1, 2):
+        if raw_budget is not None and _spend_usd(ctx.store, [ctx.ref_id]) >= Decimal(
+            str(raw_budget)
+        ):
+            ctx.record_failure(
+                "good_search_triage: budget reached before next judge call"
+            )
+            return
         # Route the MEDIUM judge through the shared error handling.
         res = route(
             LlmRequest(
@@ -655,7 +749,7 @@ def _triage_dispatch(ctx: Any, spec: Any) -> None:
                 prompt=prompt,
                 model=model,
                 source="good_search:triage",
-                ref_id=ctx.ref_id,  # attribute spend to the search ref (gr162130)
+                ref_id=ctx.ref_id,  # the campaign sums its triage children
             )
         )
         if res.error:

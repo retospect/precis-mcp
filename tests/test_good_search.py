@@ -22,6 +22,7 @@ import json
 import re
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -255,10 +256,95 @@ class TestPhasePlan:
         assert out2.state["considered"] == 65
 
 
+class TestBudget:
+    @pytest.fixture(autouse=True)
+    def _stub_recovery(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gs, "_recover_batch", lambda *_: None)
+        monkeypatch.setattr(gs, "_triage_batch", lambda: 1)
+
+    def test_zero_budget_does_not_spawn(self) -> None:
+        ctx = FakeCtx(
+            FakeStore(hits=[_hit("pA", 0)]), {"params": {"q": "x", "budget_usd": 0}}
+        )
+        out = gs._dispatch(ctx, gs.SPEC)
+        assert isinstance(out, Done)
+        assert out.success
+        assert ctx.spawned == []
+        assert out.summary_meta["result"]["spend_usd"] == 0
+        assert out.summary_meta["result"]["partial"]
+        assert "budget reached" in out.summary
+
+    def test_batches_stop_at_cap_and_keep_completed_results(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spend = {901: Decimal("0.04"), 902: Decimal("0.06")}
+        statuses = {901: "running"}
+        monkeypatch.setattr(
+            gs, "_spend_usd", lambda _, ids: sum((spend[i] for i in ids), Decimal(0))
+        )
+        monkeypatch.setattr(gs, "_child_states", lambda _, ids: dict(statuses))
+        store = FakeStore(
+            hits=[_hit("pA", 0), _hit("pB", 1), _hit("pC", 2)],
+            blocks={
+                901: [_result_block([{"candidate_handle": "pA~0", "keep": True}])],
+                902: [_result_block([{"candidate_handle": "pB~1", "keep": True}])],
+            },
+        )
+        ctx = FakeCtx(store, {"params": {"q": "x", "budget_usd": 0.1}})
+
+        out = gs._dispatch(ctx, gs.SPEC)
+        assert isinstance(out, Yield)
+        assert len(ctx.spawned) == 1
+        ctx.meta["coordinator_state"] = out.state
+        out = gs._dispatch(ctx, gs.SPEC)
+        assert isinstance(out, Yield)
+        assert len(ctx.spawned) == 1
+
+        statuses[901] = "succeeded"
+        ctx.meta["coordinator_state"] = out.state
+        out = gs._dispatch(ctx, gs.SPEC)
+        assert isinstance(out, Yield)
+        assert len(ctx.spawned) == 2
+        assert ctx.spawned[-1]["params"]["budget_usd"] == 0.06
+
+        statuses[902] = "succeeded"
+        ctx.meta["coordinator_state"] = out.state
+        out = gs._dispatch(ctx, gs.SPEC)
+        assert isinstance(out, Done)
+        assert out.success
+        assert len(ctx.spawned) == 2
+        result = out.summary_meta["result"]
+        assert result["spend_usd"] == 0.1
+        assert result["partial"]
+        assert not result["timed_out"]
+        assert "budget reached" in result["note"]
+        assert [chunk["handle"] for chunk in result["chunks"]] == ["pA~0", "pB~1"]
+
+    def test_recovers_child_minted_before_checkpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gs, "_recover_batch", lambda *_: 901)
+        monkeypatch.setattr(gs, "_child_states", lambda _, ids: {901: "succeeded"})
+        monkeypatch.setattr(gs, "_spend_usd", lambda _, ids: Decimal("0.20"))
+        ctx = FakeCtx(
+            FakeStore(hits=[_hit("pA", 0)], blocks={901: [_result_block([])]}),
+            {"params": {"q": "x", "budget_usd": 0.1}},
+        )
+        out = gs._dispatch(ctx, gs.SPEC)
+        assert isinstance(out, Done)
+        assert ctx.spawned == []
+        assert out.summary_meta["result"]["children"] == 1
+        assert out.summary_meta["result"]["spend_usd"] == 0.2
+
+
 # ── phase: triage (heartbeat wakes) ─────────────────────────────────
 
 
 class TestPhaseTriage:
+    @pytest.fixture(autouse=True)
+    def _stub_ledger(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gs, "_spend_usd", lambda *_: Decimal(0))
+
     def test_heartbeat_reyields_while_children_pending(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -446,7 +532,7 @@ def _json_stub(path: Path, payload: dict[str, Any]) -> None:
     )
 
 
-_TRIAGE_META = {
+_TRIAGE_META: dict[str, Any] = {
     "job_type": "good_search_triage",
     "executor": "claude_inproc",
     "params": {
@@ -535,6 +621,23 @@ class TestTriageChild:
         assert "after retry" in ctx.failures[0]
         assert count.read_text(encoding="utf-8").count("x") == 2  # exactly one retry
         assert [t for k, t in ctx.chunks if k == "job_result"] == []
+
+    def test_budget_stops_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from precis.utils.llm import router
+
+        calls: list[router.LlmRequest] = []
+
+        def route(req: router.LlmRequest) -> Any:
+            calls.append(req)
+            return SimpleNamespace(error=None, data={})
+
+        monkeypatch.setattr(router, "route", route)
+        monkeypatch.setattr(gs, "_spend_usd", lambda *_: Decimal("0.1") * len(calls))
+        params = {**_TRIAGE_META["params"], "budget_usd": 0.1}
+        ctx = FakeCtx(FakeStore(), {**_TRIAGE_META, "params": params})
+        gs._triage_dispatch(ctx, gs.TRIAGE_SPEC)
+        assert len(calls) == 1
+        assert "budget reached" in ctx.failures[0]
 
     def test_malformed_then_valid_recovers_on_retry(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -757,8 +860,13 @@ def _expire_lease(store: Any, ref_id: int) -> None:
 
 
 class TestEndToEnd:
+    @pytest.mark.parametrize("budget", [None, 0.1])
     def test_campaign_runs_to_done(
-        self, store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        store: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        budget: float | None,
     ) -> None:
         from precis.workers.executors.claude_inproc import run_claude_inproc_pass
         from precis.workers.executors.coordinator import run_coordinator_pass
@@ -777,6 +885,12 @@ class TestEndToEnd:
         h = _paper_handler(store)
         body = h.search(q="nitrate ammonia", good=True).body
         job_id = _job_id_from(body)
+        if budget is not None:
+            monkeypatch.setattr(gs, "_triage_batch", lambda: 1)
+            _, meta = _job_row(store, job_id)
+            store.stamp_ref_meta(
+                job_id, {"params": {**meta["params"], "budget_usd": budget}}
+            )
 
         # Slice 1: plan → children spawned, campaign parked waiting_time.
         r1 = run_coordinator_pass(store)
@@ -788,6 +902,21 @@ class TestEndToEnd:
         r2 = run_claude_inproc_pass(store, limit=8)
         assert r2["claimed"] >= 1
         assert r2["failed"] == 0
+        if budget is not None:
+            _, meta = _job_row(store, job_id)
+            (child_id,) = meta["coordinator_state"]["child_job_ids"]
+            with store.pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO llm_call_log (ref_id, source, cost_usd, billed_usd)
+                    VALUES (%s, 'good_search:triage', 1, 0),
+                           (%s, 'good_search:triage', 1, 0.04),
+                           (%s, 'good_search:triage', 0.06, NULL),
+                           (%s, 'unrelated', 1, 1)
+                    """,
+                    (child_id, child_id, child_id, job_id),
+                )
+                conn.commit()
 
         # Wake: at_time fired → campaign re-queued.
         r3 = run_wake_pass(store)
@@ -807,6 +936,11 @@ class TestEndToEnd:
         assert result["children"] >= 1
         assert result["children_failed"] == 0
         assert result["timed_out"] is False
+        if budget is not None:
+            assert result["children"] == 1
+            assert result["partial"] is True
+            assert result["spend_usd"] == budget
+            assert "budget reached" in result["note"]
         # The merged verdict is on the job as a job_summary chunk.
         blocks = store.chunks.list_chunks_for_ref(job_id)
         summaries = [b.text for b in blocks if b.chunk_kind == "job_summary"]
