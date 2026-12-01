@@ -337,3 +337,68 @@ class TestTitleCard:
         gid = _embedded_gripe(store, "plain", body=_DUP_TEXT)
         card = self._handler(store).get(id=gid).body
         assert "duplicate" not in card
+
+
+def _embedded_ask(
+    store: Store, context: str, *, options: list[str] | None = None
+) -> int:
+    ref = store.insert_ref(
+        kind="todo",
+        slug=None,
+        title=context,
+        meta={
+            "ask": {
+                "kind": "ruling",
+                "context": context,
+                "options": options or ["acknowledged"],
+                "blocks": "nothing",
+            }
+        },
+    )
+    store.add_tag(ref.id, Tag.closed("STATUS", "open"), set_by="system")
+    store.add_tag(ref.id, Tag.open("ask-user"), set_by="system")
+    store.chunks.insert_chunks(
+        ref.id,
+        [
+            ChunkInsert(
+                ord=0,
+                text=_DUP_TEXT,
+                meta={"chunk_kind": "todo_body"},
+                embedding=_E.embed_one(_DUP_TEXT),
+            )
+        ],
+    )
+    return int(ref.id)
+
+
+def test_same_cause_asks_group_and_near_matches_stay_visible(store: Store) -> None:
+    from precis.todo.asks_view import render_reto_queue, reto_queue
+
+    keeper = _embedded_ask(store, "review finding names deny path `a` (matched `a`)")
+    member = _embedded_ask(store, "review finding names deny path `b` (matched `b`)")
+    separate = _embedded_ask(
+        store, "review finding names deny path `c` (matched `c`)", options=["redo"]
+    )
+    unrelated = _embedded_ask(store, "A distinct ruling that uses the same body")
+    gripe = _embedded_gripe(store, "Related report", body=_DUP_TEXT)
+
+    result = gp.run_gripe_parents_pass(store, 50, asks=True)
+    assert result.written == 4 and result.failed == 0
+    assert gp.run_gripe_parents_pass(store, 50, asks=True).claimed == 0
+    assert [
+        link.dst_ref_id
+        for link in store.links_for(member, direction="out", relation="blocked-by")
+    ] == [keeper]
+    rows = {r.ref_id: r for r in reto_queue(store)}
+    assert rows[keeper].instances == (f"td{member}",)
+    assert member not in rows
+    assert [r.ref_id for r in reto_queue(store, q="`b`")] == [keeper]
+    assert separate in rows
+    assert f"gr{gripe} (1.00)" in rows[unrelated].near_matches
+    assert f"same-cause asks: td{member}" in render_reto_queue(store).body
+    assert "near matches: " in render_reto_queue(store).body
+
+    store.add_tag(
+        keeper, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+    assert member in {r.ref_id for r in reto_queue(store)}

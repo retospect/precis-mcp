@@ -21,6 +21,9 @@ Closed asks can retain those tags, and gripes awaiting automatic release
 verification leave the owner's queue as soon as they enter that state.
 The Reto queue counts and filters automatic asks triage using the worker's
 eligibility predicate before pagination, so the count covers every page.
+The queue groups duplicate ruling asks while the keeper and grouping link
+are live. Each ask keeps its own answer and downstream holds, so the owner
+can use the existing batch answer to apply one ruling to every listed ask.
 
 Memory review closure checks the trust ledger for the current content
 of the linked memories. Corroboration when the repo could not be checked

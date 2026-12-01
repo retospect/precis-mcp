@@ -168,6 +168,9 @@ class AskRow:
     reasons: tuple[str, ...]
     question: str = ""
     thread_decision: bool = False
+    folded_into: int | None = None
+    instances: tuple[str, ...] = ()
+    near_matches: tuple[str, ...] = ()
     quest_id: int | None = None
     quest_title: str = ""
     quest_prio: int | None = None
@@ -549,7 +552,8 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
             f"""
             WITH pending AS ({PENDING_THREAD_ASKS})
             SELECT r.ref_id, r.kind, r.title, r.meta->'ask', r.created_at,
-                   r.updated_at,
+                   r.updated_at, r.meta->'ask_folded',
+                   CASE WHEN r.kind = 'todo' THEN r.meta->'dup_parents' END,
                    COALESCE(
                          (SELECT t3.value FROM ref_tags rt3
                             JOIN tags t3 ON t3.tag_id = rt3.tag_id
@@ -605,7 +609,19 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
         ).fetchall()
     tags_by_ref = _open_tags(store, [int(c[0]) for c in cands])
     rows: list[AskRow] = []
-    for ref_id, kind, title, ask_meta, created, updated, status, pending in cands:
+    candidates: dict[int, list[tuple[int, float]]] = {}
+    for (
+        ref_id,
+        kind,
+        title,
+        ask_meta,
+        created,
+        updated,
+        folded,
+        matches,
+        status,
+        pending,
+    ) in cands:
         rid = int(ref_id)
         tags = tags_by_ref.get(rid, [])
         ask = ask_meta if isinstance(ask_meta, dict) else None
@@ -632,6 +648,14 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
                     _open_tags(store, [blocks]).get(blocks, []), blocked_chain, store
                 )
         options = (ask or {}).get("options")
+        if isinstance(matches, list):
+            candidates[rid] = [
+                (m["id"], m["sim"])
+                for m in matches
+                if isinstance(m, dict)
+                and type(m.get("id")) is int
+                and type(m.get("sim")) in (float, int)
+            ]
         rows.append(
             AskRow(
                 klass=klass,
@@ -642,6 +666,7 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
                 reasons=reasons,
                 question="" if pending else _ask_question(store, rid, tags),
                 thread_decision=pending,
+                folded_into=folded if type(folded) is int else None,
                 quest_id=quest[0] if quest else None,
                 quest_title=_first_line(quest[1]) if quest else "",
                 quest_prio=quest[2] if quest else None,
@@ -669,10 +694,34 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
     ids = [r.ref_id for r in rows if r.ref_id]
     blocked = _blocked_counts(store, ids)
     holds = open_blocked_by(store, ids)
+    candidate_ids = {match for matches in candidates.values() for match, _ in matches}
+    visible: dict[int, str] = {}
+    if candidate_ids:
+        with store.pool.connection() as conn:
+            visible = dict(
+                conn.execute(
+                    f"""
+                SELECT r.ref_id, r.kind FROM refs r
+                 WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
+                   AND r.resolved_at IS NULL AND {secret_fence("r", path="asks_view")}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                          AND t.value IN {blocker_terminal_sql()}
+                   )
+                """,
+                    (sorted(candidate_ids),),
+                ).fetchall()
+            )
     return [
         replace(
             r,
             blocked=blocked.get(r.ref_id or 0, 0),
+            near_matches=tuple(
+                f"{_h(visible[match], match)} ({sim:.2f})"
+                for match, sim in candidates.get(r.ref_id or 0, ())
+                if match in visible
+            ),
             after=tuple(_h(k, i) for k, i in holds.get(r.ref_id or 0, ())),
         )
         for r in rows
@@ -818,6 +867,8 @@ def _q_haystack(r: AskRow) -> str:
             *r.reasons,
             *r.options,
             *r.after,
+            *r.instances,
+            *r.near_matches,
         )
         if p
     ).lower()
@@ -928,10 +979,36 @@ def reto_queue(store: Store, *, q: str | None = None) -> list[AskRow]:
         for r in asks_model(store, include_closed_thread_decisions=False).rows
         if r.klass != DISCUSSION
     ] + _pending_release_rows(store)
-    if q and q.strip():
-        terms = q.lower().split()
-        rows = [r for r in rows if all(t in _q_haystack(r) for t in terms)]
+    by_id = {r.ref_id: r for r in rows if r.kind == "todo" and r.ref_id is not None}
+    instances: dict[int | None, list[AskRow]] = {}
+    folded_ids: set[int | None] = set()
+    for r in rows:
+        keeper = by_id.get(r.folded_into) if r.folded_into is not None else None
+        if keeper is not None and keeper.handle in r.after:
+            instances.setdefault(keeper.ref_id, []).append(r)
+            folded_ids.add(r.ref_id)
     need_rank = {n: i for i, n in enumerate(NEED_ORDER)}
+    terms = q.lower().split() if q else []
+    grouped: list[AskRow] = []
+    for r in rows:
+        if r.ref_id in folded_ids:
+            continue
+        members = instances.get(r.ref_id, [])
+        if members:
+            r = replace(
+                r,
+                instances=tuple(i.handle for i in members),
+                blocked=r.blocked + sum(i.blocked for i in members),
+                needs=min(
+                    (i.needs for i in (r, *members)),
+                    key=lambda n: need_rank.get(n, len(NEED_ORDER)),
+                ),
+            )
+        if all(t in _q_haystack(r) for t in terms) or any(
+            all(t in _q_haystack(i) for t in terms) for i in members
+        ):
+            grouped.append(r)
+    rows = grouped
     rows.sort(
         key=lambda r: (
             need_rank.get(r.needs, len(NEED_ORDER)),
@@ -1050,6 +1127,10 @@ def render_reto_queue(
             if r.thread_decision:
                 out[-1] += f" · {r.context} · extend / retire / transfer"
                 continue
+            if r.instances:
+                out.append(f"   same-cause asks: {', '.join(r.instances)}")
+            if r.near_matches:
+                out.append(f"   near matches: {', '.join(r.near_matches)}")
             if r.context:
                 out.append(f"   context: {r.context}")
             if r.question and r.question != r.title:

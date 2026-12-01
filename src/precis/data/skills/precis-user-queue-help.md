@@ -151,6 +151,28 @@ search(kind="todo", view="reto-queue", args={"untriaged_only": True})
 Combine the filter with `q=` to narrow the list or `args={"untriaged_only":
 True, "page": N}` to page through it under `page_size=`.
 
+## Read grouped rulings in the Reto queue
+
+After the ask body is embedded, the duplicate check compares it with open
+asks and gripes. To group two rulings, their similarity must be at least
+0.92, their options must be identical, and they must share a cause. The
+cause evidence is either the factory's review deny-path signal on both
+asks or a common open gripe that both asks are blocked by.
+
+The keeper row lists the other handles under `same-cause asks:`. A
+`q=` match on a listed instance returns its keeper. Each handle still
+needs its own answer. Any open instance returns as its own row when the
+keeper closes. To apply the same answer to the keeper and its listed
+instances, pass their handles to the batch answer:
+
+```python
+put(kind="todo", id=["td123", "td456"], text="answer: acknowledged",
+    tags=["STATUS:done"], untags=["ask-user"])
+```
+
+`near matches:` lists related open ask or gripe handles with similarity
+scores. Use these as leads when reviewing a ruling shown on its own row.
+
 ## Close an item once the person answered
 
 Record the answer as a comment, then release it — `put` with `id=` +

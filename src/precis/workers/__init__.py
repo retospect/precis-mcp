@@ -99,8 +99,9 @@ docstring for the lease mechanism. ``CADENCES``: ``cron_tick`` (60s),
 ``meta.draft_refresh``-opted drafts (questless, or serving an active
 quest), one bounded ``draft_refresh`` job/draft; clock = min
 ``created_at`` over live direct paragraphs), ``gripe_parents``
-(300s — pipeline v2 dup-parent backfill: one ANN query per embedded gripe,
-``meta.dup_parents`` marker write, ``meta.pipeline.claimed_at`` lease;
+(300s — embedded gripes and asks share indexed duplicate checks,
+``meta.dup_parents`` markers and ``meta.pipeline.claimed_at`` leases. Ask
+grouping requires independent cause evidence;
 ``gripe_parents.py``), ``structural``/
 ``deep_review`` (dark-switched eligibility, fleet-wide — a wedged rotation on
 one host can't starve a review), ``dream_agent``/``anki_sync``

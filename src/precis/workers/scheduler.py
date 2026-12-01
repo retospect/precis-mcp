@@ -231,22 +231,23 @@ def _run_gripe_parked(store: Store, batch_size: int) -> None:
 
 
 def _run_gripe_parents(store: Store, batch_size: int) -> None:
-    """Fill ``meta.dup_parents`` on freshly embedded gripes — pipeline
-    v2 slice 2 (`me691700` §Intake). Host-
-    agnostic like ``materialize``: the lease is the fleet-singleton
-    throttle, and the pass itself is one indexed ANN query per claimed
-    gripe — ``spends`` stays False, no LLM and no embedder call."""
+    """Check freshly embedded gripes and asks for duplicate candidates.
+
+    A row lease keeps the pass fleet-safe. It reads stored vectors, so
+    there is no model or embedder spend.
+    """
     from precis.workers.gripe_parents import run_gripe_parents_pass
 
-    result = run_gripe_parents_pass(store, batch_size)
-    log.info(
-        "scheduler: gripe_parents inner result claimed=%d written=%d "
-        "no_hits=%d failed=%d",
-        result.claimed,
-        result.written,
-        result.no_hits,
-        result.failed,
-    )
+    for asks in (False, True):
+        result = run_gripe_parents_pass(store, batch_size, asks=asks)
+        log.info(
+            "scheduler: gripe_parents asks=%s claimed=%d written=%d no_hits=%d failed=%d",
+            asks,
+            result.claimed,
+            result.written,
+            result.no_hits,
+            result.failed,
+        )
 
 
 def _doctor_tick_window(now: datetime) -> str:
