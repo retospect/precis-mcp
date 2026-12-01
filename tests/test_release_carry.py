@@ -197,6 +197,27 @@ def _untouched(rig: Rig, before: str) -> None:
     assert len(_g(rig.root, "worktree", "list").splitlines()) == 1
 
 
+def test_a_deleted_branch_of_a_merged_release_closes_its_gate(rig: Rig) -> None:
+    """gr826449 on real git: r7's branch deleted from origin while the
+    release's head is still off main raises the fetch error (an
+    in-flight release's real fault — fail closed); merged back to main
+    first, the same deletion answers an empty scope — the gate is
+    closed, not unreadable."""
+    rel = {"rN": "r7", "sha": rig.cut, "range": f"{rig.prev[:12]}..{rig.cut[:12]}"}
+    fix = rig.edit("release/r7", "app.py", 3, "branch fix", "release fix")
+    _g(rig.origin, "update-ref", "-d", "refs/heads/release/r7")
+    with pytest.raises(RuntimeError, match="git fetch origin release/r7"):
+        rp._release_lands({**rel, "sha": fix})
+    confirmed = {"sha": rig.cut, "at": "t", "evidence": "e"}
+    with pytest.raises(RuntimeError, match="git fetch origin release/r7"):
+        rp._release_lands({**rel, "sha": fix, "confirmed": confirmed})  # off main
+    rig.run("main", "merge", "-q", "--no-ff", fix, "-m", "merge-back")
+    with pytest.raises(RuntimeError, match="git fetch origin release/r7"):
+        rp._release_lands(rel)  # merged but not shipped: still in flight
+    shipped = {**rel, "confirmed": {"sha": rig.cut, "at": "t", "evidence": "e"}}
+    assert rp._release_lands(shipped) == []
+
+
 def test_a_clean_carry_pushes_an_exact_copy_the_gate_recognises(
     store: Store, rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

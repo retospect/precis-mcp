@@ -74,7 +74,11 @@ budget is GitHub's unauthenticated 60/h per IP):
    ``release/r<N>`` after the cut — must be cleared, and every
    corrective commit a FIX/REVERT clearance rests on must be on
    ``release/r<N>``. A land on main after the cut belongs to the next
-   release and holds nothing here. A corrective that landed on main
+   release and holds nothing here. A release branch deleted after its
+   release shipped and merged is normal, not a fault (gr826449): the
+   gate then reads the release's shas on ``origin/main`` and is closed;
+   fail-closed is only for a release whose shas are nowhere. A
+   corrective that landed on main
    after the cut is carried by the factory itself (gr741489,
    :mod:`precis.workers.job_types.release_carry`): the open-pass tick
    mints one carry node under the pass root — a ``release_confirm`` job
@@ -1616,6 +1620,39 @@ def _git_lands() -> tuple[list[_GitLand], str]:
 _RANGE_RE = re.compile(r"^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$", re.IGNORECASE)
 
 
+def _shipped(rel: dict[str, Any]) -> bool:
+    """The release record carries its runtime confirmation
+    (``meta.release.confirmed``, :func:`precis.plans.release.record_confirm`):
+    the release rolled out. A fresh cut's sha is already on main, so
+    "on main" alone never proves a release ended (gr826449 review)."""
+    confirmed = rel.get("confirmed")
+    return isinstance(confirmed, dict) and bool(confirmed.get("sha"))
+
+
+def _merged_on_main(root: Any, rel: dict[str, Any], cut: str) -> bool:
+    """Every sha the release record names — the cut and the restamped
+    head (``record_head`` moves ``sha`` onto the branch's fixes) — is an
+    ancestor of ``origin/main``: the release merged back, so its deleted
+    branch is the normal end of a shipped release, not a fault
+    (gr826449, Reto 2026-12-01). A malformed sha, a sha the fetch did
+    not bring, or any git failure answers ``False``: when unsure the
+    branch went missing mid-flight and the gate fails closed."""
+    from precis.workers.job_types import run_slice as _rs
+
+    shas = {cut, str(rel.get("sha") or "").strip().lower()} - {""}
+    if not shas:
+        return False
+    for sha in shas:
+        if re.fullmatch(r"[0-9a-f]{7,40}", sha) is None:
+            return False
+        proc = _rs._git(
+            [*_GIT_SAFE, "merge-base", "--is-ancestor", sha, "origin/main"], root
+        )
+        if proc.returncode != 0:
+            return False
+    return True
+
+
 def _release_lands(rel: dict[str, Any]) -> list[_GitLand]:
     """Every first-parent commit inside the release ``rel``
     (``meta.release``), oldest first: the cut's recorded ``range``, then
@@ -1623,7 +1660,17 @@ def _release_lands(rel: dict[str, Any]) -> list[_GitLand]:
     on the branch. Main's commits after the cut are not in it. ``origin``
     is fetched first (main and prod for the range's ends, the release
     branch into its remote-tracking ref); a malformed record or any git
-    failure raises (the caller fails closed). Seam: tests patch it."""
+    failure raises (the caller fails closed). Seam: tests patch it.
+
+    gr826449: a release's work is on main once it ends, so a deleted
+    release branch is normal, not a fault. The gate keys on the shas,
+    never the ref: a release whose record carries its runtime
+    confirmation (:func:`_shipped`) AND whose every sha is on
+    ``origin/main`` is closed before any branch fetch — the scope is
+    empty even if the branch still exists. Anything else (in flight, or
+    confirmed after a merge-back timeout with the head still off main)
+    needs its branch, and a missing branch is a real fault: fail
+    closed."""
     from precis.workers.job_types import run_slice as _rs
 
     rn = str(rel.get("rN") or "")
@@ -1640,16 +1687,21 @@ def _release_lands(rel: dict[str, Any]) -> list[_GitLand]:
         )
     tracking = f"refs/remotes/origin/release/{rn}"
     root = _rs.slice_root()
+    # main/prod and the branch fetch separately: one missing refspec
+    # fails a combined fetch before any ref updates, and the branch's
+    # absence must not starve the ancestry check of a fresh origin/main.
+    proc = _rs._git([*_GIT_SAFE, "fetch", "-q", "origin", "main", "prod"], root)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git fetch origin main prod: {proc.stderr.strip()[:200]}")
+    if _shipped(rel) and _merged_on_main(root, rel, sha):
+        log.info(
+            "release_poll: release/%s shipped and its shas are on main — "
+            "its engine-review gate is closed",
+            rn,
+        )
+        return []
     proc = _rs._git(
-        [
-            *_GIT_SAFE,
-            "fetch",
-            "-q",
-            "origin",
-            "main",
-            "prod",
-            f"+refs/heads/release/{rn}:{tracking}",
-        ],
+        [*_GIT_SAFE, "fetch", "-q", "origin", f"+refs/heads/release/{rn}:{tracking}"],
         root,
     )
     if proc.returncode != 0:
@@ -3043,9 +3095,11 @@ def _file_gate_unreadable_ask(
         "The gate fails closed, so the release train waits while the poll "
         "cannot read it and retries every tick. The usual cause is a ref "
         "the gate points at missing on origin — a release branch never "
-        "pushed or deleted while an open pass still names it (2026-11-18/19: "
-        "~100 ticks of 'engine review gate unreadable (RuntimeError)' while "
-        "the open pass pointed at a branch origin did not have).\n\n"
+        "pushed, or deleted while its release's shas are still nowhere on "
+        "main (a deleted branch whose shas reached main closes the gate "
+        "instead, gr826449; 2026-11-18/19: ~100 ticks of 'engine review "
+        "gate unreadable (RuntimeError)' while the open pass pointed at a "
+        "branch origin did not have).\n\n"
         "Hand verbs that apply (a human's call, in the coordinator's "
         "checkout): restore or recreate the named ref, or "
         "`scripts/round cut --abandon` a round whose release branch is "

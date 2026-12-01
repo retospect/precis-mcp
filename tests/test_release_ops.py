@@ -7659,10 +7659,174 @@ def test_the_release_scope_is_the_cut_range_plus_the_branch_after_the_cut(
         ("1" * 40, ("scripts/ship",)),
         ("2" * 40, ("src/x.py",)),
     ]
-    assert "fetch" in calls[0] and f"+refs/heads/release/r7:{branch}" in calls[0]
+    fetches = [c for c in calls if "fetch" in c]
+    assert [c[c.index("origin") + 1 :] for c in fetches] == [
+        ["main", "prod"],
+        [f"+refs/heads/release/r7:{branch}"],
+    ]
     assert [c[c.index("log") + 1] for c in calls if "log" in c] == list(logs)
     with pytest.raises(RuntimeError):
         _REAL_RELEASE_LANDS({"rN": "r7", "sha": SHA, "range": R.PENDING_RANGE})
+
+
+def test_a_deleted_branch_of_a_merged_release_closes_its_gate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr826449: r7 shipped and merged back, then its branch was deleted
+    from origin — normal, not a fault. The branch fetch fails, every sha
+    the record names is on origin/main, and the gate's scope is empty:
+    no fail-closed raise, no log scan."""
+    assert _REAL_RELEASE_LANDS is not None
+    calls: list[list[str]] = []
+
+    def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if "fetch" in args and any("release/r7" in a for a in args):
+            return subprocess.CompletedProcess(
+                args, 128, stdout="", stderr="fatal: couldn't find remote ref"
+            )
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(rs, "slice_root", lambda: tmp_path)
+    monkeypatch.setattr(rs, "_git", git)
+    shipped = {"confirmed": {"sha": SHA, "at": "t", "evidence": "e"}}
+    rel = {"rN": "r7", "sha": SHA, "range": RNG}
+    with pytest.raises(RuntimeError, match="git fetch origin release/r7"):
+        _REAL_RELEASE_LANDS(rel)  # merged on main but not shipped: in flight
+    assert _REAL_RELEASE_LANDS({**rel, **shipped}) == []
+    assert [c[c.index("--is-ancestor") + 1] for c in calls if "merge-base" in c] == [
+        SHA
+    ]
+    assert not any("log" in c for c in calls)
+
+
+def test_a_deleted_branch_with_the_release_off_main_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr826449's other half: the branch is gone and the release's
+    restamped head is NOT on main — an in-flight release's branch lost
+    mid-flight is a real fault, so the gate still fails closed on the
+    fetch error even though the cut itself is on main."""
+    assert _REAL_RELEASE_LANDS is not None
+    head = "cafe" + "3" * 36
+
+    def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if "fetch" in args and any("release/r7" in a for a in args):
+            return subprocess.CompletedProcess(
+                args, 128, stdout="", stderr="fatal: couldn't find remote ref"
+            )
+        if "merge-base" in args:
+            rc_ = 0 if args[args.index("--is-ancestor") + 1] == SHA else 1
+            return subprocess.CompletedProcess(args, rc_, stdout="", stderr="")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(rs, "slice_root", lambda: tmp_path)
+    monkeypatch.setattr(rs, "_git", git)
+    with pytest.raises(RuntimeError, match="git fetch origin release/r7"):
+        _REAL_RELEASE_LANDS(
+            {
+                "rN": "r7",
+                "sha": head,
+                "range": f"{PREV}..{head[:12]}",
+                "cut_sha": SHA,
+                "cut_range": RNG,
+            }
+        )
+
+
+def test_a_confirmed_but_unmerged_release_with_a_missing_branch_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr826449 review: runtime confirmation alone does not close the
+    gate — release_confirm can confirm after the merge-back wait expires
+    with the head still off main. A missing branch then is a real fault."""
+    assert _REAL_RELEASE_LANDS is not None
+
+    def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if "fetch" in args and any("release/r7" in a for a in args):
+            return subprocess.CompletedProcess(
+                args, 128, stdout="", stderr="fatal: couldn't find remote ref"
+            )
+        rc_ = 1 if "merge-base" in args else 0
+        return subprocess.CompletedProcess(args, rc_, stdout="", stderr="")
+
+    monkeypatch.setattr(rs, "slice_root", lambda: tmp_path)
+    monkeypatch.setattr(rs, "_git", git)
+    rel = {
+        "rN": "r7",
+        "sha": SHA,
+        "range": RNG,
+        "confirmed": {"sha": SHA, "at": "t", "evidence": "e"},
+    }
+    with pytest.raises(RuntimeError, match="git fetch origin release/r7"):
+        _REAL_RELEASE_LANDS(rel)
+
+
+def _gone_branch_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Origin has no ``release/r7``; every other git call succeeds (every
+    sha is an ancestor of origin/main)."""
+    if "fetch" in args and any("release/r7" in a for a in args):
+        return subprocess.CompletedProcess(
+            args, 128, stdout="", stderr="fatal: couldn't find remote ref"
+        )
+    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+
+def test_an_approved_unshipped_cut_with_a_missing_branch_still_blocks(
+    store: Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr826449 review: a fresh cut already points at main, so a deleted
+    branch (or a fetch outage) before the deploy must not pass the
+    engine review — the release is in flight, its branch is a real
+    fault, and the hold fails closed."""
+    mint = _approved_cut(store)
+    assert _REAL_RELEASE_LANDS is not None
+    monkeypatch.setattr(rc._rp, "_release_lands", _REAL_RELEASE_LANDS)
+    monkeypatch.setattr(rs, "slice_root", lambda: tmp_path)
+    monkeypatch.setattr(rs, "_git", _gone_branch_git)
+    blockers = rc._rp.deploy_review_blockers(store, mint.ids["deploy"])
+    assert blockers and "release/r7" in blockers[0]
+    assert rd.validate_submit(store, params={"todo_id": mint.ids["deploy"]}) is not None
+
+
+def test_a_shipped_merged_release_with_its_branch_deleted_holds_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """gr826449 at the gate's seam: the release shipped (runtime
+    confirmed) and merged back, its branch is gone — the hold reads it
+    on main and holds nothing, and the poll no longer mints reviewers
+    for its scope."""
+    mint = _approved_cut(store)
+    rel = R.release_of(store, mint.ids["deploy"])
+    assert rel is not None
+    store.stamp_ref_meta(
+        mint.root_id,
+        {"release": {**rel, "confirmed": {"sha": SHA, "at": "t", "evidence": "e"}}},
+    )
+    assert _REAL_RELEASE_LANDS is not None
+    monkeypatch.setattr(rc._rp, "_release_lands", _REAL_RELEASE_LANDS)
+    monkeypatch.setattr(rs, "slice_root", lambda: tmp_path)
+    monkeypatch.setattr(rs, "_git", _gone_branch_git)
+    assert rc._rp.deploy_review_blockers(store, mint.ids["deploy"]) == []
+    assert rd.validate_submit(store, params={"todo_id": mint.ids["deploy"]}) is None
+
+    scopes: list[object] = []
+
+    def verdicts(
+        _store: Any, *, rel: Any = None, **_kw: Any
+    ) -> tuple[list[Any], list[str], None, str, list[str]]:
+        scopes.append(rel)
+        return [], [], None, "", []
+
+    monkeypatch.setattr(rc._rp, "_engine_verdicts", verdicts)
+    rc._rp._mint_reviewers_only(
+        store,
+        rc._rp.PollResult(dry_run=True),
+        now=datetime.now(UTC),
+        dry_run=True,
+        rel=R.release_of(store, mint.ids["deploy"]),
+    )
+    assert len(scopes) == 2 and scopes[0] is None  # the gate itself closes it
 
 
 def test_a_restamped_release_scope_is_still_the_cut_range_plus_the_branch(
