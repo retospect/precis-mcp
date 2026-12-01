@@ -133,3 +133,14 @@ def test_literal_blank_query_returns_nothing(store: Store) -> None:
     memory = _memory(store)
     memory.put(text="anything at all")
     assert memory.search_hits(q="   ", mode="literal") == []
+
+
+@pytest.mark.parametrize("mode", ["lexical", "verbatim", "hybrid"])
+def test_memory_search_finds_bracketed_handle_in_body(store: Store, mode: str) -> None:
+    """gr826868: ``[me34465]`` in a body is found by its bracketed spelling."""
+    memory = _memory(store)
+    mid = id_of(
+        memory.put(title="Cites handle", text="Superseded by [me34465] today.").body
+    )
+    memory.put(title="Other", text="Superseded by [me34466] today.")
+    assert memory.search(q="[me34465]", mode=mode, scope="body").result_ids == [mid]

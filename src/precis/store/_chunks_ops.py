@@ -743,7 +743,7 @@ _OR_RETRY_MIN_WORDS = 3
 
 #: A pasted entity handle (``me52888``) — two letters + digits, the shape
 #: :func:`precis.utils.entity_courtesy.entity_handles` extracts from prose.
-_HANDLE_NEEDLE = re.compile(r"[a-z]{2}\d+", re.IGNORECASE)
+_HANDLE_NEEDLE = re.compile(r"\[?[a-z]{2}\d+\]?", re.IGNORECASE)
 
 
 def _lexical_chunk_source(kind: str | None, *, memory_substring: bool = False) -> str:
@@ -766,7 +766,7 @@ def _lexical_match(
 ) -> tuple[str, list[Any]]:
     """Match handle-shaped memory queries as body substrings.
 
-    Any pasted handle (``me52888``, ``gr826786``) or bare decimal is a
+    Any pasted handle (``me52888``, ``[gr826786]``) or bare decimal is a
     reference, not prose: the FTS leg tokenizes the needle, so a decimal
     spelling (``199973``) never matches the stored handle lexeme and a
     bracketed or token-embedded handle hides inside a URL. Per gr826786
