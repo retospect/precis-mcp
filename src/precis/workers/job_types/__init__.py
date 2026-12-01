@@ -25,6 +25,8 @@ brick the worker.
 re-check; its before/after inventories are reporting only.
 
 Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispatch`.
+Cancellation resets use a separate job floor to preserve attempt budgets
+and land evidence.
 
 ``land_slice`` records failures before cleanup and replays checked targets
 before map changes can widen the deselect gate.

@@ -5769,6 +5769,16 @@ class JobHandler(NumericRefHandler):
                 todo_guards.check_llm_select_meta({"llm_select": merged_select})
                 new_llm_select = merged_select
 
+        jt_name = str((job_ref.meta or {}).get("job_type") or "")
+        cancel_floor_key = None
+        if parent_plan_node and status == "cancelled":
+            from precis.workers.job_types.plan_dispatch import (
+                _CANCEL_FLOOR_KEY,
+                _REQUEUE_ON_CANCEL,
+            )
+
+            if jt_name in _REQUEUE_ON_CANCEL:
+                cancel_floor_key = _CANCEL_FLOOR_KEY
         bubble = Tag.open(f"child-failed:{job_id}")
         final = Tag.open("child-failed-final")
         with self.store.tx() as conn:
@@ -5779,6 +5789,21 @@ class JobHandler(NumericRefHandler):
                 meta_updates["llm_select"] = new_llm_select
             if meta_updates:
                 self.store.stamp_ref_meta(parent_id, meta_updates, conn=conn)
+            if cancel_floor_key is not None:
+                # Retrying an older job must never move a newer reset backwards.
+                conn.execute(
+                    "UPDATE refs SET meta = meta || jsonb_build_object(%s::text, %s::bigint) "
+                    "WHERE ref_id = %s AND (jsonb_typeof(meta->%s::text) IS DISTINCT "
+                    "FROM 'number' OR meta->%s::text < to_jsonb(%s::bigint))",
+                    (
+                        cancel_floor_key,
+                        job_id,
+                        parent_id,
+                        cancel_floor_key,
+                        cancel_floor_key,
+                        job_id,
+                    ),
+                )
             self.store.remove_tag(parent_id, bubble, conn=conn)
             # A leaf that exhausted the sweeper's ``unpark`` phase carries a
             # terminal ``child-failed-final`` latch ALONGSIDE its live
@@ -5838,10 +5863,7 @@ class JobHandler(NumericRefHandler):
             # other type may have side effects the kill did not roll
             # back, so the tick leaves the node for the rescue watchdog
             # and the ack must not promise a re-dispatch.
-            from precis.workers.job_types.plan_dispatch import _REQUEUE_ON_CANCEL
-
-            jt_name = str((job_ref.meta or {}).get("job_type") or "")
-            if status == "cancelled" and jt_name not in _REQUEUE_ON_CANCEL:
+            if status == "cancelled" and cancel_floor_key is None:
                 outcome = (
                     f". td{parent_id} is a plan node: the plan tick does NOT "
                     f"re-queue a cancelled {jt_name or 'job'} (it may have side "
@@ -5849,10 +5871,16 @@ class JobHandler(NumericRefHandler):
                     "its idle deadline, or close/re-mint the node by hand"
                 )
             else:
+                cancel_note = (
+                    " The cancellation streak resets through this job."
+                    if cancel_floor_key is not None
+                    else ""
+                )
+                cancel_guard = " and cancellation cap" if cancel_note else ""
                 outcome = (
-                    f". td{parent_id} is a plan node: the plan tick "
+                    f".{cancel_note} td{parent_id} is a plan node: the plan tick "
                     "re-dispatches it within one tick if it is open, "
-                    "unclaimed, unblocked and under its retry cap; "
+                    f"unclaimed, unblocked and under its retry cap{cancel_guard}; "
                     "nothing to mint by hand"
                 )
         else:

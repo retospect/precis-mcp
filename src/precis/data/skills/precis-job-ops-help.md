@@ -56,9 +56,12 @@ running/submitted/waiting_* -> cancel_requested|failed; cancel_requested ->
 cancelled. Any other STATUS (running, succeeded, queued) is
 worker-owned and refused; re-run a failed job with `mode='retry'`.
 Under a `plan:<id>` node the tick re-queues a cancelled job free —
-`run_slice` and allowlisted read-only ops only (`ci_verdict_poll`); a
-cancelled `land_slice`/`release_*`/`pr_action` waits for the rescue
-pass. Stop the node: `halt:`/`waiting-for:`, `STATUS:paused`, won't-do.
+`run_slice` and allowlisted read-only ops only (`ci_verdict_poll`). The
+third consecutive cancellation holds the node for rescue ("automatic
+re-queue limit reached"). A re-arm or `mode='retry'` on the newest
+cancelled job resets the streak. A cancelled
+`land_slice`/`release_*`/`pr_action` waits for the rescue pass.
+Stop the node: `halt:`/`waiting-for:`, `STATUS:paused`, won't-do.
 
 ## Queue behind interactive work — prio= / origin=
 

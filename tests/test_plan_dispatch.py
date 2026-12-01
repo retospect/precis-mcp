@@ -5431,6 +5431,35 @@ def test_a_cancelled_job_requeues_its_node_free(store: Store) -> None:
     assert pd._attempts(plan, plan.nodes[task]) == 0
 
 
+def test_consecutive_cancellations_stop_automatic_requeue(store: Store) -> None:
+    from precis.dispatch import Hub
+    from precis.handlers.job import JobHandler
+
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    cancelled = [_slice_job(store, task, "run_slice", "cancelled") for _ in range(3)]
+
+    for _ in range(2):
+        res = pd.run_pass(store)
+        assert (res.dispatched, res.asks, res.rescued) == (0, 0, 0)
+    jobs = _jobs_under(store, task)
+    assert len(jobs) == 3
+    assert (
+        "automatic re-queue limit reached"
+        in _meta(store, task)["dispatch_hold"]["reason"]
+    )
+    plan = pd._load(store)
+    assert pd._attempts(plan, plan.nodes[task]) == 0
+
+    handler = JobHandler(hub=Hub(store=store, embedder=None))
+    handler.put(id=cancelled[-1], mode="retry")
+    handler.put(id=cancelled[0], mode="retry")
+    assert pd.run_pass(store).dispatched == 1
+    for dispatched in (1, 1, 0):
+        _set_job_status(store, _jobs_under(store, task)[-1][0], "cancelled")
+        assert pd.run_pass(store).dispatched == dispatched
+
+
 def test_a_cancelled_job_keeps_the_stop_guards(store: Store) -> None:
     """gr587772: the re-queue fires only once every ordinary guard has
     passed — a claimed, held, in-rescue, blocked or paused node stays

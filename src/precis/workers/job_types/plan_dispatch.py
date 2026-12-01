@@ -476,14 +476,11 @@ subtree whose nodes are shaped by :mod:`precis.plans.nodes`. One pass:
    :data:`FREE_RUN_CAP`, since the retry bound never sees it (gr662077).
    That includes the lander's ``"index-lock"`` wait on its own ship
    folder (:data:`INDEX_LOCK_WAIT_KEY`), which also re-lands without a
-   builder (:func:`_reland_params`). An
-   operator-cancelled job is likewise free — its node re-queues on the
-   next dispatch, but only when the job's type is on
-   :data:`_REQUEUE_ON_CANCEL` (the default op plus confirmed
-   read-only/idempotent ops). Any other cancelled type may carry side
-   effects a kill did not roll back — a land killed mid-ship may
-   already have merged, a ``pr_action`` may already have posted — so it
-   keeps the "not redispatched" skip for the rescue pass (gr587772).
+   builder (:func:`_reland_params`). Cancelled jobs spend no attempt.
+   The first two consecutive cancellations on :data:`_REQUEUE_ON_CANCEL`
+   ops re-queue for free. The third goes to rescue, bounding replacement
+   jobs while preserving the retry budget. Other cancelled ops go
+   straight to rescue because their side effects may have landed (gr587772).
    A job still queued is never an
    attempt; one queued over 10 min whose ``ServiceSpec.placement``
    capabilities no live host advertises gets the note ``td<id>: job jo<N>
@@ -944,6 +941,8 @@ _ATTEMPT_RE = re.compile(r"^attempt:(\d+)$")
 #: defaults to the same safe side (gr587772). ``handlers.job``'s
 #: ``mode='retry'`` ack reads this set.
 _REQUEUE_ON_CANCEL = frozenset({DEFAULT_OP, "ci_verdict_poll"})
+_CANCEL_RUN_CAP = 3
+_CANCEL_FLOOR_KEY = "rearmed_after_cancelled_job"
 
 #: ``run_slice.ATTEMPT_FREE_KEY``, restated — the dependency stays
 #: one-way (a test pins the two spellings equal). A job carrying the key
@@ -6190,6 +6189,8 @@ def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
         stamp: dict[str, Any] = {"rearmed_by_ask": newest_ask.id}
         if ended and not landed:
             stamp["rearmed_after_job"] = ended[-1].id
+        if not landed:
+            stamp.update(_cancel_rearm_stamp(plan.jobs(n)))
         # A re-land ask's answer decides what the next dispatch may be
         # (gr570187): "land again (no builder)" over an untouched brief
         # re-lands the old branch; a rewritten brief — or any other
@@ -7613,6 +7614,25 @@ def _rearm_floor(n: _Node) -> int | None:
     if isinstance(raw, bool) or not isinstance(raw, int):
         return None
     return raw
+
+
+def _cancel_rearm_stamp(jobs: list[_Node]) -> dict[str, int]:
+    """Reset the cancel window separately from the paid attempt floor."""
+    if jobs and jobs[-1].status == "cancelled":
+        return {_CANCEL_FLOOR_KEY: jobs[-1].id}
+    return {}
+
+
+def _cancel_run_capped(n: _Node, jobs: list[_Node]) -> bool:
+    """Bound consecutive free cancellations within the current retry window."""
+    tail = jobs[-_CANCEL_RUN_CAP:]
+    floor = n.meta.get(_CANCEL_FLOOR_KEY)
+    return len(tail) == _CANCEL_RUN_CAP and all(
+        job.status == "cancelled"
+        and job.meta.get("job_type") in _REQUEUE_ON_CANCEL
+        and (not isinstance(floor, int) or job.id > floor)
+        for job in tail
+    )
 
 
 def _capacity_refused(j: _Node) -> bool:
@@ -12024,6 +12044,13 @@ def _step_dispatch(
                 # the node.
                 res.dispatch_hold(
                     n, f"newest job:{newest.id} was cancelled; not redispatched"
+                )
+                continue
+            if _cancel_run_capped(n, jobs):
+                res.dispatch_hold(
+                    n,
+                    f"last {_CANCEL_RUN_CAP} jobs were cancelled; "
+                    "automatic re-queue limit reached",
                 )
                 continue
             # gr587772: every guard above already passed, so the cancel

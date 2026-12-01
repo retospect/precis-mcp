@@ -1545,11 +1545,9 @@ def _stage_for(
             f"refused dispatch — {hold_rec.get('reason') or '?'}",
         )
     if not is_gate and j is not None and j.status == "cancelled":
-        # The tick re-queues a cancelled newest job — but only an op on
-        # its re-queue allowlist (run_slice plus read-only ops; a
-        # side-effecting cancel — a land, a release step, a pr_action —
-        # keeps the old skip, gr587772): what reaches rescue is one of
-        # those or a node a silent tick cannot reach.
+        # The dispatcher re-queues allowlisted jobs up to its consecutive
+        # cancellation limit. Side-effecting jobs go straight to rescue
+        # because their effects may already have reached the target.
         return "cancelled", "idle", j, "newest job cancelled"
     if is_gate:
         # Read ``sha`` only from a dict ``args``: a truthy non-dict
@@ -3698,7 +3696,8 @@ def _rearm_node(
         res.would.append((n.id, "rearm"))
         res.notes.append(f"td{n.id}: would re-arm from td{task_id}")
         return
-    ended = [j for j in plan.jobs(n) if j.status in pd._JOB_ENDED]
+    jobs = plan.jobs(n)
+    ended = [j for j in jobs if j.status in pd._JOB_ENDED]
     # The ``_step_rearm`` rule (gr586688, td584381 S1d): a succeeded
     # ``land_slice`` as the newest ended job means the slice already
     # landed — flooring the todo on its own land would hold it open for
@@ -3722,6 +3721,8 @@ def _rearm_node(
     }
     if ended and not landed:
         stamp["rearmed_after_job"] = ended[-1].id
+    if not landed:
+        stamp.update(pd._cancel_rearm_stamp(jobs))
     at = f" at {head}" if head else ""
     resume = (
         f"Resume: the run starts in a fresh clone. The rescue evidence "

@@ -534,6 +534,31 @@ def test_rearm_of_a_doing_node_returns_it_to_open(store: Store) -> None:
     assert any(f"td{task}: would dispatch run_slice" in note for note in pres.notes)
 
 
+@pytest.mark.parametrize("cls", ["builder", "cancelled"])
+def test_rearm_after_three_cancelled_builds_allows_dispatch(
+    store: Store, cls: str
+) -> None:
+    root = _root(store)
+    task = _rescued(store, root, cls=cls)
+    for _ in range(3):
+        _job(store, task, status="cancelled")
+
+    if cls == "builder":
+        diag = _minted_diagnose(store, task, root)
+        _job(store, diag, status="succeeded")
+        _comment(store, diag, "rescue: REARM — rebuild on the corrected brief")
+        assert fr.run_rescue_pass(store, NOW + timedelta(minutes=1)).rearmed == [task]
+    else:
+        assert fr.run_rescue_pass(store, NOW).asked == [task]
+        (ask,) = _ask_refs(store)
+        store.add_tag(
+            ask, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+        )
+
+    pres = pd.run_pass(store, dry_run=True)
+    assert any(f"td{task}: would dispatch run_slice" in note for note in pres.notes)
+
+
 def test_rearm_after_infra_red_land_mints_a_builder_not_a_reland(
     store: Store,
 ) -> None:
