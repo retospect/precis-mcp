@@ -316,6 +316,21 @@ _EDIT_MODE_WRAPPER_DEFAULT = "find-replace"
 #: calling the handler method and validates the keys against the
 #: method's accepted-kwargs whitelist.
 _EXTRAS_KEY = "__extras__"
+
+# Each row must reach a reader that uses the caller's bound. Keep the view
+# names explicit so new routes do not inherit max_bytes from a signature.
+_MAX_BYTES_VIEWS: dict[str, tuple[str | None, ...]] = {
+    "memory": ("body", "smells", "links", "index"),
+    "gripe": ("body", "full"),
+    "job": ("full", "result", "transcript", "run-files", "geometry"),
+    "md": (None, "outline", "source"),
+    "part": (None, "brief", "categories", "facts", "footprint", "pinmap"),
+    "skill": (None, "full", "toc", "rulings"),
+    "websearch": (None, "body"),
+    "perplexity-reasoning": (None, "body"),
+    "perplexity-research": (None, "body"),
+}
+_MAX_BYTES_ANSWER_KINDS = {"websearch", "perplexity-reasoning", "perplexity-research"}
 #: Recall stamps remembered in-process (kind, id) -> monotonic time: a ref read
 #: again inside the hour skips the database entirely. Bounded LRU; the SQL
 #: throttle in ``Store.touch_recalled_for`` stays the cross-process guard.
@@ -657,6 +672,75 @@ def _asks_for_eye(args: dict[str, Any]) -> bool:
         return True
     view = args.get("view")
     return view is not None and is_eye_view(str(view))
+
+
+def _whole_answer_address(kind: str, ident: Any, q: Any, view: Any) -> bool:
+    if ident is None:
+        return view is None and isinstance(q, str) and bool(q.strip())
+    if q is not None:
+        return False
+    if isinstance(ident, str):
+        address = ident.strip().removeprefix(f"{kind}:").strip()
+        if not address or address.startswith("/") or "~" in address:
+            return False
+        handle = handle_registry.parse(handle_registry.normalize(address))
+        return (handle is None or handle[:2] == (kind, False)) and (
+            handle_registry.parse_relative(address) is None
+        )
+    return isinstance(ident, int) and not isinstance(ident, bool)
+
+
+def _check_get_max_bytes(args: dict[str, Any]) -> dict[str, Any]:
+    """Admit the dial before get can route around the bounded renderers."""
+    raw_extras = args.get(_EXTRAS_KEY)
+    extras = raw_extras if isinstance(raw_extras, dict) else {}
+    if args.get("max_bytes") is None and extras.get("max_bytes") is None:
+        return args
+
+    kind, ident, view, q = (args.get(key) for key in ("kind", "id", "view", "q"))
+    views = _MAX_BYTES_VIEWS.get(kind, ()) if isinstance(kind, str) else ()
+    # These options can switch a read to a different route. Nested id/view/q
+    # are reserved by the tool wrapper and must not alter in-process calls.
+    rerouted = (
+        _asks_for_eye(args)
+        or any(extras.get(key) is not None for key in ("id", "view", "q", "reason"))
+        or args.get("reason") is not None
+        or bool(extras.get("retired"))
+        or any(_flag_truthy(p.get("full")) for p in (args, extras))
+    )
+    if view in views and not rerouted:
+        if kind in _MAX_BYTES_ANSWER_KINDS:
+            if _whole_answer_address(kind, ident, q, view):
+                return args
+        elif q is None:
+            if kind == "memory" and isinstance(ident, str):
+                from precis.handlers.memory import _bracketed_id_list
+
+                ident = _bracketed_id_list(ident)
+            if (
+                isinstance(ident, list)
+                and ident
+                and (
+                    kind not in ("memory", "gripe", "job")
+                    or all(
+                        not isinstance(item, str) or "~" not in item for item in ident
+                    )
+                )
+            ):
+                return {**args, "id": ident}
+
+    batches = "; ".join(
+        f"{name} ({', '.join('default' if v is None else v for v in allowed)})"
+        for name, allowed in _MAX_BYTES_VIEWS.items()
+        if name not in _MAX_BYTES_ANSWER_KINDS
+    )
+    raise BadInput(
+        "args={'max_bytes': N} applies to explicit ID lists without q, reason "
+        f"or extent for {batches}, and whole answers (default or body) for "
+        "websearch, perplexity-reasoning and perplexity-research",
+        next="drop max_bytes, or use get(kind='memory', id=['me1', 'me2'], "
+        "view='body', args={'max_bytes': 65536})",
+    )
 
 
 @functools.cache
@@ -2197,6 +2281,10 @@ class DispatchMixin(RuntimeShape):
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(bench_switches.seeded())
+                if verb == "get":
+                    args = _check_get_max_bytes(args)
+            except BadInput as exc:
+                return self._render_failure(exc), True
             except ValueError as e:
                 err = BadInput(
                     str(e),
@@ -2275,8 +2363,11 @@ class DispatchMixin(RuntimeShape):
         callers leave it off. An oversized open-ended result returns a fitted body — head,
         outline, and the targeted-read footer — never a refusal, never a
         continuation cursor; explicit part-reads (a ``~`` selector, a
-        list of ids) skip the context cap and only
-        ``PRECIS_MAX_BODY_BYTES`` bounds them.
+        list of ids — with or without a view=/extent=, gr676312) skip
+        the context cap, and only ``PRECIS_MAX_BODY_BYTES`` bounds them
+        unless the caller stated its own ``args={'max_bytes': N}``
+        bound (explicit reads only, up to
+        ``MAX_STATED_BODY_BYTES``).
         """
         started = time.monotonic()
         from precis._result_budget import (
@@ -2370,6 +2461,7 @@ class DispatchMixin(RuntimeShape):
                         outline=response.budget_outline,
                         structured_fit=response.budget_fit,
                         suffix=body[len(response.body) :],
+                        stated_max_bytes=response.stated_max_bytes,
                     )
                 budget_fitted = body != rendered
                 if (

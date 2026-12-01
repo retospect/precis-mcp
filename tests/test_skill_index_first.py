@@ -113,6 +113,7 @@ def test_full_view_batch_serves_full_body_per_element(
     alias now resolves per element: the shown block is the complete
     body, and the paged tail re-issues the same spelling."""
     _install_corpus(monkeypatch, {"a": _big_md(), "b": _big_md()})
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "10000")
     out = skill.get(id=["a", "b"], view="full").body
     assert out.startswith("# 2 skill ids (batch, view='full')")
     assert "sections (index)" not in out

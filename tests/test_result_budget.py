@@ -964,3 +964,335 @@ def test_skill_get_over_cap_returns_head_and_sized_outline(
     assert "outline:" in body
     assert "precis-overview~0" in body
     assert "kB" in body
+
+
+# ── gr676312: batch id-list reads are explicit, with a stated-bound dial ──
+
+
+def _two_body_nodes(store: Store, words: int = 400) -> tuple[int, int]:
+    """Two memory nodes whose ~2 kB+ bodies are the gripe's repro shape."""
+    ids = []
+    for label in ("alpha", "beta"):
+        ref = store.insert_ref(kind="memory", slug=None, title=f"batch {label}")
+        store.chunks.insert_chunks(
+            ref.id,
+            [
+                ChunkInsert(
+                    ord=0,
+                    text=f"## {label}\n\n" + f"{label} prose " * words,
+                    meta={"chunk_kind": "memory_body"},
+                )
+            ],
+        )
+        ids.append(ref.id)
+    return ids[0], ids[1]
+
+
+def test_batch_id_list_classifies_explicit_before_view_and_extent() -> None:
+    """gr676312 (review td704220): the id-list check must run before the
+    view=/extent= checks, or a batch body/extent read falls back to the
+    single/extent shapes and an enabled context cap can cut the joined
+    blocks mid-page."""
+    from precis._result_budget import read_shape
+
+    assert read_shape("get", {"id": [1, 2], "view": "body"}) == "explicit"
+    assert read_shape("get", {"id": [1, 2], "view": "full"}) == "explicit"
+    assert read_shape("get", {"id": [1, 2], "extent": "fisheye"}) == "explicit"
+    assert read_shape("get", {"id": [1, 2], "view": "fisheye+1hop"}) == "explicit"
+    assert (
+        read_shape(
+            "get",
+            {"id": [1, 2], "extent": "fisheye", "__extras__": {"max_bytes": 9}},
+        )
+        == "explicit"
+    )
+    # Untouched neighbours of the reorder.
+    assert read_shape("get", {"id": 5, "view": "body"}) == "single"
+    assert read_shape("get", {"id": 5, "extent": "fisheye"}) == "extent"
+    assert read_shape("get", {"id": [1, 2]}) == "explicit"
+
+
+def test_batch_body_read_serves_both_bodies_one_call(
+    runtime_with_store: PrecisRuntime, store: Store
+) -> None:
+    """The gripe's call: get(kind='memory', id=[A, B], view='body') — both
+    ~2 kB+ bodies in one result, no 'more — next:' cursor."""
+    first, second = _two_body_nodes(store)
+    body, is_error = runtime_with_store.dispatch_with_status(
+        "get", {"kind": "memory", "id": [first, second], "view": "body"}
+    )
+    assert is_error is False
+    assert "alpha prose" in body and "beta prose" in body
+    assert "more — next:" not in body
+    assert "… truncated" not in body
+
+
+def test_batch_body_read_skips_enabled_context_cap(
+    runtime_with_store: PrecisRuntime,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr676312 runtime path: with the agent-context cap enabled and
+    fold on, a batch body read over that cap still returns whole — the
+    explicit classification skips the context cap that a 'single'-shape
+    batch read used to hit, losing whole blocks and their cursor."""
+    monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "4096")
+    first, second = _two_body_nodes(store, words=400)
+    body, is_error = runtime_with_store.dispatch_with_status(
+        "get", {"kind": "memory", "id": [first, second], "view": "body"}, fold=True
+    )
+    assert is_error is False
+    assert "alpha prose" in body and "beta prose" in body
+    assert "more — next:" not in body
+    assert "… truncated" not in body
+    assert len(body.encode("utf-8")) > 4096
+
+
+def test_batch_body_read_stated_max_bytes_past_frame_cap(
+    runtime_with_store: PrecisRuntime,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr676312 brief step 2: a stated args={'max_bytes': N} is the
+    caller's acknowledgement past the transport cap — the batch read
+    serves as much as was asked for, and the continuation re-states the
+    bound."""
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "4096")
+    ids = []
+    for i in range(4):
+        ref = store.insert_ref(kind="memory", slug=None, title=f"stated node {i}")
+        store.chunks.insert_chunks(
+            ref.id,
+            [
+                ChunkInsert(
+                    ord=0,
+                    text=f"## node {i}\n\n" + f"stated prose {i} " * 250,
+                    meta={"chunk_kind": "memory_body"},
+                )
+            ],
+        )
+        ids.append(ref.id)
+    # Frame cap alone: the batch pre-page emits one block and names the
+    # rest on the cursor, under the chokepoint's fit.
+    body, is_error = runtime_with_store.dispatch_with_status(
+        "get", {"kind": "memory", "id": ids, "view": "body"}, fold=True
+    )
+    assert is_error is False
+    assert "… truncated" not in body
+    assert "3 more — next:" in body
+    assert "stated prose 0" in body
+    assert "stated prose 3" not in body
+    # Stated bound: the pre-page and the explicit fit both take it.
+    body, is_error = runtime_with_store.dispatch_with_status(
+        "get",
+        {
+            "kind": "memory",
+            "id": ids,
+            "view": "body",
+            "__extras__": {"max_bytes": 24576},
+        },
+        fold=True,
+    )
+    assert is_error is False
+    assert "… truncated" not in body
+    assert "more — next:" not in body
+    for i in range(4):
+        assert f"stated prose {i}" in body
+
+
+def test_stated_max_bytes_validation_refuses_on_batch_reads(
+    runtime_with_store: PrecisRuntime, store: Store
+) -> None:
+    """Garbage and over-ceiling stated bounds refuse before rendering,
+    with a next step — never clamped silently."""
+    from precis._result_budget import MAX_STATED_BODY_BYTES
+
+    first, second = _two_body_nodes(store)
+    for bad in ("lots", 0, True, MAX_STATED_BODY_BYTES + 1):
+        body, is_error = runtime_with_store.dispatch_with_status(
+            "get",
+            {
+                "kind": "memory",
+                "id": [first, second],
+                "view": "body",
+                "__extras__": {"max_bytes": bad},
+            },
+        )
+        assert is_error is True, bad
+        if bad == MAX_STATED_BODY_BYTES + 1:
+            assert "exceeds the stated-read ceiling" in body
+        else:
+            assert "must be a positive integer" in body
+
+
+@pytest.mark.parametrize(
+    ("kind", "ident", "view", "options"),
+    [
+        ("memory", [1, 2], "titles", {}),
+        ("gripe", [1, 2], "titles", {}),
+        ("job", [1, 2], "titles", {}),
+        ("memory", "/links", None, {}),
+        ("gripe", "/links", None, {}),
+        ("memory", 1, "links", {"reason": "missing"}),
+        ("memory", [1, 2], "links", {"reason": "missing"}),
+        ("gripe", "/stats", None, {}),
+        ("job", "/settings", None, {}),
+        ("job", "/garden", None, {}),
+        ("job", "/garden/merges", None, {}),
+        ("job", "/garden/proposals", None, {}),
+        ("gripe", [1, 2], "body", {"q": "needle"}),
+        ("job", [1, 2], "result", {"q": "needle"}),
+        ("skill", ["precis-get-help"], None, {"q": "needle"}),
+        ("skill", ["precis-get-help"], "usage", {}),
+        ("memory", ["me1~body"], "body", {}),
+        ("memory", "[me1~body, me2~body]", None, {}),
+        ("memory", [1, 2], "body", {"extent": "fisheye"}),
+        ("memory", [1, 2], "fisheye", {}),
+        ("memory", 1, "body", {}),
+        ("memory", [1, 2], "full", {}),
+        ("gripe", [1, 2], None, {}),
+        ("gripe", [1, 2], "list", {}),
+        ("gripe", [1, 2], "ids", {}),
+        ("gripe", [1, 2], "title", {}),
+        ("gripe", [1, 2], "index", {}),
+        ("websearch", "/recent", None, {}),
+        ("websearch", "answer~0", None, {}),
+        ("perplexity-reasoning", 1, "links", {}),
+        ("perplexity-research", 1, "log", {}),
+        (None, ["me1", "gr2"], "body", {}),
+    ],
+)
+def test_max_bytes_refuses_before_routing(
+    runtime: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str | None,
+    ident: str | int | list[str] | list[int],
+    view: str | None,
+    options: dict[str, Any],
+) -> None:
+    def unexpected_dispatch(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("unsupported max_bytes reached dispatch routing")
+
+    monkeypatch.setattr(runtime, "_dispatch_with_status", unexpected_dispatch)
+    extras = {"max_bytes": 4096, **options}
+    payload = {"kind": kind, "id": ident, "view": view, "__extras__": extras}
+    if "q" in extras:
+        payload["q"] = extras.pop("q")
+    body, is_error = runtime.dispatch_with_status("get", payload)
+    assert is_error is True
+    assert "max_bytes': N} applies to explicit ID lists" in body
+
+
+@pytest.mark.parametrize(
+    ("kind", "view"),
+    [
+        ("memory", "body"),
+        ("memory", "smells"),
+        ("memory", "links"),
+        ("memory", "index"),
+        ("gripe", "body"),
+        ("gripe", "full"),
+        ("job", "full"),
+        ("job", "result"),
+        ("job", "transcript"),
+        ("job", "run-files"),
+        ("job", "geometry"),
+        ("md", None),
+        ("md", "outline"),
+        ("md", "source"),
+        ("part", None),
+        ("part", "brief"),
+        ("part", "categories"),
+        ("part", "facts"),
+        ("part", "footprint"),
+        ("part", "pinmap"),
+        ("skill", None),
+        ("skill", "full"),
+        ("skill", "toc"),
+        ("skill", "rulings"),
+    ],
+)
+def test_max_bytes_bounds_each_batch_route(
+    runtime_with_store: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    view: str | None,
+) -> None:
+    from functools import wraps
+
+    from precis.handlers.md import MdHandler
+    from precis.response import Response
+
+    hub = runtime_with_store.hub
+    if kind == "md" and hub.handler_for(kind) is None:
+        MdHandler(hub=hub, roots={})._register_with(hub)
+    handler = hub.handler_for(kind)
+    assert handler is not None
+    block = "bounded block " * 120
+
+    # Keep each real batch route and its pager. Use equal-sized singleton
+    # renders so the same frame and stated cap exercise every view.
+    if kind in {"memory", "gripe", "job"}:
+        ids: list[Any] = [1, 2, 3]
+        monkeypatch.setattr(handler, "_read_batch_block", lambda *_args: block)
+    else:
+        ids = ["C1", "C2", "C3"] if kind == "part" else ["first", "second", "third"]
+        original_get = handler.get
+
+        @wraps(original_get)
+        def get(**kwargs: Any) -> Response:
+            if isinstance(kwargs.get("id"), list):
+                return original_get(**kwargs)
+            return Response(body=block)
+
+        monkeypatch.setattr(handler, "get", get)
+
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "3000")
+    for ident in (ids, "[1, 2, 3]") if kind == "memory" else (ids,):
+        payload = {
+            "kind": kind,
+            "id": ident,
+            "view": view,
+            "__extras__": {"max_bytes": 4500},
+        }
+        body, is_error = runtime_with_store.dispatch_with_status(
+            "get", payload, fold=True
+        )
+        assert is_error is False, body
+        assert body.count(block) == 2
+        assert "1 more — next:" in body
+        assert "'max_bytes': 4500" in body
+        assert 3000 < len(body.encode("utf-8")) <= 4500
+
+
+def test_fit_result_body_honours_stated_bound_for_explicit_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stated dial replaces the frame cap for explicit reads; other
+    shapes keep the frame cap (open-ended protection is the point)."""
+    monkeypatch.delenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", raising=False)
+    monkeypatch.delenv("PRECIS_MAX_BODY_BYTES", raising=False)
+    from precis._result_budget import DEFAULT_MAX_BODY_BYTES
+
+    body = "\n".join(f"row {i}" for i in range(3000))
+    assert len(body.encode("utf-8")) > DEFAULT_MAX_BODY_BYTES
+
+    def _fit(read: str, stated: int | None) -> str:
+        return fit_result_body(
+            body,
+            verb="get",
+            kind="memory",
+            context_limited=False,
+            targeted_hint=None,
+            read=read,
+            stated_max_bytes=stated,
+        )
+
+    sized = len(body.encode("utf-8"))
+    out = _fit("explicit", sized)
+    assert out == body  # the stated bound admits the whole read
+    out = _fit("explicit", 5000)
+    assert "cap stated max_bytes (5000 bytes)" in out
+    assert len(out.encode("utf-8")) <= 5000 + 200
+    out = _fit("single", sized)
+    assert "… truncated: showing" in out  # single shape ignores the dial

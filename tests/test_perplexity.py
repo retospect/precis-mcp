@@ -9,6 +9,7 @@ that exercise the missing-key path delete it explicitly.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from precis.handlers.perplexity import (
     _format_perplexity_body,
     _title_for_query,
 )
+from precis.runtime import PrecisRuntime
 from precis.store import Store
 from tests.hintcheck import assert_hints_round_trip
 
@@ -1929,6 +1931,35 @@ def test_shaping_args_reach_the_handler_through_args(
         },
     )
     assert "[error:" not in out2, out2
+    assert _StubClient.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "kind", ["websearch", "perplexity-reasoning", "perplexity-research"]
+)
+def test_max_bytes_bounds_whole_answer_routes(
+    runtime_with_store: PrecisRuntime, store: Store, kind: str
+) -> None:
+    _StubClient.response = _StubResp(json_data=_multi_section_response())
+    query = "a long report"
+    cap = 1000
+
+    def assert_bounded(**address: Any) -> None:
+        body, is_error = runtime_with_store.dispatch_with_status(
+            "get", {"kind": kind, **address, "__extras__": {"max_bytes": cap}}
+        )
+        assert is_error is False, body
+        assert f"cap max_bytes={cap}" in body
+        # The cap bounds the answer; the cost line and the trailing
+        # skill-pointer footer sit outside it.
+        answer = body.split("\n[cost:", 1)[0]
+        answer = re.split(r"\n\nskills for kind=", answer, maxsplit=1)[0]
+        assert len(answer.encode("utf-8")) <= cap
+
+    assert_bounded(id=query)
+    assert_bounded(q=query)
+    cached = store.list_refs(kind=kind, limit=1)[0]
+    assert_bounded(id=cached.id, view="body")
     assert _StubClient.call_count == 1
 
 

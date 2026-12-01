@@ -66,7 +66,12 @@ from psycopg import Connection
 from psycopg.errors import QueryCanceled
 
 from precis import slice_tokens, word_handle_session, worktree_server
-from precis._result_budget import body_bytes, size_cell
+from precis._result_budget import (
+    body_bytes,
+    coerce_stated_cap,
+    explicit_read_cap,
+    size_cell,
+)
 from precis.corrected_call import retry_call
 from precis.dispatch import Hub, InitError
 from precis.errors import (
@@ -638,8 +643,41 @@ def _tag_response_body(
 #: here, so they fold to the default view (gr492994, gr492996).
 _PLAIN_LISTING_VIEWS = frozenset({"index", "ids", "list"})
 
-#: Legacy batch view page budget (gr515524).
-BATCH_VIEW_PAGE_CHARS = 3500
+#: Header/join/continuation reserve (bytes) subtracted from the
+#: explicit-read cap when paging a batch read: the page must leave room
+#: for the batch header and the ``next:`` line it may append, so a full
+#: page still passes the dispatch chokepoint whole.
+_BATCH_VIEW_RESERVE_BYTES = 768
+
+
+def batch_view_page_cap(max_bytes: int | None = None) -> int:
+    """Page budget (bytes) for the batch ``view=``/``extent=`` read.
+
+    Sized to the explicit-read cap, per call (gr676312): a batch id list
+    is the caller naming exactly what it wants — the acknowledgement in
+    Reto's 2026-11-14 direction ("if you ack it is big you should be
+    able to get as much as you want") — so it pages at the same cap
+    :func:`fit_result_body` applies to a single explicit read
+    (:func:`precis._result_budget.explicit_read_cap`), not under the
+    ~4 KiB agent-context fold the 3500-char value introduced for
+    (gr515524, when any batch overflow was a context-swamp risk and the
+    transport cap did not yet classify id-list reads as explicit). The
+    open-ended shapes (search, list, bare single reads) keep their own
+    budgets.
+
+    ``max_bytes`` is the caller's stated bound (``args={'max_bytes':
+    N}`` on the batch get), validated by the batch handler;
+    the page takes it instead of the frame cap, and the ``next:``
+    continuation re-states it so the cursor keeps the acknowledgement.
+    It applies to the ``view=`` route only; memory refuses it on
+    ``extent=`` and ``~``-selector batches, and batch extent reads page
+    by ids at this same default cap. Only whole per-id blocks go on a page — a
+    block is never cut mid-text — and the unread tail rides the
+    ``next:`` call's id list.
+    """
+    base = max_bytes if max_bytes is not None else explicit_read_cap()
+    return max(_BATCH_VIEW_RESERVE_BYTES * 2, base - _BATCH_VIEW_RESERVE_BYTES)
+
 
 #: Gripe export target, leaving room for headers, cursors and runtime notes.
 GRIPE_EXPORT_PAGE_BYTES = 20_000
@@ -1258,6 +1296,13 @@ class NumericRefHandler(Handler):
         # ArgsSpec already claim that name for row paging.
         event_id: int | str | None = None,
         payload_offset: int | str | None = None,
+        # ``args={'max_bytes': N}`` — the caller's stated read bound on a
+        # batch of ids (gr676312): pages the per-id view blocks at the
+        # stated size instead of the explicit-read cap, and rides the
+        # ``next:`` continuation. Declared (not swallowed by ``**_kw``)
+        # so the args= extras gate passes it; the dispatch chokepoint
+        # reads the same value for the fitted-body cap.
+        max_bytes: int | str | None = None,
         **_kw: Any,
     ) -> Response:
         if (event_id is not None or payload_offset is not None) and (
@@ -1346,7 +1391,9 @@ class NumericRefHandler(Handler):
                 ),
             )
         if isinstance(id, list):
-            return self._get_batch(id, view=view, tag_prefixes=tag_prefixes)
+            return self._get_batch(
+                id, view=view, tag_prefixes=tag_prefixes, max_bytes=max_bytes
+            )
         # `id='/recent'` and similar path views — subclasses may
         # implement custom list shapes (e.g. todo's open / done filters).
         if isinstance(id, str) and id.startswith("/"):
@@ -5547,7 +5594,12 @@ class NumericRefHandler(Handler):
         return None
 
     def _get_batch(
-        self, ids: list[Any], *, view: str | None, tag_prefixes: Any = ...
+        self,
+        ids: list[Any],
+        *,
+        view: str | None,
+        tag_prefixes: Any = ...,
+        max_bytes: int | str | None = None,
     ) -> Response:
         """``get(id=[...])``: one summary block per id, in the order given.
 
@@ -5564,7 +5616,8 @@ class NumericRefHandler(Handler):
         a one-line block, not an error for the whole call: the caller
         asked a question about N ids and gets N answers. ``view=`` maps
         the kind's own single-id view over the batch — see
-        :meth:`_get_batch_view`.
+        :meth:`_get_batch_view`; ``max_bytes`` (the caller's stated
+        bound, gr676312) pages that view form.
         """
         prefixes = self._parse_tag_prefixes(tag_prefixes)
         compact = view in {"list", "ids"}
@@ -5603,7 +5656,7 @@ class NumericRefHandler(Handler):
         if view in _BATCH_SUMMARY_VIEWS:
             view = None
         if view is not None:
-            return self._get_batch_view(ref_ids, view=view)
+            return self._get_batch_view(ref_ids, view=view, max_bytes=max_bytes)
         refs = self.store.fetch_refs_by_ids(ref_ids, include_deleted=True)
         live = [r.id for r in refs.values() if r.kind == self.kind and not r.retired_at]
         tag_rows = self.store.ref_tags_bulk(live)
@@ -5742,7 +5795,14 @@ class NumericRefHandler(Handler):
             )
         return Response(body=body, result_count=shown)
 
-    def _get_batch_view(self, ref_ids: list[int], *, view: str, **kw: Any) -> Response:
+    def _get_batch_view(
+        self,
+        ref_ids: list[int],
+        *,
+        view: str,
+        max_bytes: int | str | None = None,
+        **kw: Any,
+    ) -> Response:
         """``get(id=[...], view='…')``: the single-id view mapped per id.
 
         Runs the kind's own ``get`` once per id, so subclass views keep
@@ -5758,14 +5818,22 @@ class NumericRefHandler(Handler):
         form. A view-level error (unknown view for the kind) raises on
         the first live id instead of stamping one refusal per id.
 
-        Pages whole blocks under :data:`BATCH_VIEW_PAGE_CHARS`
-        (gr515524): a batch whose join would overflow emits the ids that
-        fit and names the unread rest as the ``next:`` call's id list —
-        a self-describing cursor, instead of letting the result budget
-        cut a block mid-text in a fitted body.
+        Pages whole blocks under :func:`batch_view_page_cap`
+        (gr515524, resized by gr676312 to the explicit-read cap, or to
+        the caller's stated ``max_bytes`` when given): a batch whose
+        join would overflow emits the ids that fit and names the unread
+        rest as the ``next:`` call's id list — a self-describing cursor,
+        instead of letting the result budget cut a block mid-text in a
+        fitted body.
         """
+        stated_cap = coerce_stated_cap(max_bytes) if max_bytes is not None else None
+        page_cap = batch_view_page_cap(stated_cap)
+        # A stated max_bytes rides the continuation: the cursor must keep
+        # the acknowledgement or the next page would cut back to the
+        # frame cap.
+        block_offset = kw.pop("block_offset", None)
+        cont_kw = {**kw, "max_bytes": stated_cap}
         if self.cohort_read and view in ("body", "full"):
-            block_offset = kw.pop("block_offset", None)
 
             def header(count: int) -> str:
                 return f"# gripes 1-{count} of {len(ref_ids)} (batch, view={view!r})"
@@ -5773,7 +5841,8 @@ class NumericRefHandler(Handler):
             def footer(count: int) -> str:
                 rest = ref_ids[count:]
                 return (
-                    f"{len(rest)} more — next: {self._batch_view_call(rest, view, kw)}"
+                    f"{len(rest)} more — next: "
+                    f"{self._batch_view_call(rest, view, cont_kw)}"
                     if rest
                     else ""
                 )
@@ -5785,6 +5854,8 @@ class NumericRefHandler(Handler):
                 footer=footer,
                 selectors=kw,
                 block_offset=block_offset,
+                page_bytes=page_cap if stated_cap is not None else None,
+                stated_cap=stated_cap,
             )
 
         # One response nonce shared by every record frame in the batch —
@@ -5795,10 +5866,10 @@ class NumericRefHandler(Handler):
         shown: list[str] = []
         used = 0
         for block in blocks:
-            if shown and used + len(block) > BATCH_VIEW_PAGE_CHARS:
+            if shown and used + body_bytes(block) > page_cap:
                 break
             shown.append(block)
-            used += len(block) + 2
+            used += body_bytes(block) + 2  # the "\n\n" join
         rest = ref_ids[len(shown) :]
         body = (
             f"# {len(ref_ids)} {self._sense()} (batch, view={view!r})\n\n"
@@ -5806,9 +5877,10 @@ class NumericRefHandler(Handler):
         )
         if rest:
             body += (
-                f"\n\n{len(rest)} more — next: {self._batch_view_call(rest, view, kw)}"
+                f"\n\n{len(rest)} more — next: "
+                f"{self._batch_view_call(rest, view, cont_kw)}"
             )
-        return Response(body=body, result_count=len(shown))
+        return Response(body=body, result_count=len(shown), stated_max_bytes=stated_cap)
 
     def _batch_view_call(
         self, ids: list[int], view: str, selectors: dict[str, Any]
@@ -5838,6 +5910,8 @@ class NumericRefHandler(Handler):
         footer: Callable[[int], str],
         selectors: dict[str, Any],
         block_offset: int | None = None,
+        page_bytes: int | None = None,
+        stated_cap: int | None = None,
     ) -> Response:
         """Pack whole UTF-8 blocks; re-fit with the actual cap and runtime suffix."""
         blocks: list[str] = []
@@ -5846,7 +5920,7 @@ class NumericRefHandler(Handler):
             for rid in ids:
                 block = self._read_batch_block(rid, view, selectors)
                 size = body_bytes(block)
-                if blocks and used + size > GRIPE_EXPORT_PAGE_BYTES:
+                if blocks and used + size > (page_bytes or GRIPE_EXPORT_PAGE_BYTES):
                     break
                 blocks.append(block)
                 used += size + 2
@@ -5870,7 +5944,9 @@ class NumericRefHandler(Handler):
 
             def cut_note(end: int) -> str:
                 call = self._batch_view_call(
-                    ids[:1], view, {**selectors, "block_offset": end}
+                    ids[:1],
+                    view,
+                    {**selectors, "block_offset": end, "max_bytes": stated_cap},
                 )
                 return f"… gripe block truncated — rest of gr{ids[0]}: {call}"
 
@@ -5892,6 +5968,7 @@ class NumericRefHandler(Handler):
             result_count=count,
             result_ids=ids[:count],
             budget_fit=fit,
+            stated_max_bytes=stated_cap,
         )
 
     def _cohort_view(

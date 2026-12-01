@@ -1398,6 +1398,11 @@ class JobHandler(NumericRefHandler):
         action: str | None = None,
         # ``/settings`` audit history (gr635487): ``args={'history': '<key>'}``.
         history: str | None = None,
+        # ``args={'max_bytes': N}`` — the caller's stated read bound on a
+        # batch of ids (gr676312); forwarded to the per-id view render
+        # (``_get_batch_view``) so its blocks page at the stated size.
+        # Declared so the args= extras gate passes it.
+        max_bytes: int | str | None = None,
         **_kw: Any,
     ) -> Response:
         if history is not None:
@@ -1515,16 +1520,17 @@ class JobHandler(NumericRefHandler):
                     next="get(kind='job', id='/builds', args={'sha': '<commit>'})",
                 )
             if view in {"list", "ids", "titles"}:
-                return super().get(id=id, view=view, q=q, **_kw)
+                return super().get(id=id, view=view, q=q, max_bytes=max_bytes, **_kw)
             if view is not None:
                 return self._get_batch_view(
                     self._coerce_ids(id),
                     view=view,
+                    max_bytes=max_bytes,
                     file=file,
                     point=point,
                     frames=frames,
                 )
-            return super().get(id=id, view=view, q=q, **_kw)
+            return super().get(id=id, view=view, q=q, max_bytes=max_bytes, **_kw)
         if view == "transcript":
             ref = self._resolve_live_ref(self._coerce_id(id))
             return interpreted(self._render_transcript_view(ref), readings)

@@ -2815,7 +2815,9 @@ class TestTaxonGetIdList:
             return label
 
         monkeypatch.setattr("precis.taxonomy.facets.render_facets", render)
-        monkeypatch.setattr("precis.handlers._numeric_ref.BATCH_VIEW_PAGE_CHARS", 1)
+        monkeypatch.setattr(
+            "precis.handlers._numeric_ref.batch_view_page_cap", lambda *a: 1
+        )
         body = h.get(
             id=["batchf-root/batchf-leaf", f"tn{root}"],
             view="facets",

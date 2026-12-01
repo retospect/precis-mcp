@@ -596,6 +596,67 @@ def test_get_batch_view_pages_whole_blocks(
     assert "more — next:" not in rest
 
 
+def test_get_batch_view_stated_max_bytes_pages_past_frame(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr676312: a caller-stated ``args={'max_bytes': N}`` on a batch
+    view read pages the blocks at the stated size, and the ``next:``
+    cursor re-states the bound so a continuation keeps it."""
+    from precis._result_budget import body_bytes
+
+    # The gripe cohort export path pages at its own cap (covered below);
+    # this test pins the shared per-block pager.
+    monkeypatch.setattr(GripeHandler, "cohort_read", False)
+    handler = GripeHandler(hub=hub)
+    ids = [
+        id_of(handler.put(text=f"stated page {i}\n" + "y" * 3000).body)
+        for i in range(3)
+    ]
+    # Measure the batch's own blocks: a batch block can carry framing
+    # the singleton read does not.
+    whole = body_bytes(handler.get(id=_batch(*ids), view="full", max_bytes=10**6).body)
+    block = whole // 3
+    three = 768 + 2 * block + block // 2
+    # Frame cap sized to admit exactly one block: the rest ride the
+    # cursor without the stated bound.
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", str(block + block // 2 + 768))
+    resp = handler.get(id=_batch(*ids), view="full")
+    assert "2 more — next:" in resp.body
+    assert f"# gripe {ids[1]}" not in resp.body
+    # A stated bound sized to admit exactly two blocks: two show, the
+    # third rides a cursor that re-states the acknowledgement.
+    resp = handler.get(id=_batch(*ids), view="full", max_bytes=three)
+    body = resp.body
+    assert f"# gripe {ids[0]}" in body and f"# gripe {ids[1]}" in body
+    assert f"# gripe {ids[2]}" not in body
+    assert (
+        f"1 more — next: get(kind='gripe', id=[{ids[2]}], "
+        f"view='full', args={{'max_bytes': {three}}})" in body
+    )
+    # Garbage refuses the same way the chokepoint refuses it.
+    from precis.errors import BadInput
+
+    with pytest.raises(BadInput, match="positive integer"):
+        handler.get(id=_batch(*ids), view="full", max_bytes="lots")
+
+
+def test_get_batch_view_cohort_export_honours_stated_max_bytes(hub: Hub) -> None:
+    """gr676312: the gripe cohort export pages at the stated bound too."""
+    from precis._result_budget import body_bytes
+
+    handler = GripeHandler(hub=hub)
+    ids = [
+        id_of(handler.put(text=f"export page {i}\n" + "z" * 3000).body)
+        for i in range(3)
+    ]
+    one = body_bytes(handler.get(id=ids[0], view="full").body)
+    stated = 2 * one + 900
+    resp = handler.get(id=_batch(*ids), view="full", max_bytes=stated)
+    assert resp.stated_max_bytes == stated
+    assert resp.result_count is not None and resp.result_count < 3
+    assert f"args={{'max_bytes': {stated}}}" in resp.body
+
+
 def test_get_batch_view_unknown_view_raises(hub: Hub) -> None:
     handler, ids = _gripes(hub, 1)
     with pytest.raises(Unsupported, match="unknown view"):
@@ -1215,6 +1276,51 @@ def _cursor(body: str, prefix: str) -> dict[str, Any]:
     node = ast.parse(line[len(prefix) :], mode="eval").body
     assert isinstance(node, ast.Call)
     return {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords if kw.arg}
+
+
+def test_stated_gripe_block_cursor_replays_at_the_same_bound(
+    hub: Hub, runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler = GripeHandler(hub=hub)
+    large = "🍎" * 2400
+    first = id_of(handler.put(text="oversized with a bound\n" + large).body)
+    second = id_of(handler.put(text="separate tail").body)
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "1700")
+    cap = 4500
+    body = core.get(
+        kind="gripe", id=_batch(first, second), view="full", args={"max_bytes": cap}
+    )
+    prefix = f"… gripe block truncated — rest of gr{first}: "
+    assert isinstance(body, str), body
+    tail = _cursor(body, "1 more — next: ")
+    assert tail["id"] == [second]
+    assert tail["args"] == {"max_bytes": cap}
+
+    seen = ""
+    offset = 0
+    for _ in range(4):
+        assert isinstance(body, str), body
+        assert len(body.encode("utf-8")) <= cap
+        seen += "".join(char for char in body if char == "🍎")
+        if prefix not in body:
+            break
+        cursor = _cursor(body, prefix)
+        assert cursor["id"] == [first]
+        assert cursor["args"]["max_bytes"] == cap
+        assert cursor["args"]["block_offset"] > offset
+        offset = cursor["args"]["block_offset"]
+        body = core.get(**cursor)
+    assert seen == large
+    # The batch pager can build a tail while resuming a block. The offset
+    # belongs to that block and must never be copied to the tail's IDs.
+    resumed = handler._get_batch_view(
+        [first, second], view="full", max_bytes=cap, block_offset=offset
+    )
+    assert _cursor(resumed.body, "1 more — next: ") == tail
+    rest = core.get(**tail)
+    assert isinstance(rest, str), rest
+    assert "separate tail" in rest
 
 
 def test_cohort_full_view_pages_whole_cohort(

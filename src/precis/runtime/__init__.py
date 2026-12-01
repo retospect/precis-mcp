@@ -55,6 +55,10 @@ asking the handler to fit content. The prose fitter reserves the matching
 record closer after the continuation footer so a cut still has a boundary.
 Runtime alone applies the optional
 context cap, respecting ``fold=False`` and explicit part reads.
+Dispatch checks the caller-stated byte cap against an allowlist of get
+shapes before routing so an early-returning view cannot discard it.
+Batch handlers pass the validated cap on the response so the pager and
+final fitter share a bound.
 
 Read-scope handle redirects recheck the resolved kind against the sandbox
 allowlist before rewriting dispatch arguments: the server's earlier gate

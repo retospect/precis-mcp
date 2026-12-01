@@ -64,6 +64,39 @@ read per address; the mixed path caps at 300 IDs whatever the view. Shared
 options must be valid for every resolved kind. Same-kind lists keep their
 native batch views and limits.
 
+## Read a batch of bodies
+
+An ID list acknowledges a larger reply and skips the optional context cap.
+Batch body pages use the explicit-read cap (24 KiB by default), with room
+reserved for the header and the `next:` call. Follow that call to read the
+remaining IDs.
+
+For a larger page, pass a positive byte count up to 1 MiB (1,048,576 bytes).
+
+```python
+get(kind='memory', id=['me47', 'me48'], view='body', args={'max_bytes': 65536})
+```
+
+Every row requires an explicit `kind`. Batch rows require a nonempty ID
+list and omit `q`, `reason`, `extent` and deprecated `full=True`.
+Memory, gripe and job batches take whole-reference IDs. Memory also
+accepts a bracketed list string.
+
+| Kind | ID shape | View |
+|---|---|---|
+| `memory` | Batch | `body`, `smells`, `links`, `index` |
+| `gripe` | Batch | `body`, `full` |
+| `job` | Batch | `full`, `result`, `transcript`, `run-files`, `geometry` |
+| `md` | Batch | omitted, `outline`, `source` |
+| `part` | Batch | omitted, `brief`, `categories`, `facts`, `footprint`, `pinmap` |
+| `skill` | Batch | omitted, `full`, `toc`, `rulings` |
+| `websearch`, `perplexity-reasoning`, `perplexity-research` | One whole answer by query or cached ID | omitted, `body` for a cached answer |
+
+For the three answer kinds, pass the query as `id` or use `q` alone with
+the view omitted. Their own whole-answer budget applies. The 1 MiB
+ceiling applies to batch pages. Batch `next:` calls carry the same bound.
+Batch `extent=` reads page at the default explicit cap.
+
 ## Render a ref with its neighbourhood and recall
 
 For a newly written or edited memory, check
@@ -284,8 +317,8 @@ file `~<block>` / `~L42-58`, paper `~A..B`). A get returns the body whole up to
 section index (one row per H2 with its `~N` handle) and `extent='verbatim'` keeps the body
 reachable (`full=true` is the deprecated spelling); `extent='verbatim'` plus `q=` on a skill
 returns the matching passages (`args={'context': N}` honoured). Over that cap a body returns the head that fits plus an outline and the targeted `next:`/`rest:` call for
-the remainder — a `~` selector (`slug~N`, `me<id>~<section>`) or a list of
-ids reads its part in full, up to the same 24 kB. `q=` does not combine with `view=`, a list
+the remainder. A `~` selector (`slug~N`, `me<id>~<section>`) reads its part
+in full up to the same cap. `q=` does not combine with `view=`, a list
 (`id='/recent'`, `id=[…]`) or a missing `id` — and a kind that can't
 honour `q` refuses it; it is never silently ignored. On the
 query-addressed cache kinds (`web`, `youtube`, `wikipedia`, `websearch`,

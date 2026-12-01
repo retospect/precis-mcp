@@ -315,6 +315,7 @@ async def _spawned(*turns: chat_turns.ChatTurn) -> None:
             await asyncio.sleep(0.001)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_stop_kills_child(
     runtime: Mock, running: Callable[[int], asyncio.Event]
 ) -> None:
@@ -330,6 +331,7 @@ def test_stop_kills_child(
     asyncio.run(run_turn())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_shutdown_kills_running_turns(
     runtime: Mock, running: Callable[[int], asyncio.Event]
 ) -> None:
@@ -364,6 +366,7 @@ def test_denied_delete_is_recorded(
     asyncio.run(run_turn())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_stop_before_spawn_kills_group_and_admission_refuses_duplicate(
     runtime: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -395,6 +398,7 @@ def test_stop_before_spawn_kills_group_and_admission_refuses_duplicate(
     asyncio.run(run_turn())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_streaming_child_has_its_own_process_group() -> None:
     import os
     import signal

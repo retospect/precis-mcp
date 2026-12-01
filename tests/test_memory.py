@@ -226,6 +226,18 @@ def test_get_view_body_batch_maps_per_id(handler: MemoryHandler) -> None:
     assert "batch body a" in r.body and "batch body b" in r.body
 
 
+@pytest.mark.parametrize("view", ["links", "index"])
+def test_get_batch_links_honours_max_bytes(handler: MemoryHandler, view: str) -> None:
+    a = id_of(handler.put(text="link batch a").body)
+    b = id_of(handler.put(text="link batch b").body)
+    response = handler.get(id=[a, b], view=view, max_bytes=65536)
+    assert response.result_count == 2
+    assert response.stated_max_bytes == 65536
+    assert "(batch, view='links')" in response.body
+    with pytest.raises(BadInput, match="positive integer"):
+        handler.get(id=[a, b], view=view, max_bytes=0)
+
+
 def test_get_view_meta_renders_the_meta_view(handler: MemoryHandler) -> None:
     """gr631571: ``view='meta'`` is the shared meta view (gr613470) —
     the ref's meta dict as JSON, not the card fold."""
@@ -362,9 +374,13 @@ def test_get_links_batch_paged_continuation_keeps_filters(
     wide = store.insert_ref(kind="memory", slug=None, title="wide", meta={}).id
     b = store.insert_ref(kind="memory", slug=None, title="b", meta={}).id
     c = store.insert_ref(kind="memory", slug=None, title="c", meta={}).id
-    # One links-view block big enough to page: ~200 outbound part-of
-    # edges overflow BATCH_VIEW_PAGE_CHARS on their own.
-    for i in range(200):
+    # One links-view block big enough to page: enough outbound part-of
+    # edges to overflow the batch page cap (the explicit-read cap,
+    # gr676312) on their own — rows are at least ~10 bytes each.
+    from precis.handlers._numeric_ref import batch_view_page_cap
+
+    n_edges = batch_view_page_cap() // 10 + 100
+    for i in range(n_edges):
         leaf = store.insert_ref(kind="memory", slug=None, title=f"leaf {i}", meta={}).id
         store.add_link(src_ref_id=wide, dst_ref_id=leaf, relation="part-of")
     store.add_link(src_ref_id=b, dst_ref_id=wide, relation="part-of")

@@ -3371,6 +3371,11 @@ class GripeHandler(NumericRefHandler):
         # an exact row — the continuation a budget-fitted page prints
         # (gr761331, td765975 review).
         offset: int | str | None = None,
+        # ``args={'max_bytes': N}`` — the caller's stated read bound on a
+        # batch of ids (gr676312); forwarded to the per-id view render
+        # (``_get_batch_view``) so its blocks page at the stated size.
+        # Declared so the args= extras gate passes it.
+        max_bytes: int | str | None = None,
         **_kw: Any,
     ) -> Response:
         export_start = None
@@ -3618,7 +3623,9 @@ class GripeHandler(NumericRefHandler):
             if raw_view in {"list", "ids", "titles"}:
                 # Shared batch views: use the pre-fold view because
                 # plain_listing_view can fold compact views to None.
-                return super().get(id=id, view=raw_view, q=q, **_kw)
+                return super().get(
+                    id=id, view=raw_view, q=q, max_bytes=max_bytes, **_kw
+                )
             # Batch form: one summary block per id by default, or the
             # single-id view mapped over each (gr552235). The comment
             # selectors forward per id — on a bare get they mean
@@ -3629,6 +3636,7 @@ class GripeHandler(NumericRefHandler):
                     self._get_batch_view(
                         self._coerce_ids(id),
                         view="comments",
+                        max_bytes=max_bytes,
                         comment=comment,
                         comments=comments,
                     ),
@@ -3644,11 +3652,12 @@ class GripeHandler(NumericRefHandler):
                 return self._get_batch_view(
                     self._coerce_ids(id),
                     view=view,
+                    max_bytes=max_bytes,
                     comment=comment,
                     comments=comments,
                     **resume,
                 )
-            return super().get(id=id, view=view, q=q, **_kw)
+            return super().get(id=id, view=view, q=q, max_bytes=max_bytes, **_kw)
         readings: list[str] = []
         single = id is not None and not (isinstance(id, str) and id.startswith("/"))
         if view in _VIEW_ALIASES and single and q is None:

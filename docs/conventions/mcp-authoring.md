@@ -62,6 +62,30 @@ never a cursor to page through (`src/precis/_result_budget.py`,
 `PRECIS_TOOL_RESULT_CONTEXT_BYTES`. A handler that wants paging exposes
 `page_size=`/`offset=` and says `N of M` in its header.
 
+A `get` with an ID list is an explicit read and bypasses the context cap.
+Batch block readers page at `PRECIS_MAX_BODY_BYTES` by default. Dispatch
+checks the allowlist for `args={'max_bytes': N}` before routing. Batch
+handlers pass their validated cap through `Response.stated_max_bytes`.
+
+Every row requires an explicit `kind`. Batch rows require a nonempty ID
+list and omit `q`, `reason`, `extent` and deprecated `full=True`.
+Memory, gripe and job batches take whole-reference IDs. Memory also
+accepts a bracketed list string.
+
+| Kind | ID shape | View |
+|---|---|---|
+| `memory` | Batch | `body`, `smells`, `links`, `index` |
+| `gripe` | Batch | `body`, `full` |
+| `job` | Batch | `full`, `result`, `transcript`, `run-files`, `geometry` |
+| `md` | Batch | omitted, `outline`, `source` |
+| `part` | Batch | omitted, `brief`, `categories`, `facts`, `footprint`, `pinmap` |
+| `skill` | Batch | omitted, `full`, `toc`, `rulings` |
+| `websearch`, `perplexity-reasoning`, `perplexity-research` | One whole answer by query or cached ID | omitted, `body` for a cached answer |
+
+For the three answer kinds, pass the query as `id` or use `q` alone with
+the view omitted. Their own whole-answer budget applies. The 1 MiB
+ceiling applies to batch pages. Batch `next:` calls carry the same bound.
+
 ## Tool annotations
 
 MCP publishes `ToolAnnotations` once per tool, before the caller chooses

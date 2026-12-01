@@ -538,6 +538,9 @@ registered `python` checkout paths and aliases for read-only `md`
 navigation. Both indexes read those checkouts directly.
 
 Handlers return `Response`; runtime appends hints and applies result budgets.
+Dispatch admits `max_bytes` only for the bounded get shapes listed in
+[MCP authoring](conventions/mcp-authoring.md). Batch block readers pass the
+validated cap on the response so paging and final fitting use the same bound.
 Indivisible content such as slides supplies `Response.budget_fit`, allowing
 the final fitter to reserve runtime suffix bytes before choosing boundaries.
 `Response.images` carries binary payloads (the figure render check's PNG);
