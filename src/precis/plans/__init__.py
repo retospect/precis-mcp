@@ -57,6 +57,14 @@ fence. The sources differ on purpose: routing is advisory and fails open,
 the gates fail closed. The two lists can disagree when the worker's
 checkout and the land ref are at different revisions (gr764084).
 
+Pre-land review classifies findings before it releases the held land.
+Only regressions, existing data loss or corruption, security or licence
+holes and unmet acceptance criteria block. A FIX sends all findings back
+together. The builder can decline a numbered follow-up in its job-bound
+handoff. Approval carries those declines and any new follow-ups to the
+land job, which files them with the landed SHA and the source gripe's
+priority. This keeps findings about new code from consuming rebuild rounds.
+
 Build and pre-land review briefs leave added migration number collisions
 to ``scripts/ship`` because main can advance between review and land.
 Review still flags changes to sealed migrations and bare migration numbers

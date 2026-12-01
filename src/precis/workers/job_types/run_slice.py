@@ -2777,12 +2777,15 @@ def _generator_close(todo_id: int, models: tuple[str, ...] = ()) -> list[str]:
     ]
 
 
-def _reviewer_close(todo_id: int, mcp: bool = True) -> list[str]:
+def _reviewer_close(
+    todo_id: int, mcp: bool = True, *, preland: bool = False
+) -> list[str]:
     """Closing steps of a reviewer generator's brief: one verdict, nothing
     minted, nothing committed, nothing landed. The grammar is the one
     ``plan_dispatch._VERDICT_RE`` parses; it reads a ``handoff: review: …``
     the same as a bare comment, so a lane without the precis MCP (``mcp``
     false) delivers the verdict as the first line of its final message."""
+    from precis.plans.review_findings import FINDING_INSTRUCTIONS
     from precis.plans.templates import REVIEW_READONLY_MARKER
 
     where = (
@@ -2805,18 +2808,31 @@ def _reviewer_close(todo_id: int, mcp: bool = True) -> list[str]:
         where,
         "",
         "- `review: LAND`",
-        "- `review: FIX — <list of findings>`",
+        *(
+            ["- `review: LAND WITH FOLLOW-UPS`", "- `review: FIX`"]
+            if preland
+            else ["- `review: FIX — <list of findings>`"]
+        ),
         "- `review: REVERT — <why>`",
         "",
-        "`FIX` and `REVERT` need the list / the why after the dash. Mint "
-        "nothing: no child todos, no fix task, no revert task; the "
-        "dispatcher turns your verdict into those. Commit nothing. Do not "
+        *(
+            [
+                FINDING_INSTRUCTIONS,
+                "Put `verified head <sha>` on the verdict line.",
+                "`REVERT` needs the reason after the dash.",
+            ]
+            if preland
+            else ["`FIX` and `REVERT` need the list / the why after the dash."]
+        ),
+        "Mint nothing: no child todos, no fix task, no revert task. "
+        "Commit nothing. Do not "
         "land, push or ship. Do not tag this todo done: the dispatcher "
         "closes it on your verdict.",
         "",
         "A test the build changed is judged like code (gr674030): LAND when "
         "the handoff shows the old assertion was a wrong spec, FIX when the "
-        "change weakens a real check to get green.",
+        "change weakens a real check to get green. On a pre-land verdict, "
+        "classify the weakened check as blocking.",
         "",
         "You are read-only: run no tests, no typecheck, no lint and no "
         "`uv` or `scripts/test` command — read the diff the Review target "
@@ -2828,7 +2844,11 @@ def _reviewer_close(todo_id: int, mcp: bool = True) -> list[str]:
         "End your verdict line with "
         f"`{REVIEW_READONLY_MARKER}`.",
         "",
-        "The rest of your final message: what you checked, in a line or two.",
+        *(
+            []
+            if preland
+            else ["The rest of your final message: what you checked, in a line or two."]
+        ),
         # On a no-MCP lane ``_no_mcp_lines`` already minted the line into
         # the scope paragraph; here it is the only copy on an MCP lane.
         *(["", _MISSING_AFFORDANCE_HINT] if mcp else []),
@@ -4271,6 +4291,7 @@ def render_brief(
     read_mcp: str | None = None,
     deny_paths: tuple[str, ...] | None = None,
     review_deny: tuple[str, ...] = (),
+    preland_review: bool = False,
     lane_models: tuple[str, ...] = (),
     target: str | None = None,
     adapter: str | None = None,
@@ -4398,6 +4419,15 @@ def render_brief(
         deny_paths = _lanes.deny_paths_for(None)
     lines += _deny_lines(deny_paths)
     lines += _task_lines(body, latest, target)
+    if not generator and latest and _is_review_handback(latest):
+        lines += [
+            "",
+            "Fix all blocking review findings. Address each numbered follow-up "
+            "or include one line in your final handoff as "
+            "`declined F1: <reason>` using its number from this FIX. Only "
+            "numbered follow-ups can be declined. The pipeline files declined "
+            "findings after the land.",
+        ]
     if mcp and task_class == _outcome.TEST_TASK_CLASS:
         lines += [
             "",
@@ -4444,7 +4474,9 @@ def render_brief(
 
             lines += ["", deny_brief_block(review_deny)]
         close = _ROLE_CLOSE.get(role or "")
-        if close is not None:
+        if role == "reviewer":
+            lines += _reviewer_close(todo_id, mcp, preland=preland_review)
+        elif close is not None:
             lines += close(todo_id, mcp)
         else:
             lines += _generator_close(todo_id, lane_models)
@@ -9101,6 +9133,9 @@ def submit(ctx: Any, spec: Any) -> Any:
             # Resolve the router's set at launch so settings or corpus
             # changes since mint are reflected in the FIX brief (gr764084).
             brief_kwargs["review_deny"] = _review_deny_paths(store, repo)
+            from precis.plans.templates import PRELAND_REVIEW_KEY
+
+            brief_kwargs["preland_review"] = todo.meta.get(PRELAND_REVIEW_KEY) is True
         if not repo_review:
             # A held slice's attempt ref is fetched into this clone before
             # the brief names the head to judge (gr741695).

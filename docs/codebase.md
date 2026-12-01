@@ -210,7 +210,9 @@ A pre-land review job's and every `land_slice` job's score floors at
 `FINISH_FIRST_SCORE`, so the review and the land of a finished build are
 claimed ahead of fresh builds; at the host claim an already-queued land
 without the stamp floors at the same value, so pre-rollout lands keep
-their place.
+their place. Pre-land review can approve with classified follow-ups.
+The dispatcher carries them and any builder-declined follow-ups to
+`land_slice`, which files one gripe per finding once the SHA lands.
 Host executor claims enforce capacity and skip file overlaps with started,
 unlanded builds; gripe intake bounds minting by queued builds per free
 executor slot (`factory.gripe_dispatch.queue_depth`, default 2).

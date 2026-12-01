@@ -160,6 +160,7 @@ from typing import Any, Literal
 from precis.plans import pr_class
 from precis.plans import release as _release
 from precis.plans.nodes import DISPATCH_HOLD_KEY, finish_mint
+from precis.plans.review_findings import LAND_VERDICTS
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
@@ -1504,8 +1505,8 @@ def _pass_for_sha(store: Any, sha12: str) -> tuple[int, str] | None:
 # hang a td-keyed reviewer under, so the gate mints the sha-keyed
 # reviewer (``generate.from`` = ``sha:<sha12>``, one per commit,
 # covering every unit of the commit) and holds the deploy until it
-# closes LAND.
-# A covering reviewer clears the land when it closed ``LAND``, or
+# closes on an approval.
+# A covering reviewer clears the land when it approved, or
 # ``FIX`` whose fix task landed — a sha-keyed reviewer's ``REVERT``
 # tracks its revert task the same way, since a hand land has no todo
 # to rebuild and re-read. A FIX/REVERT clearance is only half the
@@ -2313,7 +2314,7 @@ def _review_outcome(
         review = meta.get("review")
         review = review if isinstance(review, dict) else {}
         verdict = review.get("verdict")
-        if verdict == "LAND":
+        if verdict in LAND_VERDICTS:
             return "satisfied", "", ()
         if verdict == "FIX" or (verdict == "REVERT" and _sha_keyed(meta)):
             task = review.get("task")

@@ -687,6 +687,12 @@ from precis.plans.nodes import (
     node_kind,
     unwrap_verdict_line,
 )
+from precis.plans.review_findings import (
+    LAND_VERDICTS,
+    LAND_WITH_FOLLOWUPS,
+    classified_findings,
+    declined_findings,
+)
 from precis.plans.todo_chain import (
     BRIEF_GRAMMAR,
     CLIP_MARKER,
@@ -1254,14 +1260,16 @@ _CONFLICT_PATH_RES: tuple[re.Pattern[str], ...] = (
 DEFAULT_SCORE = _dscore.DEFAULT_SCORE
 
 #: A reviewer's verdict comment (module docstring, step 2a).
+_APPROVAL_WORDS = rf"{LAND_WITH_FOLLOWUPS}|LAND(?![ \t]+WITH\b)"
+_VERDICT_WORDS = rf"{_APPROVAL_WORDS}|FIX|REVERT"
 _VERDICT_RE = re.compile(
-    r"review:\s*(LAND|FIX|REVERT)\b[\s:]*(?:[—–-]+\s*)?(.*)",
+    rf"review:\s*({_VERDICT_WORDS})\b[\s:]*(?:[—–-]+\s*)?(.*)",
     re.IGNORECASE | re.DOTALL,
 )
 #: A verdict token for the hand-off fallback (gr573564, coordinator
 #: ruling): only LAND or FIX — a REVERT is destructive and is never taken
 #: from a token glued into narration; it needs the line-start comment.
-_VERDICT_TOKEN_RE = re.compile(r"review:\s*(LAND|FIX)\b", re.IGNORECASE)
+_VERDICT_TOKEN_RE = re.compile(rf"review:\s*({_APPROVAL_WORDS}|FIX)\b", re.IGNORECASE)
 #: A placeholder template line (``review: FIX — <list>`` / ``REVERT —
 #: <why>``) marks a grammar echo — it suppresses every LAND in the same
 #: hand-off.
@@ -1282,7 +1290,7 @@ _READONLY_MARKER_RE = re.compile(
 #: underscore emphasis hug the word (``__review: LAND__`` — a bare ``\b``
 #: never matches before ``_``, td636385); a glued ``LANDED``/``LAND_x``
 #: still misses.
-_VERDICT_LINE_RE = re.compile(r"review:\s*(LAND|FIX|REVERT)_*\b", re.IGNORECASE)
+_VERDICT_LINE_RE = re.compile(rf"review:\s*({_VERDICT_WORDS})_*\b", re.IGNORECASE)
 #: Punctuation a glued token may directly follow: sentence-final
 #: ``.!?`` (gr573564), plus ``:`` and ``)`` — a streamed text block
 #: glued to its narration leaves ``…just parse):review: LAND`` with no
@@ -2616,7 +2624,13 @@ def _verdict_lines(body: str) -> list[tuple[str, str]]:
             emph = prefix[len(prefix.rstrip("*_~")) :]
             if emph:
                 rest = rest.removesuffix(emph).rstrip()
-            out.append((m.group(1).upper(), rest))
+            word = m.group(1).upper()
+            if word != "REVERT" and not rest.startswith("<"):
+                tail = body[end + 1 :] if end >= 0 else ""
+                findings = classified_findings(tail)
+                if word == LAND_WITH_FOLLOWUPS or findings != ([], {}):
+                    rest = f"{rest}\n{tail}".strip()
+            out.append((word, rest))
     return out
 
 
@@ -2631,7 +2645,7 @@ def _review_body(text: str) -> str:
 
 
 def parse_verdict(text: str) -> tuple[str, str] | None:
-    """``(LAND|FIX|REVERT, rest)`` of one ``review:`` line, or ``None``
+    """Return the verdict and findings of a ``review:`` line, or ``None``
     when it is not a verdict. ``FIX`` and ``REVERT`` need a non-empty rest
     (the list / the why); a ``handoff:`` prefix is stripped first, and
     ``REPORT_BOUNDARY`` masks report lines before scans so tokens cannot
@@ -2659,6 +2673,18 @@ def parse_verdict(text: str) -> tuple[str, str] | None:
         # A boundary can stop the regex before it consumes the separator.
         if word == "LAND" or _VERDICT_LEAD_RE.fullmatch(rest) is None:
             verdict = (word, rest)
+    if verdict is not None:
+        word, rest = verdict
+        findings = classified_findings(rest, strict=word == LAND_WITH_FOLLOWUPS)
+        if findings is None:
+            return None
+        blockers, followups = findings
+        if word == LAND_WITH_FOLLOWUPS and (blockers or not followups):
+            return None
+        if word == "LAND" and (blockers or followups):
+            return None
+        if word == "FIX" and followups and not blockers:
+            return None
     return verdict
 
 
@@ -4190,7 +4216,13 @@ def _restore_settled_dead_chains(plan: _Plan, w: _Writer, res: PassResult) -> No
 
 
 def _mint_preland_land(
-    store: Any, plan: _Plan, w: _Writer, res: PassResult, n: _Node, t: _Node
+    store: Any,
+    plan: _Plan,
+    w: _Writer,
+    res: PassResult,
+    n: _Node,
+    t: _Node,
+    followups: dict[str, str] | None = None,
 ) -> int:
     """The pre-land LAND (gr570506): mint the ``land_slice`` the build's
     clean exit held back — the params ``run_slice`` stamped in
@@ -4208,6 +4240,8 @@ def _mint_preland_land(
     stamped with the build's :func:`_claim_score`, floored so it claims
     ahead of fresh builds. Returns the job id."""
     params = dict(t.meta[_templates.PENDING_LAND_KEY])
+    if followups:
+        params["review_followups"] = followups
     # The land runs where the hub holds the build (gr741695): the stamp's
     # own ``target_node`` is the same host; the task's record wins when
     # they differ, and a stamp without one gets it from the record.
@@ -4522,7 +4556,8 @@ def _preland_round(
         count = int(prev.get("count") or 0) + 1
     except (TypeError, ValueError):
         count = 1
-    text = _finding_text(kind, rest)
+    blockers, followups = classified_findings(rest) or ([], {})
+    text = _finding_text(kind, "\n".join(blockers) if blockers and followups else rest)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     anchors = sorted(_finding_anchors(rest))
     record: dict[str, Any] = {
@@ -4815,6 +4850,27 @@ def _merges_clean(job: _Node) -> bool:
     return isinstance(push, dict) and push.get("merges_clean") is True
 
 
+def _declined_review_findings(store: Any, plan: _Plan, target: _Node) -> dict[str, str]:
+    """Read the successful rebuild's own handoff against the previous FIX."""
+    previous = _dict_of(target.meta.get(_templates.PRELAND_FIX_ROUNDS_KEY))
+    declined = dict(_dict_of(previous.get("declined")))
+    followups = _dict_of(previous.get("followups"))
+    if not followups:
+        return declined
+    after = _rejected_at(plan, target)
+    if after is None:
+        return declined
+    for job in reversed(plan.jobs(target)):
+        if job.meta.get("job_type") != "run_slice" or job.status != "succeeded":
+            continue
+        if job.created_at <= after:
+            break
+        if handoff := _brief_handoff(store, target, job):
+            declined.update(declined_findings(_review_body(handoff), followups))
+        break
+    return declined
+
+
 def _review_back_to_builder(
     store: Any,
     plan: _Plan,
@@ -4852,6 +4908,7 @@ def _review_back_to_builder(
     single = len(targets) == 1
     ruled: list[int] = []
     for t in targets:
+        declined = _declined_review_findings(store, plan, t)
         held = t.meta.get(_templates.PENDING_LAND_KEY)
         pushed = str(held.get("head") or "") if isinstance(held, dict) else ""
         w.stamp_meta(
@@ -4947,6 +5004,15 @@ def _review_back_to_builder(
             now,
             attempt=_attempt_head(job, t),
         )
+        blockers, followups = classified_findings(rest) or ([], {})
+        if declined:
+            record["declined"] = {
+                text: reason
+                for text, reason in declined.items()
+                if text not in blockers
+            }
+        if kind == "FIX" and followups:
+            record["followups"] = followups
         if stop is not None:
             _park_preland_rounds(
                 plan, w, res, n, t, kind, rest, stop, now, pushed, record
@@ -5143,7 +5209,7 @@ def _unchanged_approved_conflict(plan: _Plan, reviewer: _Node, target: _Node) ->
         reviewer.meta.get(_templates.PRELAND_REVIEW_KEY) is not True
         or target.status != "done"
         or plan.live_job(target)
-        or review.get("verdict") != "LAND"
+        or review.get("verdict") not in LAND_VERDICTS
         or not isinstance(review_job, int)
         or reviewer.meta.get("rearmed_after_job") != review_job
     ):
@@ -5276,7 +5342,11 @@ def _step_reviews(
         if isinstance(seen, dict) and seen.get("job") == newest.id:
             continue
         verdict, raw = _read_verdict(store, n.id, newest.created_at)
-        if verdict is not None and verdict[0] == "LAND":
+        pending = _pending_targets(plan, n)
+        preland = bool(pending) and len(pending) == len(_review_targets(plan, n))
+        if verdict is not None and verdict[0] == LAND_WITH_FOLLOWUPS and not preland:
+            verdict = None
+        if verdict is not None and verdict[0] in LAND_VERDICTS:
             # gr741695: a pending conflict resolution lands first. The
             # check comes before any claim or status change, so a held
             # reviewer keeps the state its run left (claimed, ``doing``)
@@ -5321,7 +5391,8 @@ def _step_reviews(
             w.comment(
                 n,
                 f"plan_dispatch: job:{newest.id} succeeded with {what}; want "
-                f"{_templates.REVIEW_GRAMMAR}. Retrying (retry cap {cap}), "
+                f"{_templates.PRELAND_REVIEW_GRAMMAR if preland else _templates.REVIEW_GRAMMAR}. "
+                f"Retrying (retry cap {cap}), "
                 "then rescue.",
             )
             if n.status != "open":
@@ -5334,9 +5405,7 @@ def _step_reviews(
         # verdict's handling clears the held land that names them.
         judged_builds = _reviewed_build_jobs(plan, n, newest)
         marker = _templates.REVIEW_READONLY_MARKER
-        pending = _pending_targets(plan, n)
-        preland = bool(pending) and len(pending) == len(_review_targets(plan, n))
-        if kind == "LAND":
+        if kind in LAND_VERDICTS:
             single = len(pending) == 1
             judged = _verdict_heads(raw or "") if single else []
             stale_reads: list[tuple[_Node, list[str], str]] = []
@@ -5352,7 +5421,23 @@ def _step_reviews(
                 ):
                     stale_reads.append((t, judged, pushed))
                 else:
-                    _mint_preland_land(store, plan, w, res, n, t)
+                    followups = _declined_review_findings(store, plan, t)
+                    if followups:
+                        rounds = _dict_of(t.meta.get(_templates.PRELAND_FIX_ROUNDS_KEY))
+                        w.stamp_meta(
+                            t,
+                            {
+                                _templates.PRELAND_FIX_ROUNDS_KEY: {
+                                    **rounds,
+                                    "declined": dict(followups),
+                                }
+                            },
+                        )
+                    if kind == LAND_WITH_FOLLOWUPS:
+                        _, current = classified_findings(rest) or ([], {})
+                        for text in current.values():
+                            followups.setdefault(text, "")
+                    _mint_preland_land(store, plan, w, res, n, t, followups)
             if stale_reads:
                 # td730820: the verdict named a head the held stamp does
                 # not hold — it read a different commit than the mint
@@ -5386,8 +5471,13 @@ def _step_reviews(
                 )
                 continue
             w.set_status(n, "done")
-            res.notes.append(f"td{n.id}: review LAND for {handle} {marker}; closed")
-        elif preland and len(pending) == 1 and _ALREADY_ON_MAIN.search(rest):
+            res.notes.append(f"td{n.id}: review {kind} for {handle} {marker}; closed")
+        elif (
+            preland
+            and len(pending) == 1
+            and classified_findings(rest) == ([], {})
+            and _ALREADY_ON_MAIN.search(rest)
+        ):
             target = pending[0]
             if target.status not in _RULING_STATUSES:
                 w.comment(target, f"handoff: moot: review td{n.id} — {rest}")
@@ -11261,6 +11351,9 @@ def _as_intent(finding: str) -> str:
     it, not just the first paragraph (gr738860). Fenced blocks stay whole;
     a paragraph that already opens with an intent or evidence label, a
     quote or a heading keeps its own reading."""
+    blockers, followups = classified_findings(finding) or ([], {})
+    if blockers and followups:
+        finding = "\n\n".join(blockers)
     out: list[str] = []
     fence = ""
     fresh = True

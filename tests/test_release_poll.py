@@ -2350,11 +2350,10 @@ def test_a_slicer_reviewer_covers_its_childs_land(
     assert f"td{rid}" in blocker and f"td{child}" in blocker
 
 
-def test_reviewer_closed_land_does_not_block(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.parametrize("verdict", ["LAND", "LAND WITH FOLLOW-UPS"])
+def test_reviewer_closed_land_does_not_block(store: Store, verdict: str) -> None:
     _engine_land(store, 42, paths=["scripts/ship"])
-    _reviewer(store, 42, status="done", review={"verdict": "LAND"})
+    _reviewer(store, 42, status="done", review={"verdict": verdict})
     assert _gate(store)[0] == ""
 
 

@@ -848,6 +848,11 @@ PARAMS_SCHEMA: dict[str, Any] = {
         # The commit to land: the builder's last real commit (gr741695;
         # also the build tip the overlap hold uses).
         "head": {"type": "string"},
+        # Finding text mapped to the builder's reason, if it declined it.
+        "review_followups": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+        },
         # The hub ref that holds ``head`` (``refs/factory/build/<todo>/<job>``);
         # absent on a land minted before gr741695 (``_slice_ws.import_legacy``).
         "ref": {"type": "string"},
@@ -2005,6 +2010,68 @@ def _plan_gripe(store: Any, plan_tag: str) -> int | None:
             (root_id,),
         ).fetchone()
     return int(row[0]) if row else None
+
+
+def _file_review_followups(
+    store: Any, todo_id: int, sha: str, findings: dict[str, str]
+) -> int:
+    """File approved findings once per landed SHA, with the source's live priority."""
+    plan_tag = _plan_tag(store, todo_id)
+    source_id = _plan_gripe(store, plan_tag) if plan_tag else None
+    source = store.get_ref(kind="gripe", id=source_id) if source_id else None
+    filed = 0
+    with store.atomic() as conn:
+        # Serialize retries of the same land. Creation and provenance are atomic.
+        conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (todo_id,))
+        rows = conn.execute(
+            """
+            SELECT meta->>'review_finding'
+              FROM refs
+             WHERE kind = 'gripe' AND meta->>'review_build' = %s
+               AND meta->>'landed_sha' = %s
+            """,
+            (str(todo_id), sha),
+        ).fetchall()
+        existing = {row[0] for row in rows}
+        for finding, reason in findings.items():
+            if finding in existing:
+                continue
+            body = f"{finding}\n\nPre-land review of td{todo_id}, landed as {sha}."
+            if reason:
+                body += f"\nBuilder declined: {reason}"
+            ref = store.insert_ref(
+                kind="gripe",
+                slug=None,
+                title=finding[:200],
+                prio=source.prio if source is not None else None,
+                meta={
+                    "review_build": todo_id,
+                    "landed_sha": sha,
+                    "review_finding": finding,
+                },
+                conn=conn,
+            )
+            store.chunks.insert_chunks(
+                ref.id,
+                [ChunkInsert(ord=0, text=body, meta={"chunk_kind": "gripe_body"})],
+                conn=conn,
+            )
+            store.add_tag(
+                ref.id, Tag.closed("STATUS", "open"), set_by="system", conn=conn
+            )
+            store.add_tag(
+                ref.id, Tag.open("origin:pre-land-review"), set_by="system", conn=conn
+            )
+            store.add_link(
+                src_ref_id=ref.id,
+                dst_ref_id=source_id if source_id is not None else todo_id,
+                relation="related-to",
+                meta={"landed_sha": sha},
+                set_by="system",
+                conn=conn,
+            )
+            filed += 1
+    return filed
 
 
 def _resolve_gripe(
@@ -7939,6 +8006,15 @@ def _landed_finish(
                 "land_slice: skill-edit mint for td%d failed", todo_id, exc_info=True
             )
             summary.append(f"skills: follow-up FAILED ({exc})")
+    if sha is not None and (findings := params.get("review_followups")):
+        try:
+            count = _file_review_followups(store, todo_id, sha, findings)
+            summary.append(f"review: {count} new follow-up gripes filed")
+        except Exception as exc:
+            log.warning(
+                "land_slice: follow-ups for td%d failed", todo_id, exc_info=True
+            )
+            summary.append(f"review: follow-up filing FAILED ({exc})")
     try:
         pin_note = _pin_finish(store, todo_id, sha)
         if pin_note is not None:

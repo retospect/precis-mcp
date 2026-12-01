@@ -18127,3 +18127,107 @@ def test_stall_close_skips_a_gate_paused_during_evaluation(store: Store) -> None
     )
     assert notes == []
     assert _status(store, gate) == "paused"
+
+
+@pytest.mark.parametrize(
+    "report, accepted",
+    [
+        ("review: LAND WITH FOLLOW-UPS\nfollow-up F1: Handle empty rows", True),
+        ("review: LAND WITH FOLLOW-UPS", False),
+        ("review: LAND WITH FOLLOW-UPS\nblocking: Loses rows", False),
+        (
+            "review: LAND WITH FOLLOW-UPS\nfollow-up F1: Handle empty rows\n"
+            "- blocking: Loses rows",
+            False,
+        ),
+        ("review: LAND WITH FOLLOW-UP", False),
+        ("review: LAND\nfollow-up F1: Handle empty rows", False),
+        ("review: FIX\nfollow-up F1: Handle empty rows", False),
+        ("review: FIX\nblocking: Loses rows\nfollow-up F1: Handle empty rows", True),
+    ],
+)
+def test_classified_review_verdict(report: str, accepted: bool) -> None:
+    assert (pd.parse_verdict(report) is not None) == accepted
+
+
+def test_preland_approval_passes_followups_to_land(store: Store) -> None:
+    head = "a" * 40
+    mint = _reviewed_pending(
+        store,
+        f"review: LAND WITH FOLLOW-UPS — verified head {head}\n"
+        "follow-up F1: Handle empty rows\nfollow-up F2: Cover concurrent inserts",
+        head=head,
+    )
+    pd.run_pass(store)
+    assert _status(store, mint.ids["review"]) == "done"
+    (land,) = [
+        meta
+        for _, meta in _jobs_under(store, mint.ids["build"])
+        if meta["job_type"] == "land_slice"
+    ]
+    assert land["params"]["review_followups"] == {
+        "Handle empty rows": "",
+        "Cover concurrent inserts": "",
+    }
+
+
+def test_fix_hands_back_all_findings_and_accepts_only_followup_declines(
+    store: Store,
+) -> None:
+    mint = _reviewed_pending(
+        store,
+        "review: FIX\nblocking: Restore row ordering\n"
+        "follow-up F1: Cover concurrent inserts\nfollow-up F2: Check empty rows",
+        head="a" * 40,
+    )
+    build, review = mint.ids["build"], mint.ids["review"]
+    pd.run_pass(store)
+    handback = next(c for c in _todo_comments(store, build) if c.startswith("handoff:"))
+    assert "Restore row ordering" in handback
+    assert "Cover concurrent inserts" in handback
+    assert "Check empty rows" in handback
+    assert all(
+        meta["job_type"] != "land_slice" for _, meta in _jobs_under(store, build)
+    )
+
+    run_slice._append_comment(
+        store,
+        build,
+        "handoff: Fixed ordering and empty rows.\n"
+        "declined F1: Requires a different write strategy\n"
+        "declined F3: No such follow-up",
+        job_id=_run_slice_jobs(store, build)[-1],
+    )
+    _rebuild_and_review(store, build, review, "review: LAND", head="b" * 40)
+    (land,) = [
+        meta
+        for _, meta in _jobs_under(store, build)
+        if meta["job_type"] == "land_slice"
+    ]
+    assert land["params"]["review_followups"] == {
+        "Cover concurrent inserts": "Requires a different write strategy",
+    }
+
+
+def test_landed_review_followups_inherit_priority_and_are_idempotent(
+    store: Store,
+) -> None:
+    from precis.workers.job_types import land_slice
+
+    gripe = store.insert_ref(kind="gripe", slug=None, title="Original", prio=2)
+    mint = T.mint_gripe_fix(store, gripe_id=gripe.id, direct=True)
+    build = mint.ids["build"]
+    sha = "a" * 40
+    findings = {"Cover concurrent inserts": "Needs a different write strategy"}
+    assert land_slice._file_review_followups(store, build, sha, findings) == 1
+    assert land_slice._file_review_followups(store, build, sha, findings) == 0
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT r.prio, r.meta->>'landed_sha', l.dst_ref_id
+              FROM refs r JOIN links l ON l.src_ref_id = r.ref_id
+             WHERE r.kind = 'gripe' AND r.meta->>'review_build' = %s
+            """,
+            (str(build),),
+        ).fetchone()
+    assert row == (2, sha, gripe.id)

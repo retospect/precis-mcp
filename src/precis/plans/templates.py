@@ -37,6 +37,7 @@ from precis.plans import release as _release
 from precis.plans.gates import resolve_board
 from precis.plans.logbook import first_line, log_plan_event
 from precis.plans.nodes import finish_mint, node_kind, validate_plan_meta
+from precis.plans.review_findings import FINDING_INSTRUCTIONS
 from precis.plans.todo_chain import (
     FACTORY_BUILD_TAG,
     NEEDS_SPEC_TAG,
@@ -508,22 +509,25 @@ _REVIEWER_BRIEF_TAIL = (
 )
 
 
+PRELAND_REVIEW_GRAMMAR = (
+    "`review: LAND`, `review: LAND WITH FOLLOW-UPS`, "
+    "`review: FIX`, or `review: REVERT — <why>`"
+)
+
 #: The pre-land variant (gr570506): the squash has not landed — LAND lets
 #: the held ``land_slice`` mint, FIX/REVERT send the branch back to the
 #: builder (no revert task: nothing is on main to revert).
 _PRELAND_REVIEWER_BRIEF_TAIL = (
     "Post exactly one comment on this todo, "
     "`put(kind='todo', id=<this todo>, text=...)`, as one of: "
-    f"{REVIEW_GRAMMAR}. The text after the dash is what the rebuild is "
-    "briefed with: name files and the concrete problem.\n\n"
+    f"{PRELAND_REVIEW_GRAMMAR}. {FINDING_INSTRUCTIONS} Name files and the concrete problem.\n\n"
     "You are read-only: run no tests, no typecheck, no lint and no "
     "`uv` command; read the branch diff and the files. End your "
     f"verdict line with `{REVIEW_READONLY_MARKER}`.\n\n"
     "Mint nothing yourself: no child todos, no fix, no revert, no commit, "
     "no land, and do not tag this todo done. The plan tick reads the "
-    "verdict: LAND mints the held land_slice (the squash onto main is "
-    "the last step), FIX or REVERT sends the branch back to the builder "
-    "with your findings as its handoff — nothing is on main to revert.\n\n"
+    "verdict and mints the held land_slice on approval. FIX or REVERT "
+    "sends the branch back to the builder with your findings.\n\n"
     "Name the branch head you judged in the verdict comment (`verified "
     "head <sha>`): the tick reads it against the pushed tip — a mismatch "
     "is a stale read, not a finding (gr688058).\n\n"

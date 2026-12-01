@@ -85,6 +85,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from precis.plans.review_findings import LAND_VERDICTS
 from precis.plans.templates import VALIDATE_TASK_CLASS
 
 log = logging.getLogger(__name__)
@@ -1006,7 +1007,7 @@ def record_verdict(
 #: ``meta`` key of a build run's validated signal (gr761723).
 BUILD_SIGNAL_KEY = "build_signal"
 #: Review verdicts a build signal records, and which count as success.
-REVIEW_SIGNALS: frozenset[str] = frozenset({"LAND", "FIX", "REVERT"})
+REVIEW_SIGNALS: frozenset[str] = frozenset((*LAND_VERDICTS, "FIX", "REVERT"))
 #: Land results a build signal records: ``landed`` (a sha reached the
 #: target) is a success, ``red`` (ship red on the diff) a failure.
 LAND_SIGNALS: frozenset[str] = frozenset({"landed", "red"})
@@ -1069,7 +1070,7 @@ def build_signal_outcome(
     seen: list[tuple[str, bool]] = []
     review = rec.get("review")
     if isinstance(review, dict) and review.get("verdict") in REVIEW_SIGNALS:
-        seen.append((str(review.get("at") or ""), review["verdict"] == "LAND"))
+        seen.append((str(review.get("at") or ""), review["verdict"] in LAND_VERDICTS))
     land = rec.get("land")
     if isinstance(land, dict) and land.get("result") in LAND_SIGNALS:
         seen.append((str(land.get("at") or ""), land["result"] == "landed"))

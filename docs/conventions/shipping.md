@@ -481,11 +481,13 @@ scripts/ship --factory-review ["feat(x): subject"] [--vendor anthropic]
 It mints a `hand-land` plan on prod (a done build todo plus a pre-land
 reviewer from another vendor), pushes `HEAD` to the hidden
 `refs/factory/slice/<td>`, prints the todo id and returns — it lands
-nothing and never touches `main`. On `review: LAND` the plan tick mints
-the factory's `land_slice`, which squashes the branch onto `main` with the
-`(td<id>)` trailer the release gate links the land to its review by, so
-the gate counts that review instead of minting a post-land one; on FIX the
-build reopens and a `run_slice` rebuild starts from the pushed branch.
+nothing and never touches `main`. On `review: LAND` or
+`review: LAND WITH FOLLOW-UPS`, the tick mints `land_slice`. The lander
+squashes onto `main` and files any follow-ups against the landed SHA.
+The release gate uses the squash subject's `(td<id>)` trailer to credit
+that approval. On FIX, a `run_slice` rebuild starts from the pushed
+branch with all findings. The builder may decline numbered follow-ups
+with a reason in the handoff.
 Wait with `get(kind='todo', id=<td>, args={'wait': 1800})`; do not ship the
 branch yourself. It fails closed: a mint or push failure retires the plan
 and exits non-zero. Needs a prod DSN on the host; the diff must not touch

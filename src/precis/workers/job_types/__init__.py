@@ -29,7 +29,7 @@ Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispat
 ``land_slice`` records gate failures before verify deferral drops the
 clone. Quick lands run changed test files (gr817941).
 
-Pre-land asks hold build and review. LAND covers unchanged heads. New
+Pre-land asks hold build and review. Both approvals cover unchanged heads. New
 resolutions need review. FIX on a clean resolution clears the conflict
 and spends fix budget. Hand-backs accompany newer briefs until launch.
 
