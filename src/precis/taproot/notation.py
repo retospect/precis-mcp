@@ -296,6 +296,16 @@ _TILDE_TOKEN_STRIP = ".,;!?()[]{}\"'`*_<>"
 #: label never exempts `Size: ~19`.
 _KIND_ID_REF_RE = re.compile(r"[a-z][a-z0-9-]*::?\S+")
 
+#: Mirror the numeric chunk and bare cite-key forms in
+#: `precis.utils.mentions.BARE_PAPER_PATTERN` for the standalone linter.
+#: Two-letter stems need a glued selector to disambiguate prose like `ml22`.
+_PAPER_SLUG_RE = re.compile(r"[a-z]{3,}[0-9]{2}[a-z]?")
+_SHORT_PAPER_SLUG_RE = re.compile(r"[a-z]{2}[0-9]{2}[a-z]?")
+_GLUED_CHUNK_RE = re.compile(r"~[0-9]+(?:\.\.[0-9]+)?(?![\w-])")
+
+#: Mirror the canonical DOCDB shape in `precis.patent.slug._DOCDB_RE`.
+_PATENT_SLUG_RE = re.compile(r"[a-z]{2}\d+[a-z]\d?")
+
 #: Skill-slug shape (`precis-quest-help`, `soul`, `remember`) -- the
 #: `_SLUG_RE` / `_SKILL_ID_RE` grammar of `precis.handlers.skill`. Shape
 #: alone cannot exempt (`near` is slug-shaped too); it only gates the
@@ -379,21 +389,32 @@ def _handle_is_well_formed(token: str) -> bool:
     return handle_registry.is_well_formed(token)
 
 
-def _is_tilde_selector_base(token: str) -> bool:
+def _is_tilde_selector_base(token: str, *, glued_chunk: bool) -> bool:
     """Whether ``token`` names something a ``~<digits>`` selector hangs off.
 
     A `~N` directly right of an addressable thing is a section/chunk
     selector, not approximation (gr674776): a handle (``me674763~2``,
-    ``pr592588 ~124``), a ``kind:id`` ref (``paper:acheson26~12``), or a
-    skill slug (``precis-quest-help~14``, ``soul ~2``) -- with or without
-    a space before the ``~``. Anything else still warns: punctuation
+    ``pr592588 ~124``), a ``kind:id`` ref (``paper:acheson26~12``), a paper
+    or patent slug, or a skill slug (``precis-quest-help~14``, ``soul ~2``).
+    Patent slugs and two-letter paper stems require a glued chunk selector.
+    Other bases allow a space before the tilde. Anything else still warns: punctuation
     alone (``Size: ~19``, ``- ~19``), a math symbol (``E_g ~5``,
     ``x ~5``), and ordinary prose (``near ~19`` -- slug-shaped, but no
     such skill).
     """
     if _handle_is_well_formed(token):
         return True
-    if _KIND_ID_REF_RE.fullmatch(token):
+    if (
+        _KIND_ID_REF_RE.fullmatch(token)
+        or _PAPER_SLUG_RE.fullmatch(token)
+        or (
+            glued_chunk
+            and (
+                _SHORT_PAPER_SLUG_RE.fullmatch(token)
+                or _PATENT_SLUG_RE.fullmatch(token)
+            )
+        )
+    ):
         return True
     if not _SLUG_SHAPE_RE.fullmatch(token):
         return False
@@ -825,8 +846,16 @@ def lint_notation(sentence: str) -> list[str]:
 
     for tm in _TILDE_APPROX_RE.finditer(sentence):
         left = _TILDE_LEFT_TOKEN_RE.search(sentence[: tm.start()])
-        if left and _is_tilde_selector_base(left.group(1).strip(_TILDE_TOKEN_STRIP)):
-            continue  # '<ref>~N' / '<slug> ~N' names a section, not '~N'
+        if left:
+            raw_token = left.group(1)
+            token = raw_token.strip(_TILDE_TOKEN_STRIP)
+            glued_chunk = (
+                left.end(1) == tm.start()
+                and raw_token.endswith(token)
+                and _GLUED_CHUNK_RE.match(sentence, tm.start()) is not None
+            )
+            if _is_tilde_selector_base(token, glued_chunk=glued_chunk):
+                continue
         warnings.append(
             f"tilde-approximation: {tm.group(0)!r} found -- use '≈', not '~' "
             "(ambiguous between 'about' and 'of order')."

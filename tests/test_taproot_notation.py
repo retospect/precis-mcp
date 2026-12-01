@@ -654,6 +654,10 @@ def test_tilde_section_selector_does_not_fire() -> None:
         "See me674763 ~2 for the follow-up.",
         "See gr674776 ~1 for the audit trail.",
         "Cite paper:acheson26~12 for the table.",
+        "Chunk ding25a~13 carries the table.",
+        "Chunk ding25a ~13 carries the table.",
+        "See (li24~5) for the table.",
+        "See ep1234567b1~12 and us20260057250a1~3 for the claims.",
         "Cite paper:acheson26 ~12 for the table.",
         "Cite memory:6184~3 for the detail.",
     ]:
@@ -680,6 +684,10 @@ def test_tilde_after_punctuation_or_symbol_still_fires() -> None:
         "Two regimes meet at - ~19 nm thickness.",
         "The gap opens at E_g ~5 eV.",
         "Opening angles were observed near ~19 degrees.",
+        "Compare zhang-liu24~5 for this measurement.",
+        "The ml22 ~5 samples are ready.",
+        "The ai99 ~5 samples are ready.",
+        "The ml22~ 5 samples are ready.",
     ]:
         warnings = lint_notation(sentence)
         assert any("tilde-approximation" in w for w in warnings), sentence
