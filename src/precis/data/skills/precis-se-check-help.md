@@ -102,6 +102,9 @@ tapped`) is contract-classed and required there, because a cut thread in
 plastic is the wrong default; metal members still default to `tapped`. The
 view reports the stack, the grip, the thread as a lead, which driver can
 reach the head, and every stamped hole with the provenance of its diameter.
+Screw connects clamping the same members share their declared load as one
+bolted joint, per bolt (`bolt_shear_overload`, `bolt_tension_overload`,
+`bolt_joint_separation`, `bolt_moment_undistributed`).
 Full workflow: `precis-se-fasten-help`.
 
 `view='clearance'`: with `args={'a': <block>, 'b': <block>}`, the signed

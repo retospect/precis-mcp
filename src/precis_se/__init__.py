@@ -111,7 +111,9 @@ workspace importer's ``relax:`` dispatch when that lands).
 :mod:`precis_se.order` / :mod:`precis_se.modes` (the manufacturing-mode
 families; ``purchase`` is the one with an implementer for bought items),
 :mod:`precis_se.catalog` (component spec → envelope + ports), :mod:`precis_se.fasten`
-+ :mod:`precis_se.toolaccess` + :mod:`precis_se.capabilities` (screws, tool
++ :mod:`precis_se.bolt_group` (a bolted joint's declared load shared out
+across its screws by position and stiffness — shear, tension and margin
+per bolt, gr827329) + :mod:`precis_se.toolaccess` + :mod:`precis_se.capabilities` (screws, tool
 access, process figures), :mod:`precis_se.realize` / :mod:`precis_se.simp_bridge`
 / :mod:`precis_se.simp_job` (analytic and SIMP realization),
 :mod:`precis_se.printing` / :mod:`precis_se.printsolid` /

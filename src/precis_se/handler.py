@@ -146,6 +146,7 @@ from precis.utils.units import (
     prefunits_scope,
     sticky_prefunits_scope,
 )
+from precis_se import bolt_group as se_bolt_group
 from precis_se import bom as se_bom
 from precis_se import contracts as se_contracts
 from precis_se import datums as se_datums
@@ -8210,6 +8211,19 @@ def _mm(value: float | None) -> str:
     return "—" if value is None else format_quantity(value, "length")
 
 
+def _n(value: float | None) -> str:
+    """One force for a human reader (``12 N``, ``1.2 kN``) — the same
+    one-place rule as :func:`_mm`, for the bolted-joint table's
+    newtons."""
+    return "—" if value is None else format_quantity(value, "force")
+
+
+def _fmt_v3n(v: list[float]) -> str:
+    """A bare 3-vector of newtons / newton-metres — the unit lives on the
+    line, matching the `[x y z]` style the loads vocabulary writes."""
+    return " ".join(f"{c:g}" for c in v)
+
+
 def _render_fasten(tree: SeTree) -> str:
     """``view='fasten'`` — what each screw joint does to the parts it
     joins (:mod:`precis_se.fasten`): the stack its axis walks through, the
@@ -8218,7 +8232,10 @@ def _render_fasten(tree: SeTree) -> str:
     the clearance holes, the head's countersink or counterbore, and the
     far end, which on a printed member is whatever
     ``params.thread_strategy`` named and nothing at all when it named
-    nothing (rung 3c).
+    nothing (rung 3c). Screw connects clamping the same members close as
+    bolted joints — their pooled declared load shared out across the
+    bolts with each bolt's shear, tension and margin
+    (:mod:`precis_se.bolt_group`, gr827329).
 
     The holes are **derived**: regenerated from the connect on every read,
     stored nowhere, so this view is the feature list — there is no other
@@ -8349,6 +8366,55 @@ def _render_fasten(tree: SeTree) -> str:
         for f in res.findings:
             mark = {"info": "ℹ", "error": "✗"}.get(getattr(f, "severity", "warn"), "⚠")
             lines.append(f"{mark} {f.rule}: {f.detail}")
+    # Bolted-joint load sharing (gr827329): one section per member-set,
+    # each bolt's share of the pooled declared load and its margin.
+    groups: list[se_bolt_group.BoltGroup] = []
+    for res in results:
+        grp = res.bolt_group
+        if grp is not None and all(grp is not seen for seen in groups):
+            groups.append(grp)
+    for grp in groups:
+        lines.append(
+            f"\n## bolted joint {' + '.join(grp.members)} — "
+            f"{len(grp.bolts)} bolt(s) share the declared load"
+        )
+        lines.append(
+            "load at the stiffness centroid "
+            f"[{_mm(grp.centroid[0])} {_mm(grp.centroid[1])} {_mm(grp.centroid[2])}]: "
+            f"force [{_fmt_v3n(grp.force)}] N · "
+            f"moment about it [{_fmt_v3n(grp.moment)}] N·m"
+        )
+        lines.append(
+            render_agent_table(
+                [
+                    {
+                        "joint": share.subject,
+                        "bolt": share.fastener or "—",
+                        "share": f"{share.weight:.0%}",
+                        "shear": _n(share.shear_n),
+                        "axial share": _n(share.tension_share_n),
+                        "tension": _n(share.tension_n),
+                        "shear margin": _n(share.shear_margin_n),
+                        "tension margin": _n(share.tension_margin_n),
+                        "clamp left": _n(share.clamp_margin_n),
+                    }
+                    for share in grp.bolts
+                ],
+                schema=[
+                    "joint",
+                    "bolt",
+                    "share",
+                    "shear",
+                    "axial share",
+                    "tension",
+                    "shear margin",
+                    "tension margin",
+                    "clamp left",
+                ],
+            )
+        )
+        for note in grp.notes:
+            lines.append(f"  note: {note}")
     return "\n".join(lines)
 
 

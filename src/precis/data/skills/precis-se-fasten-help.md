@@ -254,6 +254,35 @@ diameter. Findings worth knowing by name:
 Findings also fold into `view='drc'`, so a fastening problem shows up in
 the design's ordinary check without anyone remembering to look here.
 
+## 4b — several screws on the same members share the load
+
+When two or more `screw` connects clamp the same member set, they close as
+one **bolted joint**: their declared `force`/`torque` pool at a
+stiffness-weighted centroid, and the view's `bolted joint` section says
+what each bolt actually carries instead of treating the joint as rigid.
+Set the params that drive it on each connect's `params`:
+
+- `rate` (N/m) — the bolt's axial stiffness; the share weights. Undeclared
+  or all-equal means equal shares, and a `note:` says so.
+- `member_rate` (N/m) — the clamped stack's stiffness. With `rate` it sets
+  Φ = k_b/(k_b + k_m): external axial load adds Φ·t to bolt tension and
+  unloads the clamp by (1−Φ)·t. No `member_rate` → Φ = 1, the whole share
+  rides the bolt and no clamp margin is checked.
+- `preload` (N) — the starting clamp and the bolt tension's floor.
+- `shear_capacity` / `tension_capacity` (N) — what each margin is checked
+  against; undeclared leaves the margin open.
+
+The distribution is elastic: direct shares follow the weights, torsion
+about the joint normal lands as shear ∝ radius from the centroid, and an
+overturning moment lands as tension ∝ distance from its pivot — so the
+bolt farthest along the load sees the worst of it. A load declared on one
+bolt's connect acts **at that bolt**, which is eccentric unless the bolt
+sits at the centroid; declare the group's load once and the eccentricity
+is real, or split it across the connects for a centred joint. Findings
+per bolt: `bolt_shear_overload`, `bolt_tension_overload`,
+`bolt_joint_separation`, and `bolt_moment_undistributed` when a lone bolt
+or a straight-line pattern has nowhere to spread an applied moment.
+
 ## 5 — the holes are derived, so put them in the realization yourself
 
 Stamped features are **recomputed on every read and stored nowhere**:

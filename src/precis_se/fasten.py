@@ -93,6 +93,14 @@ relations that make them meaningful*) — blocked on the measure layer
 having no derived-row concept, so :func:`_pattern_findings` reports the
 slack in prose as a stopgap.
 
+**The joint's load is now shared across its bolts** (gr827329): screw
+connects clamping the same members form a bolt group, and the pooled
+``objectives.force``/``torque`` on those connects is distributed by
+position and stiffness — each bolt reporting its shear, its tension
+after the preload split, and its margin against the declared
+capacities (:mod:`precis_se.bolt_group`). The group attaches to each
+result's ``bolt_group``; a joint nobody declared a load on stays quiet.
+
 **Core data and printed members.** The clearance-hole table is core, not
 se's: :mod:`precis.fit_classes` (ISO 273 fine/medium/coarse plus the house
 ``d + 0.2`` rule), the same file-not-a-table posture as
@@ -128,6 +136,7 @@ from precis.cad import probe as cad_probe
 from precis.cad.vec import as_vec3 as cad_as_vec3
 from precis.cad.vec import pose as cad_pose
 from precis.utils.units import format_quantity
+from precis_se import bolt_group as se_bolt_group
 from precis_se import capabilities as se_caps
 from precis_se import catalog as se_catalog
 from precis_se import joints as se_joints
@@ -309,6 +318,16 @@ class FastenResult:
     fastener: str | None = None
     component: str | None = None
     thread_size: str | None = None
+    #: the fastener's own head bearing face and head→thread direction,
+    #: world frame — the bolt's place in its joint's pattern
+    #: (:mod:`precis_se.bolt_group`). ``None`` until a fastener resolves.
+    origin: list[float] | None = None
+    axis: list[float] | None = None
+    #: the vetted joint ``params`` (stiffness/preload/capacity for the
+    #: bolt-group load share) and the connect's declared ``objectives``
+    #: (the joint's load — force/torque 3-vectors), kept verbatim.
+    params: dict[str, Any] = field(default_factory=dict)
+    objectives: dict[str, Any] = field(default_factory=dict)
     #: the class the joint asked for (``params.fit_class``), or None for
     #: the house default — recorded so a view can say which it was.
     fit_class: str | None = None
@@ -339,6 +358,11 @@ class FastenResult:
     thread: Thread | None = None
     holes: list[Hole] = field(default_factory=list)
     findings: list[ValidationIssue] = field(default_factory=list)
+    #: the bolted joint this screw belongs to when its group declares a
+    #: load — the pooled wrench shared out across every bolt on the same
+    #: members (:mod:`precis_se.bolt_group`, gr827329). ``None`` when the
+    #: group declares nothing.
+    bolt_group: se_bolt_group.BoltGroup | None = None
     why_not: str | None = None
 
 
@@ -848,6 +872,8 @@ def _one(
         subject=subject,
         klass=str(joint["class"]),
         mechanism=joint.get("mechanism"),
+        params=dict(params),
+        objectives=dict(connect.objectives or {}),
         fit_class=params.get("fit_class"),
         declared_lead_m=(
             float(params["lead"]) if params.get("lead") is not None else None
@@ -878,6 +904,7 @@ def _one(
     res.thread = _thread(specs)
 
     origin, axis = _drive_axis(node)
+    res.origin, res.axis = origin, axis
     declared_axis = joint.get("axis")
     if declared_axis is not None:
         off = _angle_rad([float(v) for v in declared_axis], axis)
@@ -1680,6 +1707,21 @@ def fasten(tree: SeTree, *, reach: bool = True) -> list[FastenResult]:
         results.append(_one(tree, connect, joint, reach=reach))
     results.sort(key=lambda r: r.subject)
     _pattern_findings(results)
+    by_subject = {res.subject: res for res in results}
+    for grp in se_bolt_group.bolt_groups(results):
+        # Per-bolt margins land on the bolt's own result; the group-
+        # level findings home on its first bolt, the same place
+        # _pattern_findings puts its cross-joint line.
+        first: FastenResult | None = None
+        for share in grp.bolts:
+            res = by_subject.get(share.subject)
+            if res is None:
+                continue
+            res.bolt_group = grp
+            res.findings.extend(share.findings)
+            first = res if first is None else first
+        if first is not None:
+            first.findings.extend(grp.findings)
     return results
 
 

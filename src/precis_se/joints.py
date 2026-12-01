@@ -38,9 +38,14 @@ revolute/prismatic joint and the end that travels, consumed by
 :mod:`precis_se.kinematics_drc`'s joint sweep. ``leaf`` is the
 design-tree leaf the connect realises (gr516958 — the walk's
 decision, recorded once), validated against the generated
-``design_rules.json`` export, never the live graph. The rest of
-``params`` stays open and descriptive — that is the rule working, not an
-exception to it.
+``design_rules.json`` export, never the live graph. The bolted-joint
+load sharing (:mod:`precis_se.bolt_group`, gr827329) consumes
+``rate`` (the bolt's own stiffness — it weights each bolt's share of
+the group's load), ``member_rate`` (the clamped members' stiffness —
+the bolt/member split Φ), ``preload`` (the bolt's installed tension),
+``shear_capacity`` and ``tension_capacity`` (the margins each bolt is
+checked against). The rest of ``params`` stays open and descriptive —
+that is the rule working, not an exception to it.
 """
 
 from __future__ import annotations
@@ -202,6 +207,8 @@ def render_vocabulary() -> str:
         "collisions); 'fit_class'/'lead'/'thread_strategy'/'counterbore' "
         "shape a screw fastening; 'axial' takes free_length/rate/"
         "tension_capacity/compression_capacity/preload/thread_pitch; "
+        "a screw joint's load sharing takes rate/member_rate/preload/"
+        "tension_capacity/shear_capacity; "
         "the rest of 'params' is open and descriptive"
     )
     out.append(
@@ -414,15 +421,21 @@ def _vet_params(params: dict[str, Any], klass: str) -> dict[str, Any]:
                 "cap/pan/button heads, where burying it is a choice)"
             )
         params["counterbore"] = bore
-    # axial-member params (class 'axial'; contract-classed — consumed by
-    # precis_se.stability). Sign convention: member force tension-positive,
-    # so 'preload' may be negative (a strut is pre-compressed); both
+    # Stiffness/capacity params (contract-classed): the 'axial' member
+    # vocabulary consumed by precis_se.stability, and the bolted-joint
+    # load-sharing vocabulary consumed by precis_se.bolt_group on a
+    # 'screw'-mechanism joint ('rate' is the bolt's own stiffness,
+    # 'member_rate' the clamped stack's, 'shear_capacity' the bolt's
+    # shear margin). Sign convention: member force tension-positive,
+    # so 'preload' may be negative (a strut is pre-compressed); the
     # capacities are magnitudes ≥ 0.
     for key, unit, allow_zero in (
         ("free_length", "metres", False),
         ("rate", "N/m", False),
+        ("member_rate", "N/m", False),
         ("tension_capacity", "newtons", True),
         ("compression_capacity", "newtons", True),
+        ("shear_capacity", "newtons", True),
     ):
         val = params.get(key)
         if val is None:
