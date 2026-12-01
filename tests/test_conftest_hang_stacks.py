@@ -147,6 +147,7 @@ class TestSessionFinishCleanup:
         cfg = SimpleNamespace(
             pluginmanager=SimpleNamespace(get_plugin=lambda name: None),
             getini=lambda name: 600,
+            getoption=lambda name: {"markexpr": ""}[name],
         )
         return SimpleNamespace(config=cfg)
 
