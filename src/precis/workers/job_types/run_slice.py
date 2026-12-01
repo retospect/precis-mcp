@@ -4093,7 +4093,8 @@ def _commit_steps(todo_id: int, first: int) -> tuple[str, str]:
     the worker-commits fallback for a sandbox that refuses ``git commit``."""
     return (
         f"{first}. Commit on `{slice_branch(todo_id)}` with a conventional "
-        f"subject (`type(scope): what (td{todo_id})`, at most 72 bytes), "
+        f"subject (`type(scope): what (td{todo_id})`, aim for 80 "
+        "characters, at most 120), "
         "message via `git commit -F scratch/commit-msg.txt`. One commit "
         "is best: the lander squashes the branch under that subject — or "
         "under a `subject: type(scope): what` line in your final message "
@@ -4142,7 +4143,8 @@ def _push_steps(
     ref = _attempt_ref(todo_id, job_id)
     steps = [
         f"{first}. Commit on `{slice_branch(todo_id)}` with a conventional "
-        f"subject (`type(scope): what (td{todo_id})`, at most 72 bytes), "
+        f"subject (`type(scope): what (td{todo_id})`, aim for 80 "
+        "characters, at most 120), "
         "message via `git commit -F scratch/commit-msg.txt`. One commit "
         "is best: the lander squashes the branch under that subject — or "
         "under a `subject: type(scope): what` line in your final message "
@@ -9839,7 +9841,7 @@ COMMIT_MSG_REL = Path("scratch") / "commit-msg.txt"
 _SUBJECT_RE = re.compile(r"^[a-z]+(\([^)\s]+\))?!?: \S")
 #: ``scripts/ship``'s subject hard limit, in CHARACTERS
 #: (``ship_subject_lint`` counts UTF-8 code points and refuses past 120;
-#: 72 is only its "aim for <=72" note). Used to be a 72-BYTE cut, which
+#: 80 is only its "aim for <=80" note). Used to be a 72-BYTE cut, which
 #: mangled a subject the ship limit would have taken whole — mid-word
 #: (gr574383).
 _SUBJECT_CAP = 120

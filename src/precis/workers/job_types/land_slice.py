@@ -487,7 +487,7 @@ ADMISSION_RED_CLASS = "admission"
 
 #: ``scripts/ship``'s subject hard limit, in CHARACTERS
 #: (``ship_subject_lint`` counts UTF-8 code points and refuses past 120;
-#: 72 is only its "aim for <=72" note). This used to be a 72-BYTE cap, so
+#: 80 is only its "aim for <=80" note). This used to be a 72-BYTE cap, so
 #: a subject that fit the real limit was shortened for the appended
 #: handles — and cut mid-word (gr574383).
 SUBJECT_CAP = 120

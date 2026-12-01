@@ -198,7 +198,7 @@ def test_lint_off_via_env(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("char", ["x", "\u00e9", "\U0001f680"])
-@pytest.mark.parametrize("length", [72, 100, 121])
+@pytest.mark.parametrize("length", [80, 81, 121])
 def test_lint_counts_characters_not_bytes(char: str, length: int) -> None:
     """gr548403: the limit and cut tail stay character-based in a byte locale."""
     subject = "fix(ship): " + char * (length - len("fix(ship): "))
@@ -220,11 +220,11 @@ def test_lint_counts_characters_not_bytes(char: str, length: int) -> None:
     )
     assert r.returncode == (1 if length == 121 else 0), r.stderr
     assert r.stdout == ""
-    assert len(r.stderr.splitlines()) == (0 if length == 72 else 1)
+    assert len(r.stderr.splitlines()) == (0 if length == 80 else 1)
     if length == 121:
         assert "121 chars (characters, not bytes), 1 over hard max 120" in r.stderr
-    elif length == 100:
-        assert r.stderr == "note: subject is 100 chars; aim for <=72\n"
+    elif length == 81:
+        assert r.stderr == "note: subject is 81 chars; aim for <=80\n"
     else:
         assert r.stderr == ""
 

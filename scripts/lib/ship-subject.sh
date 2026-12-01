@@ -58,8 +58,8 @@ ship_subject_lint() {
         printf "commit subject is %d chars (characters, not bytes), %d over hard max 120 — put detail in the body, or set PRECIS_SHIP_SUBJECT_LINT=0 in an emergency\n" "$length" "$(( length - 120 ))" >&2
         return 1
     fi
-    if (( length > 72 )); then
-        printf "note: subject is %d chars; aim for <=72\n" "$length" >&2
+    if (( length > 80 )); then
+        printf "note: subject is %d chars; aim for <=80\n" "$length" >&2
     fi
     return 0
 }

@@ -1419,7 +1419,7 @@ def test_brief_render_takes_newest_brief_or_handoff(seams: dict[str, Any]) -> No
     # ends with commit-and-hand-off: the lander lands, not the session
     tail = brief[brief.index("## When done") :]
     assert "Commit on `slice/42`" in tail
-    assert "(td42)`, at most 72 bytes" in tail
+    assert "(td42)`, aim for 80 characters, at most 120" in tail
     assert "git commit -F scratch/commit-msg.txt" in tail
     assert "Leave the working tree clean" in tail
     assert brief.index("## When done") > brief.index("Do X, then Y.")
