@@ -7332,6 +7332,152 @@ def test_dead_chain_restored_postland_reviewer_over_a_late_land(
     assert any(f"td{postland}" in n and "restored" in n for n in res.notes)
 
 
+def _release_dead_chain_plan(store: Store, rn: str = "r7") -> tuple[int, int, int, int]:
+    """A ``release-pass`` root (phase, ``release-pass`` tag,
+    ``meta.release``) holding a release fix, its post-land reviewer and
+    the verify tail — the gr827917 shape. Returns
+    ``(root, fix, review, verify)``."""
+    ref = store.insert_ref(
+        kind="todo",
+        slug=None,
+        title="Release pass",
+        meta={"auto_close": True, "release": {"rN": rn}},
+    )
+    root = int(ref.id)
+    store.add_tag(root, Tag.open("release-pass"), set_by="system")
+
+    def build(m: T._Minter) -> None:
+        m.node(
+            "fix",
+            "Fix the red",
+            {"op": "run_slice", R.LAND_TARGET_KEY: f"release/{rn}"},
+        )
+        m.node(
+            "verify",
+            "Verify the fix on prod",
+            {"op": "run_slice"},
+            blocked_by=("fix",),
+        )
+
+    mint = T._run_body(store, root, root, build)
+    fix, verify = mint.ids["fix"], mint.ids["verify"]
+    review = T.mint_reviewer(store, root, fix)
+    return root, fix, review, verify
+
+
+@pytest.mark.parametrize(
+    "over",
+    ["ruled", "superseded", "other-release", "deploy-started", "no-row"],
+)
+def test_dead_chain_restore_never_reopens_a_release_that_is_over(
+    store: Store, over: str
+) -> None:
+    """gr827917: the restore counts a land target as live only while its
+    chain's release is still open — it never reopens a pass for a
+    release that shipped or was ruled. td701582 — the r331 pass,
+    settled for weeks — came back because the restore read landed fix
+    td701654 as live; the reopened pass blocked the r370 cut and its
+    review minted jobs no host could place. Every shape of "over" —
+    a ruled or superseded round row, a row that moved to the next
+    release, the deploy's own stamp, or simply a settled pass and no
+    row at all — leaves the dead chain dead."""
+    root, fix, review, verify = _release_dead_chain_plan(store)
+    _mark_done(store, fix)
+    pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+    assert _status(store, verify) == "won't-do"
+    assert _status(store, root) == "done"
+
+    run_slice._append_comment(store, fix, f"landed: {_LANDED_SHA[:9]} — the fix")
+    if over == "deploy-started":
+        R.mark_deploy_started(store, root)
+    elif over != "no-row":
+        R.record_round(
+            store,
+            {
+                "n": 8 if over == "other-release" else 7,
+                "branch": "release/r7",
+                "base": "c" * 40,
+                "state": {"ruled": "confirmed", "superseded": "abandoned"}.get(
+                    over, "cut"
+                ),
+            },
+        )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "won't-do", over
+    assert _status(store, verify) == "won't-do", over
+    assert _status(store, root) == "done", over
+    assert any("no longer open" in note for note in res.notes)
+
+
+def test_dead_chain_restored_while_its_release_is_open(store: Store) -> None:
+    """gr827917 guard: the gate binds, it does not silence — a pass whose
+    round row still names its r<N> in an open state heals the same way
+    any live chain does: the post-land reviewer and the verify tail
+    come back to judge the landed fix."""
+    root, fix, review, verify = _release_dead_chain_plan(store)
+    _mark_done(store, fix)
+    pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+
+    run_slice._append_comment(store, fix, f"landed: {_LANDED_SHA[:9]} — the fix")
+    R.record_round(
+        store,
+        {"n": 7, "branch": "release/r7", "base": "c" * 40, "state": "green"},
+    )
+    res = pd.run_pass(store)
+    assert _status(store, review) == "open"
+    assert _status(store, verify) == "open"
+    assert _status(store, root) == "open"
+    assert any(f"td{review}" in n and "restored" in n for n in res.notes)
+
+
+@pytest.mark.parametrize("state", ["green", "confirmed"])
+def test_dead_chain_restore_follows_a_release_land_target(
+    store: Store, state: str
+) -> None:
+    """gr827917 second bar: under a non-pass root a land target bound to
+    ``release/r<N>`` is live only while the round row names that
+    release open — a landed fix whose release was ruled counts for
+    nothing, one whose release still takes work restores the chain."""
+
+    def build(m: T._Minter) -> None:
+        m.node("root", "Other plan", {"auto_close": True})
+        m.node(
+            "fix",
+            "Fix the red",
+            {"op": "run_slice", R.LAND_TARGET_KEY: "release/r7"},
+        )
+        m.node(
+            "verify",
+            "Verify the fix on prod",
+            {"op": "run_slice"},
+            blocked_by=("fix",),
+        )
+
+    mint = T._run(store, None, build)
+    root, fix, verify = mint.root_id, mint.ids["fix"], mint.ids["verify"]
+    review = T.mint_reviewer(store, root, fix)
+    _mark_done(store, fix)
+    pd.run_pass(store)
+    assert _status(store, review) == "won't-do"
+
+    run_slice._append_comment(store, fix, f"landed: {_LANDED_SHA[:9]} — the fix")
+    R.record_round(
+        store,
+        {"n": 7, "branch": "release/r7", "base": "c" * 40, "state": state},
+    )
+    pd.run_pass(store)
+    if state == "green":
+        assert _status(store, review) == "open"
+        assert _status(store, verify) == "open"
+        assert _status(store, root) == "open"
+    else:
+        assert _status(store, review) == "won't-do"
+        assert _status(store, verify) == "won't-do"
+        assert _status(store, root) == "done"
+
+
 def test_dead_plan_root_closes_its_open_children(store: Store) -> None:
     """gr612091: a plan root closed ``won't-do`` by hand drops the whole
     subtree out of ``_candidate_roots`` — without the sweep the pass's

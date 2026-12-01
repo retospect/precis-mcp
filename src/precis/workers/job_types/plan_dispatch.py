@@ -4087,6 +4087,63 @@ def _reopen_dead_closed(
     return True
 
 
+def _dead_chain_release_open(
+    plan: _Plan, store: Any, n: _Node, targets: Sequence[int]
+) -> bool:
+    """Whether the release the dead chain under ``n`` belongs to is still
+    open (gr827917) — the chain restores only while it lives.
+
+    A ``landed:`` target is not *live*: it re-arms the still-owed
+    verification (the gate/validate tail, a post-land reviewer's
+    verdict), and a reopened or re-held target is the raced close
+    healing. Neither counts once the release is over — the r331 pass's
+    restore read landed fix td701654 as live and reopened the settled
+    pass td701582 weeks after Reto ruled the release passed: the
+    reopened pass blocked the r370 cut (``release-pass td<N> is open``)
+    and re-dispatched reviews no host could place. The bar:
+
+    - a ``release-pass`` root (any root carrying ``meta.release``): the
+      release takes no more work once :func:`_release.deploy_started`
+      says so — its own ``deploy_started_at``/``deploy_scope``/
+      ``confirmed`` stamps, or the ``release.round`` row naming it past
+      the open states. The row must still name the pass's ``rN`` — a
+      row that moved on to another release is that release's, not this
+      one's. No row at all falls back to the pass root's own
+      non-terminal status: a still-running pass whose cut never
+      published one.
+    - a ``land_target: release/r<N>`` on a target under any other root:
+      the shared row must name that release in an open state.
+
+    Roots without a release binding are not bound at all."""
+    root = plan.nodes.get(n.root)
+    rel = _release.release_of(store, n.root)
+    if isinstance(rel, dict) or (root is not None and "release-pass" in root.open_tags):
+        if _release.deploy_started(store, n.root) is not None:
+            return False
+        row = _release.read_round(store)
+        if isinstance(row, dict):
+            rn = _release._rn_number((rel or {}).get("rN"))
+            return rn is not None and row.get("n") == rn
+        return root is not None and not _closed(root)
+    round_row: dict[str, Any] | None = None
+    for tid in targets:
+        t = plan.nodes.get(tid)
+        branch = _release.land_target_of(t.meta if t is not None else None)
+        if branch is None:
+            continue
+        n_rel = _release._rn_number(branch.split("/", 1)[1])
+        if round_row is None:
+            round_row = _release.read_round(store)
+        if (
+            n_rel is None
+            or not isinstance(round_row, dict)
+            or round_row.get("n") != n_rel
+            or str(round_row.get("state") or "") not in _release._ROUND_OPEN_STATES
+        ):
+            return False
+    return True
+
+
 def _restore_dead_chain(
     plan: _Plan,
     w: _Writer,
@@ -4094,13 +4151,26 @@ def _restore_dead_chain(
     n: _Node,
     settled_at: datetime | None = None,
 ) -> None:
-    """Restore sweep-owned nodes once a reviewed build is live or has landed."""
+    """Restore sweep-owned nodes once a reviewed build is live or has landed.
+
+    ``alive`` below holds the targets ``_dead_land_target`` no longer
+    calls dead; a landed one is not *live* — it re-arms only the
+    still-owed verification tail and the post-land review owed a
+    verdict, while the pre-land reviewer stays closed (``bypassed``).
+    None of it counts once the chain's release is over: a landed fix in
+    a shipped or ruled release never brings the pass back
+    (:func:`_dead_chain_release_open`, gr827917)."""
     alive = [
         tid
         for tid in _review_target_ids(plan, w.store, n)
         if not _dead_land_target(w.store, tid)
     ]
     if not alive:
+        return
+    if not _dead_chain_release_open(plan, w.store, n, alive):
+        res.notes.append(
+            f"td{n.id}: dead-chain restore skipped — its release is no longer open"
+        )
         return
     # A landed build's verification still needs to run. Its pre-land
     # reviewer stays closed because a REVERT verdict could undo merged work.
@@ -4120,9 +4190,11 @@ def _restore_dead_chain(
     )
     if not eligible and review_at is None:
         return
+    live = [tid for tid in alive if _landed_sha(w.store, tid) is None]
     why = (
-        f"plan_dispatch: land target {', '.join(f'td{t}' for t in alive)} live again "
-        "after a dead-chain close; chain restored (gr818067)"
+        f"plan_dispatch: land target {', '.join(f'td{t}' for t in alive)} "
+        f"{'live again' if live else 'landed'} after a dead-chain close; "
+        "chain restored (gr818067)"
     )
     if settled_at is not None:
         root = plan.nodes[n.root]
