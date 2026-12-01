@@ -144,6 +144,14 @@ declared `build_dir` (the 45° voxel rule on the stored field) and skips
 the orientation search, saying so; `set_build_frame` overrides the pin
 and brings the search back.
 
+For OrcaSlicer sparse infill driven by a new SIMP run, call
+`get(kind='cad', id='<run CAD slug>', view='density-3mf', args={'path': '<output>.3mf'})`.
+The 3MF contains the realized CAD body and modifier volumes that round the
+printed density to 10 percentage points. OrcaSlicer clips the modifiers to
+the body. Geometry stays in the CAD block frame, and the density controls
+sparse infill only. Inspect the sliced result with your print settings.
+If an older run has no stored density grid, re-realize it first.
+
 ## 2a — read `view='print'`: the report
 
 ```python

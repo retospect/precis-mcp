@@ -30,10 +30,10 @@ nowhere else.
 
 A written 3MF carries model-level ``Title`` / ``Application`` /
 ``CreationDate`` metadata, plus ``precis:scale_factor`` when the private
-writer is explicitly scaled (no ``Metadata/`` directory, no
-slicer project config — a partial project config is what trips Bambu
-Studio's config check); :func:`precis.cad.mesh_check.package_findings`
-validates such a package against the core-spec essentials.
+writer is explicitly scaled. Plain exports omit ``Metadata/`` and slicer
+project settings. The ``density-3mf`` view adds
+``Metadata/model_settings.config`` for OrcaSlicer sparse-infill modifiers.
+:func:`precis.cad.mesh_check.package_findings` checks the core 3MF parts.
 """
 
 from __future__ import annotations
@@ -799,13 +799,16 @@ def _write_3mf(
     title: str | None = None,
     scale: float = 1.0,
     recorded_scale: float | None = None,
+    modifier_infill: list[int] | None = None,
 ) -> None:
-    """Write a 3MF package. Each part is its **own** ``<object>`` referenced
+    """Write a 3MF package. By default each part is its own object referenced
     by the ``<build>`` — so a multi-component assembly stays separable in
     the slicer (3MF natively carries multiple objects). Model-level
     ``Title`` (``title``, else ``"precis export"``), ``Application`` and
-    ``CreationDate`` (UTC) metadata ride in the core namespace; nothing is
-    written under ``Metadata/`` (module docstring).
+    ``CreationDate`` (UTC) metadata ride in the core namespace. With
+    ``modifier_infill``, the first part is the printable body and each
+    subsequent part gets the corresponding OrcaSlicer infill percentage
+    in ``Metadata/model_settings.config``.
 
     Input vertices are already millimetres. ``scale`` multiplies those
     coordinates without modifying the input arrays. This is a private
@@ -828,6 +831,35 @@ def _write_3mf(
         for i, (name, v, t) in enumerate(parts, start=1)
     )
     items = "".join(f'<item objectid="{i}"/>' for i in range(1, len(parts) + 1))
+    settings = None
+    content_types = _3MF_CONTENT_TYPES
+    if modifier_infill is not None:
+        # OrcaSlicer reads settings by parent object ID and component ID.
+        # A single build item keeps the modifiers attached to the body.
+        parent = len(parts) + 1
+        components = "".join(f'<component objectid="{i}"/>' for i in range(1, parent))
+        objects += (
+            f'<object id="{parent}" type="model" name={quoteattr(title or "SIMP")}>'
+            f"<components>{components}</components></object>"
+        )
+        items = f'<item objectid="{parent}"/>'
+        modifiers = "".join(
+            f'<part id="{i}" subtype="modifier_part">'
+            f'<metadata key="name" value="SIMP {percent}% infill"/>'
+            f'<metadata key="sparse_infill_density" value="{percent}%"/></part>'
+            for i, percent in enumerate(modifier_infill, start=2)
+        )
+        settings = (
+            f'<?xml version="1.0" encoding="UTF-8"?><config><object id="{parent}">'
+            f'<metadata key="name" value={quoteattr(title or "SIMP")}/>'
+            '<metadata key="sparse_infill_density" value="0%"/>'
+            '<part id="1" subtype="normal_part"/>'
+            f"{modifiers}</object></config>"
+        )
+        content_types = content_types.replace(
+            "</Types>",
+            '<Default Extension="config" ContentType="application/xml"/></Types>',
+        )
     meta = (
         f'<metadata name="Title">{escape(title or "precis export")}</metadata>'
         '<metadata name="Application">precis</metadata>'
@@ -851,9 +883,11 @@ def _write_3mf(
         f"<build>{items}</build></model>"
     )
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("[Content_Types].xml", _3MF_CONTENT_TYPES)
+        zf.writestr("[Content_Types].xml", content_types)
         zf.writestr("_rels/.rels", _3MF_RELS)
         zf.writestr("3D/3dmodel.model", model)
+        if settings is not None:
+            zf.writestr("Metadata/model_settings.config", settings)
 
 
 _MESH_FORMATS = ("stl", "3mf")

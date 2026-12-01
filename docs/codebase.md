@@ -339,6 +339,10 @@ See `src/precis/workers/skill_audit.py::run_skill_audit_pass`.
 
 ## Subsystems (where the code lives)
 
+SIMP realizations retain a density grid alongside the bound CAD field.
+The CAD `density-3mf` view uses `src/precis/cad/density_export.py` to
+package the body with OrcaSlicer sparse-infill modifier volumes.
+
 Checklist definitions retain their registry names and allocate a graph ref
 on first link. Provenance edges use the shared link graph, so paper and
 memory reads expose backlinks to the checklist definition. Current item,

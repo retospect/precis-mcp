@@ -395,11 +395,11 @@ not geometry — and `cad` joins the cross-kind fan-out `search(kind='*',
 q='…')`. Hits are design-level: the handle is the design ref `cd<id>`
 (open it with `get(id='<slug>')`), never a node.
 
-## Export — `get(view='scad'|'stl'|'3mf'|'step')`
+## Export — `get(view='scad'|'stl'|'3mf'|'step'|'density-3mf')`
 
-Export is the only place geometry is meshed; the design/probe loop never
-is. Path defaults to a temp file named after the design — override with
-`args={'path': '/abs/out.<ext>'}`.
+Meshing happens only at export. Set `args={'path': '/abs/out.<ext>'}` to
+override the default temporary file. For SIMP infill modifiers see
+[[precis-se-print-help]].
 
 ```python
 get(kind="cad", id="flange", view="scad")  # OpenSCAD source (text; always available)

@@ -303,6 +303,7 @@ class SimpSolve:
 
     result: SimpResult
     field: Field
+    density_field: Field
     summary: dict[str, Any]
     #: Morphology findings (``open`` reporting what it erased), already
     #: rendered to one line each.
@@ -1337,6 +1338,13 @@ def solve_simp(
     density = frame.backward_array(result.density)
 
     fld = fieldops.from_density(density, 0.5, pitch=req.pitch, origin=origin)
+    # Keep the unthresholded samples in a sign-correct implicit field.
+    # The positive halo closes the field even when a boss meets the box.
+    density_field = Field(
+        grid=np.pad((0.5 - density) * req.pitch, 1, constant_values=0.5 * req.pitch),
+        origin=origin - req.pitch,
+        pitch=req.pitch,
+    )
     raw_fld = fld
     volume_raw = float(np.count_nonzero(np.asarray(fld.grid) <= 0.0)) * req.pitch**3
     findings: list[str] = []
@@ -1420,7 +1428,13 @@ def solve_simp(
         "notes": list(result.notes),
         "ran_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    return SimpSolve(result=result, field=fld, summary=summary, findings=findings)
+    return SimpSolve(
+        result=result,
+        field=fld,
+        density_field=density_field,
+        summary=summary,
+        findings=findings,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1511,6 +1525,9 @@ def realize_simp(
     # orphan at all. The authoritative check is the locked one below.
     _require_fresh(_load_live(store, ref_id, design_slug), req, solve, "pre-mint check")
 
+    density_sha = store.put_field(
+        ref_id, solve.density_field, provenance={"source": "se_simp_density"}
+    )
     sha = store.put_field(
         ref_id,
         solve.field,
@@ -1522,6 +1539,7 @@ def realize_simp(
             "inputs_sha": solve.summary["inputs_sha"],
             "engine": ENGINE_VERSION,
             "fieldops": FIELDOPS_VERSION,
+            "density_sha": density_sha,
         },
     )
     slug, note = _unique_cad_slug(store, f"{design_slug}-{req.block}")

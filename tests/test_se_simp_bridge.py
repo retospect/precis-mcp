@@ -13,16 +13,23 @@ Every design slug is unique per test (the shared test-DB rule).
 from __future__ import annotations
 
 import json
+import zipfile
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
 
 from precis.cad import fieldops
+from precis.cad.density_export import write_density_3mf
 from precis.cad.fieldops import FIELDOPS_VERSION
+from precis.cad.mesh_check import package_findings
+from precis.cad.primitives import Field
 from precis.dispatch import Hub, _try
 from precis.errors import BadInput
+from precis.handlers.cad import CadHandler
 from precis.store import Store
 from precis.workers import job_types as jt
 from precis.workers.executors._context import DispatchContext
@@ -33,6 +40,47 @@ from precis_se.ops import SeTree, apply_ops
 
 _PITCH = 0.002
 _ENVELOPE = "box:w0.024d0.012h0.012"
+
+
+def test_density_3mf_binds_infill_bands_to_aligned_modifier_meshes(
+    tmp_path: Path,
+) -> None:
+    density = np.ones((6, 3, 3))
+    density[:3] = 0.63
+    origin = np.array([0.01, 0.02, 0.03])
+    body = fieldops.from_density(density, pitch=_PITCH, origin=origin)
+    samples = np.pad((0.5 - density) * _PITCH, 1, constant_values=0.5 * _PITCH)
+    carrier = Field(samples, _PITCH, origin - _PITCH)
+    path = tmp_path / "bands.3mf"
+    write_density_3mf(path, body, carrier, title="Bands & body")
+    assert package_findings(path.read_bytes()) == []
+    with zipfile.ZipFile(path) as archive:
+        model = ElementTree.fromstring(archive.read("3D/3dmodel.model"))
+        settings = ElementTree.fromstring(
+            archive.read("Metadata/model_settings.config")
+        )
+    ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+    assert model.attrib["unit"] == "millimeter"
+    build = model.findall("m:build/m:item", ns)
+    assert [item.attrib["objectid"] for item in build] == ["4"]
+    assert [c.attrib["objectid"] for c in model.findall(".//m:component", ns)] == [
+        "1",
+        "2",
+        "3",
+    ]
+    assert [part.attrib["id"] for part in settings.findall(".//part")] == [
+        "1",
+        "2",
+        "3",
+    ]
+    for obj_id, percent, bounds in [("2", "60%", (9, 15)), ("3", "100%", (15, 21))]:
+        option = settings.find(
+            f".//part[@id='{obj_id}']/metadata[@key='sparse_infill_density']"
+        )
+        assert option is not None and option.attrib["value"] == percent
+        vertices = model.findall(f".//m:object[@id='{obj_id}']//m:vertex", ns)
+        xs = [float(vertex.attrib["x"]) for vertex in vertices]
+        assert (min(xs), max(xs)) == pytest.approx(bounds)
 
 
 @pytest.fixture
@@ -113,7 +161,12 @@ def _job_params(store: Store, parent_id: int) -> list[dict[str, Any]]:
 
 @pytest.mark.slow  # 47s in the 2026-09-26 gate profile
 def test_cantilever_op_enqueues_and_the_job_realizes_a_field_leaf_design(
-    handler: SeHandler, store: Store, register_se_simp: Any
+    handler: SeHandler,
+    store: Store,
+    register_se_simp: Any,
+    hub: Hub,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     handler.put(id="simp-cant", text=json.dumps({"ops": _cantilever_ops()}))
     resp = handler.edit(id="simp-cant", ops=[_simp_op()])
@@ -168,6 +221,17 @@ def test_cantilever_op_enqueues_and_the_job_realizes_a_field_leaf_design(
     assert header["provenance"]["build_dir"] == "z+"
     assert header["provenance"]["fieldops"] == FIELDOPS_VERSION
     assert fld.pitch == pytest.approx(_PITCH)
+    density_path = tmp_path / f"{outcome.cad_slug}-density.3mf"
+    with monkeypatch.context() as patch:
+        patch.setattr("precis.handlers.cad.tempfile.gettempdir", lambda: str(tmp_path))
+        response = CadHandler(hub=hub).get(id=outcome.cad_slug, view="density-3mf")
+    assert "OrcaSlicer" in response.body
+    assert str(density_path) in response.body
+    with zipfile.ZipFile(density_path) as archive:
+        settings = ElementTree.fromstring(
+            archive.read("Metadata/model_settings.config")
+        )
+        assert len(settings.findall(".//part[@subtype='modifier_part']")) > 1
     # the run summary, on the se ref's meta under one key
     ref = store.get_ref(kind="se", id="simp-cant")
     assert ref is not None

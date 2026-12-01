@@ -41,6 +41,7 @@ from precis.cad.cspace import (
     has_sampled_field,
     motion_bounds,
 )
+from precis.cad.density_export import write_density_3mf
 from precis.cad.dsl import FIELD_ALIAS, RELIEF_ALIAS, DslError, format_spec
 from precis.cad.dsl import parse as parse_shape
 from precis.cad.export import (
@@ -52,6 +53,7 @@ from precis.cad.export import (
     step_available,
     to_openscad,
 )
+from precis.cad.fieldmesh import FieldMeshError
 from precis.cad.fit import component_gap as mesh_clearance
 from precis.cad.graph import Design
 from precis.cad.printability import (
@@ -214,7 +216,7 @@ _PROBE_VIEWS = (
     "mass",
     "mold",
 )
-_EXPORT_VIEWS = ("scad", "stl", "3mf", "step")
+_EXPORT_VIEWS = ("scad", "stl", "3mf", "density-3mf", "step")
 _OTHER_VIEWS = ("links", "raw", "log", "sweep", "bom", "printability")
 _VIEWS = (*_PROBE_VIEWS, *_EXPORT_VIEWS, *_OTHER_VIEWS)
 
@@ -1508,6 +1510,11 @@ class CadHandler(Handler):
                     name=str(ref.slug or slug_fallback),
                 )
             )
+        if view == "density-3mf":
+            response = self._render_density_export(
+                spec, str(ref.slug or slug_fallback), args or {}
+            )
+            return self._note_export(ref, spec, view, response)
         if view in ("stl", "3mf", "step"):
             resp = self._render_export(
                 self._expand(spec, state=self._state_arg(args or {}, spec)),
@@ -1571,6 +1578,47 @@ class CadHandler(Handler):
         return self._render_probe(view, design, built, args or {})
 
     # ── export ───────────────────────────────────────────────────────
+    def _render_density_export(
+        self, spec: SceneSpec, slug: str, args: dict[str, Any]
+    ) -> Response:
+        nodes = spec.nodes
+        retry = "use the CAD slug from a new realize(strategy='simp') run"
+        if (
+            len(nodes) != 1
+            or nodes[0].op != "add"
+            or not nodes[0].config.startswith("field:")
+            or any(nodes[0].loc)
+            or any(nodes[0].rot)
+            or nodes[0].pattern is not None
+        ):
+            raise BadInput(
+                "density-3mf needs a single untransformed SIMP field", next=retry
+            )
+        header, body = self.store.get_field(parse_shape(nodes[0].config).ref or "")
+        provenance = header.get("provenance", {})
+        density_sha = provenance.get("density_sha")
+        if provenance.get("source") != "se_simp" or not density_sha:
+            raise BadInput("this CAD field has no stored SIMP density grid", next=retry)
+        _, density = self.store.get_field(density_sha)
+        raw = args.get("path")
+        out = (
+            Path(str(raw)).expanduser()
+            if raw
+            else Path(tempfile.gettempdir()) / f"{slug}-density.3mf"
+        )
+        try:
+            write_density_3mf(out, body, density, title=slug)
+        except FieldMeshError as exc:
+            raise BadInput(
+                str(exc), next="try plain view='3mf' or regenerate the SIMP field"
+            ) from exc
+        return Response(
+            body=f"# exported {slug} → OrcaSlicer 3MF with SIMP infill modifiers\n"
+            f"{out}  ({out.stat().st_size:,} bytes)\n\n"
+            "Open in OrcaSlicer and inspect the sliced sparse infill. "
+            "The file uses the CAD block frame."
+        )
+
     def _render_export(
         self, spec: Any, slug: str, fmt: str, args: dict[str, Any]
     ) -> Response:

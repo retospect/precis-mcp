@@ -125,6 +125,11 @@ access, process figures), :mod:`precis_se.realize` / :mod:`precis_se.simp_bridge
 :mod:`precis_se.manufacture_job` (the print implementer: per-block, ``model``
 groups, ``manufacture`` print-in-place), :mod:`precis_se.ops_export`.
 
+SIMP realization retains the continuous printed density in the block
+frame beside the thresholded CAD body. The body's field provenance links
+the density payload so each realization exports its own infill, including
+after a later solve binds a sibling CAD design.
+
 *Search.* :mod:`precis_se.library` (``wants=``), :mod:`precis_se.compose`
 (``compose=``).
 

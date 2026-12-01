@@ -20,6 +20,10 @@ three exports through the sampled-field backend
 SDF) while every sharp design still takes the analytic tessellate +
 manifold3d route unchanged.
 
+The SIMP-specific ``density-3mf`` export meshes the realized body and
+the density bands in one coordinate frame. It's a separate view because
+the per-volume infill settings are carried in OrcaSlicer's 3MF metadata.
+
 This package deliberately imports **nothing** from the rest of precis
 (no DB, no handler, no store) so it stays unit-testable in isolation and
 swappable behind the same node-list. The one outward edge is *down* into
