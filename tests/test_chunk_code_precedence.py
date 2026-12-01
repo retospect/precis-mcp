@@ -5,10 +5,10 @@ A legacy opaque mint can collide with the decimal handle grammar
 ``dc1234`` ≈ ``dc<chunk_id>`` — ``handle_registry.parse`` folds the
 code's case). The documented precedence graph resolution
 (``draft_markup._resolve_reference``) and the ``migrate-refs`` prose
-migration already use — a live universal resolution outranks the
-retired ``chunks.handle`` mint — is applied by the ONE resolver,
-``DraftStore.resolve_chunk_token``. This table feeds the colliding
-cases through all four surfaces and asserts the same winner each time:
+migration already use gives universal resolutions priority over opaque
+``chunks.handle`` mints. Clicks, hovers and forks use
+``DraftStore.resolve_chunk_token``. Badges batch the same ownership
+checks. The collision cases cover all four surfaces:
 
 * ``/c/<token>`` (``goto_chunk`` — the click),
 * ``/preview/chunk/<token>`` (``preview_chunk`` — the hover),
@@ -19,6 +19,7 @@ cases through all four surfaces and asserts the same winner each time:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -208,3 +209,120 @@ def test_fork_resolves_mint_before_copy_claims_its_decimal_address(
     copied_title, copied_paragraph = store.drafts.reading_order(fork.id)
     assert copied_title.chunk_id == first_copy_id
     assert copied_paragraph.text == f"See [dc{mint_owner}]."
+
+
+class _CountingConn:
+    """Delegates to a real connection, counting ``execute`` calls."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+        self.executed = 0
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        self.executed += 1
+        return self._conn.execute(*args, **kwargs)
+
+
+def test_badge_anchor_lookup_cost_does_not_grow_with_handles(store: Store) -> None:
+    """gr825757: one ownership query plus one legacy-anchor query per call."""
+    ref_id, title = _draft(store, "badge-batching")
+    handles = [f"dc{title}"]
+    mints: dict[str, int] = {}
+    for i in range(6):
+        cid = _add_para(store, ref_id, handles[-1], f"para {i}")
+        token = f"Me{_project(store, f'Non-memory owner {i}')}"
+        _set_handle(store, cid, token)
+        mints[token] = _todo(store, f"¶{token}")
+        handles.append(f"dc{cid}")
+
+    def check_groups(expected: dict[str, int]) -> None:
+        with store.pool.connection() as conn:
+            counting: Any = _CountingConn(conn)
+            groups, _ = store.drafts._todo_anchor_groups(list(expected), conn=counting)
+            assert all(groups[h] == h for h in expected)
+            assert counting.executed == 2
+        badges = store.drafts.anchored_todos(list(expected))
+        assert {h: [row["ref_id"] for row in rows] for h, rows in badges.items()} == {
+            h: [todo] for h, todo in expected.items()
+        }
+
+    by_address = dict(zip(handles[1:], mints.values(), strict=True))
+    check_groups(dict(list(by_address.items())[:1]))
+    check_groups(by_address)
+    check_groups(mints)
+    # Case folding applies to decimal addresses, but none of these mints
+    # has a decimal owner. The unminted spellings have no badges.
+    assert store.drafts.anchored_todos([token.lower() for token in mints]) == {}
+
+
+@pytest.mark.parametrize(
+    "redirect", ["record", "chunk", "record-to-chunk", "converted"]
+)
+def test_badge_lookup_respects_decimal_redirects(store: Store, redirect: str) -> None:
+    ref_id, title = _draft(store, f"redirect-{redirect}")
+    cid = _add_para(store, ref_id, f"dc{title}", "Legacy mint holder")
+    if redirect in ("chunk", "record-to-chunk"):
+        paper = store.insert_ref(kind="paper", slug="redirect-paper", title="Paper")
+        with store.pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO chunks (ref_id, set_by, ord, chunk_kind, text) "
+                "VALUES (%s, 'agent', 3, 'paragraph', 'survivor') RETURNING chunk_id",
+                (paper.id,),
+            ).fetchone()
+            assert row is not None
+            conn.execute(
+                "INSERT INTO chunk_supersede "
+                "(old_chunk_id, new_chunk_id, src_ref_id, dst_ref_id) VALUES (%s, %s, %s, %s)",
+                (cid, row[0], ref_id, paper.id),
+            )
+        # The old chunk ID is now addressed through the supersede map.
+        token = f"Pc{cid}"
+        if redirect == "record-to-chunk":
+            original = store.insert_ref(
+                kind="memory",
+                slug=None,
+                title="Old memory",
+                meta={"superseded_by": token},
+            )
+            store.retire_ref(original.id)
+            token = f"Me{original.id}"
+    elif redirect == "record":
+        survivor = store.insert_ref(kind="memory", slug=None, title="Surviving memory")
+        middle = store.insert_ref(
+            kind="memory",
+            slug=None,
+            title="Middle memory",
+            meta={"superseded_by": survivor.id},
+        )
+        original = store.insert_ref(
+            kind="memory",
+            slug=None,
+            title="Old memory",
+            meta={"superseded_by": f"me{middle.id}"},
+        )
+        store.retire_ref(middle.id)
+        store.retire_ref(original.id)
+        token = f"Me{original.id}"
+    else:
+        converted = store.insert_ref(
+            kind="datasheet",
+            slug="converted-badge-owner",
+            title="Converted paper",
+            meta={"converted_from_kind": "paper"},
+        )
+        token = f"Pa{converted.id}"
+    _set_handle(store, cid, token)
+    todo = _todo(store, f"¶{token}")
+    assert store.drafts.resolve_chunk_token(token) is not None
+    with store.pool.connection() as conn:
+        counting: Any = _CountingConn(conn)
+        exact, decimal = store.drafts._todo_anchor_groups(
+            [f"dc{cid}", token], conn=counting
+        )
+        assert counting.executed == 2
+        assert exact[token] == token
+        assert decimal[token.lower()] == token
+    badges = store.drafts.anchored_todos([f"dc{cid}"])
+    assert badges == {}
+    badges = store.drafts.anchored_todos([token])
+    assert [row["ref_id"] for row in badges[token]] == [todo]

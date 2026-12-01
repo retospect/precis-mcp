@@ -98,9 +98,9 @@ domain sub-stores hold a core, reached as composed properties —
 first, fully carved: draft ops exist only on it (no flat ``Store``
 delegations remain).
 
-Draft list containers hold structure; their item children hold the prose
-exporters read. Explicit list puts parse Markdown into that shape, and
-importers may pass empty text for separately parsed items.
+Draft list containers hold structure; item children hold prose for export.
+List puts parse Markdown; importers may pass empty text for pre-parsed items.
+Draft badges batch ownership to bound query count.
 
 PCB chat guards use READ COMMITTED capture after ordered FOR UPDATE
 parents, retired rows and leaves — an earlier snapshot would miss a

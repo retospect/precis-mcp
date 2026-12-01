@@ -77,6 +77,18 @@ from precis.utils.handles import is_handle
 
 _log = logging.getLogger(__name__)
 
+_MAX_PK = 2**63 - 1
+# Over-approximate typed and legacy numeric pointers for the SQL walk.
+# The Python resolver still validates the complete pointer.
+_SUCCESSOR_DIGITS_SQL = (
+    "replace(regexp_replace(split_part(r.successor, '~', 1), "
+    "'^[[:space:]]*[[:alpha:]]{2}', ''), '_', '')"
+)
+_SUCCESSOR_ID_SQL = (
+    f"CASE WHEN pg_input_is_valid({_SUCCESSOR_DIGITS_SQL}, 'bigint') "
+    f"THEN ({_SUCCESSOR_DIGITS_SQL})::bigint END"
+)
+
 if TYPE_CHECKING:
     from precis.store.store import Store
 
@@ -1235,10 +1247,9 @@ class DraftStore(_AbbrevMixin):
            ``Me1234`` ≈ ``me<ref_id>`` — ``parse`` folds the code's
            case), so shape alone never picks the winner (gr582947).
 
-        Every short-code surface resolves through here so a legacy mint
-        can never outrank a live handle: ``/c/<handle>`` clicks,
-        ``/preview/chunk/<handle>`` hovers, :meth:`fork_draft`'s xref
-        remap, and :meth:`anchored_todos` badge grouping.
+        Clicks, hovers and :meth:`fork_draft`'s xref remap use this
+        resolver. :meth:`anchored_todos` applies the same precedence in
+        batches through :meth:`_todo_anchor_groups`.
 
         Returns a :class:`DraftChunk` for direct draft addresses and mint
         winners (steps 1 and 3, with the actual owning ref kind and possible
@@ -1593,65 +1604,222 @@ class DraftStore(_AbbrevMixin):
             )
         return out
 
+    def _decimal_token_winners(
+        self, parsed: Mapping[str, tuple[str, bool, int]], *, conn: psycopg.Connection
+    ) -> dict[str, int | None]:
+        """Decimal owners only. An absent key leaves the exact mint in play.
+
+        Load bounded redirect candidates in the same query as direct owners.
+        Python validates each step with the handle registry, including kind
+        changes and chunk targets of record redirects. The SQL walk only
+        extracts candidate IDs from the persisted numeric and typed pointers.
+        """
+        if not parsed:
+            return {}
+        ref_ids = {
+            pk for _, chunk, pk in parsed.values() if not chunk and pk <= _MAX_PK
+        }
+        chunk_ids = {pk for _, chunk, pk in parsed.values() if chunk and pk <= _MAX_PK}
+        visible = secret_fence("r", path="resolve")
+        rows = conn.execute(
+            f"""
+            WITH RECURSIVE ref_walk(id, depth) AS (
+                SELECT unnest(%s::bigint[]), 0
+                UNION
+                SELECT target.id, w.depth + 1
+                FROM ref_walk w
+                JOIN refs rr ON rr.ref_id = w.id AND rr.retired_at IS NOT NULL
+                CROSS JOIN LATERAL (SELECT rr.meta->>'superseded_by' AS successor) r
+                CROSS JOIN LATERAL (
+                    SELECT {_SUCCESSOR_ID_SQL} AS id
+                ) target
+                WHERE w.depth < 7 AND target.id > 0
+            ),
+            ref_rows AS MATERIALIZED (
+                SELECT r.ref_id, r.kind, r.meta->>'converted_from_kind' AS converted,
+                       r.retired_at IS NOT NULL AS retired, ({visible}) AS visible,
+                       r.meta->>'superseded_by' AS successor,
+                       EXISTS (
+                           SELECT 1 FROM checklist_graph_refs cg
+                           JOIN checklists cl ON cl.id = cg.checklist_id
+                           WHERE cg.ref_id = r.ref_id AND cl.retired_at IS NULL
+                       ) AS checklist_live
+                FROM (SELECT DISTINCT id FROM ref_walk) w
+                JOIN refs r ON r.ref_id = w.id
+            ),
+            chunk_roots(id) AS (
+                SELECT unnest(%s::bigint[])
+                UNION
+                SELECT {_SUCCESSOR_ID_SQL}
+                FROM ref_rows r
+                WHERE r.retired AND r.successor IS NOT NULL
+            ),
+            chunk_walk(id, depth) AS (
+                SELECT id, 0 FROM chunk_roots WHERE id IS NOT NULL
+                UNION
+                SELECT cs.new_chunk_id, w.depth + 1
+                FROM chunk_walk w JOIN chunk_supersede cs ON cs.old_chunk_id = w.id
+                WHERE w.depth < 8
+            )
+            SELECT false, ref_id, kind, converted, retired, visible,
+                   successor, checklist_live, NULL::bigint
+            FROM ref_rows
+            UNION ALL
+            SELECT true, w.id, r.kind, r.meta->>'converted_from_kind',
+                   r.retired_at IS NOT NULL, r.ref_id IS NOT NULL, NULL, false, cs.new_chunk_id
+            FROM (SELECT DISTINCT id FROM chunk_walk) w
+            LEFT JOIN chunks c ON c.chunk_id = w.id
+            LEFT JOIN refs r ON r.ref_id = c.ref_id AND {visible}
+            LEFT JOIN chunk_supersede cs ON cs.old_chunk_id = w.id
+            """,
+            (list(ref_ids), list(chunk_ids)),
+        ).fetchall()
+
+        refs = {row[1]: row[2:8] for row in rows if not row[0]}
+        chunks = {row[1]: (*row[2:6], row[8]) for row in rows if row[0]}
+
+        def chunk_owner(kind: str, pk: int) -> tuple[str, int] | None:
+            seen: set[int] = set()
+            for _ in range(9):  # direct lookup plus eight supersede hops
+                if pk in seen or pk not in chunks:
+                    break
+                seen.add(pk)
+                actual, converted, retired, allowed, successor = chunks[pk]
+                if allowed and not retired and kind in (actual, converted):
+                    return actual, pk
+                if successor is None:
+                    break
+                pk = successor
+            return None
+
+        def record_owner(kind: str, pk: int) -> tuple[bool, int | None]:
+            if pk not in refs:
+                return False, None
+            actual, converted, retired, allowed, _, checklist_live = refs[pk]
+            if kind not in (actual, converted):
+                return False, None
+            if not retired:
+                return allowed and (
+                    kind != actual or kind != "checklist" or checklist_live
+                ), None
+
+            expected = None
+            seen: set[int] = set()
+            for _ in range(8):  # follow_supersede_address counts the starting row
+                if pk in seen or pk not in refs:
+                    break
+                seen.add(pk)
+                actual, converted, retired, allowed, successor, _ = refs[pk]
+                if expected is not None and expected not in (actual, converted):
+                    break
+                if not retired:
+                    address = handle_registry.try_format(actual, pk)
+                    return (
+                        allowed
+                        and address is not None
+                        and handle_registry.parse(address) is not None
+                        and (kind == "memory" or kind in (actual, converted)),
+                        None,
+                    )
+                if successor is None:
+                    break
+                target = handle_registry.parse(successor)
+                if target is not None:
+                    expected, is_chunk, pk = target
+                    if is_chunk:
+                        owner = chunk_owner(expected, pk) if 0 < pk <= _MAX_PK else None
+                        if owner is not None and (kind == "memory" or owner[0] == kind):
+                            return True, owner[1]
+                        break
+                else:
+                    expected = None
+                    try:
+                        pk = int(successor)
+                    except ValueError:
+                        break
+                if not 0 < pk <= _MAX_PK:
+                    break
+            return False, None
+
+        winners: dict[str, int | None] = {}
+        for token, (kind, is_chunk, pk) in parsed.items():
+            if is_chunk:
+                # The direct draft address also sees retired chunks and refs.
+                direct = chunks.get(pk)
+                if kind == "draft" and direct and direct[0] == kind and direct[3]:
+                    winners[token] = pk
+                elif (owner := chunk_owner(kind, pk)) is not None:
+                    winners[token] = owner[1]
+            else:
+                claimed, cid = record_owner(kind, pk)
+                if claimed:
+                    winners[token] = cid
+        return winners
+
     def _todo_anchor_groups(
         self, handles: list[str], *, conn: psycopg.Connection
     ) -> tuple[dict[str, str], dict[str, str]]:
         # Expand each input handle to every anchor form it may be stored
         # under; ``anchor_to_group`` maps a stored form back to the
         # caller's (bare) handle so results group under what was asked.
-        # Each handle resolves one at a time; that per-handle cost is tracked as gr825757.
+        # Decimal ownership and the legacy-anchor rows are looked up in
+        # batches, so the query count does not grow with the handle count
+        # (gr825757).
         anchor_to_group: dict[str, str] = {}
         decimal_anchor_to_group: dict[str, str] = {}
         id_to_group: dict[int, str] = {}
         b58_to_group: dict[str, str] = {}
-        for h in handles:
-            tok = str(h).strip().lstrip("¶")
-            if not tok:
-                continue
+        toks = list(
+            dict.fromkeys(tok for h in handles if (tok := str(h).strip().lstrip("¶")))
+        )
+        if not toks:
+            return anchor_to_group, decimal_anchor_to_group
+
+        parsed = {
+            tok: p for tok in toks if (p := handle_registry.parse(tok)) is not None
+        }
+        # Candidate mints are a superset: decimal ownership below decides
+        # which IDs and exact spellings actually contribute an anchor.
+        rows = conn.execute(
+            "SELECT c.chunk_id, c.handle FROM chunks c "
+            "WHERE c.handle IS NOT NULL AND "
+            "(c.chunk_id = ANY(%s) OR c.handle = ANY(%s)) AND "
+            + secret_fence_for("c.ref_id", path="draft_chunk"),
+            (
+                list(
+                    {pk for _, chunk, pk in parsed.values() if chunk and pk <= _MAX_PK}
+                ),
+                toks,
+            ),
+        ).fetchall()
+        candidates = parsed | {
+            mint: p
+            for _, mint in rows
+            if (p := handle_registry.parse(mint)) is not None
+        }
+        winners = self._decimal_token_winners(candidates, conn=conn)
+        for tok in toks:
             anchor_to_group.setdefault(tok, tok)
             anchor_to_group.setdefault(f"¶{tok}", tok)
-            parsed = handle_registry.parse(tok)
-            winner = self.resolve_chunk_token(tok, conn=conn) if parsed else None
-            if parsed is None or not (
-                isinstance(winner, ResolvedHandle)
-                or (
-                    isinstance(winner, DraftChunk)
-                    and parsed == (winner.kind, True, winner.chunk_id)
-                )
-            ):
+            if tok not in winners:
                 b58_to_group.setdefault(tok, tok)
                 continue
             # Only a resolved decimal address claims alternate
             # spellings. Unclaimed opaque mints stay exact.
-            kind, is_chunk, pk = parsed
+            kind, is_chunk, pk = parsed[tok]
             base = handle_registry.format_handle(kind, pk, chunk=is_chunk)
             decimal_anchor_to_group.setdefault(base, tok)
             decimal_anchor_to_group.setdefault(f"¶{base}", tok)
             if is_chunk:
                 id_to_group.setdefault(pk, tok)
-        if id_to_group or b58_to_group:
-            # Check the opaque anchor forms for the requested chunks.
-            for cid, b58 in conn.execute(
-                "SELECT chunk_id, handle FROM chunks "
-                "WHERE (chunk_id = ANY(%s) OR handle = ANY(%s))",
-                (list(id_to_group), list(b58_to_group)),
-            ).fetchall():
-                for group in (
-                    id_to_group.get(int(cid)),
-                    b58_to_group.get(str(b58)) if b58 is not None else None,
-                ):
-                    if group is None or b58 is None:
-                        continue
-                    # Universal-first precedence (gr693825, the one
-                    # resolver): a mint that collides with the decimal
-                    # grammar is claimed by its live owner — an anchor
-                    # written ``dc1234`` means chunk 1234, never this
-                    # chunk whose legacy mint happens to be ``dc1234``.
-                    winner = self.resolve_chunk_token(str(b58), conn=conn)
-                    if winner is not None and winner.chunk_id != int(cid):
-                        continue
-                    anchor_to_group.setdefault(str(b58), group)
-                    anchor_to_group.setdefault(f"¶{b58}", group)
+        for cid, mint in rows:
+            # A decimal winner can claim the mint spelling only for itself.
+            if mint in winners and winners[mint] != cid:
+                continue
+            group = id_to_group.get(cid) or b58_to_group.get(mint)
+            if group is not None:
+                anchor_to_group.setdefault(mint, group)
+                anchor_to_group.setdefault(f"¶{mint}", group)
         return anchor_to_group, decimal_anchor_to_group
 
     def anchored_todos(self, handles: list[str]) -> dict[str, list[dict[str, Any]]]:
