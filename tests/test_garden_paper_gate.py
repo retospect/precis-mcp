@@ -1453,26 +1453,28 @@ class TestMergePairLockOrder:
         rec = apply_merge(store, lo, w, actor="reto")
         assert not _live(store, lo)
 
-        with (
-            ThreadPoolExecutor(max_workers=1) as pool,
-            store.pool.connection() as conn,
-        ):
-            conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (w,))
-            undo = pool.submit(undo_merge, store, rec.merge_id)
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and not undo.done():
-                row = conn.execute(
-                    "SELECT count(*) FROM pg_locks WHERE NOT granted"
-                ).fetchone()
-                if row is not None and row[0] > 0:
-                    break
-                time.sleep(0.05)
-            assert not undo.done(), "undo did not wait on the winner lock"
-            # Parked on the winner, the undo holds nothing on the loser.
-            conn.execute("SET LOCAL lock_timeout = '5s'")
-            conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (lo,))
-            conn.commit()
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            with store.pool.connection() as conn:
+                conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (w,))
+                undo = pool.submit(undo_merge, store, rec.merge_id)
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline and not undo.done():
+                    row = conn.execute(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted"
+                    ).fetchone()
+                    if row is not None and row[0] > 0:
+                        break
+                    time.sleep(0.05)
+                assert not undo.done(), "undo did not wait on the winner lock"
+                # Parked on the winner, the undo holds nothing on the loser.
+                conn.execute("SET LOCAL lock_timeout = '5s'")
+                conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (lo,))
+                conn.commit()
             assert undo.exception(timeout=30) is None
+        finally:
+            # Executor context cleanup would wait again after a future timeout.
+            pool.shutdown(wait=False, cancel_futures=True)
         assert _live(store, lo)
 
     def test_apply_and_undo_on_the_pair_do_not_deadlock(self, store: Store) -> None:
@@ -1485,29 +1487,32 @@ class TestMergePairLockOrder:
 
         def race_once(merge_id: str) -> list[BaseException]:
             """Park apply and undo on the winner lock, release, join."""
-            with (
-                ThreadPoolExecutor(max_workers=2) as pool,
-                store.pool.connection() as conn,
-            ):
-                conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (w,))
-                workers: list[Future[Any]] = [
-                    pool.submit(apply_merge, store, lo, w, actor="reto"),
-                    pool.submit(undo_merge, store, merge_id),
-                ]
-                deadline = time.monotonic() + 30
-                while time.monotonic() < deadline and not any(
-                    t.done() for t in workers
-                ):
-                    row = conn.execute(
-                        "SELECT count(*) FROM pg_locks l JOIN pg_class c "
-                        "ON l.relation = c.oid "
-                        "WHERE NOT l.granted AND c.relname = 'refs'"
-                    ).fetchone()
-                    if row is not None and int(row[0]) >= 2:
-                        break
-                    time.sleep(0.05)
-                conn.commit()
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                with store.pool.connection() as conn:
+                    conn.execute(
+                        "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (w,)
+                    )
+                    workers: list[Future[Any]] = [
+                        pool.submit(apply_merge, store, lo, w, actor="reto"),
+                        pool.submit(undo_merge, store, merge_id),
+                    ]
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline and not any(
+                        t.done() for t in workers
+                    ):
+                        row = conn.execute(
+                            "SELECT count(*) FROM pg_locks l JOIN pg_class c "
+                            "ON l.relation = c.oid "
+                            "WHERE NOT l.granted AND c.relname = 'refs'"
+                        ).fetchone()
+                        if row is not None and int(row[0]) >= 2:
+                            break
+                        time.sleep(0.05)
+                    conn.commit()
                 outcomes = [t.exception(timeout=30) for t in workers]
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
             return [e for e in outcomes if e is not None]
 
         for _ in range(3):

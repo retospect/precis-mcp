@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from precis.ingest import provenance as P
+from precis.utils.rate_limit import RateLimited
 from tests._fakes import SingleRefFakeStore
 
 
@@ -85,6 +86,32 @@ def test_doi_validity_registry_lookup(
     else:
         assert result.outcome == "checked"
         assert store.validations == [{"ref_id": 1, "status": expected}]
+
+
+def test_parked_doi_handle_limiter_leaves_validation_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusals: list[str] = []
+
+    def require(provider: str, **_kwargs: Any) -> None:
+        if provider == "host:doi.org":
+            refusals.append(provider)
+            raise RateLimited(provider)
+
+    def get(_client: httpx.Client, url: str, **_kwargs: Any) -> httpx.Response:
+        assert url == "https://api.crossref.org/works/10.1/x"
+        return httpx.Response(404)
+
+    monkeypatch.setattr("precis.utils.rate_limit.require", require)
+    monkeypatch.setattr("precis.utils.safe_fetch.safe_get", get)
+    store: Any = FakeStore(FakeRef(), doi="10.1/x")
+
+    result = P.check_ref_doi_validity(store, 1)
+
+    assert refusals == ["host:doi.org"]
+    assert result.outcome == "unchecked"
+    assert result.never_validated
+    assert store.validations == []
 
 
 def test_inside_ttl_short_circuits_without_touching_the_network(monkeypatch):

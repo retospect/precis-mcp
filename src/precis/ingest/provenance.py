@@ -1684,7 +1684,7 @@ def _fetch_doi_handle_validity(doi: str, *, mailto: str | None) -> DoiStatus | N
             if handle.status_code not in (200, 404):
                 return None
             payload = handle.json()
-    except (HTTPError, OSError, SsrfBlocked, ValueError, VendorError):
+    except (HTTPError, OSError, RateLimited, SsrfBlocked, ValueError, VendorError):
         return None
     code = payload.get("responseCode") if isinstance(payload, dict) else None
     if type(code) is not int:
