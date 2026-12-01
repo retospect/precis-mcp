@@ -396,7 +396,8 @@ root is never sampled twice.
 ## Which plan nodes still need a Claude lane?
 
 Yes for both. A reviewer mints nothing: its one verdict is the first line
-of its final message (`review: LAND`, `review: FIX — <findings>`,
+of its final message (`review: LAND`, `review: LAND WITH FOLLOW-UPS`,
+`review: FIX — <findings>`,
 `review: REVERT — <why>`), which `run_slice` posts as the `handoff:`
 comment and `plan_dispatch` reads there; it is read-only and ends the
 verdict with `(read-only, tests not run)`. The reviewed todo's `landed:`

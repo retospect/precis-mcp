@@ -104,8 +104,9 @@ never dispatched, and the dead-root sweep may close it `won't-do`
 2. **review** — the released reviewer (another vendor than the
    builder) runs in its own clone, into which the worker fetched that
    ref as `origin/slice/<id>`; it reads `git diff
-   origin/main...origin/slice/<id>` and posts one verdict comment: `review: LAND` · `review: FIX — <findings>` ·
-   `review: REVERT — <why>`. LAND mints the held `land_slice`;
+   origin/main...origin/slice/<id>` and posts one verdict comment: `review: LAND` · `review: LAND WITH FOLLOW-UPS` ·
+   `review: FIX — <findings>` · `review: REVERT — <why>`. LAND and LAND WITH
+   FOLLOW-UPS mint the held `land_slice` (follow-ups are filed as gripes after the land);
    FIX/REVERT send the branch back to the builder with the findings as
    its handoff — nothing is on main to fix or revert. Three send-backs
    in a row, or the same finding twice running, stop the loop: the

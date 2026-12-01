@@ -54,7 +54,7 @@ derivation (`/queue`, `/batch` still render pre-phase-1 gripes).
 | 2 mint + brief | `put(kind='todo', parent_id=559473, body=…, meta={'llm_tier': None, 'task_class': …}, link='gripe:N', rel='fixes')` | todo `open`, off `doable` |
 | 3 assign a builder | `claimed-by:fleet-<tree>` + a `lane:` comment on the todo; `claimed-by:` + `in progress` on the gripe | gripe `fixing` |
 | 4 handoff | `put(id=T, text='handoff: …')` | — |
-| 5 review verdict | `put(id=T, text='review: LAND\|FIX\|REVERT — …')` | — |
+| 5 review verdict | `put(id=T, text='review: LAND\|LAND WITH FOLLOW-UPS\|FIX\|REVERT — …')` | — |
 | 5b fix round | `put(id=T, text='brief: round <n>: …')` | `attempt:<n>` bump |
 | 6 landed on main | squash subject ends `(gr<N>, td<T>)`; land-notify moves both | todo `done` + `landed:`; gripe `auto_verify` + `resolved:` |
 | 7 deployed | nothing by hand — gripe-validate closes a check-less gripe; a `meta.fix.check` line on the todo makes the `gripe_autoclose` pass run it in prod and own the close | gripe `done` |
@@ -252,11 +252,11 @@ The reviewer's verdict is one word plus findings, a comment on the
 todo:
 
 ```python
-put(kind="todo", id=T, text="review: LAND (read-only, tests not run) — selectors read against the brief, no defect found")
+put(kind="todo", id=T, text="review: LAND (read-only, tests not run) — no defect found")
 put(kind="todo", id=T, text="review: FIX — mypy red in tests/test_draft.py")
 ```
 
-`review: LAND|FIX|REVERT — <findings>` is the line
+`review: LAND|LAND WITH FOLLOW-UPS|FIX|REVERT — <findings>` is the line
 `plan_dispatch.parse_verdict` accepts (`FIX` and `REVERT` need the
 rest), so phase 2 reads phase 1 history — and a `handoff:` carrying
 the token at a line start (markdown `- `/`* `/`**`/`#`/`> ` markers
