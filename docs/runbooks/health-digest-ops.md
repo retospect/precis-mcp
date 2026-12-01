@@ -38,8 +38,10 @@ In production it fires once an hour, wherever the cadence lease lands.
    doc's pulse-probe observations. `embed`/`chunk_keywords` are
    **idle-aware**: they read `precis.health_checks.compute_backlog_counts`
    — the same computation `/status` renders — so an empty backlog is `ok`
-   no matter how long ago the last batch ran, and only a *non-draining*
-   backlog past budget is `stale`. The pending counts are full `chunks`
+   regardless of batch age. With chunks pending, `embed` alerts if there has
+   been no batch within 2h, gross drain time exceeds 2h, or the queue grew
+   in both the latest 2h and the preceding 4h. Gross drain time is pending
+   chunks divided by chunks embedded per hour. The pending counts are full `chunks`
    scans parked at most hourly in `app_state` (`backlog_count:*` keys,
    `precis.backlog_cache`); the panel shows each count's age, and
    deleting those keys forces a recount on the next read.

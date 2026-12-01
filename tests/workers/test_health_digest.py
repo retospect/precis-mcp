@@ -621,27 +621,23 @@ def _seed_embed_rows(
 
 
 def test_growing_embed_backlog_with_fresh_writes_is_stale(store) -> None:
-    """gr506753 regression: steady embed_batch successes kept
-    ``chunk_embeddings.created_at`` minutes-fresh while inflow outpaced
-    drain — the recency test read a doubling backlog as "draining" and
-    the stall alert never fired. The net-rate gate must now fire it."""
+    """Recent batches can leave 20h of gross drain work pending."""
     _seed_embed_rows(store, old_pending=40, fresh_pending=60, embedded_now=10)
     with store.pool.connection() as conn:
         results = _idle_aware_backlog_checks(conn, store.pool)
     embed = next(r for r in results if r.name == "embed")
     assert embed.status == "stale"
-    assert "growing" in embed.detail
+    assert "20.00h of drain work" in embed.detail
 
 
 def test_embed_backlog_draining_too_slowly_is_stale(store) -> None:
-    """Same defect's other half: a positive net rate whose eta exceeds
-    the 2h budget is 'not draining within 2h' too."""
+    """A shrinking queue can still exceed the 2h gross drain budget."""
     _seed_embed_rows(store, old_pending=30, fresh_pending=0, embedded_now=4)
     with store.pool.connection() as conn:
         results = _idle_aware_backlog_checks(conn, store.pool)
     embed = next(r for r in results if r.name == "embed")
     assert embed.status == "stale"
-    assert "too slowly" in embed.detail
+    assert "15.00h of drain work" in embed.detail
 
 
 def test_embed_backlog_draining_within_budget_is_ok(store) -> None:
@@ -653,6 +649,99 @@ def test_embed_backlog_draining_within_budget_is_ok(store) -> None:
     embed = next(r for r in results if r.name == "embed")
     assert embed.status == "ok"
     assert "draining" in embed.detail
+
+
+def _embed_rates_by_window(
+    monkeypatch: pytest.MonkeyPatch,
+    by_window: dict[float, dict[str, int]],
+    *,
+    pending: int = 288,
+) -> None:
+    monkeypatch.setattr(
+        health_digest.health_checks,
+        "embed_backlog_rates",
+        lambda conn, *, window_hours: by_window[window_hours],
+    )
+    fresh_ts = datetime.now(UTC) - timedelta(minutes=1)
+    monkeypatch.setattr(
+        health_digest.health_checks,
+        "compute_backlog_counts",
+        lambda conn, pool: {
+            "embed": {"pending": pending, "done": 10, "failed": 0, "last_ts": fresh_ts},
+            "chunk_keywords": {"pending": 0, "done": 10, "failed": 0, "blocked": 0},
+        },
+    )
+
+
+def test_large_flat_embed_backlog_reports_gross_drain_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _embed_rates_by_window(
+        monkeypatch,
+        {
+            2.0: {"inflow": 100, "drained": 100},
+            6.0: {"inflow": 300, "drained": 300},
+        },
+        pending=300,
+    )
+    results = _idle_aware_backlog_checks(object(), None)
+    embed = next(r for r in results if r.name == "embed")
+    assert embed.status == "stale"
+    assert "6.00h of drain work" in embed.detail
+    assert "growing" not in embed.detail
+
+
+def test_small_healthy_backlog_with_brief_inflow_bump_is_ok(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr827369: 288 pending, inflow 2948/h vs 2888/h drained over 2h — 6 min
+    of drain time and no growth over 6h — is not an alert."""
+    _embed_rates_by_window(
+        monkeypatch,
+        {
+            2.0: {"inflow": 5896, "drained": 5776},
+            6.0: {"inflow": 17000, "drained": 17400},
+        },
+    )
+    results = _idle_aware_backlog_checks(object(), None)
+    embed = next(r for r in results if r.name == "embed")
+    assert embed.status == "ok"
+
+
+def test_small_backlog_growing_over_six_hours_is_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _embed_rates_by_window(
+        monkeypatch,
+        {
+            2.0: {"inflow": 5896, "drained": 5776},
+            6.0: {"inflow": 18000, "drained": 17000},
+        },
+    )
+    results = _idle_aware_backlog_checks(object(), None)
+    embed = next(r for r in results if r.name == "embed")
+    assert embed.status == "stale"
+    assert "growing steadily over 6h" in embed.detail
+
+
+def test_backlog_growing_only_in_the_recent_window_is_ok(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """td827874 review: the 2h budget window overlaps the 6h sustained
+    window, so a backlog that shrank over the 4h before a 2h burst shows
+    net growth in BOTH probes — but the growth is a burst, not a trend.
+    The sustained-growth verdict must require growth in the disjoint
+    earlier stretch too."""
+    _embed_rates_by_window(
+        monkeypatch,
+        {
+            2.0: {"inflow": 500, "drained": 300},  # last 2h: +200
+            6.0: {"inflow": 1100, "drained": 1000},  # earlier 4h: -100
+        },
+    )
+    results = _idle_aware_backlog_checks(object(), None)
+    embed = next(r for r in results if r.name == "embed")
+    assert embed.status == "ok"
 
 
 # ── (b2) net-rate gate for the chunk_keywords backlog check ─────────────
@@ -711,8 +800,7 @@ def _seed_keywords_rows(
 def test_growing_keywords_backlog_with_fresh_writes_is_stale(store) -> None:
     """gr520236: the ~1.5M-deep chunk_keywords backlog drains ~7k/day —
     a permanently fresh last_ts the recency test alone read as
-    "draining". The net-rate gate must fire the same verdict embed's
-    does."""
+    "draining". The keyword net-rate gate detects when inflow exceeds drain."""
     _seed_keywords_rows(store, old_pending=40, fresh_inflow=60, drained_ok=10)
     with store.pool.connection() as conn:
         results = _idle_aware_backlog_checks(conn, store.pool)
@@ -759,6 +847,59 @@ def test_keywords_backlog_rates_probe_failure_is_recency_ok(store, monkeypatch) 
     kw = next(r for r in results if r.name == "chunk_keywords")
     assert kw.status == "ok"
     assert "draining" in kw.detail
+
+
+def _stub_keywords_rates(
+    monkeypatch: pytest.MonkeyPatch, rates: dict[str, int], pending: int
+) -> None:
+    monkeypatch.setattr(
+        health_digest.health_checks,
+        "keywords_backlog_rates",
+        lambda conn, *, window_hours: rates,
+    )
+    fresh_ts = datetime.now(UTC) - timedelta(minutes=1)
+    monkeypatch.setattr(
+        health_digest.health_checks,
+        "compute_backlog_counts",
+        lambda conn, pool: {
+            "embed": {"pending": 0, "done": 10, "failed": 0, "last_ts": fresh_ts},
+            "chunk_keywords": {
+                "pending": pending,
+                "done": 10,
+                "failed": 0,
+                "blocked": 0,
+                "last_ts": fresh_ts,
+                "fresh_last_ts": fresh_ts,
+            },
+        },
+    )
+
+
+def test_keywords_net_eta_past_budget_still_alerts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """td827874 review: gr827369's drain-time rule is embed-only — the
+    keywords queue keeps its net-rate rule (gr520236). 300 pending with
+    600 drained and 500 arriving over 6h is 3 gross drain hours but an
+    18h net ETA, past the 6h budget: still stale."""
+    _stub_keywords_rates(monkeypatch, {"inflow": 500, "drained": 600}, 300)
+    results = _idle_aware_backlog_checks(object(), None)
+    kw = next(r for r in results if r.name == "chunk_keywords")
+    assert kw.status == "stale"
+    assert "too slowly" in kw.detail
+
+
+def test_keywords_growing_backlog_still_alerts_even_when_small(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same preservation, the net<=0 half: a small keywords backlog with
+    inflow over drain is 'still growing' under the net-rate rule even
+    though its gross drain time is minutes."""
+    _stub_keywords_rates(monkeypatch, {"inflow": 700, "drained": 600}, 10)
+    results = _idle_aware_backlog_checks(object(), None)
+    kw = next(r for r in results if r.name == "chunk_keywords")
+    assert kw.status == "stale"
+    assert "growing" in kw.detail
 
 
 def _seed_keywords_stale_rows(

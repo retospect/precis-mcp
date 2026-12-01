@@ -16,12 +16,17 @@ import anywhere, enforced by ``tests/workers/test_health_digest.py``.
      ``chunks_keyworded`` are **idle-aware** (empty backlog = healthy
      regardless of last-run age; a non-draining one past budget isn't),
      reusing :func:`precis.health_checks.compute_backlog_counts` — same
-     computation ``/status`` renders — and **net-rate gated**: a fresh
-     ``last_ts`` only proves writes happen, so pending > 0 with inflow at
-     or above drain, or an ETA past budget, is stale even with writes
-     minutes old (gr506753 for embed via ``embed_backlog_rates``;
-     gr520236 extended the same verdict to chunk_keywords via
-     ``keywords_backlog_rates``, ETA named in days). For
+     computation ``/status`` renders. A fresh ``last_ts`` only proves
+     writes happen (gr506753), so a non-empty backlog's ok verdict is
+     **rate gated** on windowed drain-vs-inflow probes, per queue:
+     ``embed`` (via ``embed_backlog_rates``) alerts only on a real
+     problem (gr827369) — drain time past the 2h budget, or growth in
+     the budget window AND in the disjoint hours before it inside
+     ``_SUSTAINED_GROWTH_HOURS``; inflow briefly edging past drain is a
+     burst, not an alert. ``chunk_keywords`` (via
+     ``keywords_backlog_rates``) keeps the net-rate rule (gr520236):
+     inflow at or above drain, or an ETA past budget, is stale even with
+     writes minutes old — ETA named in days. For
      ``chunk_keywords`` the pending count additionally splits fresh
      (``keywords IS NULL``) from version/``content_sha``-stale
      re-derives: the ETA gate governs the fresh half only, because the
@@ -547,8 +552,12 @@ def _idle_aware_backlog_checks(conn: Any, pool: Any) -> list[CheckResult]:
             # ``chunk_embeddings.created_at`` minutes-fresh while inflow
             # outpaced drain and the backlog doubled — the recency test
             # alone read that as "draining" and the stall alert never
-            # fired. Gate the ok verdict on the net rate over the budget
-            # window (gr520236 extends the gate to chunk_keywords: a
+            # fired. Gate the ok verdict on windowed drain-vs-inflow
+            # rates; the rule is per queue. embed alerts only on a real
+            # problem (gr827369): drain time past budget, or growth in
+            # the budget window AND in the disjoint hours before it —
+            # a brief inflow bump over drain is not an alert.
+            # chunk_keywords keeps the net-rate rule (gr520236: a
             # ~1.5M-deep backlog at ~7k/day drain keeps a fresh last_ts
             # while the honest ETA sits months out). A probe failure (or
             # no conn — tests) degrades to the recency verdict, never a
@@ -558,16 +567,33 @@ def _idle_aware_backlog_checks(conn: Any, pool: Any) -> list[CheckResult]:
             )
             if rates is not None:
                 net = (rates["drained"] - rates["inflow"]) / budget_hours
-                detail = _net_rate_verdict(
-                    fresh,
-                    net,
-                    rates,
-                    age,
-                    budget_hours,
-                    what,
-                    verb=_BACKLOG_DRAIN_VERBS[key],
-                    eta_days=key == _KEYWORDS_BACKLOG_KEY,
-                )
+                if key == _EMBED_BACKLOG_KEY:
+                    long_rates = (
+                        _backlog_rates(key, conn, _SUSTAINED_GROWTH_HOURS)
+                        if net <= 0
+                        else None
+                    )
+                    detail = _embed_rate_verdict(
+                        fresh,
+                        net,
+                        rates,
+                        age,
+                        budget_hours,
+                        what,
+                        verb=_BACKLOG_DRAIN_VERBS[key],
+                        long_rates=long_rates,
+                    )
+                else:
+                    detail = _net_rate_verdict(
+                        fresh,
+                        net,
+                        rates,
+                        age,
+                        budget_hours,
+                        what,
+                        verb=_BACKLOG_DRAIN_VERBS[key],
+                        eta_days=key == _KEYWORDS_BACKLOG_KEY,
+                    )
                 if detail is not None:
                     if key == _EMBED_BACKLOG_KEY:
                         detail += " — " + _diagnose_embed_pipeline(conn)
@@ -617,6 +643,49 @@ def _backlog_rates(key: str, conn: Any, budget_hours: float) -> dict[str, int] |
     return None
 
 
+#: Longer window over which a *small* embed backlog must keep growing
+#: before it alerts (gr827369): inflow edging past drain for a couple of
+#: hours is not a problem, growth across the window's disjoint stretches
+#: is.
+_SUSTAINED_GROWTH_HOURS = 6.0
+
+
+def _still_growing_detail(
+    what: str,
+    pending: int,
+    rates: dict[str, int],
+    age: float,
+    budget_hours: float,
+    verb: str,
+) -> str:
+    """Report a keyword backlog with no positive net drain."""
+    return (
+        f"{what}: {pending} pending and still growing "
+        f"(+{rates['inflow'] / budget_hours:.0f}/h inflow vs "
+        f"{rates['drained'] / budget_hours:.0f}/h {verb} over "
+        f"{budget_hours:.0f}h; last batch {age:.1f}h ago)"
+    )
+
+
+def _drain_eta_detail(
+    what: str,
+    pending: int,
+    net_per_h: float,
+    age: float,
+    budget_hours: float,
+    *,
+    eta_days: bool,
+) -> str:
+    """Report the keyword backlog’s net drain ETA."""
+    eta = pending / net_per_h
+    eta_text = f"~{eta / 24:.0f}d" if eta_days else f"~{eta:.0f}h"
+    return (
+        f"{what}: {pending} pending, draining too slowly — "
+        f"net -{net_per_h:.0f}/h puts the queue {eta_text} out "
+        f"(budget {budget_hours:.0f}h; last batch {age:.1f}h ago)"
+    )
+
+
 def _net_rate_verdict(
     pending: int,
     net_per_h: float,
@@ -628,33 +697,78 @@ def _net_rate_verdict(
     verb: str,
     eta_days: bool = False,
 ) -> str | None:
-    """A backlog's net-rate verdict — a stale ``detail`` string, or
-    ``None`` when the queue is genuinely on track to empty within budget.
+    """The chunk_keywords net-rate verdict — a stale ``detail`` string,
+    or ``None`` when the queue is genuinely on track to empty within
+    budget.
 
     The check's contract ("empty or draining within ``budget_hours``",
     precis-health-digest-help) maps onto the measured net rate: backlog
-    *growing or flat* (``net <= 0``) means it never drains; a positive net
-    whose eta exceeds the budget is the same failure in slow motion.
+    *growing or flat* (``net <= 0``) means it never drains; a positive
+    net whose eta exceeds the budget is the same failure in slow motion.
     Both name the observed rates so the alert carries its own evidence.
-    ``verb`` is the worker's drain word ("embedded"/"keyworded");
-    ``eta_days`` renders the ETA in days for the queue whose honest ETA
-    is months, not hours (gr520236).
+    ``verb`` is the worker's drain word ("keyworded"); ``eta_days``
+    renders the ETA in days for a queue whose honest ETA is months, not
+    hours (gr520236).
     """
     if net_per_h <= 0:
-        return (
-            f"{what}: {pending} pending and still growing "
-            f"(+{rates['inflow'] / budget_hours:.0f}/h inflow vs "
-            f"{rates['drained'] / budget_hours:.0f}/h {verb} over "
-            f"{budget_hours:.0f}h; last batch {age:.1f}h ago)"
+        return _still_growing_detail(what, pending, rates, age, budget_hours, verb)
+    if pending / net_per_h > budget_hours:
+        return _drain_eta_detail(
+            what, pending, net_per_h, age, budget_hours, eta_days=eta_days
         )
-    eta = pending / net_per_h
-    if eta > budget_hours:
-        eta_text = f"~{eta / 24:.0f}d" if eta_days else f"~{eta:.0f}h"
+    return None
+
+
+def _embed_rate_verdict(
+    pending: int,
+    net_per_h: float,
+    rates: dict[str, int],
+    age: float,
+    budget_hours: float,
+    what: str,
+    *,
+    verb: str,
+    long_rates: dict[str, int] | None,
+) -> str | None:
+    """The embed backlog verdict (gr827369) — a stale ``detail`` string,
+    or ``None`` when the queue is healthy.
+
+    Alert only on a real problem: the backlog is *large* — its drain
+    time (``pending`` over the measured gross drain rate) exceeds
+    ``budget_hours`` — or it is *growing steadily*: the budget window
+    shows net growth AND the disjoint earlier stretch of the
+    ``long_rates`` window does too. Inflow merely edging past drain
+    inside one short window is a burst, not a trend, and is not an
+    alert. ``long_rates`` (rates over ``_SUSTAINED_GROWTH_HOURS``,
+    covering the budget window) is consulted only in the small-and-not-
+    shrinking state; the earlier stretch is derived by subtracting the
+    budget window's counts, so a shrink-then-burst history reads as the
+    burst it was.
+    """
+    drain_per_h = rates["drained"] / budget_hours
+    if drain_per_h == 0:
         return (
-            f"{what}: {pending} pending, draining too slowly — "
-            f"net -{net_per_h:.0f}/h puts the queue {eta_text} out "
+            f"{what}: {pending} pending, no chunks {verb} over "
+            f"{budget_hours:.0f}h (last batch {age:.1f}h ago)"
+        )
+    drain_time = pending / drain_per_h
+    if drain_time > budget_hours:
+        return (
+            f"{what}: {pending} pending, {drain_time:.2f}h of drain work "
+            f"at {drain_per_h:.1f}/h {verb} "
             f"(budget {budget_hours:.0f}h; last batch {age:.1f}h ago)"
         )
+    if net_per_h <= 0 and long_rates is not None:
+        earlier_inflow = long_rates["inflow"] - rates["inflow"]
+        earlier_drained = long_rates["drained"] - rates["drained"]
+        if rates["inflow"] > rates["drained"] and earlier_inflow > earlier_drained:
+            hours = _SUSTAINED_GROWTH_HOURS
+            return (
+                f"{what}: {pending} pending, growing steadily over {hours:.0f}h "
+                f"(+{long_rates['inflow'] / hours:.0f}/h inflow vs "
+                f"{long_rates['drained'] / hours:.0f}/h {verb}; "
+                f"last batch {age:.1f}h ago)"
+            )
     return None
 
 
