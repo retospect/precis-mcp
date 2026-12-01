@@ -58,13 +58,8 @@ from precis_se.validate import ValidationIssue
 if TYPE_CHECKING:
     from precis_se.fasten import FastenResult
 
-#: Bolt stiffness the analysis can usefully read from ``params.rate`` is
-#: anything positive; below this the joint's own vetting already refused.
-#: The polar/inertia sums are checked against this instead of 0.0 for the
-#: same reason :mod:`precis_se.stability` ranks loosely — the geometry is
-#: agent-entered poses, and a pattern whose spread only exists below
-#: float noise is concentric, not degenerate.
-_J_EPS = 1e-12
+#: Relative cutoff for the pattern's squared spread and the pooled moment.
+_RANK_RTOL = 1e-12
 
 
 @dataclass
@@ -188,8 +183,10 @@ def _share_one(
     )
 
     positions = np.asarray([res.origin for res in results], dtype=float)
-    centroid = w @ positions
-    r = positions - centroid
+    offsets = positions - positions[0]
+    centroid_offset = w @ offsets
+    centroid = positions[0] + centroid_offset
+    r = offsets - centroid_offset
     r_perp = r - np.outer(r @ z_hat, z_hat)
 
     # The pooled wrench about the centroid: declared torques, plus each
@@ -220,9 +217,14 @@ def _share_one(
     polar = float(np.sum(w * np.sum(r_perp * r_perp, axis=1)))
     inertia = (r2 * w[:, None]).T @ r2
     eigvals, eigvecs = np.linalg.eigh(inertia)
+    span = np.ptp(offsets, axis=0)
+    inertia_tol = _RANK_RTOL * float(span @ span)
+    moment_tol = _RANK_RTOL * float(np.linalg.norm(moment))
+    can_react_torsion = polar > inertia_tol
+    active_axes = eigvals > inertia_tol
 
     undistributed: list[str] = []
-    if abs(m_z) > _J_EPS and polar <= _J_EPS:
+    if not can_react_torsion and abs(m_z) > moment_tol:
         undistributed.append(
             f"{m_z:g} N·m about the joint normal — the pattern has no "
             "spread to react it (concentric bolts)"
@@ -230,9 +232,9 @@ def _share_one(
     m_res = np.zeros(2)
     for k in (0, 1):
         e = eigvecs[:, k]
-        if eigvals[k] <= _J_EPS:
+        if not active_axes[k]:
             m_res += (jt_m2 @ e) * e
-    if np.linalg.norm(m_res) > _J_EPS:
+    if np.linalg.norm(m_res) > moment_tol:
         undistributed.append(
             f"{np.linalg.norm(m_res):g} N·m of overturning — the pattern "
             "has no spread in that direction to carry it (collinear "
@@ -283,13 +285,13 @@ def _share_one(
     for i, res in enumerate(results):
         params = res.params
         shear_vec = w[i] * f_sh
-        if polar > _J_EPS:
+        if can_react_torsion:
             shear_vec = shear_vec + (m_z * w[i] / polar) * np.cross(z_hat, r_perp[i])
         shear_n = float(np.linalg.norm(shear_vec))
 
         t_moment = 0.0
         for k in (0, 1):
-            if eigvals[k] > _J_EPS:
+            if active_axes[k]:
                 t_moment += (
                     w[i]
                     * float(r2[i] @ eigvecs[:, k])

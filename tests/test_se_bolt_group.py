@@ -253,6 +253,22 @@ class TestPosition:
         for name in ("bolt2", "bolt3"):  # y = −40 mm
             assert _share(grp, name).tension_share_n == pytest.approx(-250.0)
 
+    @pytest.mark.parametrize("scale", [1.0, 1e-6])
+    def test_scaling_pattern_and_moment_preserves_load_shares(
+        self, scale: float
+    ) -> None:
+        tree = _flange()
+        for i, (x, y) in enumerate(CORNERS):
+            tree.blocks[f"bolt{i}"].pose = [x * scale, y * scale, 0.0]
+        tree.connects[0].objectives["torque"] = [40.0 * scale, 0.0, 40.0 * scale]
+
+        grp = _one_group(tree)
+        assert grp.findings == []
+        for i, (_, y) in enumerate(CORNERS):
+            share = _share(grp, f"bolt{i}")
+            assert share.shear_n == pytest.approx(125.0 * 2**0.5)
+            assert share.tension_share_n == pytest.approx(250.0 if y > 0 else -250.0)
+
     def test_a_single_bolt_takes_the_whole_direct_load(self) -> None:
         tree = SeTree()
         tree.blocks["plate_a"] = _designed("plate_a", [0, 0, 0.006])
