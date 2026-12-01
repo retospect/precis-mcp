@@ -232,7 +232,8 @@ def test_gripe_fix_shape(handler: TodoHandler, store: Store) -> None:
     assert _meta(store, mint.ids["triage"])["task_class"] == "triage"
     assert _meta(store, mint.ids["brief"])["task_class"] == BRIEF_TASK_CLASS
     assert _meta(store, mint.ids["validate"])["task_class"] == VALIDATE_TASK_CLASS
-    assert _body(store, mint.ids["review"]).count("review: LAND") == 1
+    # The backticked verdict, so `review: LAND WITH FOLLOW-UPS` is not counted.
+    assert _body(store, mint.ids["review"]).count("`review: LAND`") == 1
     assert "Mint nothing yourself" in _body(store, mint.ids["review"])
     assert f"td{mint.ids['build']}" in _body(store, mint.ids["review"])
     # Read-only reviewer (gr573555): the body names the marker and the

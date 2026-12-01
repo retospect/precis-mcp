@@ -18214,7 +18214,14 @@ def test_landed_review_followups_inherit_priority_and_are_idempotent(
 ) -> None:
     from precis.workers.job_types import land_slice
 
-    gripe = store.insert_ref(kind="gripe", slug=None, title="Original", prio=2)
+    # A gripe needs its STATUS tag in the creating transaction (gripe_status_check).
+    with store.atomic() as conn:
+        gripe = store.insert_ref(
+            kind="gripe", slug=None, title="Original", prio=2, conn=conn
+        )
+        store.add_tag(
+            gripe.id, Tag.closed("STATUS", "open"), set_by="system", conn=conn
+        )
     mint = T.mint_gripe_fix(store, gripe_id=gripe.id, direct=True)
     build = mint.ids["build"]
     sha = "a" * 40

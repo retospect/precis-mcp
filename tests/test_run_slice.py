@@ -16813,6 +16813,8 @@ def test_worker_commit_restores_only_base_tracked_ignored_files(tmp_path: Path) 
     _rg(tree, "branch", "base")
     _rg(tree, "rm", "--", restored, deleted)
     _rg(tree, "commit", "-qm", "delete both files")
+    # ``git rm`` of the last two files removed the now-empty scratch/ dir.
+    (tree / "scratch").mkdir(exist_ok=True)
     (tree / restored).write_text("restored\n", encoding="utf-8")
     (tree / "scratch" / "r.py").write_text("unrelated\n", encoding="utf-8")
     (tree / run_slice.COMMIT_MSG_REL).write_text(
