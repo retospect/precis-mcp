@@ -101,19 +101,12 @@ search(kind='paper', q='<question>',
        answers=['<a sentence the answering passage would contain>'])
 ```
 
-When the survey matters enough to spend agent time, fire the **deep
-campaign** instead and keep working while it runs:
-
-```python
-search(kind="paper", q="<question>", good=True)
-# → {job: <id>, poll: "get(kind='job', id=…)"} — triage agents fan
-#   out over the fused pool; the finished job carries a curated,
-#   relevance-ranked shortlist in meta.result.
-```
-
-Inside a planner tick, don't busy-poll: mint your other subtasks,
-let the tick end, and read the campaign result on a later tick (the
-job is durable). Details: `precis-search-help` → Broad retrieval.
+For a multi-step question with more hits than you can triage yourself,
+start a `good_search` campaign and keep working while it runs.
+[[precis-good-search-help]] covers submission, parent todos, worker
+defaults, and how to verify and cite the ranked results. Inside a
+planner tick, mint your other subtasks and read the durable campaign
+result on a later tick.
 
 ## Mint hubs as you go
 

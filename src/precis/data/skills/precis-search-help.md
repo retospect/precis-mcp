@@ -303,18 +303,10 @@ search(
 #   poll: get(kind='job', id=8123)
 ```
 
-Poll `get(kind='job', id=8123)` until `STATUS:succeeded` — the merged
-verdict lands in the job summary and `meta.result` (`{want, chunks:
-[{handle, paper, relevance, why, best_quote}], considered, kept,
-children, partial, …}`). Then read the winners via their handles.
-
-- **Reuse:** an identical `q`/`queries`/`answers` re-submit attaches to
-  the in-flight campaign instead of duplicating it.
-- **Bounds:** a few campaigns run concurrently (default cap 3); over
-  the cap you get a BadInput — retry later or poll a running one.
-- **When:** a big question you'd otherwise triage across 50+ raw hits.
-  For interactive lookups, plain broad search is faster; for an
-  identifier, `mode='lexical'`.
+See [[precis-good-search-help]] for polling, worker defaults, and
+reading and citing the shortlist. For interactive lookups, plain
+broad search returns hits immediately. For an identifier, use
+`mode='lexical'`.
 
 ## Search the whole corpus
 ## Find something but I don't know which kind
