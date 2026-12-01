@@ -1,0 +1,98 @@
+"""gr825823: the retired-handle sweep's prescribed verification step is reliable.
+
+A memory-retirement todo (gr770641) prescribes re-running
+``search(kind='memory', q=<retired handle>, mode='lexical')`` and paging
+through the results to confirm a reference rewrite caught every mention
+before the todo closes. This pins that contract against the store: a
+retired handle mentioned in live memory bodies, hooks or titles is found
+by every exact mode, and paging the ranked result returns exactly the set
+the retirement pass itself found — so the prescribed replay can be trusted
+to confirm a retired-handle sweep complete.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from precis.dispatch import Hub
+from precis.handlers.memory import MemoryHandler
+from precis.store import Store
+from precis.workers.memory_retirement import run_memory_retirement_pass
+from tests.conftest import id_of
+
+pytestmark = pytest.mark.db
+
+
+def _handler(store: Store) -> MemoryHandler:
+    return MemoryHandler(hub=Hub(store=store))
+
+
+def test_retired_handle_mentions_found_in_every_mode(store: Store) -> None:
+    """The gripe's shape (gr825823): a retired handle's bracketed mention in
+    live memory prose must be a lexical/verbatim/literal hit."""
+    memory = _handler(store)
+    retiring = id_of(memory.put(text="the node that got retired").body)
+    store.retire_ref(retiring)
+    handle = f"me{retiring}"
+
+    in_body = id_of(memory.put(text=f"superseded by [{handle}] in the sweep").body)
+    in_hook = id_of(memory.put(text="plain body", meta={"hook": f"see {handle}"}).body)
+    in_title = id_of(memory.put(text="plain body", title=f"the [{handle}] ruling").body)
+    expected = {in_body, in_hook, in_title}
+
+    for mode in ("lexical", "verbatim", "literal"):
+        stream = {h.ref_id for h in memory.search_hits(q=handle, mode=mode)}
+        assert expected <= stream, f"mode={mode} missed: {expected - stream}"
+        rendered = memory.search(q=handle, mode=mode, page_size=25)
+        assert set(rendered.result_ids or ()) == expected
+
+
+def test_sweep_replay_pages_to_the_pass_set(store: Store) -> None:
+    """End-to-end: the retirement pass's own mention scan and the todo's
+    prescribed search replay must agree, page by page (a >page_size mention
+    set proves paging is part of the contract)."""
+    memory = _handler(store)
+    old = store.insert_ref(kind="memory", slug=None, title="the retired node")
+    handle = f"me{old.id}"
+    mentioned = [
+        id_of(memory.put(text=f"memory {i} supersedes [{handle}] in prose").body)
+        for i in range(12)
+    ]
+    store.retire_ref(old.id)
+
+    assert run_memory_retirement_pass(store, limit=32).extra["todos_filed"] == 1
+    with store.tx() as conn:
+        (row,) = conn.execute(
+            """
+            SELECT r.meta, c.text FROM refs r JOIN chunks c USING (ref_id)
+            WHERE r.kind = 'todo' AND r.meta->>'retired_handle' = %s
+              AND c.chunk_kind = 'todo_body'
+            """,
+            (handle,),
+        ).fetchall()
+    meta, text = row
+    pass_set = {
+        int(line.removeprefix("- me"))
+        for line in text.splitlines()
+        if line.startswith("- me")
+    }
+    assert pass_set == set(mentioned)
+
+    replay = meta["search"]
+    assert replay == {"kind": "memory", "q": handle, "mode": "lexical"}
+    page_size = 10
+    seen: set[int] = set()
+    page = 1
+    while True:
+        resp = memory.search(
+            q=replay["q"], mode=replay["mode"], page_size=page_size, page=page
+        )
+        ids = set(resp.result_ids or ())
+        if not ids:
+            break
+        assert not ids & seen, f"page {page} repeated {ids & seen}"
+        seen |= ids
+        if len(ids) < page_size:
+            break
+        page += 1
+    assert seen == pass_set
