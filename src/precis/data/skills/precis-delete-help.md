@@ -213,9 +213,12 @@ empty-body edit above keeps the file.
 ## Cut one occurrence of a string from a file
 
 For the supported `delete` selectors, see [[precis-edit-help]].
-For an arbitrary span inside a chunk,
-use `edit(mode='find-replace', find=…, text='')` — anchored
-find-replace recipe: [[precis-edit-help]].
+For a span in a `markdown`, `plaintext`, `tex`, or `python` file, use
+`edit(kind=<file kind>, id=<file>, mode='find-replace', find=…, text='')`.
+See [[precis-edit-help]] for the modes each kind accepts.
+
+Gripe bodies and comments are append-only. To correct the record, append a
+comment with `put(kind='gripe', id=N, text='Correction: …')`.
 
 ## Why can't I delete a paper or a cached tool answer?
 
