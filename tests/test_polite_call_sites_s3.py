@@ -258,6 +258,9 @@ class Case:
     ok_value: Callable[[Any], bool]
     #: What a 404 means at this site: a value, or an exception type raised.
     miss: Any
+    #: Follow-up answers a site consults after the 404 (a different endpoint,
+    #: not a retry of the one that missed).
+    after_404: tuple[tuple[int, dict[str, str], Any], ...] = ()
 
 
 def _cases() -> list[Case]:
@@ -301,6 +304,8 @@ def _cases() -> list[Case]:
             {},
             lambda r: r == "valid",
             "not_found",
+            # A Crossref miss is confirmed against the DOI handle API.
+            after_404=((404, {}, {"responseCode": 100}),),
         ),
         Case(
             "europepmc",
@@ -341,14 +346,17 @@ def test_429_retry_after_is_retried_with_that_sleep(
 def test_404_is_not_retried(
     case: Case, server: Server, limiter: Limiter, clock: Clock
 ) -> None:
-    server.script = [(404, {}, {})]
+    server.script = [(404, {}, {}), *case.after_404]
     if isinstance(case.miss, type):
         with pytest.raises(case.miss):
             case.call()
     else:
         assert case.call() == case.miss
-    assert len(server.requests) == 1
+    assert len(server.requests) == 1 + len(case.after_404)
+    assert server.script == []
     assert clock.sleeps == []
+    if case.after_404:
+        assert server.requests[0].url.host != server.requests[1].url.host
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
