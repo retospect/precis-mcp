@@ -3571,6 +3571,44 @@ def test_poll_counts_reported_git_failure_only_with_an_empty_push(
         assert seams["lands"] == []
 
 
+@pytest.mark.parametrize(
+    ("report", "blocked"),
+    [
+        ("Could not lock ref 'HEAD'.", True),
+        ("Commit blocked by read-only .git.", True),
+        ("no-op: The task needs no change under read-only .git.", False),
+        ("No changes were made.", False),
+    ],
+)
+def test_empty_codex_push_routes_blocked_git_write(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, report: str, blocked: bool
+) -> None:
+    use_lanes(monkeypatch, _codex_code_lane(), seed_lane("claude-sub"))
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams, lane="codex")
+    assert handle is not None
+    seams["pushed"] = _pushed(state=_slice_ws.EMPTY)
+    _finish(
+        handle,
+        0,
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": f"{report}\ntests: ran"},
+            }
+        ),
+    )
+
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.meta_set["git_write_blocked"] is blocked
+    if blocked:
+        assert pctx.status == "failed"
+        assert pctx.meta_set[run_slice.ATTEMPT_FREE_KEY] == "git-readonly"
+        assert run_slice.NO_COMMIT_KEY not in pctx.meta_set
+
+
 def test_stale_image_preflight_declines_without_an_attempt(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -16674,6 +16712,8 @@ def test_commit_for_session_reaps_a_stale_lock_and_commits(
     subprocess.run(["git", "init", "-q", str(tree)], check=True)
     for k, v in (("user.email", "a@b.c"), ("user.name", "t")):
         subprocess.run(["git", "-C", str(tree), "config", k, v], check=True)
+    _rg(tree, "commit", "--allow-empty", "-qm", "base")
+    _rg(tree, "branch", "base")
     (tree / "f.txt").write_text("x\n", encoding="utf-8")
     (tree / "scratch").mkdir()
     (tree / run_slice.COMMIT_MSG_REL).write_text("fix(x): y (td1)\n", encoding="utf-8")
@@ -16685,10 +16725,44 @@ def test_commit_for_session_reaps_a_stale_lock_and_commits(
     monkeypatch.setattr(land_slice, "_held_open", lambda p: False)
     monkeypatch.setattr(land_slice, "_worktree_gitdir", lambda t: t / ".git")
 
-    note = run_slice._commit_for_session(tree, 1)
+    note = run_slice._commit_for_session(tree, 1, base="base")
 
     assert note is not None and note.startswith(run_slice.WORKER_COMMITTED)
     assert not lock.exists()
+
+
+def test_worker_commit_restores_only_base_tracked_ignored_files(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    _rg(tree, "init", "-q")
+    _rg(tree, "config", "user.email", "t@example.invalid")
+    _rg(tree, "config", "user.name", "t")
+    (tree / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    (tree / "scratch").mkdir()
+    restored = "scratch/[restore].py"
+    deleted = "scratch/deleted.py"
+    for path in (restored, deleted):
+        (tree / path).write_text("base\n", encoding="utf-8")
+    _rg(tree, "add", ".gitignore")
+    _rg(tree, "add", "-f", "--", restored, deleted)
+    _rg(tree, "commit", "-qm", "base")
+    _rg(tree, "branch", "base")
+    _rg(tree, "rm", "--", restored, deleted)
+    _rg(tree, "commit", "-qm", "delete both files")
+    (tree / restored).write_text("restored\n", encoding="utf-8")
+    (tree / "scratch" / "r.py").write_text("unrelated\n", encoding="utf-8")
+    (tree / run_slice.COMMIT_MSG_REL).write_text(
+        "fix(slice): restore tracked file (td1)\n", encoding="utf-8"
+    )
+
+    note = run_slice._commit_for_session(tree, 1, base="base")
+
+    assert note is not None and note.startswith(run_slice.WORKER_COMMITTED)
+    assert (
+        _rg(tree, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").strip()
+        == restored
+    )
+    assert _rg(tree, "show", f"HEAD:{restored}").strip() == "restored"
 
 
 # ── skill-editor lane (gr657065) ──────────────────────────────────────

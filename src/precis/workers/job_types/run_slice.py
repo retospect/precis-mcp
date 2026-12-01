@@ -9871,14 +9871,15 @@ def _commit_blocked(result: str | None) -> bool:
     "Commit blocked by read-only `.git`"; with no
     ``scratch/commit-msg.txt`` the poll read 0 commits as a no-commit run
     and relaunched, holding the file-overlap slot the whole time). The
-    marker gates only the fallback subject — a session that left real
-    edits and says the commit itself failed still gets the worker's
-    commit; a clean tree never reaches the write either way."""
+    report enables a fallback subject and, if the push is empty, can
+    require a Git-writable lane on retry."""
     for ln in (result or "").splitlines():
         low = ln.lower()
         if "commit" in low and any(m in low for m in _COMMIT_BLOCKED_MARKERS):
             return True
-        if "index.lock" in low or "read-only `.git`" in low:
+        if "index.lock" in low or "read-only .git" in low.replace("`", ""):
+            return True
+        if "could not lock" in low and ("git" in low or "ref" in low):
             return True
     return False
 
@@ -9904,6 +9905,7 @@ def _commit_for_session(
     tree: Path,
     todo_id: int,
     *,
+    base: str,
     fallback_message: str | None = None,
 ) -> str | None:
     """Commit the working tree a clean session left uncommitted, with its
@@ -9933,6 +9935,23 @@ def _commit_for_session(
     add = _git(["add", "-A"], tree)
     if add.returncode != 0:
         return f"worker commit skipped: git add failed ({add.stderr.strip()[:200]})"
+    restored = _ignored_restorations(tree, base)
+    if restored is None:
+        return "worker commit skipped: could not check for ignored restorations"
+    if restored:
+        add = _git(
+            [
+                "--literal-pathspecs",
+                "add",
+                "-f",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            tree,
+            stdin="\0".join(restored) + "\0",
+        )
+        if add.returncode != 0:
+            return f"worker commit skipped: git add failed ({add.stderr.strip()[:200]})"
     staged = _git(["diff", "--cached", "--quiet"], tree)
     if staged.returncode == 0:
         return None
@@ -11083,20 +11102,59 @@ def _route_started_work(
     return True
 
 
+def _ignored_restorations(tree: Path, base: str) -> list[str] | None:
+    """Find ignored, untracked worktree files that the target base tracks.
+
+    A file deleted on the slice branch and restored by the builder can
+    still be ignored by ``git add -A``. Share the exception with the deny
+    check so every path the worker can force-add is checked (gr823553).
+    """
+    deleted = _git(
+        [
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            "-z",
+            base,
+            "--",
+        ],
+        tree,
+    )
+    if deleted.returncode != 0:
+        return None
+    if not deleted.stdout:
+        return []
+    ignored = _git(
+        ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], tree
+    )
+    if ignored.returncode != 0:
+        return None
+    return sorted(
+        (set(deleted.stdout.split("\0")) & set(ignored.stdout.split("\0"))) - {""}
+    )
+
+
 def changed_paths(tree: Path, base: str = "origin/main") -> list[str] | None:
     """Repo-relative paths the slice touched: the branch diff from its
     merge base with ``base`` — ``origin/main``, or a release fix's
     ``origin/release/r<N>`` (:func:`_land_base`) so the release's earlier
     fixes are not this slice's (renames split into delete + add) plus
-    every working-tree change, untracked files included. ``None`` when git
-    cannot answer (the deny check then fails closed)."""
+    every working-tree change, including untracked files and ignored
+    restorations the worker can commit. ``None`` when git cannot answer
+    (the deny check then fails closed)."""
     # -z on both: without it git C-quotes a path holding a non-ASCII byte, a
     # tab or a quote, and the quoted form matches no deny glob.
     diff = _git(["diff", "--name-only", "-z", "--no-renames", f"{base}...HEAD"], tree)
     status = _git(["status", "--porcelain", "-z", "--untracked-files=all"], tree)
     if diff.returncode != 0 or status.returncode != 0:
         return None
+    restored = _ignored_restorations(tree, base)
+    if restored is None:
+        return None
     paths = {p for p in diff.stdout.split("\0") if p}
+    paths.update(restored)
     entries = status.stdout.split("\0")
     i = 0
     while i < len(entries):
@@ -12576,7 +12634,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                     )
                     committed = (
                         _commit_for_session(
-                            tree, todo_id, fallback_message=commit_fallback
+                            tree, todo_id, base=base, fallback_message=commit_fallback
                         )
                         if adopted is None
                         else None
@@ -12606,7 +12664,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                     )
                     committed = (
                         _commit_for_session(
-                            tree, todo_id, fallback_message=commit_fallback
+                            tree, todo_id, base=base, fallback_message=commit_fallback
                         )
                         if adopted is None
                         else None
@@ -12747,25 +12805,41 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     # not run (the read-only ``.git`` sandbox's shape) resolved nothing —
     # it is a failed attempt on the ladder, not a clean one, so the retry
     # climbs to a lane that can write instead of repeating this one.
-    git_blocked = (
+    empty_push = (
         exit_code == 0
         and push_record is not None
         and push_record.get("state") == "empty"
-        and _git_blocked(result)
     )
-    ctx.set_meta(git_blocked=git_blocked)
-    if git_blocked:
-        summary.append(
-            "Git: the session reported its fetch/rebase could not run "
-            "(gr813194) — a failed attempt."
-        )
+    git_write_blocked = (
+        empty_push
+        and not is_error
+        and not denied
+        and budget_note is None
+        and not adapter.pushes
+        and not isinstance(review, dict)
+        and no_commit is None
+        and verdict is None
+        and _moot_line(result) is None
+        and not _is_generator(ctx.store, todo_id)
+        and _commit_blocked(result)
+    )
+    git_failure = None
+    if empty_push and _git_blocked(result):
+        git_failure = "reported a fetch or rebase failure with an empty push"
+    elif git_write_blocked:
+        git_failure = "reported a blocked Git write with an empty push"
+    ctx.set_meta(
+        git_blocked=git_failure is not None, git_write_blocked=git_write_blocked
+    )
+    if git_failure:
+        summary.append(f"Git: the session {git_failure} — a failed attempt.")
     clean = (
         exit_code == 0
         and not is_error
         and not denied
         and budget_note is None
         and test_failure is None
-        and not git_blocked
+        and git_failure is None
     )
     if clean:
         # gr603945 (td603429 follow-up): a clean exit is the minter done
@@ -13512,7 +13586,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         and not human_hits
         and not denied
         and budget_note is None
-        and not git_blocked
+        and git_failure is None
         and set(gate_failed) <= {"tests_ran"}
         and (
             bool(_BUILDER_IMAGE_STALE_ACCEPTANCE_RE.search(test_failure or ""))
@@ -13531,6 +13605,11 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             # attempt and the tick re-queues once the builder's image is
             # refreshed (its gate_image capability retracts meanwhile).
             ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
+            unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
+        elif git_write_blocked:
+            # The restricted ladder must still have a try when it has
+            # just one writable rung. This lane could not attempt the write.
+            ctx.set_meta(**{ATTEMPT_FREE_KEY: "git-readonly"})
             unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
         else:
             attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
@@ -13566,11 +13645,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         budget_note
         or denied
         or test_failure
-        or (
-            "reported a fetch or rebase failure with an empty push"
-            if git_blocked
-            else None
-        )
+        or git_failure
         or nothing
         or gone
         or f"failed (exit {exit_code})"

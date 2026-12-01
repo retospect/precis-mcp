@@ -1482,6 +1482,33 @@ def test_an_ordinary_rebuild_keeps_the_unrestricted_ladder(
     assert "lane_capability" not in meta["params"]
 
 
+def test_blocked_worker_commit_handoff_requires_writable_retry(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_lanes(monkeypatch, _codex_code_lane(), seed_lane("claude-sub"))
+    task = _one_task_plan(store).ids["task"]
+    store.stamp_ref_meta(
+        task, {"op": {"type": "run_slice", "params": {"lane": "codex"}}}
+    )
+    _slice_job(
+        store,
+        task,
+        "run_slice",
+        "failed",
+        meta={
+            "lane": "codex",
+            "git_blocked": True,
+            "git_write_blocked": True,
+            "attempt_free": "git-readonly",
+        },
+    )
+
+    assert pd.run_pass(store).dispatched == 1
+    params = _jobs_under(store, task)[-1][1]["params"]
+    assert params["needs_git_write"] is True
+    assert "lane" not in params
+
+
 @pytest.mark.parametrize(
     ("usd", "expected"),
     [(0.0, ("claude-sub", "claude-opus-5-5")), (25.0, ("devin", "swe-2-max"))],

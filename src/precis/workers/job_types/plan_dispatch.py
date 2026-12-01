@@ -7414,10 +7414,9 @@ def _no_commit(plan: _Plan, n: _Node) -> bool:
     )
 
 
-def _needs_git_lane(plan: _Plan, n: _Node) -> str | None:
+def _needs_git_lane(plan: _Plan, n: _Node) -> tuple[str, bool] | None:
     """Why the next ``run_slice`` for ``n`` can only run on a lane whose
-    sandbox writes ``.git`` — stamped on the mint as
-    ``params.lane_capability = "pushes"`` (gr813194) — else ``None``:
+    sandbox writes ``.git``, and whether the worker commit handoff failed.
 
     * ``meta.conflict`` stands — a conflict try rebases the branch and
       pushes the resolution itself (:func:`_conflict_pin`).
@@ -7425,26 +7424,30 @@ def _needs_git_lane(plan: _Plan, n: _Node) -> str | None:
       — the worker's own pre-launch rebase aborted on this branch
       (:func:`_slice_ws.rebase_start`), so the session must do it.
 
-    A lane that cannot write ``.git`` (codex's read-only sandbox has no
-    network either) can only exit empty and report it could not fetch or
-    rebase — forever, since an exit-0 empty push was not a failed
-    attempt the ladder would climb.
+    * The newest ended build reported a Git failure with an empty push.
+      A failed worker commit handoff requires Git write access (gr823553).
     """
     if isinstance(n.meta.get(CONFLICT_KEY), dict):
-        return "meta.conflict stands — the resolution rebases and pushes"
+        return "meta.conflict stands — the resolution rebases and pushes", False
     for j in reversed(plan.jobs(n)):
         if (
             j.status not in _JOB_ENDED
             or str(j.meta.get("job_type") or DEFAULT_OP) != DEFAULT_OP
         ):
             continue
+        if j.meta.get("git_write_blocked") is True:
+            return f"job:{j.id} reported a blocked Git write with an empty push", True
         if j.meta.get("git_blocked") is True:
-            return f"job:{j.id} reported a fetch or rebase failure with an empty push"
+            return (
+                f"job:{j.id} reported a fetch or rebase failure with an empty push",
+                False,
+            )
         start = j.meta.get("start")
         if isinstance(start, dict) and start.get("conflicts"):
             return (
                 f"job:{j.id}'s pre-launch rebase aborted on this branch "
-                "(meta.start.conflicts)"
+                "(meta.start.conflicts)",
+                False,
             )
         return None
     return None
@@ -11823,21 +11826,18 @@ def _step_dispatch(
                         lead="pre-land hand-back's",
                     )
                     continue
-        # gr813194: a rebuild that must itself rebase — the lander left
-        # ``meta.conflict`` (its try mints below), or the worker's
-        # pre-launch rebase aborted on this branch (the newest ended
-        # build's ``meta.start.conflicts``) — is only runnable on a lane
-        # whose sandbox can write ``.git``. The capability, not the pin,
-        # is the contract: submit re-picks a stale codex pin instead of
-        # launching a session that can only report it could not fetch or
-        # rebase.
+        # A retry that must write .git needs a pushing lane. Drop stale
+        # read-only pins before computing the ladder and its retry cap.
         if (
             job_type == DEFAULT_OP
             and reland is None
             and not _is_reviewer(n)
             and (git_why := _needs_git_lane(plan, n)) is not None
         ):
-            if params.get("lane_capability") is None:
+            git_reason, commit_blocked = git_why
+            if commit_blocked:
+                params["needs_git_write"] = True
+            elif params.get("lane_capability") is None:
                 params["lane_capability"] = "pushes"
             elif params["lane_capability"] != "pushes":
                 params["needs_git_write"] = True
@@ -11851,7 +11851,7 @@ def _step_dispatch(
             ):
                 params.pop("lane")
             res.notes.append(
-                f"td{n.id}: {git_why} — offered only to lanes that can write .git"
+                f"td{n.id}: {git_reason} — offered only to lanes that can write .git"
             )
         # ``pick_table`` is already the needs_mcp subset, so the ladder
         # the cap counts and the climb walks has only rungs the session
