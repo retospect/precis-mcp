@@ -100,7 +100,8 @@ def test_nanopub_publish_refuses_secret_in_trig_before_post(
 
 def _draft_store(texts: list[str]) -> Any:
     chunks = [
-        types.SimpleNamespace(handle=f"dc{i}", text=t) for i, t in enumerate(texts, 1)
+        types.SimpleNamespace(dc=f"dc{i}", handle=f"dc{i}", text=t)
+        for i, t in enumerate(texts, 1)
     ]
     return types.SimpleNamespace(
         drafts=types.SimpleNamespace(reading_order=lambda _id: chunks)
