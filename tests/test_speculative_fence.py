@@ -9,6 +9,8 @@ block-search paths plus the pure fence-decision helper.
 
 from __future__ import annotations
 
+import pytest
+
 from precis.dispatch import Hub
 from precis.embedder import MockEmbedder
 from precis.handlers.memory import MemoryHandler
@@ -180,7 +182,7 @@ def test_search_names_the_speculative_door(hub: Hub) -> None:
         text="the retired handle me999999 still matters here",
         tags=["DREAM:speculative"],
     )
-    r = handler.search(q="me999999", mode="lexical")
+    r = handler.search(q="me999999", mode="lexical", include_speculative=False)
     assert "no memory entries match" in r.body
     assert "speculative" in r.body
     assert "include_speculative" in r.body
@@ -198,7 +200,7 @@ def test_search_verbatim_names_the_door(hub: Hub) -> None:
         text="literal substring me999997 inside",
         tags=["DREAM:speculative"],
     )
-    r = handler.search(q="me999997", mode="verbatim")
+    r = handler.search(q="me999997", mode="verbatim", include_speculative=False)
     assert "no memory entries match" in r.body
     assert "include_speculative" in r.body
     lifted = handler.search(q="me999997", mode="verbatim", include_speculative=True)
@@ -216,7 +218,7 @@ def test_literal_banner_counts_text_and_skips_derived_keywords(hub: Hub) -> None
             (["me999996"], keyword_only),
         )
 
-    fenced = handler.search(q="me999996", mode="literal")
+    fenced = handler.search(q="me999996", mode="literal", include_speculative=False)
     assert "1 speculative entry hidden" in fenced.body
     lifted = handler.search(q="me999996", mode="literal", include_speculative=True)
     assert set(lifted.result_ids or ()) == {literal}
@@ -233,7 +235,33 @@ def test_search_hidden_banner_on_partial_results(hub: Hub) -> None:
         text="me999998 reference in a dream note",
         tags=["DREAM:speculative"],
     )
-    r = handler.search(q="me999998", mode="lexical")
+    r = handler.search(q="reference", mode="lexical")
     assert "no memory entries match" not in r.body
     assert "1 speculative entry hidden" in r.body
     assert "include_speculative" in r.body
+
+
+@pytest.mark.parametrize("view", [None, "index"])
+@pytest.mark.parametrize("mode", ["lexical", "verbatim", "literal"])
+def test_exact_paper_handle_search_includes_speculative_body_mentions(
+    hub: Hub, view: str | None, mode: str
+) -> None:
+    store = hub.live_store
+    paper = store.insert_ref(kind="paper", slug="old-paper", title="Old paper")
+    store.retire_ref(paper.id)
+    handle = f"pa{paper.id}"
+    plain = _memory(store, f"Source in old notes: [{handle}]", speculative=False)
+    spec = _memory(
+        store,
+        f"Source in dream prose: [{handle}], URL /paper/{handle}",
+        speculative=True,
+    )
+    handler = MemoryHandler(hub=hub)
+
+    result = handler.search(q=handle, mode=mode, view=view, scope="body")
+    assert set(result.result_ids or ()) == {plain, spec}
+
+    fenced = handler.search(
+        q=handle, mode=mode, view=view, scope="body", include_speculative=False
+    )
+    assert set(fenced.result_ids or ()) == {plain}

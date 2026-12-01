@@ -131,8 +131,9 @@ Forced mentions remain for review as successor-less dangling mentions.
 Each retirement is also queued: the `memory_retirement` pass files one todo
 tagged `origin:memory-retirement` listing the mentioning memories and the
 successor, for a gardener to rewrite. Page through the todo's lexical
-replay with `args={'include_speculative': True}`. Earlier retirements are
-backfilled.
+handle replay, which includes speculative memories by default. For a prose
+query, add `args={'include_speculative': True}` to include them. Earlier
+retirements are backfilled.
 The preview writes nothing, including when the real delete would refuse.
 The mention scan is an indexed whole-handle lookup, complete at any
 corpus size. A handle glued inside a dotted or slashed token —

@@ -31,11 +31,10 @@ Retirement parity: :mod:`precis.handlers._audited_retirement`.
 Anki locks both cards in ref ID order before rechecking liveness to prevent
 deadlocks and redirect cycles. The successor stamp commits with retirement
 so failed deletes leave no redirect.
-Memory's audit view uses the retired view so a superseded handle exposes
-its own tombstone through the same read path.
-Numeric-ref logs use event IDs and bounded payload reads to preserve audit
-reasons while keeping event summaries compact.
-Memory's domain footer shares the listing's resolved creation window.
+Memory audit reuses the retired view to expose superseded handles' tombstones.
+Numeric-ref logs use event IDs and bounded payloads for compact audit summaries.
+Memory domain counts share the listing's creation window.
+Exact handle search includes speculative memories for complete reference sweeps.
 Superseded handles, restoration and DOI status: :mod:`precis.handlers.paper`.
 Unscoped paper TOCs flag short bodies that end mid-sentence so readers can
 recognize possible gaps in the held copy before drawing conclusions.

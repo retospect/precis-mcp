@@ -5567,7 +5567,7 @@ class MemoryHandler(AuditedRetirementHandler):
         id_max: int | str | None = None,
         detector: str | None = None,
         members: bool | str | None = None,
-        include_speculative: bool = False,
+        include_speculative: bool | None = None,
         **kw: Any,
     ) -> Response:
         """Memory search. An unscoped query whose hits cluster in one hub or
@@ -5597,11 +5597,17 @@ class MemoryHandler(AuditedRetirementHandler):
         caller-supplied ``SPACE:`` tag wins, and the footer names the
         door when the default dropped hits.
 
-        ``args={'include_speculative': True}`` lifts the
-        ``DREAM:speculative`` fence on the hit paths — the spell a
-        retired-handle sweep needs to see every live mention
-        (gr826274). When the fence hides hits the render names the
-        door."""
+        Explicit lexical, verbatim and literal handle lookups include
+        speculative memories by default so reference sweeps can find
+        every live mention (gr828470). ``args={'include_speculative': …}``
+        overrides that default or lifts the fence for prose recall."""
+        q_is_handle = isinstance(q, str) and handle_registry.is_well_formed(q.strip())
+        if include_speculative is None:
+            include_speculative = q_is_handle and (mode or "").strip().lower() in {
+                "lexical",
+                "verbatim",
+                "literal",
+            }
         if group_by is not None and view != "count":
             raise BadInput(
                 "group_by= only applies to view='count'",
@@ -5841,9 +5847,6 @@ class MemoryHandler(AuditedRetirementHandler):
         if view in (None, "index") and (out_of_force := hidden_ids(self.store)):
             # Retirement sweeps need text mentions in out-of-force rulings.
             # Keep those rulings out of the embedding candidate pool.
-            q_is_handle = isinstance(q, str) and handle_registry.is_well_formed(
-                q.strip()
-            )
             if q_is_handle and (mode or "").strip().lower() != "semantic":
                 semantic_exclude_ref_ids = out_of_force
             else:
