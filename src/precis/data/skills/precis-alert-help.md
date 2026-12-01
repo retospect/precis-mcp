@@ -213,8 +213,9 @@ refuses an ack. `id=[42, 43]` acks several. An acked alert stays
 `alert-state:open`: producers keep bumping `seen_count`, it still
 auto-resolves when the condition clears, and it shows dimmed on `/alerts`
 with its expiry. While acked it is left out of the nav badge, the
-`alert_backlog_rot` check and the remediation router (which also closes the
-tracker gripe it had filed).
+`alert_backlog_rot` check, the remediation router (which also closes the
+tracker gripe it had filed) and the human asks queues (`reto-queue`); it
+returns to them when the ack expires.
 
 ## Producers
 
