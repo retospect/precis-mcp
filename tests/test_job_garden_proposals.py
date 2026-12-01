@@ -14,6 +14,7 @@ from precis.graph.garden.candidates import GardenCandidate
 from precis.graph.garden.proposals import (
     GardenProposal,
     emit_proposal,
+    pending_proposal,
     pending_proposals,
     resolve_proposal,
 )
@@ -336,6 +337,59 @@ def test_garden_reject_closes_proposal_once(
         },
     )
     assert "[error:NotFound]" in unknown
+
+
+def test_garden_reject_on_an_apply_refused_hold_reopens_the_key(
+    runtime_with_store: PrecisRuntime, store: Store
+) -> None:
+    """gr815299: a ruled merge whose apply refused leaves an
+    ``apply_refused`` hold; rejecting it through the MCP door records a
+    retryable rejection — like ``precis garden reject`` — so the key
+    re-opens for a fresh proposal."""
+    review_id, ref_id = _proposal(store)
+    prop = pending_proposal(store, review_id)
+    assert prop is not None
+    consumer._hold_for_human(
+        store,
+        prop,
+        reason="apply_refused",
+        why="the ruled merge apply refused (evidence_changed): the "
+        "recorded DOI is gone",
+        identity=None,
+    )
+
+    body = runtime_with_store.dispatch(
+        "put",
+        {
+            "kind": "job",
+            "mode": "garden-reject",
+            "__extras__": {"review_id": review_id, "reason": "ruling stands"},
+        },
+    )
+    assert f"rejected proposal {review_id}" in body
+    assert "retryable" in body
+    terminal = [
+        rev for rev in store.reviews_for("ref", ref_id) if rev.verdict == "rejected"
+    ]
+    assert len(terminal) == 1
+    note = terminal[0].note or ""
+    assert '"reason": "apply_refused"' in note
+    assert '"retryable": true' in note
+    # The key re-opens: the same candidate proposes again.
+    again = emit_proposal(
+        store,
+        GardenCandidate(
+            detector="anchor_rot",
+            action="rewrite",
+            target_kind="ref",
+            target_id=ref_id,
+            title="Repair a stale anchor",
+            evidence={},
+            payload={},
+        ),
+        rationale="fresh",
+    )
+    assert again is not None and again != review_id
 
 
 def test_gardener_skill_names_proposals_view() -> None:

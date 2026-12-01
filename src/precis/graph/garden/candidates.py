@@ -4996,6 +4996,24 @@ def _first_surname(authors: Any) -> str:
     return "".join(ch for ch in name.lower() if ch.isalpha())
 
 
+def _paper_metadata_conflict(
+    years: tuple[int | None, int | None],
+    authors: tuple[str, str],
+    dois: tuple[set[str], set[str]],
+) -> str | None:
+    """First incompatibility that excludes a title-based paper pair."""
+    left_year, right_year = years
+    left_author, right_author = authors
+    left_dois, right_dois = dois
+    if left_dois and right_dois and left_dois.isdisjoint(right_dois):
+        return "the papers carry different DOIs"
+    if left_year and right_year and abs(left_year - right_year) > 1:
+        return "the publication years differ by more than one"
+    if left_author and right_author and left_author != right_author:
+        return "the first-author surnames differ"
+    return None
+
+
 def paper_identity_candidates(
     store: Store,
     *,
@@ -5073,11 +5091,11 @@ def paper_identity_candidates(
         w = info[winner]
         for loser in losers:
             x = info[loser]
-            if w["dois"] and x["dois"] and not set(w["dois"]) & set(x["dois"]):
-                continue
-            if w["year"] and x["year"] and abs(w["year"] - x["year"]) > 1:
-                continue
-            if w["author"] and x["author"] and w["author"] != x["author"]:
+            if _paper_metadata_conflict(
+                (w["year"], x["year"]),
+                (w["author"], x["author"]),
+                (set(w["dois"]), set(x["dois"])),
+            ):
                 continue
             ev: dict[str, Any] = {
                 "titles": [w["title"], x["title"]],

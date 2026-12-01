@@ -23,6 +23,9 @@ newest verdict is ``rejected`` while the target's sha is unchanged. An
 ``approved`` verdict, or an edit to the target after a rejection,
 re-opens the key — the graph moved on, so the question is legitimately
 open again.
+The ledger folds by descending review ID. Merge-key writers allocate
+IDs under the same advisory lock, while `at` is the transaction start
+time and can precede a decision the writer saw under that lock.
 An explicit undo remains rejected on the restored content; anchor-rot undo
 matches across main SHAs so a repository commit cannot undo that decision.
 
@@ -324,7 +327,7 @@ def _parse_note(note: str | None) -> dict[str, Any] | None:
         body = json.loads(note)
     except (TypeError, ValueError):
         return None
-    g = body.get("garden")
+    g = body.get("garden") if isinstance(body, dict) else None
     return g if isinstance(g, dict) else None
 
 
@@ -341,7 +344,7 @@ def key_block(
     """Why ``key`` may not be proposed now: ``'pending'``, ``'rejected'``,
     or ``None`` when the slot is open.
 
-    reviews_for is newest-first: the FIRST row carrying this garden key
+    In descending review ID order, the first row carrying this garden key
     decides. A pending (``proposed``) row blocks. A ``rejected`` row blocks
     while the target is unchanged — its ``content_sha`` still matches the
     target's sha now (gr504843: the same unchanged candidate came back
@@ -360,7 +363,11 @@ def key_block(
     does not block. With a separate rejection key, the proposer verdict
     is specific to the evidence while decisions and pending proposals
     still use the canonical key."""
-    reviews = store.reviews_for(target_kind, target_id, conn=conn)
+    reviews = sorted(
+        store.reviews_for(target_kind, target_id, conn=conn),
+        key=lambda review: review.review_id,
+        reverse=True,
+    )
     # An undo rejects changing/removing the restored body. Repo movement or
     # a different retirement route cannot reopen it. Other rejections retain
     # exact-key scope.
@@ -415,6 +422,20 @@ def proposal_key_pending(store: Store, candidate: GardenCandidate) -> bool:
     )
 
 
+def _lock_merge_key(conn: Any, target_kind: str, target_id: int, key: str) -> None:
+    """Serialize ledger changes for a merge key.
+
+    Apply takes endpoint row locks before this ledger lock. Ledger-only
+    writers must leave refs unlocked: even a third ref can be needed by
+    the apply transaction's foreign-key checks when it replays links.
+    """
+    if target_kind == "ref" and key.startswith("merge:"):
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"garden-proposal:{target_kind}:{target_id}:{key}",),
+        )
+
+
 def emit_proposal(
     store: Store,
     candidate: GardenCandidate,
@@ -437,6 +458,17 @@ def emit_proposal(
     deterministic signal.
     """
     dedup_key = key or candidate.key
+    if (
+        conn is None
+        and candidate.target_kind == "ref"
+        and dedup_key.startswith("merge:")
+    ):
+        with store.pool.connection() as c:
+            return emit_proposal(
+                store, candidate, rationale=rationale, model=model, key=key, conn=c
+            )
+    if conn is not None:
+        _lock_merge_key(conn, candidate.target_kind, candidate.target_id, dedup_key)
     if key_block(
         store, candidate.target_kind, candidate.target_id, dedup_key, conn=conn
     ):
@@ -509,15 +541,18 @@ def record_rejection(
         sort_keys=True,
         default=str,
     )
-    review = store.record_target_review(
-        candidate.target_kind,
-        candidate.target_id,
-        actor=GARDEN_ACTOR,
-        verdict="rejected",
-        model=model,
-        version=GARDEN_VERSION,
-        note=note,
-    )
+    with store.pool.connection() as conn:
+        _lock_merge_key(conn, candidate.target_kind, candidate.target_id, body["key"])
+        review = store.record_target_review(
+            candidate.target_kind,
+            candidate.target_id,
+            actor=GARDEN_ACTOR,
+            verdict="rejected",
+            model=model,
+            version=GARDEN_VERSION,
+            note=note,
+            conn=conn,
+        )
     return int(review.review_id)
 
 
@@ -549,11 +584,17 @@ def resolve_proposal(
     def _do(c: Any) -> Any:
         prop = c.execute(
             "SELECT target_kind, target_id, note FROM reviews "
-            "WHERE review_id = %s AND actor = %s AND verdict = 'proposed' "
-            "FOR UPDATE",
+            "WHERE review_id = %s AND actor = %s AND verdict = 'proposed'",
             (review_id, GARDEN_ACTOR),
         ).fetchone()
         if prop is None:
+            return None
+        g = _parse_note(prop[2]) or {}
+        _lock_merge_key(c, prop[0], prop[1], str(g.get("key") or ""))
+        locked = c.execute(
+            "SELECT 1 FROM reviews WHERE review_id = %s FOR UPDATE", (review_id,)
+        ).fetchone()
+        if locked is None:
             return None
         decided = c.execute(
             "SELECT 1 FROM reviews WHERE note LIKE %s AND note ~ %s LIMIT 1",
@@ -561,7 +602,6 @@ def resolve_proposal(
         ).fetchone()
         if decided is not None:
             return None
-        g = _parse_note(prop[2]) or {}
         body: dict[str, Any] = {
             "garden": {"v": 1, "key": g.get("key"), "resolves": int(review_id)}
         }
@@ -662,7 +702,7 @@ def pending_proposals(
             "                target_id), false) AS current "
             "  FROM reviews WHERE note LIKE %s "
             "   AND NOT (actor = %s AND verdict = 'rejected' AND note LIKE %s) "
-            " ORDER BY at DESC, review_id DESC LIMIT %s",
+            " ORDER BY review_id DESC LIMIT %s",
             # over-read; superseded keys fold below
             ('%"garden"%', GARDEN_ACTOR, '%"proposer_reject": true%', scan_limit * 4),
         ).fetchall()
@@ -742,14 +782,13 @@ def pending_proposal(store: Store, review_id: int) -> GardenProposal | None:
             "SELECT note FROM reviews "
             " WHERE target_kind = %s AND target_id = %s AND note LIKE %s "
             "   AND NOT (actor = %s AND verdict = 'rejected' AND note LIKE %s) "
-            "   AND (at, review_id) > (%s, %s)",
+            "   AND review_id > %s",
             (
                 tkind,
                 tid,
                 '%"garden"%',
                 GARDEN_ACTOR,
                 '%"proposer_reject": true%',
-                at,
                 rid,
             ),
         ).fetchall()
@@ -761,6 +800,210 @@ def pending_proposal(store: Store, review_id: int) -> GardenProposal | None:
     return _annotate_tombstones(
         store, [_proposal_of(rid, tkind, tid, model, at, current, g)]
     )[0]
+
+
+def _applied_merge_decision(
+    store: Store, review_id: int, *, conn: Any
+) -> tuple[GardenProposal, dict[str, Any]] | None:
+    row = conn.execute(
+        "SELECT review_id, target_kind, target_id, model, note, at, "
+        "       coalesce(content_sha = precis_target_sha(target_kind, "
+        "                target_id), false) AS current "
+        "FROM reviews WHERE review_id = %s AND verdict = 'proposed' AND actor = %s",
+        (review_id, GARDEN_ACTOR),
+    ).fetchone()
+    if row is None:
+        return None
+    rid, kind, target, model, note, at, current = row
+    garden = _parse_note(note)
+    if garden is None or garden.get("action") != "merge" or not garden.get("key"):
+        return None
+    for review in sorted(
+        store.reviews_for(kind, target, conn=conn),
+        key=lambda review: review.review_id,
+        reverse=True,
+    ):
+        decision = _parse_note(review.note)
+        if decision is None or decision.get("key") != garden["key"]:
+            continue
+        if (
+            review.verdict == "approved"
+            and decision.get("resolves") == review_id
+            and decision.get("outcome") == "applied"
+            and isinstance(decision.get("applied"), str)
+            and decision["applied"]
+        ):
+            return _proposal_of(rid, kind, target, model, at, current, garden), decision
+        break
+    return None
+
+
+def applied_merge_proposal(store: Store, review_id: int) -> GardenProposal | None:
+    """Read a retry candidate only while its applied verdict heads the key."""
+    with store.pool.connection() as conn:
+        applied = _applied_merge_decision(store, review_id, conn=conn)
+    return applied[0] if applied is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class RulingEvidence:
+    """What a human ruling answered, as recorded on the ledger.
+
+    ``positive`` names the evidence kinds that held at ruling time
+    (``same_doi``, ``same_pdf``, ``text_overlap``, …). ``titles`` pins
+    each endpoint's recorded title (endpoint ref id → the title the
+    detector saw), and ``dois`` each endpoint's recorded DOI values. The
+    recheck compares the live pair against these recorded values, not
+    just the evidence kinds: a body-only fetch leaves every pin
+    standing, while replacing both titles with a new matching pair or
+    swapping the sole recorded DOI must refuse — the ruling answered
+    the papers it saw (review td816400)."""
+
+    positive: frozenset[str]
+    titles: dict[int, str]
+    dois: dict[int, frozenset[str]]
+
+
+def ruling_evidence(
+    store: Store, review_id: int, *, conn: Any = None
+) -> RulingEvidence | None:
+    """Collect the recorded identity evidence — kinds and the title /
+    DOI values themselves — from the proposal, decision holds and
+    applied verdicts for this review, including its original application.
+    A ruled apply refusal describes evidence observed on that attempt,
+    so it cannot add requirements to the ruling."""
+
+    def _do(c: Any) -> RulingEvidence | None:
+        row = c.execute(
+            "SELECT target_kind, target_id, note FROM reviews "
+            "WHERE review_id = %s AND verdict = 'proposed' AND note LIKE %s",
+            (int(review_id), '%"garden"%'),
+        ).fetchone()
+        if row is None:
+            return None
+        g = _parse_note(row[2]) or {}
+        from precis.graph.garden.consumer import CONSUMER_ACTOR
+
+        evidence = g.get("evidence") or {}
+        positive: set[str] = set()
+        titles: dict[int, str] = {}
+        dois: dict[int, frozenset[str]] = {}
+
+        def add_identity(identity: Any) -> None:
+            if isinstance(identity, dict) and isinstance(
+                identity.get("positive"), list
+            ):
+                positive.update(p for p in identity["positive"] if isinstance(p, str))
+
+        add_identity(evidence)
+        add_identity(evidence.get("identity"))
+        add_identity(g.get("identity"))
+        if evidence.get("doi") == "same":
+            positive.add("same_doi")
+        if evidence.get("same_pdf") is True:
+            positive.add("same_pdf")
+        # The detector records the values it matched on; the payload
+        # names which endpoint each value belongs to (winner first).
+        payload = g.get("payload") or {}
+        recorded_titles = evidence.get("titles")
+        recorded_dois = evidence.get("dois")
+        if (
+            isinstance(recorded_titles, list)
+            and len(recorded_titles) == 2
+            and isinstance(recorded_dois, list)
+            and len(recorded_dois) == 2
+            and isinstance(payload.get("winner"), int)
+            and isinstance(payload.get("loser"), int)
+        ):
+            winner, loser = int(payload["winner"]), int(payload["loser"])
+            titles[winner] = str(recorded_titles[0] or "")
+            titles[loser] = str(recorded_titles[1] or "")
+            for ref_id, side in ((winner, recorded_dois[0]), (loser, recorded_dois[1])):
+                if isinstance(side, list):
+                    dois[ref_id] = frozenset(
+                        {str(d).lower() for d in side if str(d).strip()}
+                    )
+        for review in store.reviews_for(row[0], row[1], conn=c):
+            decision = _parse_note(review.note)
+            if decision is not None:
+                if (
+                    review.verdict == "approved"
+                    and decision.get("resolves") == review_id
+                    and decision.get("outcome") == "applied"
+                ):
+                    add_identity(decision.get("identity"))
+                continue
+            if review.actor != CONSUMER_ACTOR or review.verdict != "proposed":
+                continue
+            try:
+                hold = json.loads(review.note or "").get("garden_review")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if (
+                isinstance(hold, dict)
+                and hold.get("proposal") == review_id
+                and hold.get("held") not in (None, "", "apply_refused")
+            ):
+                add_identity(hold.get("identity"))
+        return RulingEvidence(
+            positive=frozenset(positive),
+            titles=titles,
+            dois=dois,
+        )
+
+    if conn is not None:
+        return _do(conn)
+    with store.pool.connection() as c:
+        return _do(c)
+
+
+def record_merge_reapply(
+    store: Store,
+    review_id: int,
+    *,
+    actor: str,
+    extra: dict[str, Any],
+    conn: Any,
+) -> Any:
+    """Append a verdict only if the latest application has been reversed.
+
+    The apply transaction holds both endpoint locks. Undo clears the
+    loser's merge record and revives it under those same locks.
+    """
+    applied = _applied_merge_decision(store, review_id, conn=conn)
+    if applied is None:
+        return None
+    prop, decision = applied
+    loser, winner = extra["loser"], extra["winner"]
+    # The applied direction can differ from the proposed one — the body
+    # reversal keeps the fuller copy — so the pair is compared as a set.
+    if (
+        prop.target_kind != "ref"
+        or prop.target_id not in (loser, winner)
+        or {prop.payload.get("loser"), prop.payload.get("winner")} != {loser, winner}
+        or {decision.get("loser"), decision.get("winner")} != {loser, winner}
+    ):
+        return None
+    rows = conn.execute(
+        "SELECT retired_at, meta ? 'garden_merge', meta ? 'superseded_by' "
+        "FROM refs WHERE ref_id = ANY(%s)",
+        ([loser, winner],),
+    ).fetchall()
+    if len(rows) != 2 or any(
+        retired is not None or merged or redirected
+        for retired, merged, redirected in rows
+    ):
+        return None
+    body = {"garden": {**extra, "v": 1, "key": prop.key, "resolves": review_id}}
+    return store.record_target_review(
+        prop.target_kind,
+        prop.target_id,
+        actor=actor,
+        verdict="approved",
+        version=GARDEN_VERSION,
+        note=json.dumps(body, ensure_ascii=False, sort_keys=True),
+        conn=conn,
+    )
 
 
 def _annotate_tombstones(
@@ -884,6 +1127,7 @@ class MergeLedgerEntry:
     merge_id: str | None  # garden.applied — the merge record's id
     loser_id: int | None  # garden.loser on the approved row
     winner_id: int | None  # garden.winner on the approved row
+    outcome: str | None  # garden.outcome — 'applied' | 'already_merged'
     undone: bool
     current: bool  # the proposal row's content_sha still matches
 
@@ -910,8 +1154,13 @@ def merge_ledger(
     decides, and a terminal row pairs with the ``proposed`` row it
     resolves — but keeps merge keys in every state (pending, approved,
     rejected), not just pending. ``merge_id`` / ``loser_id`` /
-    ``winner_id`` come from the approved row's ``garden`` extras
-    (``resolve_proposal``'s ``extra`` on the apply path).
+    ``winner_id`` / ``outcome`` come from the approved row's ``garden``
+    extras (``resolve_proposal``'s ``extra`` on the apply path).
+    ``outcome`` is ``'applied'`` for a real merge — its pair is the
+    applied direction, which the body reversal can flip from the
+    proposal's — and ``'already_merged'`` for a close that found both
+    refs already resolving to one live survivor (gr815299): its pair is
+    the proposed one and names the review's endpoints, not a merge.
 
     ``undone`` asks the loser ref whether it still carries
     ``meta.garden_merge`` for this merge — ``undo_merge`` clears that
@@ -928,7 +1177,7 @@ def merge_ledger(
             "                target_id), false) AS current "
             "  FROM reviews WHERE note LIKE %s "
             "   AND NOT (actor = %s AND verdict = 'rejected' AND note LIKE %s) "
-            " ORDER BY at DESC, review_id DESC LIMIT %s",
+            " ORDER BY review_id DESC LIMIT %s",
             ('%"garden"%', GARDEN_ACTOR, '%"proposer_reject": true%', limit * 8),
         ).fetchall()
 
@@ -1031,6 +1280,11 @@ def merge_ledger(
                 merge_id=None if merge_id is None else str(merge_id),
                 loser_id=loser,
                 winner_id=winner,
+                outcome=(
+                    str(term_g["outcome"])
+                    if term_g.get("outcome") is not None
+                    else None
+                ),
                 undone=undone,
                 current=bool(prop_row[9]),
             )

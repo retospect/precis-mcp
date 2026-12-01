@@ -67,7 +67,10 @@ DIGEST_TAG = "garden-digest"
 #: gate's ambiguous pairs. ``apply_error``/``unresolved``/explicit-apply
 #: holds name a repair or an explicit door instead — they stay out of
 #: the digest and keep their ``precis garden proposals`` next step.
-DECISION_HOLDS: frozenset[str] = frozenset({"human", *HOLD_REASONS})
+#: ``apply_refused`` is the hold a *ruled* merge leaves when its apply
+#: door refused (gr815299): the ruling stands, so it stays accept-able
+#: (fix the evidence and retry, or reject retryably).
+DECISION_HOLDS: frozenset[str] = frozenset({"human", "apply_refused", *HOLD_REASONS})
 
 #: The digest appears at most once in this window — Claude's default
 #: from the ruling: when there is something in it, at most daily.

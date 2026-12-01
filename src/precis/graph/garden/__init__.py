@@ -118,7 +118,8 @@ trust acts retain the original model string.
    ``precis garden stats``; humans still decide those proposals.
 5. The consumer (:mod:`precis.graph.garden.consumer`, gr506044) applies
    dangling-edge prunes after each tick. Opus rejections record terminal
-   reason codes; merge and relink approvals use undoable apply doors (gr507641).
+   reason codes; merge and relink approvals use undoable apply doors
+   (gr507641), and ruled paper merges recheck live evidence (:mod:`.apply`).
    With ``PRECIS_GARDEN_MEMORY_APPLY`` enabled, memory rewrite/supersede/retire/split
    proposals from ``dangling_mention``, ``anchor_rot``, ``grab_bag``,
    ``griped`` and ``thread_shape`` share this review budget. Eligibility and

@@ -1691,7 +1691,11 @@ class JobHandler(NumericRefHandler):
         ``precis garden review`` applies — proposal text plus the
         terminal verdict (``applied`` carries the merge record id, and
         ``undone`` reflects whether the loser still holds its
-        ``meta.garden_merge`` record).
+        ``meta.garden_merge`` record). An ``already_merged`` outcome is
+        a close, not a merge: the pair renders ``↔`` — its endpoints
+        already resolve to one live ref — and the state names the
+        closure instead of implying a direction that was never applied
+        (gr815299, review td816400).
         """
         params = dict(parse_qsl(query_string, keep_blank_values=True))
         if set(params) - {"since"}:
@@ -1771,9 +1775,12 @@ class JobHandler(NumericRefHandler):
             loser_h = _h(loser, e.target_kind)
             winner_h = _h(winner, e.target_kind)
             state = e.verdict + (" — undone" if e.undone else "")
+            if e.outcome not in (None, "applied"):
+                state += f" — closed: {e.outcome.replace('_', ' ')}"
+            arrow = "↔" if e.outcome == "already_merged" else "→"
             lines.append("")
             lines.append(f"## {e.merge_id or f'proposal {e.review_id}'} — {state}")
-            lines.append(f"  {loser_h} → {winner_h}")
+            lines.append(f"  {loser_h} {arrow} {winner_h}")
             when = f"  proposed {_z(e.proposed_at)}"
             if e.decided_at is not None:
                 when += f" · decided {_z(e.decided_at)}"
@@ -5163,8 +5170,10 @@ class JobHandler(NumericRefHandler):
         terminal ``rejected`` review row
         (:func:`resolve_proposal`) with the caller's actor and reason,
         and keeps the CLI's retryable marker when the proposal sits on
-        an ``apply_error``/``unresolved`` consumer hold (rejecting there
-        re-opens the key for a fresh proposal once the error is fixed).
+        an ``apply_error``/``unresolved``/``apply_refused`` hold
+        (rejecting there re-opens the key for a fresh proposal once the
+        held error is fixed; ``apply_refused`` is what a refused ruled
+        merge leaves — the ruling stands, the key re-opens, gr815299).
         Mints no job row — every mint kwarg is refused. The write is one
         append-only ``reviews`` row and nothing else; apply and undo
         stay operator-held because they repoint the live graph.
@@ -5201,7 +5210,7 @@ class JobHandler(NumericRefHandler):
         actor = (ctx.actor if ctx else None) or current_background_actor() or "agent"
         hold = proposal_holds(self.store, [rid]).get(rid, {})
         extra: dict[str, Any] = {"why": reason_s}
-        if hold.get("held") in {"apply_error", "unresolved"}:
+        if hold.get("held") in {"apply_error", "unresolved", "apply_refused"}:
             extra.update({"reason": hold["held"], "retryable": True})
         row = resolve_proposal(
             self.store, rid, actor=actor, verdict="rejected", extra=extra

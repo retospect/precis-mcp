@@ -26,8 +26,13 @@ acts:
 * ``precis garden accept <review_id> [--why …]`` — rule on one held
   decision proposal from the held-proposal digest (gr739890): records
   the human ruling that alone lets an apply door touch a human-origin
-  or considered node, then runs the proposal's apply door. Rejecting
-  instead closes the proposal.
+  or considered node, then runs the proposal's apply door. A ruled
+  paper merge re-checks the identity evidence live rather than the
+  stored sha pins, so later content drift does not stale it, and a
+  pair already folded into one survivor closes as ``already_merged``
+  (gr815299). A review whose merge ``undo`` reversed accepts again —
+  the pair re-applies under a fresh verdict row, the ruling preserved
+  (gr815299). Rejecting instead closes the proposal.
 * ``precis garden restore <slug-or-id>`` — revive a superseded paper
   without reversing migrated content. This operator-only CLI resolves the
   original row, bypassing redirects; garden merges must use ``undo`` so
@@ -43,7 +48,9 @@ acts:
 
 Non-merge proposals get ``precis garden reject <review_id>`` to retire
 them from the queue without an apply. Rejecting an ``apply_error`` hold
-reopens its key for a fresh proposal after the error is fixed.
+reopens its key for a fresh proposal after the error is fixed; the
+``apply_refused`` hold a refused ruled merge leaves rejects the same
+way — the ruling stands, the key re-opens (gr815299).
 """
 
 from __future__ import annotations
@@ -256,6 +263,7 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
     from precis.graph.garden.consumer import decision_record
     from precis.graph.garden.digest import DECISION_HOLDS
     from precis.graph.garden.proposals import (
+        applied_merge_proposal,
         pending_proposal,
         proposal_holds,
         record_human_ruling,
@@ -263,22 +271,63 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
 
     review_id = int(args.review_id)
     prop = pending_proposal(store, review_id)
+    retry = False
     if prop is None:
-        print(
-            f"no pending garden proposal review_id={review_id}",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-    hold = proposal_holds(store, [review_id]).get(review_id, {})
-    if hold.get("held") not in DECISION_HOLDS:
-        print(
-            f"review {review_id} is held as {hold.get('held')!r} — accept rules "
-            "decision holds only (human protection, paper identity); use "
-            f"`precis garden apply {review_id}` or "
-            f"`precis garden reject {review_id}` instead",
-            file=sys.stderr,
-        )
-        sys.exit(2)
+        # The merge may have been applied and later undone: undo_merge
+        # restores the refs but leaves the terminal verdict, so the
+        # review no longer reads pending. Accepting it again re-applies
+        # the pair — a fresh ruling and verdict row, the originals
+        # untouched (gr815299).
+        prop = applied_merge_proposal(store, review_id)
+        if prop is None:
+            print(
+                f"review {review_id} is neither pending nor the latest applied merge; "
+                "check `precis garden proposals` for a newer pending review",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        retry = True
+    if retry:
+        if prop.payload.get("kind") != "paper":
+            # The retry door re-checks paper identity evidence; a
+            # non-paper pair has no evidence check to re-run, so the
+            # retry would skip the sha pins and the live duplicate
+            # check it cannot replace (review td816400).
+            print(
+                f"review {review_id}'s undone merge is not a paper pair — "
+                "the retry re-checks paper identity evidence only; "
+                "re-propose the merge and rule on the fresh review",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        rl, rw = prop.payload.get("loser"), prop.payload.get("winner")
+        try:
+            done = (
+                isinstance(rl, int)
+                and isinstance(rw, int)
+                and doors.merge_already_done(store, rl, rw)
+            )
+        except doors.MergeRefused as exc:
+            print(f"garden: {exc}", file=sys.stderr)
+            sys.exit(2)
+        if done:
+            print(
+                f"review {review_id} is already applied — refs {rl} and {rw} "
+                "resolve to one live ref; `precis garden undo <merge_id>` "
+                "first if the merge was wrong"
+            )
+            return
+    else:
+        hold = proposal_holds(store, [review_id]).get(review_id, {})
+        if hold.get("held") not in DECISION_HOLDS:
+            print(
+                f"review {review_id} is held as {hold.get('held')!r} — accept rules "
+                "decision holds only (human protection, paper identity); use "
+                f"`precis garden apply {review_id}` or "
+                f"`precis garden reject {review_id}` instead",
+                file=sys.stderr,
+            )
+            sys.exit(2)
     actor = _actor(args)
     why = args.why or "accepted from the held-proposal digest"
     record_human_ruling(store, prop, actor=actor, why=why)
@@ -361,6 +410,30 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
                     file=sys.stderr,
                 )
                 sys.exit(2)
+            if retry:
+                remerged = doors.apply_merge(
+                    store,
+                    loser,
+                    winner,
+                    actor=actor,
+                    review_id=review_id,
+                    human_ruling=True,
+                    reapply=True,
+                    verdict_extra=extra,
+                )
+                if isinstance(remerged, doors.AlreadyMerged):
+                    print(
+                        f"review {review_id} closed: refs {loser} and {winner} "
+                        "already resolve to one live ref"
+                    )
+                    return
+                print(
+                    f"re-merged ref {remerged.loser} into {remerged.winner} "
+                    f"({remerged.merge_id}) — the earlier merge was undone; "
+                    f"{len(remerged.links)} edge(s) replayed; "
+                    f"`precis garden undo {remerged.merge_id}` reverses"
+                )
+                return
             merged = doors.apply_merge(
                 store,
                 loser,
@@ -368,9 +441,21 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
                 actor=actor,
                 review_id=review_id,
                 # A human ruling decides the identity question — the paper
-                # gate does not re-refuse a pair Reto accepted (gr739890).
+                # gate does not re-refuse a pair Reto accepted (gr739890),
+                # and later content drift does not stale it: the apply
+                # door re-checks the ruling's evidence live instead
+                # (gr815299). The already-merged close is decided under
+                # the same endpoint locks as the apply.
+                human_ruling=True,
+                close_if_merged=True,
                 verdict_extra=extra,
             )
+            if isinstance(merged, doors.AlreadyMerged):
+                print(
+                    f"review {review_id} closed: refs {loser} and {winner} "
+                    "already resolve to one live ref"
+                )
+                return
             _print_merge(merged)
             return
         print(
@@ -381,10 +466,40 @@ def _accept(args: argparse.Namespace, store: Store) -> None:
         )
         sys.exit(2)
     except (doors.MergeRefused, BadInput, NotFound) as exc:
-        # The ruling stays on the ledger — it names this proposal only —
-        # but the proposal is still pending: the refusal says why.
+        hint = (
+            f" next: inspect the pair and any newer review in `precis garden proposals`; "
+            f"after resolving the refusal, retry `precis garden accept {review_id}`."
+            if retry and not exc.next
+            else ""
+        )
+        if isinstance(exc, doors.MergeRefused) and not retry and prop.action == "merge":
+            # The ruled apply refused — leave the refusal visible as the
+            # proposal's newest hold (``apply_refused``), so the pending
+            # view names why it still waits and `garden reject` records
+            # a retryable rejection instead of closing the key for good.
+            from precis.graph.garden.consumer import _hold_for_human
+
+            _hold_for_human(
+                store,
+                prop,
+                reason="apply_refused",
+                why=f"the ruled merge apply refused ({exc.reason}): {exc.why}",
+                identity=exc.detail if isinstance(exc.detail, dict) else None,
+                apply=(
+                    exc.next
+                    if isinstance(exc.next, str)
+                    else f"`precis garden reject {review_id}` — recorded "
+                    "retryable, the merge key re-opens for a fresh proposal"
+                ),
+            )
+            if not exc.next:
+                hint += (
+                    f" next: `precis garden reject {review_id}` closes the "
+                    "pending review — the rejection is recorded retryable, "
+                    "so the merge key re-opens for a fresh proposal"
+                )
         print(
-            f"garden: ruling recorded but apply refused on review {review_id}: {exc}",
+            f"garden: ruling recorded but apply refused on review {review_id}: {exc}{hint}",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -397,7 +512,7 @@ def _reject(args: argparse.Namespace, store: Store) -> None:
     hold = proposal_holds(store, [review_id]).get(review_id, {})
     extra = (
         {"reason": hold["held"], "retryable": True}
-        if hold.get("held") in {"apply_error", "unresolved"}
+        if hold.get("held") in {"apply_error", "unresolved", "apply_refused"}
         else None
     )
     row = resolve_proposal(

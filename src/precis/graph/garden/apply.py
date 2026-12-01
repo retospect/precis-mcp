@@ -88,6 +88,14 @@ split undo replay edges verbatim, so their transient delete bypasses
 ``store.delete_links`` (``_delete_replay_links``) — an explicit
 withdrawal stamp would leave a live ``considered`` edge over dead
 history, excluding while a later cascade queued nothing.
+
+A human-ruled paper merge (gr815299) rechecks the current identity
+evidence under the endpoint locks — the evidence kinds and the recorded
+title and DOI values themselves, so body-only drift still applies while
+wholesale evidence replacement refuses (review td816400).
+The merge ledger serializes verdict and proposal writes by key without
+locking refs needed by link replay. Already-merged closes read both
+supersede chains in one snapshot while holding the endpoints.
 """
 
 from __future__ import annotations
@@ -98,7 +106,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import numpy as np
 from psycopg.types.json import Jsonb
@@ -120,6 +128,7 @@ from precis.store.revision_context import (
 )
 
 if TYPE_CHECKING:
+    from precis.graph.garden.proposals import RulingEvidence
     from precis.store.store import Store
     from precis.store.types import Relation
 
@@ -154,55 +163,106 @@ class MergeRefused(BadInput):
         self.detail = detail
 
 
+def _locked_merge_proposal(
+    conn: Any, review_id: int, loser_id: int, winner_id: int, *, ruled: bool
+) -> tuple[dict[str, Any], bool]:
+    """Bind the review to the locked pair before checking or closing it."""
+    from precis.graph.garden.proposals import GARDEN_ACTOR, _lock_merge_key, _parse_note
+
+    row = conn.execute(
+        "SELECT target_kind, target_id, note, "
+        "  content_sha = precis_target_sha(target_kind, target_id) "
+        "FROM reviews WHERE review_id = %s AND actor = %s AND verdict = 'proposed'",
+        (review_id, GARDEN_ACTOR),
+    ).fetchone()
+    if row is None:
+        raise NotFound(
+            f"no garden proposal review_id={review_id}",
+            next="check `precis garden proposals` for the review id",
+        )
+    target_kind, target_id, note, current = row
+    garden = _parse_note(note) or {}
+    payload = garden.get("payload")
+    key = garden.get("key")
+    if (
+        target_kind != "ref"
+        or target_id not in (loser_id, winner_id)
+        or garden.get("action") != "merge"
+        or not isinstance(key, str)
+        or not key
+        or not isinstance(payload, dict)
+        or (payload.get("loser"), payload.get("winner"))
+        not in (
+            (loser_id, winner_id),
+            (winner_id, loser_id),
+        )
+    ):
+        raise MergeRefused(
+            "proposal_mismatch",
+            f"review {review_id} does not propose merging these refs",
+        )
+    if ruled and not human_ruled(conn, target_id, review_id):
+        raise MergeRefused(
+            "ruling_required",
+            f"review {review_id} has no recorded human ruling",
+            next=f"use `precis garden accept {review_id}` to record the ruling",
+        )
+    _lock_merge_key(conn, target_kind, target_id, key)
+    return garden, bool(current)
+
+
 def _check_reviewed_merge(
-    store: Store, conn: Any, review_id: int, loser_id: int, winner_id: int
+    store: Store,
+    conn: Any,
+    garden: dict[str, Any],
+    current: bool,
+    loser_id: int,
+    winner_id: int,
+    *,
+    human_ruling: bool = False,
 ) -> None:
     """Re-verify the proposal being applied, inside the apply
     transaction while the endpoint locks are held (the reviewer's
     finding: the verdict judged pinned state, so a merge may not write
-    over drift). Refusal raises :class:`MergeRefused`; a ``review_id``
-    naming no garden proposal returns — ``resolve_proposal`` owns the
-    not-a-proposal ``NotFound``.
+    over drift). Refusal raises :class:`MergeRefused`.
 
     Checks: the proposal row is still ``current`` on the target; both
     endpoints' ``payload.shas`` pins still hold (a proposal without
     them cannot be verified and refuses ``stale``); a ``dup_pair``
-    merge still clears :func:`~.candidates.dup_pair_qualifies` live."""
-    row = conn.execute(
-        "SELECT note, "
-        "  content_sha = precis_target_sha(target_kind, target_id) "
-        "FROM reviews WHERE review_id = %s",
-        (review_id,),
-    ).fetchone()
-    if row is None:
-        return
-    try:
-        g = (json.loads(row[0] or "") or {}).get("garden") or {}
-    except (TypeError, ValueError):
-        g = {}
-    if not g.get("key"):
-        return  # not a garden proposal — resolve_proposal will refuse it
-    if not row[1]:
+    merge still clears :func:`~.candidates.dup_pair_qualifies` live.
+
+    ``human_ruling`` (gr815299): a human ruling answers the identity
+    question, which a later body fetch does not touch — so for a paper
+    pair under one the sha pins and the target sha are not compared
+    (they move on any content change); the live evidence re-check runs
+    in :func:`_recheck_ruled_evidence` instead. Non-paper merges keep
+    the pin comparison: no identity gate exists to re-check their
+    evidence."""
+    live = conn.execute(
+        "SELECT ref_id, kind, precis_target_sha('ref', ref_id) "
+        "FROM refs WHERE ref_id = ANY(%s)",
+        ([loser_id, winner_id],),
+    ).fetchall()
+    now = {int(r[0]): (str(r[1]), str(r[2])) for r in live if r[2] is not None}
+    if winner_id not in now:
+        raise MergeRefused("target_gone", "the winner no longer exists")
+    if loser_id not in now:
+        raise MergeRefused("target_gone", "the loser no longer exists")
+    if human_ruling and now[loser_id][0] == "paper" and now[winner_id][0] == "paper":
+        return  # the ruling's evidence re-check replaced the pin comparison
+    if not current:
         raise MergeRefused("stale", "the target changed since the proposal")
-    payload = g.get("payload") or {}
+    payload = garden.get("payload") or {}
     shas = payload.get("shas") or {}
     if str(loser_id) not in shas or str(winner_id) not in shas:
         raise MergeRefused(
             "stale", "the proposal carries no endpoint sha pins to verify"
         )
-    live = conn.execute(
-        "SELECT ref_id, precis_target_sha('ref', ref_id) "
-        "FROM refs WHERE ref_id = ANY(%s)",
-        ([loser_id, winner_id],),
-    ).fetchall()
-    now = {int(r[0]): str(r[1]) for r in live if r[1] is not None}
-    if winner_id not in now:
-        raise MergeRefused("target_gone", "the winner no longer exists")
-    if shas[str(winner_id)] != now[winner_id]:
+    if shas[str(winner_id)] != now[winner_id][1]:
         raise MergeRefused("stale", "the winner changed since the proposal")
-    if loser_id not in now or shas[str(loser_id)] != now[loser_id]:
+    if shas[str(loser_id)] != now[loser_id][1]:
         raise MergeRefused("stale", "the loser changed since the proposal")
-    if str(g.get("detector") or "") == "dup_pair":
+    if str(garden.get("detector") or "") == "dup_pair":
         from precis.graph.garden.candidates import dup_pair_qualifies
 
         fail = dup_pair_qualifies(store, loser_id, winner_id)
@@ -211,6 +271,185 @@ def _check_reviewed_merge(
                 "apply_refused",
                 f"the pair no longer meets the dup floor: {fail}",
             )
+
+
+def _evidence_next(review_id: int | None, *, reapply: bool) -> str:
+    """The recovery step printed after a ruled apply's evidence re-check
+    refused. A pending review's ``reject`` is recorded ``retryable``
+    (``garden._reject`` marks ``apply_refused`` holds so), so the merge
+    key re-opens for a fresh proposal — the ruling stands but this
+    proposal is done; fixing the recorded evidence and retrying
+    ``accept`` applies this one."""
+    if reapply:
+        return (
+            "inspect the current paper metadata and fetch history; "
+            f"after correcting the evidence, retry `precis garden accept {review_id}`, "
+            "or leave the merge undone"
+        )
+    if review_id is None:
+        return "inspect the current paper metadata and fetch history"
+    return (
+        f"`precis garden reject {review_id}` closes the pending review — "
+        "the rejection is recorded retryable, so the merge key re-opens "
+        "for a fresh proposal; or correct the recorded evidence and "
+        f"retry `precis garden accept {review_id}`"
+    )
+
+
+def _norm_title(title: str) -> str:
+    """Python twin of :func:`~.candidates._norm_title_sql` — the key a
+    recorded title compares under."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", title.lower()).split())
+
+
+def _pin_recorded_values(
+    conn: Any,
+    loser_id: int,
+    winner_id: int,
+    recorded: RulingEvidence,
+    detail: dict[str, Any],
+    next_step: str,
+) -> None:
+    """Refuse when the live pair no longer carries the recorded values.
+
+    Each endpoint's title must still normalize to the title the ruling
+    answered and still carry the DOI values recorded for it — body-only
+    drift (a fetch adding chunks) moves neither, so the gr815299 ruling
+    still applies; wholesale replacement (both titles swapped for a new
+    matching pair, the sole recorded DOI exchanged) changes the papers
+    under the ruling and refuses (review td816400). Endpoints with no
+    recorded title or DOIs (a stub at proposal time) are not pinned — a
+    first title or identifier arriving later is enrichment, not
+    replacement. Recorded values added to, never removed, still hold."""
+    rows = conn.execute(
+        "SELECT r.ref_id, r.title, "
+        "  ARRAY(SELECT lower(i.id_value) FROM ref_identifiers i "
+        "        WHERE i.ref_id = r.ref_id AND i.id_kind = 'doi') "
+        "FROM refs r WHERE r.ref_id = ANY(%s)",
+        ([loser_id, winner_id],),
+    ).fetchall()
+    live = {int(r[0]): (str(r[1] or ""), {str(d) for d in (r[2] or ())}) for r in rows}
+    replaced: list[str] = []
+    for ref_id, recorded_title in recorded.titles.items():
+        if not recorded_title or ref_id not in live:
+            continue
+        if _norm_title(recorded_title) != _norm_title(live[ref_id][0]):
+            replaced.append(f"ref {ref_id}'s title")
+    for ref_id, recorded_dois in recorded.dois.items():
+        if ref_id not in live:
+            continue
+        gone = sorted(set(recorded_dois) - live[ref_id][1])
+        if gone:
+            replaced.append(f"ref {ref_id}'s DOI(s) {', '.join(gone)}")
+    if replaced:
+        raise MergeRefused(
+            "evidence_changed",
+            "the recorded identity evidence was replaced: " + "; ".join(replaced),
+            detail,
+            next=next_step,
+        )
+
+
+def _recheck_ruled_evidence(
+    store: Store,
+    conn: Any,
+    loser_id: int,
+    winner_id: int,
+    *,
+    review_id: int | None,
+    recorded: RulingEvidence | None,
+    reapply: bool,
+) -> dict[str, Any]:
+    """Recheck the recorded positive evidence or title-based compatibility.
+
+    The evidence kinds must still hold live, and the recorded values
+    themselves — each endpoint's title and DOIs — must be the ones the
+    ruling answered: a body-only fetch changes neither, while replacing
+    both titles with a new matching pair or swapping the sole recorded
+    DOI changes the papers under the ruling without changing the
+    evidence kinds (review td816400)."""
+    from precis.graph.garden.candidates import (
+        PAPER_MIN_TITLE_CHARS,
+        _first_surname,
+        _norm_title_sql,
+        _paper_metadata_conflict,
+    )
+    from precis.graph.garden.paper_gate import (
+        TEXT_OVERLAP_MIN,
+        paper_identity,
+        text_overlap,
+    )
+
+    ident = paper_identity(store, loser_id, winner_id, conn=conn)
+    next_step = _evidence_next(review_id, reapply=reapply)
+    if ident.refused is not None:
+        raise MergeRefused(
+            str(ident.refused), ident.why, ident.as_meta(), next=next_step
+        )
+
+    positive = recorded.positive if recorded is not None else frozenset()
+    missing = set(positive).difference(ident.positive)
+    # The gate skips text comparison when it finds a shared DOI or PDF.
+    if "text_overlap" in missing and ident.positive:
+        ident.text_overlap, ident.shingles = text_overlap(conn, loser_id, winner_id)
+        if ident.text_overlap is not None and ident.text_overlap >= TEXT_OVERLAP_MIN:
+            ident.positive.append("text_overlap")
+            missing.remove("text_overlap")
+    if missing:
+        raise MergeRefused(
+            "evidence_changed",
+            f"the ruling's identity evidence no longer holds: {sorted(missing)}",
+            ident.as_meta(),
+            next=next_step,
+        )
+    if recorded is not None and (recorded.titles or recorded.dois):
+        _pin_recorded_values(
+            conn, loser_id, winner_id, recorded, ident.as_meta(), next_step
+        )
+    if positive or (recorded is None and ident.positive):
+        return ident.as_meta()
+
+    norm = _norm_title_sql("r.title")
+    left, right = conn.execute(
+        f"SELECT {norm}, r.year, r.authors, "
+        "  ARRAY(SELECT lower(i.id_value) FROM ref_identifiers i "
+        "        WHERE i.ref_id = r.ref_id AND i.id_kind = 'doi') "
+        "FROM refs r WHERE r.ref_id = ANY(%s)",
+        ([loser_id, winner_id],),
+    ).fetchall()
+    title, year, authors, dois = left
+    other_title, other_year, other_authors, other_dois = right
+    conflict: str | None
+    if not title or title != other_title or len(title) < PAPER_MIN_TITLE_CHARS:
+        conflict = "the papers no longer share a qualifying normalized title"
+    else:
+        conflict = _paper_metadata_conflict(
+            (year, other_year),
+            (_first_surname(authors), _first_surname(other_authors)),
+            (set(dois), set(other_dois)),
+        )
+    if conflict:
+        raise MergeRefused(
+            "evidence_changed", conflict, ident.as_meta(), next=next_step
+        )
+    return ident.as_meta()
+
+
+def _lock_merge_pair(conn: Any, ref_ids: list[int]) -> list[Any]:
+    """Lock the pair's ``refs`` rows ``FOR UPDATE`` in one ascending
+    ``ref_id`` statement — the single order every merge door takes the
+    endpoint locks in. ``apply_merge``, ``undo_merge`` and
+    ``merge_already_done`` all go through it, so an apply racing an
+    undo on the same pair serializes on the lower id instead of
+    deadlocking (``undo_merge`` used to lock the loser first — the
+    higher id — while the apply held the winner, and neither could
+    finish; review td816400). Nothing else in these doors may take a
+    further ``refs`` row lock after this one."""
+    return conn.execute(
+        "SELECT ref_id, kind, title, meta, retired_at FROM refs "
+        "WHERE ref_id = ANY(%s) ORDER BY ref_id FOR UPDATE",
+        (sorted({int(r) for r in ref_ids}),),
+    ).fetchall()
 
 
 def _live_consideration_count(conn: Any, ref_ids: list[int]) -> int:
@@ -226,6 +465,60 @@ def _live_consideration_count(conn: Any, ref_ids: list[int]) -> int:
         {"r": ref_ids},
     ).fetchone()
     return int(row[0]) if row else 0
+
+
+def merge_already_done(
+    store: Store, loser_id: int, winner_id: int, *, conn: Any = None
+) -> bool:
+    """Check both supersede chains in one statement snapshot.
+
+    Hold the endpoints through any verdict write. Read later hops without
+    row locks so the walk cannot invert the merge pair's lock order.
+    """
+    from precis.utils import handle_registry
+
+    codes = {}
+    for kind in handle_registry.record_kinds():
+        code = handle_registry.code_for_kind(kind)
+        if handle_registry.parse(f"{code}1") == (kind, False, 1):
+            codes[code] = kind
+    record_codes = Jsonb(codes)
+
+    def _do(c: Any) -> bool:
+        _lock_merge_pair(c, [loser_id, winner_id])
+        row = c.execute(
+            """
+            WITH RECURSIVE chain AS (
+                SELECT r.ref_id AS origin, r.ref_id, r.retired_at, r.meta, 1 AS depth
+                FROM refs r WHERE r.ref_id = ANY(%(pair)s)
+                UNION ALL
+                SELECT c.origin, r.ref_id, r.retired_at, r.meta, c.depth + 1
+                FROM chain c
+                CROSS JOIN LATERAL (
+                    SELECT lower(btrim(c.meta->>'superseded_by')) AS pointer
+                ) p
+                CROSS JOIN LATERAL (
+                    SELECT substring(p.pointer FROM '^(?:[a-z]{2}|[+])?0*([0-9]{1,19})$') AS digits,
+                           %(codes)s::jsonb ->> left(p.pointer, 2) AS expected_kind
+                ) hop
+                JOIN refs r ON r.ref_id = CASE
+                    WHEN hop.digits::numeric BETWEEN 1 AND 9223372036854775807
+                    THEN hop.digits::bigint END
+                WHERE c.retired_at IS NOT NULL AND c.depth < 8
+                  AND (p.pointer ~ '^[+0-9]'
+                       OR hop.expected_kind IN (r.kind, r.meta->>'converted_from_kind'))
+            )
+            SELECT count(DISTINCT origin) = 2 AND count(DISTINCT ref_id) = 1
+            FROM chain WHERE retired_at IS NULL
+            """,
+            {"pair": [loser_id, winner_id], "codes": record_codes},
+        ).fetchone()
+        return bool(row and row[0])
+
+    if conn is not None:
+        return _do(conn)
+    with store.tx() as c:
+        return _do(c)
 
 
 @dataclass(slots=True)
@@ -293,6 +586,54 @@ def _carry_short_paper_metadata(conn: Any, *, loser_id: int, winner_id: int) -> 
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AlreadyMerged:
+    """:func:`apply_merge`'s no-op result (gr815299): the pair already
+    resolves to one live ref — a merge applied since the proposal, in
+    either direction. The proposal closes as ``already_merged`` in the
+    same transaction that held the endpoint locks; nothing merged."""
+
+    loser: int
+    winner: int
+    review_id: int | None
+
+
+@overload
+def apply_merge(
+    store: Store,
+    loser_id: int,
+    winner_id: int,
+    *,
+    actor: str,
+    review_id: int | None = None,
+    merge_id: str | None = None,
+    model: str | None = None,
+    identity_gate: bool = False,
+    human_ruling: bool = False,
+    verdict_extra: dict[str, Any] | None = None,
+    close_if_merged: Literal[False] = False,
+    reapply: bool = False,
+) -> MergeRecord: ...
+
+
+@overload
+def apply_merge(
+    store: Store,
+    loser_id: int,
+    winner_id: int,
+    *,
+    actor: str,
+    review_id: int | None = None,
+    merge_id: str | None = None,
+    model: str | None = None,
+    identity_gate: bool = False,
+    human_ruling: bool = False,
+    verdict_extra: dict[str, Any] | None = None,
+    close_if_merged: Literal[True],
+    reapply: bool = False,
+) -> MergeRecord | AlreadyMerged: ...
+
+
 @trust_door("generated")
 def apply_merge(
     store: Store,
@@ -304,8 +645,11 @@ def apply_merge(
     merge_id: str | None = None,
     model: str | None = None,
     identity_gate: bool = False,
+    human_ruling: bool = False,
     verdict_extra: dict[str, Any] | None = None,
-) -> MergeRecord:
+    close_if_merged: bool = False,
+    reapply: bool = False,
+) -> MergeRecord | AlreadyMerged:
     """Apply an accepted merge: loser folds into winner, links repoint.
 
     Caller-facing contract (the AC4 door): raises :class:`BadInput` /
@@ -323,6 +667,27 @@ def apply_merge(
     clear :func:`~precis.graph.garden.paper_gate.paper_identity` inside
     the transaction, else :class:`MergeRefused` with the gate's reason
     (gr512125). A human applying by hand is not gated.
+    ``human_ruling`` (``garden accept``) scopes the pin skip to a paper
+    pair and re-checks the evidence the ruling answered live
+    (:func:`_recheck_ruled_evidence`, gr815299): refusals refuse, the
+    recorded positive evidence must still hold — kinds and the recorded
+    title and DOI values, so replacing both titles or the sole recorded
+    DOI refuses while body-only drift does not — and title-only
+    evidence must survive. The proposal, holds and applied verdicts
+    supply the recorded evidence.
+
+    ``close_if_merged`` (``garden accept`` on a merge proposal): the
+    already-merged decision is made here, under the same endpoint locks
+    as the apply — a merge raced in between a separate check and this
+    door could otherwise retire an endpoint and leave the review pending
+    again. When both refs already resolve to one live ref the proposal
+    closes as ``already_merged`` in this transaction and the no-op
+    :class:`AlreadyMerged` comes back. ``reapply`` (``garden accept`` on
+    a review whose merge ``undo_merge`` reversed): the proposal is
+    already decided, so the terminal verdict is appended by
+    :func:`~.proposals.record_merge_reapply` instead of
+    :func:`~.proposals.resolve_proposal`, in the same transaction as the
+    merge; the original ruling and verdict stay on the ledger.
 
     A paper loser's body and PDF move to a winner that lacks them
     (gr548654, dedup's ``_move_body_to_survivor`` → ``move_body``) inside
@@ -339,14 +704,54 @@ def apply_merge(
     """
     if loser_id == winner_id:
         raise BadInput("merge needs two distinct refs")
+    if (human_ruling or reapply or close_if_merged) and (
+        review_id is None or not human_ruling
+    ):
+        raise MergeRefused(
+            "ruling_required",
+            "this merge requires a proposal with a recorded human ruling",
+        )
     with store.tx() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, kind, title, meta, retired_at FROM refs "
-            "WHERE ref_id = ANY(%s) ORDER BY ref_id FOR UPDATE",
-            ([loser_id, winner_id],),
-        ).fetchall()
+        rows = _lock_merge_pair(conn, [loser_id, winner_id])
         refs = {row[0]: row for row in rows}
         loser, winner = refs.get(loser_id), refs.get(winner_id)
+        proposal, current = (
+            _locked_merge_proposal(
+                conn, review_id, loser_id, winner_id, ruled=human_ruling
+            )
+            if review_id is not None
+            else ({}, False)
+        )
+        # The close-or-apply decision shares the endpoint locks (review
+        # td816400): nothing can retire an endpoint between this check
+        # and the merge below.
+        if (
+            close_if_merged
+            and review_id is not None
+            and merge_already_done(store, loser_id, winner_id, conn=conn)
+        ):
+            from precis.graph.garden.proposals import resolve_proposal
+
+            resolved = resolve_proposal(
+                store,
+                review_id,
+                actor=actor,
+                verdict="approved",
+                model=model,
+                extra={
+                    **(verdict_extra or {}),
+                    "outcome": "already_merged",
+                    "loser": loser_id,
+                    "winner": winner_id,
+                },
+                conn=conn,
+            )
+            if resolved is None:
+                raise NotFound(
+                    f"no pending garden proposal review_id={review_id} "
+                    "(already decided, or not a garden row)"
+                )
+            return AlreadyMerged(loser=loser_id, winner=winner_id, review_id=review_id)
         if loser is None:
             raise NotFound(f"loser ref {loser_id} does not exist")
         if winner is None:
@@ -365,6 +770,17 @@ def apply_merge(
                 f"merge needs same-kind refs (loser is {loser_kind}, "
                 f"winner is {winner[1]})"
             )
+        # The retry re-checks paper identity evidence under the ruling's
+        # pin skip; a non-paper pair has no such check, so re-applying it
+        # would bypass the sha pins and the live duplicate floor with
+        # nothing to replace them (review td816400). Both live kinds are
+        # verified here, under the endpoint locks.
+        if reapply and loser_kind != "paper":
+            raise BadInput(
+                f"merge retry is a paper-pair door — the pair is "
+                f"{loser_kind}; re-propose the merge and rule on the "
+                "fresh review"
+            )
         proposed_loser, proposed_winner = loser_id, winner_id
         body_source: int | None = None
         body_chunks = 0
@@ -380,7 +796,9 @@ def apply_merge(
                 body_chunks = max(loser_chunks, winner_chunks)
 
         if merge_id is None:
-            stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+            # Microseconds keep a re-applied merge's id distinct from
+            # the undone application of the same pair in the same second.
+            stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}"
             merge_id = f"garden-merge:{loser_id}:{winner_id}:{stamp}"
 
         if loser_meta.get("superseded_by") is not None:
@@ -426,11 +844,75 @@ def apply_merge(
                 "ledger onto the canonical refs",
             )
 
-        # Pins and identity evidence describe the pair as proposed.
-        if review_id is not None:
+        # Optional proposal-marking: approve the garden row being applied.
+        # The deterministic re-check runs first, in this transaction, so
+        # a verdict written over since-changed state cannot apply. Then
+        # resolve BEFORE the mutation so the ledger sha matches the state
+        # the judge actually reviewed. resolve_proposal echoes the
+        # proposal's key so the read view folds the pair. The reapply
+        # path's proposal is already decided — its fresh terminal row is
+        # appended by record_merge_reapply instead. Pins and identity
+        # evidence describe the pair as proposed.
+        if review_id is not None and not reapply:
             _check_reviewed_merge(
-                store, conn, review_id, proposed_loser, proposed_winner
+                store,
+                conn,
+                proposal,
+                current,
+                proposed_loser,
+                proposed_winner,
+                human_ruling=human_ruling,
             )
+        if human_ruling and loser_kind == "paper":
+            from precis.graph.garden.proposals import ruling_evidence
+
+            recorded = (
+                ruling_evidence(store, review_id, conn=conn)
+                if review_id is not None
+                else None
+            )
+            if proposal.get("detector") == "dup_pair":
+                # A dup_pair proposal asked the duplicate question, not
+                # the paper-identity one — its titles may legitimately
+                # differ, so the paper gate would misread it as
+                # ``evidence_changed``. The live re-check is the same
+                # floor the pin path runs, plus the recorded-value pins
+                # the ruling answered when the proposal carried them.
+                from precis.graph.garden.candidates import dup_pair_qualifies
+
+                fail = dup_pair_qualifies(store, proposed_loser, proposed_winner)
+                if fail is not None:
+                    raise MergeRefused(
+                        "apply_refused",
+                        f"the pair no longer meets the dup floor: {fail}",
+                        next=_evidence_next(review_id, reapply=reapply),
+                    )
+                if recorded is not None and (recorded.titles or recorded.dois):
+                    _pin_recorded_values(
+                        conn,
+                        proposed_loser,
+                        proposed_winner,
+                        recorded,
+                        {"recheck": "dup_pair_qualifies"},
+                        _evidence_next(review_id, reapply=reapply),
+                    )
+                verdict_extra = {
+                    **(verdict_extra or {}),
+                    "identity": {"recheck": "dup_pair_qualifies"},
+                }
+            else:
+                verdict_extra = {
+                    **(verdict_extra or {}),
+                    "identity": _recheck_ruled_evidence(
+                        store,
+                        conn,
+                        proposed_loser,
+                        proposed_winner,
+                        review_id=review_id,
+                        recorded=recorded,
+                        reapply=reapply,
+                    ),
+                }
 
         if identity_gate and loser_kind == "paper":
             from precis.graph.garden.paper_gate import paper_identity
@@ -462,24 +944,47 @@ def apply_merge(
 
         # Resolve after checking the reviewed pair, before mutations change its pins.
         if review_id is not None:
-            from precis.graph.garden.proposals import resolve_proposal
+            if reapply:
+                from precis.graph.garden.proposals import record_merge_reapply
 
-            resolved = resolve_proposal(
-                store,
-                review_id,
-                actor=actor,
-                verdict="approved",
-                model=model,
-                extra={
-                    **(verdict_extra or {}),
-                    "outcome": "applied",
-                    "loser": loser_id,
-                    "winner": winner_id,
-                    "applied": merge_id,
-                },
-                conn=conn,
-            )
+                resolved = record_merge_reapply(
+                    store,
+                    review_id,
+                    actor=actor,
+                    extra={
+                        **(verdict_extra or {}),
+                        "outcome": "applied",
+                        "loser": loser_id,
+                        "winner": winner_id,
+                        "applied": merge_id,
+                    },
+                    conn=conn,
+                )
+            else:
+                from precis.graph.garden.proposals import resolve_proposal
+
+                resolved = resolve_proposal(
+                    store,
+                    review_id,
+                    actor=actor,
+                    verdict="approved",
+                    model=model,
+                    extra={
+                        **(verdict_extra or {}),
+                        "outcome": "applied",
+                        "loser": loser_id,
+                        "winner": winner_id,
+                        "applied": merge_id,
+                    },
+                    conn=conn,
+                )
             if resolved is None:
+                if reapply:
+                    raise MergeRefused(
+                        "retry_changed",
+                        "the latest applied decision or its reversal could not be verified",
+                        next="inspect `precis garden proposals` for a newer pending review",
+                    )
                 raise NotFound(
                     f"no pending garden proposal review_id={review_id} "
                     "(already decided, or not a garden row)"
@@ -893,6 +1398,12 @@ def undo_merge(store: Store, merge_id: str) -> dict[str, int]:
     merge's own row carries everything the replay needs.
     """
     with store.tx() as conn:
+        # Unlocked probe names the pair; the ascending pair lock is the
+        # same one apply_merge takes, so an undo waits on the lower id
+        # holding nothing — it cannot deadlock against the apply (review
+        # td816400). The locked re-read then verifies the record still
+        # names this merge: a concurrent undo or re-apply that landed in
+        # between is refused, not replayed.
         row = conn.execute(
             "SELECT ref_id, meta FROM refs "
             "WHERE meta->'garden_merge'->>'merge_id' = %s",
@@ -901,8 +1412,18 @@ def undo_merge(store: Store, merge_id: str) -> dict[str, int]:
         if row is None:
             raise NotFound(f"no merge record for merge_id={merge_id!r}")
         loser_id = int(row[0])
-        rec = (row[1] or {}).get(META_MERGE) or {}
-        winner_id = int(rec["winner"])
+        winner_id = int(((row[1] or {}).get(META_MERGE) or {})["winner"])
+        _lock_merge_pair(conn, [loser_id, winner_id])
+        row = conn.execute(
+            "SELECT meta FROM refs WHERE ref_id = %s", (loser_id,)
+        ).fetchone()
+        rec = ((row[0] if row else {}) or {}).get(META_MERGE) or {}
+        if rec.get("merge_id") != merge_id:
+            raise NotFound(
+                f"no merge record for merge_id={merge_id!r} under the "
+                "pair locks — a concurrent apply or undo replaced it; "
+                "retry against the current record"
+            )
 
         deleted = restored = 0
         for orig in rec.get("links") or []:
@@ -1365,7 +1886,7 @@ def human_ruled(conn: Any, target: int, review_id: int) -> bool:
     """
     rows = conn.execute(
         "SELECT note FROM reviews WHERE target_kind = 'ref' AND target_id = %s "
-        "AND note LIKE %s",
+        "AND verdict = 'approved' AND note LIKE %s",
         (target, '%"garden_ruling"%'),
     ).fetchall()
     for (note,) in rows:

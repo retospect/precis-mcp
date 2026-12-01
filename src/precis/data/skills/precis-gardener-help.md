@@ -188,9 +188,10 @@ stays pending for a fresh scan.
 `put(kind='job', mode='garden-reject', args={'review_id': <id>,
 'reason': '<why>'})` closes one pending proposal: the terminal
 `rejected` row records your reason and actor, and the key stays decided
-while the target is unchanged. Rejecting an `apply_error` or
-`unresolved` hold instead re-opens the key — that is the retry door
-once the held error is fixed. There is no MCP apply or undo: they
+while the target is unchanged. Rejecting an `apply_error`,
+`unresolved` or `apply_refused` hold instead re-opens the key — that is
+the retry door once the held issue is fixed (an `apply_refused` hold is
+what a refused ruled merge leaves). There is no MCP apply or undo: they
 repoint the live graph and stay operator-held.
 
 Held decision proposals (human-origin or considered targets, paper
@@ -211,7 +212,22 @@ survivors reach Reto as a single walkable digest todo tagged
 never as one ask per proposal. Work it top to bottom: `precis garden
 accept <review_id> [--why …]` records the ruling that alone lets an
 apply door touch a protected node and then applies the proposal;
-`precis garden reject <review_id>` closes the item.
+`precis garden reject <review_id>` closes the item. Accepting a paper
+merge rechecks identity evidence from the proposal, holds and applied
+verdicts (gr815299). Shared DOI, shared PDF and text overlap must still
+hold wherever recorded. Title-based rulings require a qualifying
+normalized title and compatible DOI, year and first author. The recheck
+also pins the recorded values themselves — each endpoint's title and
+DOIs must be the ones the ruling saw: replacing both titles with a new
+matching pair or swapping the sole recorded DOI refuses (review
+td816400), while a body-only fetch changes nothing pinned. Paper
+identity refusals still apply. A body fetch alone can change the
+content SHA while leaving the evidence intact. If the two refs already
+resolve to one live survivor, accepting closes the pending review.
+After `precis garden undo`, accept the original review again while its
+applied verdict remains the latest decision for the key. If the retry
+refuses, check `precis garden proposals` for a newer pending review.
+Correct changed evidence before retrying, or leave the merge undone.
 
 `get(kind='job', id='/garden')` reports `gardener: on|dark` plus
 `cooling: yes|no` — whether a `service_config` row lights the pass and
