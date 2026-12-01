@@ -4603,6 +4603,14 @@ class MemoryHandler(AuditedRetirementHandler):
             nth=nth,
         )
         assert text is not None
+        if mode == "find-replace" and re.search(
+            r'</text>[ \t]*\r?\n[ \t]*<parameter name="(?:reason|title)">', text
+        ):
+            raise BadInput(
+                "memory replacement text contains tool parameter markup",
+                next="Resend the replacement prose in text= and pass "
+                "reason= and title= as separate arguments.",
+            )
         ref = self._resolve_live_ref(ref_id)
         label = f"{self.kind} {ref.id}"
         # where/match arrive as plain str from the wire; EditOp's

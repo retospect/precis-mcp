@@ -1996,7 +1996,14 @@ def test_anchored_edit_records_old_body_and_reinserts_chunk(
 ) -> None:
     mid = _make(handler)
     old_chunks = store.chunks.list_chunks_for_ref(mid)
-    handler.edit(id=mid, mode="find-replace", find="/old/dir", text="/new/dir")
+    handler.edit(
+        id=mid,
+        mode="find-replace",
+        find="/old/dir",
+        text="/new/dir",
+        title="Updated path",
+        reason="The directory moved.",
+    )
     new_chunks = store.chunks.list_chunks_for_ref(mid)
     new_text = _BODY.replace("/old/dir", "/new/dir")
     assert [c.text for c in new_chunks] == [new_text]
@@ -2012,6 +2019,29 @@ def test_anchored_edit_records_old_body_and_reinserts_chunk(
     assert row is not None
     assert row[0]["old_text"] == _BODY
     assert row[0]["new_text"] == new_text
+    assert row[0]["reason"] == "The directory moved."
+    ref = store.get_ref(kind="memory", id=mid)
+    assert ref is not None and ref.title == "Updated path"
+
+
+def test_find_replace_refuses_leaked_tool_parameter_markup(
+    handler: MemoryHandler, store: Store
+) -> None:
+    mid = _make(handler)
+    original = store.get_ref(kind="memory", id=mid)
+    assert original is not None
+    with pytest.raises(BadInput, match="tool parameter markup"):
+        handler.edit(
+            id=mid,
+            mode="find-replace",
+            find="/old/dir",
+            text='/new/dir</text>\n<parameter name="reason">The directory moved.',
+            reason="The directory moved.",
+            title="Updated path",
+        )
+    assert _body(handler, store, mid) == _BODY
+    ref = store.get_ref(kind="memory", id=mid)
+    assert ref is not None and ref.title == original.title
 
 
 def test_runtime_edit_default_mode_find_replace_reaches_handler(

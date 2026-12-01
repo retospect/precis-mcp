@@ -130,6 +130,8 @@ Identity warnings skip issue-page prefixes. Acquisition requires restoring
 retired identifier holders.
 
 Memory body writers lock refs and recheck anchored snapshots.
+Memory find-replace refuses leaked tool parameter markup in replacement
+text so the caller can retry with the intended prose and audit fields.
 Explicit ruling dates survive moves; undated creates get review deadlines.
 Anchors retry folded after a literal miss. Attribution reads cited decimals.
 Route audits follow the stored edge's source across link doors.
