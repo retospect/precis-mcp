@@ -46,9 +46,6 @@ aliases the kind-wide metadata key inventory.
 Licensed live responses opt out of pagination caching while retaining the
 frame limit. The tool ledger already stores only call metadata, not content.
 
-Wildcard best-effort searches share the priority harvest window so queueing
-behind slow kinds does not consume the entire per-kind execution budget.
-
 Sorted and dated source searches accept exact stored namespace filters for
 Drive tag links. Unresolved bare-flag collisions still match legacy OPEN
 and FLAG rows, while malformed filters retain their validation errors.
@@ -97,13 +94,16 @@ at most half the pool's configured capacity (one slot on a single-connection
 pool), leaving headroom for other requests and handlers with nested checkouts.
 Best-effort kinds leave one admission slot for priority kinds when possible.
 File-backed skill search bypasses database admission.
-Priority jobs have five seconds, and best-effort jobs have two. Both tiers
-run concurrently and report omissions in the result header. Fusion
-normalizes each kind's scores and applies kind priors on wildcard queries.
+Priority jobs have a five-second window. Wildcard best-effort jobs can
+queue through the remaining call deadline so several waves can run with
+the same bounded pool. Each best-effort attempt has a two-second execution
+cap after admission. Both tiers run concurrently and report omissions in
+the result header. Fusion normalizes each kind's scores and applies kind
+priors on wildcard queries.
 Default wildcard searches can salvage a kind after a statement cancellation,
 pool checkout timeout or built-in timeout with one lexical retry. Capping
-the first attempt's database budget at two seconds leaves priority kinds
-time for a fresh checkout and lexical query within their five-second window.
+the first attempt's database budget at two seconds leaves both tiers time
+for a fresh checkout and lexical query within their respective windows.
 Explicit kind lists and modes preserve the selected search semantics.
 
 Single-kind dispatch retries an explicit semantic search once as hybrid

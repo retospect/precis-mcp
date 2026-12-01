@@ -479,10 +479,12 @@ Pareto, slab and pathway renders as MCP images in caption order
 
 Cross-kind search reserves worker capacity for finding, memory, todo, gripe,
 quest and paper. Both tiers share a per-pool admission limit to leave database
-capacity for other requests. Within the five-second wildcard window, best-effort
-kinds have up to two seconds after admission. The result header identifies missed deadlines,
-errors and skipped semantic legs. The release database post-check tracks the
-draft and quest partial HNSW indexes — revived from the gr575086 drop
+capacity for other requests. Priority kinds have a five-second window.
+Wildcard best-effort kinds can queue until the 12-second call deadline.
+After admission, the initial attempt and any lexical retry each get up to
+two seconds within the time remaining. The result header identifies missed
+deadlines, errors and skipped semantic legs. The release database post-check
+tracks the draft and quest partial HNSW indexes — revived from the gr575086 drop
 (gr698809: their zero-scan window was the fan-out skipping their ANN legs,
 not dead weight) — until the embedding-kind backfill rebuilds them
 concurrently; the check warns by name and never gates a deploy. Skill search

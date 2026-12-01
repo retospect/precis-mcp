@@ -512,6 +512,56 @@ def test_wildcard_best_effort_kind_can_start_after_first_wave(
     assert out["skill"] == [hit]
 
 
+def test_wildcard_queue_and_retries_share_the_call_budget(
+    runtime_stateless: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = runtime_stateless
+    clock = _frozen_clock(monkeypatch)
+    monkeypatch.setattr(rt.hub, "handler_for", lambda kind: SimpleNamespace())
+    slow_kinds = ["agentlog", "draft", "message"]
+    attempts: list[tuple[str, str]] = []
+
+    def invoke(
+        self: PrecisRuntime, handler: Any, kind: str, kwargs: dict[str, Any]
+    ) -> list[SearchHit] | Exception:
+        mode = kwargs.get("mode", "hybrid")
+        attempts.append((kind, mode))
+        budget = CHECKOUT_BUDGET.get()
+        assert budget is not None
+        deadline, cap_ms = budget
+        assert deadline == POOL_CHECKOUT_DEADLINE.get()
+        assert cap_ms == 2000
+        assert deadline == pytest.approx(clock["t"] + 2.0)
+        if kind in slow_kinds and mode == "hybrid":
+            clock["t"] = deadline
+            return QueryCanceled("hybrid attempt exhausted its budget")
+        if mode == "lexical":
+            clock["t"] += 0.8
+        return []
+
+    monkeypatch.setattr(type(rt), "_cross_kind_invoke_search_hits", invoke)
+    fallback: set[str] = set()
+    with _fresh_cost_memory(), ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(search_mod, "_cross_kind_executor", lambda: pool)
+        for kind in slow_kinds:
+            monkeypatch.setitem(search_mod._cross_kind_costs, kind, 0.0)
+        monkeypatch.setitem(search_mod._cross_kind_costs, "anki", 1.0)
+        out = rt._cross_kind_fan_out(
+            [*slow_kinds, "anki"],
+            {"q": "Aixmat krupp", "page_size": 8},
+            deadline_at=1012.0,
+            lexical_fallback=fallback,
+            tiered=True,
+        )
+
+    assert out == {kind: [] for kind in [*slow_kinds, "anki"]}
+    assert fallback == set(slow_kinds)
+    assert attempts == [
+        *((kind, mode) for kind in slow_kinds for mode in ("hybrid", "lexical")),
+        ("anki", "hybrid"),
+    ]
+
+
 def _stub_cancelled_fan_out(
     monkeypatch: pytest.MonkeyPatch,
     rt: PrecisRuntime,

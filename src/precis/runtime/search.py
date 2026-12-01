@@ -296,7 +296,10 @@ CROSS_KIND_PROBE_REAP_S = 1.0
 #: errored footer by name, and the worker moves on. Sized well above any
 #: healthy kind's latency (a ready partial-index kind answers in <1 s)
 #: and well below the whole-fan-out deadline.
+#: For wildcard best-effort jobs, this execution cap starts at admission
+#: and applies separately to the initial attempt and any lexical retry.
 CROSS_KIND_PER_KIND_S = 2.0
+#: Priority window measured from submission, including queue time and retry.
 CROSS_KIND_PRIORITY_S = 5.0
 _CROSS_KIND_PRIORITY = frozenset(
     {"finding", "memory", "todo", "gripe", "quest", "paper"}
@@ -3831,9 +3834,8 @@ class SearchMixin(RuntimeShape):
         mid-window: a server-side ``QueryCanceled``, a pool checkout
         ``PoolTimeout`` or a built-in ``TimeoutError`` triggers a lexical-only
         retry when at least ``retry_s`` of the job deadline remains. This
-        covers priority kinds whose first attempt is capped at the
-        best-effort window; it cannot free a pool that stays saturated, so a
-        retry that also times out still omits the kind.
+        covers both tiers: each attempt has its own execution cap within
+        the tier's deadline. A retry that also times out still omits the kind.
 
         gr664988: jobs submit cheapest-first on the process-wide cost
         EMA (:func:`_cross_kind_job_key`), not alphabetically — an
@@ -3895,19 +3897,13 @@ class SearchMixin(RuntimeShape):
         def run(
             handler: Handler, k: str, deadline_at: float, cap: float
         ) -> list[SearchHit] | Exception:
-            if (
+            wildcard_best_effort = (
                 tiered
                 and lexical_fallback is not None
                 and k not in _CROSS_KIND_PRIORITY
-            ):
-                deadline_at = min(deadline_at, time.monotonic() + cap)
+            )
             # A worker must not share a pinned (atomic-scope) connection.
             _PINNED.set(None)
-            # … and its pool checkouts may not outwait the call deadline:
-            # the default 30 s checkout would let a straggler hold this
-            # shared worker through repeated waits long after its results
-            # were discarded, starving the next call's fan-out (gr664970).
-            POOL_CHECKOUT_DEADLINE.set(deadline_at)
             remaining_ms = int((deadline_at - time.monotonic()) * 1000)
             min_start = min(
                 CROSS_KIND_MIN_START_MS,
@@ -3950,19 +3946,22 @@ class SearchMixin(RuntimeShape):
                 and "mode" not in base_kwargs
                 and mode in ("", "hybrid")
             )
-            attempt_deadline = deadline_at
+            now = time.monotonic()
+            attempt_deadline = (
+                min(deadline_at, now + cap) if wildcard_best_effort else deadline_at
+            )
             retry_s = min(CROSS_KIND_LEXICAL_MIN_START_MS / 1000, cap / 4)
             if tiered and can_retry:
-                now = time.monotonic()
-                # Leave priority kinds enough time for a fresh checkout
-                # and lexical query after a saturated pool or slow ANN.
-                # Their longer window is for recovery as well as search.
+                # Reserve time for a fresh checkout and lexical query
+                # even when the first attempt starts late in its tier.
                 attempt_deadline = max(
                     now + 0.001,
                     min(now + CROSS_KIND_PER_KIND_S, deadline_at - 1.25 * retry_s),
                 )
-                POOL_CHECKOUT_DEADLINE.set(attempt_deadline)
-                remaining_ms = max(1, int((attempt_deadline - time.monotonic()) * 1000))
+            # A checkout must fit the attempt as well as the call. The
+            # default 30 s wait would hold workers after harvest (gr664970).
+            POOL_CHECKOUT_DEADLINE.set(attempt_deadline)
+            remaining_ms = max(1, int((attempt_deadline - time.monotonic()) * 1000))
             # Postgres cancels the ANN scan at the deadline; the client-side
             # wait alone would leave it running. The per-kind cap (gr519679)
             # stops a single runaway query from holding its worker for the
@@ -3981,14 +3980,19 @@ class SearchMixin(RuntimeShape):
                     and lexical_fallback is not None
                     and deadline_at - time.monotonic() >= retry_s
                 ):
-                    POOL_CHECKOUT_DEADLINE.set(deadline_at)
-                    CHECKOUT_BUDGET.set((deadline_at, cap * 1000))
+                    attempt_deadline = (
+                        min(deadline_at, time.monotonic() + cap)
+                        if wildcard_best_effort
+                        else deadline_at
+                    )
+                    POOL_CHECKOUT_DEADLINE.set(attempt_deadline)
+                    CHECKOUT_BUDGET.set((attempt_deadline, cap * 1000))
                     ANN_STATEMENT_TIMEOUT_MS.set(
                         max(
                             1,
                             min(
                                 int(cap * 1000),
-                                int((deadline_at - time.monotonic()) * 1000),
+                                int((attempt_deadline - time.monotonic()) * 1000),
                             ),
                         )
                     )
@@ -4000,13 +4004,12 @@ class SearchMixin(RuntimeShape):
                 if (
                     tiered
                     and not isinstance(result, Exception)
-                    and time.monotonic() > deadline_at
+                    and time.monotonic()
+                    > (attempt_deadline if wildcard_best_effort else deadline_at)
                 ):
-                    # Late hits are an omission — the merge already
-                    # harvested this kind's window, so the result counts
-                    # as dropped at deadline. A late *error* stays that
-                    # error: the footer names the failure, not just the
-                    # lateness.
+                    # Discard hits outside their execution window even
+                    # if harvest is still waiting for other kinds. Keep
+                    # a completed error so the footer names its cause.
                     return KindSearchDeadlineMissed("kind search exceeded its deadline")
                 return result
             finally:
@@ -4022,13 +4025,11 @@ class SearchMixin(RuntimeShape):
         for k, handler in jobs:
             priority = tiered and k in _CROSS_KIND_PRIORITY
             cap = CROSS_KIND_PRIORITY_S if priority else CROSS_KIND_PER_KIND_S
-            # A wildcard's best-effort workers can drain more than one
-            # wave within the existing priority window. Each running
-            # kind still gets only its own cap.
-            window = (
-                max(cap, CROSS_KIND_PRIORITY_S) if lexical_fallback is not None else cap
-            )
-            end = min(deadline_at, submitted_at + window) if tiered else deadline_at
+            # Wildcard best-effort jobs share the remaining call window
+            # across queue waves. The execution cap starts at admission.
+            end = deadline_at
+            if tiered and (priority or lexical_fallback is None):
+                end = min(end, submitted_at + cap)
             executor = _cross_kind_priority_pool if priority else pool
             futures[k] = executor.submit(
                 contextvars.copy_context().run,
