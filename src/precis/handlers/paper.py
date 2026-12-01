@@ -10310,7 +10310,8 @@ class PaperHandler(Handler):
                 f"or {new_handle} — pa{ref.id} keeps resolving through "
                 "the converted_from_kind redirect; the cite_key slug "
                 "and every other identifier keep working."
-            )
+            ),
+            ref_id=ref.id,
         )
 
     def _convert_to_pres(
@@ -10451,7 +10452,8 @@ class PaperHandler(Handler):
                 f"Retired {handle}; it redirects to {new_handle}. Original chunks remain "
                 "on the retired paper; new slide embeddings are left for the worker "
                 f"(ref_event 'converted' logged). get(kind='pres', id='{new_handle}')."
-            )
+            ),
+            ref_id=result.ref_id,
         )
 
     @staticmethod

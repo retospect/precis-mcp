@@ -96,7 +96,7 @@ PYTHON_QUALNAME_PATTERN = re.compile(
 #: disqualifies: ``zhang09-bilayer-gap`` is one hyphenated slug, not the
 #: key ``zhang09`` plus prose (gr477964).
 BARE_PAPER_PATTERN = re.compile(
-    r"(?<![\w-])"
+    r"(?<![\w:-])"
     r"(?:"
     r"[a-z]{2,}[0-9]{2}[a-z]?~(?:p[0-9]+|[0-9]+(?:\.\.[0-9]+)?)"
     r"|"
@@ -115,18 +115,8 @@ BARE_PART_PATTERN = re.compile(r"(?<![A-Za-z0-9:])C\d{3,8}(?![A-Za-z0-9])")
 #: Real kinds suppressed because they read as noise in prose.
 LOW_SIGNAL_KINDS: frozenset[str] = frozenset({"tag", "link"})
 
-#: Codeless tools/providers whose cached refs support legacy mentions.
-#: Private non-ref data and tools without cached refs stay out. The
-#: handle-coded fetch caches (web/youtube/websearch/perplexity-*/
-#: wikipedia/semanticscholar/chem) join via ``record_kinds()`` instead.
-_CODELESS_CACHE_KINDS: frozenset[str] = frozenset(
-    {
-        "calc",
-        "math",
-        "provenance",
-        "random",
-    }
-)
+#: Private sources whose addresses belong to separate stores.
+NO_REFERENCE_KINDS = frozenset({"email", "learning", "gtd"})
 
 
 #: The regex over-fires on ``noun:value`` prose (``user:asa``, ``tag:open``).
@@ -137,7 +127,9 @@ class _LinkifyKinds(Set[str]):
     # discovery until use so importing this module cannot create a cycle.
     def __iter__(self) -> Iterator[str]:
         return iter(
-            (handle_registry.record_kinds() | _CODELESS_CACHE_KINDS) - LOW_SIGNAL_KINDS
+            (handle_registry.record_kinds() | set(handle_registry.CODELESS_KINDS))
+            - LOW_SIGNAL_KINDS
+            - NO_REFERENCE_KINDS
         )
 
     def __len__(self) -> int:
@@ -147,9 +139,8 @@ class _LinkifyKinds(Set[str]):
         return (
             isinstance(kind, str)
             and kind not in LOW_SIGNAL_KINDS
-            and (
-                kind in _CODELESS_CACHE_KINDS or kind in handle_registry.record_kinds()
-            )
+            and kind not in NO_REFERENCE_KINDS
+            and handle_registry.is_known_kind(kind)
         )
 
     @classmethod
@@ -361,7 +352,7 @@ def extract_handles(body: str) -> list[Handle]:
     """Every ref handle in ``body``, in appearance order, deduplicated.
 
     Mirrors the web References-panel walk exactly: prefixed handles
-    gated on :data:`LINKIFY_KINDS`, bare conv handles → ``conv``, bare
+    gated on the kind registry, bare conv handles → ``conv``, bare
     paper cite_keys → ``paper``. Dedup key is ``(kind, ident, chunk)``.
     """
     if not body:
@@ -378,7 +369,7 @@ def extract_handles(body: str) -> list[Handle]:
 
     for m in REF_PATTERN.finditer(body):
         kind = m.group("kind")
-        if kind not in LINKIFY_KINDS or kind in LOW_SIGNAL_KINDS:
+        if not handle_registry.is_known_kind(kind) or kind in NO_REFERENCE_KINDS:
             continue
         if kind == "python":
             # The qualname pass below owns ``python:`` — REF_PATTERN's id
@@ -514,8 +505,22 @@ def chunk_to_pos(chunk: str | None) -> int | None:
 # ---------------------------------------------------------------------------
 
 
+def _kind_match(ref: Any, kind: str | None) -> bool:
+    """The ``kind=`` gate for :func:`resolve_handle_ref`, honouring the
+    ``meta.converted_from_kind`` redirect: a ``paper:<id>`` mention naming
+    a ref since converted to ``datasheet`` still resolves (the same rule
+    ``Store.resolve_handle`` and :func:`resolve_handle_tokens` apply), so
+    prose written before the convert keeps its edge."""
+    if kind is None:
+        return ref is not None
+    if getattr(ref, "kind", None) == kind:
+        return True
+    meta = getattr(ref, "meta", None) or {}
+    return meta.get("converted_from_kind") == kind
+
+
 def resolve_handle_ref(
-    store: Store, ident: str, *, include_deleted: bool = True
+    store: Store, ident: str, *, include_deleted: bool = True, kind: str | None = None
 ) -> Any:
     """Resolve a handle's ``ident`` to a ``Ref`` (or ``None``).
 
@@ -524,9 +529,9 @@ def resolve_handle_ref(
     ``pub_id`` is how a ``finding`` is addressed (its 6-char base32 id),
     so a ``finding:<pub_id>`` mention resolves, and ``cite_key_alias``
     is the rekeyed paper's old-key redirect (gr521515). The same
-    two-step the web preview route uses. Kind is intentionally not
-    re-checked: ``memory:6134`` resolves ref 6134 whatever its kind,
-    matching the read-time behaviour.
+    two-step the web preview route uses. Callers providing a kind resolve
+    only within that kind — a ref stamped ``meta.converted_from_kind``
+    counts as its old kind (the convert redirect, gr515477).
     """
     ident = ident.lstrip("#")
     try:
@@ -534,9 +539,10 @@ def resolve_handle_ref(
     except ValueError:
         numeric = None
     if numeric is not None:
-        return store.fetch_refs_by_ids([numeric], include_deleted=include_deleted).get(
+        ref = store.fetch_refs_by_ids([numeric], include_deleted=include_deleted).get(
             numeric
         )
+        return ref if _kind_match(ref, kind) else None
     # Slug → cite_key / pub_id row → ref_id. A live cite_key wins, then a
     # live pub_id; a cite_key_alias redirect only fires when neither a
     # real key nor a pub_id claims the value (gr521515: an alias never
@@ -548,11 +554,13 @@ def resolve_handle_ref(
                 "SELECT ri.ref_id FROM ref_identifiers ri "
                 "JOIN refs r ON r.ref_id = ri.ref_id "
                 "WHERE ri.id_kind IN ('cite_key', 'pub_id', 'cite_key_alias') "
-                "AND ri.id_value = %s "
+                "AND ri.id_value = %s AND (%s::text IS NULL OR r.kind = %s "
+                "OR r.meta->>'converted_from_kind' = %s) "
                 "ORDER BY (r.retired_at IS NULL) DESC, "
+                "(r.kind IS NOT DISTINCT FROM %s) DESC, "
                 "(ri.id_kind = 'cite_key') DESC, "
                 "(ri.id_kind = 'pub_id') DESC LIMIT 1",
-                (ident,),
+                (ident, kind, kind, kind, kind),
             ).fetchone()
     except Exception:
         log.debug("mentions: cite_key lookup failed for %r", ident, exc_info=True)
@@ -560,7 +568,8 @@ def resolve_handle_ref(
     if row is None:
         return None
     rid = int(row[0])
-    return store.fetch_refs_by_ids([rid], include_deleted=include_deleted).get(rid)
+    ref = store.fetch_refs_by_ids([rid], include_deleted=include_deleted).get(rid)
+    return ref if _kind_match(ref, kind) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -783,14 +792,16 @@ def _bare_prose_handle_tokens(body: str) -> list[str]:
     token can't match :data:`BARE_HANDLE_PATTERN`. Deduplicated,
     appearance-ordered.
     """
-    spans = [m.span() for m in DRAFT_MARKUP_PATTERN.finditer(body)]
-    return list(
-        dict.fromkeys(
-            handle_registry.normalize(m.group("bhandle"))
-            for m in BARE_HANDLE_PATTERN.finditer(body)
-            if not any(lo <= m.start() < hi for lo, hi in spans)
-        )
-    )
+    spans = (m.span() for m in DRAFT_MARKUP_PATTERN.finditer(body))
+    span = next(spans, None)
+    tokens: dict[str, None] = {}
+    for match in BARE_HANDLE_PATTERN.finditer(body):
+        offset = match.start()
+        while span is not None and span[1] <= offset:
+            span = next(spans, None)
+        if span is None or offset < span[0]:
+            tokens[handle_registry.normalize(match.group("bhandle"))] = None
+    return list(tokens)
 
 
 #: A body that could name a profile (``pf<N>`` / ``profile:<N>``) — gates
@@ -821,8 +832,8 @@ def resolve_link_targets(
     one link.
     """
     targets: dict[tuple[int, int | None], LinkTarget] = {}
-    for _kind, ident, chunk in extract_handles(body):
-        ref = resolve_handle_ref(store, ident)
+    for kind, ident, chunk in extract_handles(body):
+        ref = resolve_handle_ref(store, ident, kind=kind)
         if ref is None or getattr(ref, "retired_at", None) is not None:
             continue
         if exclude_ref_id is not None and ref.id == exclude_ref_id:

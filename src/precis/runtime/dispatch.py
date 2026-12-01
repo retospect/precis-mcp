@@ -89,6 +89,7 @@ from precis.runtime.canon import (
     refuse_exact_mode,
 )
 from precis.runtime.canon import resolve as resolve_canon
+from precis.runtime.provenance import sync_write_mentions
 from precis.runtime.trust_verb import (
     TRUST_VERBS,
     WRITER_NUDGE,
@@ -5480,6 +5481,10 @@ class DispatchMixin(RuntimeShape):
                 try:
                     try:
                         response = method(**clean)
+                        if verb in {"put", "edit"}:
+                            response = sync_write_mentions(
+                                self.store, verb, kind, clean, response
+                            )
                     except Upstream as exc:
                         # gr714744: an explicit mode='semantic' search
                         # whose embed leg failed gets one disclosed

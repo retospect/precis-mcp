@@ -902,7 +902,13 @@ class TaxonHandler(NumericRefHandler):
                 conn=conn,
             )
         handle, name = self._node_label(ref.id)
-        return Response(body=f"edited {handle} {name}: {', '.join(sorted(patch))}")
+        # ref_id carries the handler-resolved node to the dispatch-level
+        # mention sync: a path-form id ('measurand/temperature') resolves
+        # nowhere in its cite-key lookup (gr746600).
+        return Response(
+            body=f"edited {handle} {name}: {', '.join(sorted(patch))}",
+            ref_id=ref.id,
+        )
 
     # ── link: meta= (edge axis) ─────────────────────────────────────
 

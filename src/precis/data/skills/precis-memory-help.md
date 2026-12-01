@@ -735,6 +735,9 @@ put(
 # → related-to links to pa812 and pt913, materialised from the text
 ```
 
+Use a handle mention or an explicit `link` for every held source. If a
+source is outside the corpus, mark it as not held or queue a paper stub.
+
 Write the `[handle]` exactly as a `search` / `get` result printed it
 (`[me5]` a memory, `[pa5]` / `[pc10]` a paper, `[pt6]` a patent,
 `[or3]` an oracle, …). The same handle written as a bare whole word

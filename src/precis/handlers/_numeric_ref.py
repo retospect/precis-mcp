@@ -5230,30 +5230,7 @@ class NumericRefHandler(Handler):
             hub = getattr(self, "hub", None)
             py_handler = hub.handler_for("python") if hub is not None else None
             mentions.mint_python_mentions(self.store, text, py_handler)
-            targets = sync.resolve(text)
-            for link in sync.unmentioned_removals(targets):
-                removed = self.store.remove_link(
-                    src_ref_id=ref_id,
-                    dst_ref_id=link.dst_ref_id,
-                    dst_pos=link.dst_ord,
-                    relation="related-to",
-                    conn=conn,
-                )
-                if removed:
-                    sync.removed(link)
-            for tgt in targets:
-                added_link = self.store.add_link(
-                    src_ref_id=ref_id,
-                    dst_ref_id=tgt.dst_ref_id,
-                    dst_pos=tgt.dst_pos,
-                    relation="related-to",
-                    set_by="agent",
-                    meta={"auto": "mention"},
-                    preserve_fingerprint=True,
-                    conn=conn,
-                )
-                if sync.collecting:
-                    sync.added(added_link)
+            sync.apply(sync.resolve(text), conn=conn)
             # Linking a part queues its datasheet pull (gr520243); only
             # an explicit ``part:C…`` mention may also queue the BIG-tier
             # facts read, under the per-write and daily spend caps —

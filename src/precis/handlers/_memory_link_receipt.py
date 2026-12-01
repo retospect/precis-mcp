@@ -21,19 +21,41 @@ authoring lanes need only a decorator and a preview hook in the handler.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
-from precis.errors import BadInput
+from precis.errors import BadInput, NotFound
 from precis.response import Response
 from precis.utils import handle_registry, mentions
 
 if TYPE_CHECKING:
+    from psycopg import Connection
+
     from precis.store import Store
     from precis.store.types import Link
     from precis.utils.mentions import LinkTarget
+
+
+def unresolved_notices(store: Store, text: str, *, dry_run: bool = False) -> list[str]:
+    notices: list[str] = []
+    # Surface dead handles at write time (gr570723): a bracketed
+    # ``[meN]`` or bare ``meN`` (gr702966) that never existed mints no
+    # edge and used to pass silently, so a later mint under the same
+    # number would leave the stale mention pointing at the wrong node.
+    verb = "would be" if dry_run else "was"
+    for token, bracketed in mentions.unresolved_handle_mentions(store, text):
+        written = f"[{token}]" if bracketed else f"{token} written bare"
+        notice = (
+            f"Mention {written} does not resolve to a live ref; no "
+            f"mention edge {verb} created for it. Fix the handle or "
+            "create the target, then edit to re-link."
+        )
+        if notice not in notices:
+            notices.append(notice)
+    return notices
 
 
 @dataclass(frozen=True)
@@ -103,22 +125,7 @@ class MentionSync:
         targets = mentions.resolve_link_targets(
             self.store, text, exclude_ref_id=self.ref_id
         )
-        # Surface dead handles at write time (gr570723): a bracketed
-        # ``[meN]`` or bare ``meN`` (gr702966) that never existed mints no
-        # edge and used to pass silently, so a later mint under the same
-        # number would leave the stale mention pointing at the wrong node.
-        verb = "would be" if self.dry_run else "was"
-        for token, bracketed in mentions.unresolved_handle_mentions(
-            self.store, text, exclude_ref_id=self.ref_id
-        ):
-            written = f"[{token}]" if bracketed else f"{token} written bare"
-            notice = (
-                f"Mention {written} does not resolve to a live ref; no "
-                f"mention edge {verb} created for it. Fix the handle or "
-                "create the target, then edit to re-link."
-            )
-            if notice not in self.notices:
-                self.notices.append(notice)
+        self.notices.extend(unresolved_notices(self.store, text, dry_run=self.dry_run))
         return targets
 
     def unmentioned_removals(self, targets: Iterable[LinkTarget]) -> list[Link]:
@@ -142,6 +149,41 @@ class MentionSync:
     def added(self, link: Link) -> None:
         edge = Edge.from_link(link)
         self.after[edge.key] = edge
+
+    def apply(
+        self, targets: list[LinkTarget], *, conn: Connection, skip_invalid: bool = False
+    ) -> None:
+        """Reconcile generated edges while retaining explicit links and pins."""
+        for link in self.unmentioned_removals(targets):
+            if self.store.remove_link(
+                src_ref_id=self.ref_id,
+                dst_ref_id=link.dst_ref_id,
+                dst_pos=link.dst_ord,
+                relation="related-to",
+                generated_mention_only=True,
+                conn=conn,
+            ):
+                self.removed(link)
+        for target in targets:
+            try:
+                with conn.transaction() if skip_invalid else nullcontext():
+                    added = self.store.add_link(
+                        src_ref_id=self.ref_id,
+                        dst_ref_id=target.dst_ref_id,
+                        dst_pos=target.dst_pos,
+                        relation="related-to",
+                        set_by="agent",
+                        meta={"auto": "mention"},
+                        preserve_fingerprint=True,
+                        conn=conn,
+                    )
+            except (BadInput, NotFound) as exc:
+                if not skip_invalid:
+                    raise
+                self.notices.append(f"Mention link skipped: {exc.cause}")
+                continue
+            if self.collecting:
+                self.added(added)
 
     def preview(self, text: str) -> None:
         from precis.store._links_ops import (

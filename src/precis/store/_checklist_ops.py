@@ -17,6 +17,7 @@ Mixin assumes the concrete Store provides ``self.pool`` / ``self.tx``.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from psycopg import Connection
@@ -139,9 +140,11 @@ class ChecklistMixin:
                 row = c.execute(sql, (checklist_id,)).fetchone()
         return int(row[0]) if row is not None else None
 
-    def checklist_ensure_graph_ref(self, checklist_id: int) -> int:
+    def checklist_ensure_graph_ref(
+        self, checklist_id: int, *, conn: Connection | None = None
+    ) -> int:
         """Allocate one graph endpoint without claiming a global cite key."""
-        with self.tx() as conn:
+        with nullcontext(conn) if conn is not None else self.tx() as conn:
             row = conn.execute(
                 "SELECT name FROM checklists WHERE id = %s FOR UPDATE",
                 (checklist_id,),
@@ -258,7 +261,12 @@ class ChecklistMixin:
         return int(row[0])
 
     def checklist_items_current(
-        self, checklist_id: int, *, target_ref_id: int | None = None
+        self,
+        checklist_id: int,
+        *,
+        target_ref_id: int | None = None,
+        all_targets: bool = False,
+        conn: Connection | None = None,
     ) -> list[dict[str, Any]]:
         """Every live current-rev item, scoped to the checklist-wide items
         (``target_ref_id IS NULL``) plus any items scoped to
@@ -268,13 +276,14 @@ class ChecklistMixin:
         revved item keeps its place and a new one lands at the end."""
         clauses = ["ci.retired_at IS NULL", "ci.checklist_id = %s"]
         params: list[Any] = [checklist_id]
-        if target_ref_id is None:
-            clauses.append("ci.target_ref_id IS NULL")
-        else:
-            clauses.append("(ci.target_ref_id IS NULL OR ci.target_ref_id = %s)")
-            params.append(target_ref_id)
+        if not all_targets:
+            if target_ref_id is None:
+                clauses.append("ci.target_ref_id IS NULL")
+            else:
+                clauses.append("(ci.target_ref_id IS NULL OR ci.target_ref_id = %s)")
+                params.append(target_ref_id)
         cols = ", ".join("ci." + c.strip() for c in _ITEM_COLS.split(", "))
-        with self.pool.connection() as conn:
+        with nullcontext(conn) if conn is not None else self.pool.connection() as conn:
             rows = conn.execute(
                 "SELECT * FROM ("
                 f"  SELECT DISTINCT ON (ci.name) {cols}, "
@@ -555,6 +564,32 @@ class ChecklistMixin:
             out[v["item_name"]] = v
         return out
 
+    def checklist_verdict_evidence_texts(
+        self, checklist_id: int, *, conn: Connection | None = None
+    ) -> list[str]:
+        """String values in the current ledger's evidence, across targets —
+        the newest live verdict per (target, item), the same row the status
+        view reads. The mention sync treats this prose like the item fields:
+        a source named only in a verdict's rationale still grounds the
+        checklist (gr746600)."""
+        sql = (
+            "SELECT DISTINCT ON (target_ref_id, item_name) evidence "
+            "FROM checklist_verdicts "
+            "WHERE checklist_id = %s AND retired_at IS NULL "
+            "ORDER BY target_ref_id, item_name, checked_at DESC, id DESC"
+        )
+        if conn is not None:
+            rows = conn.execute(sql, (checklist_id,)).fetchall()
+        else:
+            with self.pool.connection() as c:
+                rows = c.execute(sql, (checklist_id,)).fetchall()
+        return [
+            value
+            for row in rows
+            for value in (row[0] or {}).values()
+            if isinstance(value, str) and value.strip()
+        ]
+
     # -- notes (se_notes shape) ------------------------------------------
 
     def checklist_note_insert(
@@ -628,6 +663,23 @@ class ChecklistMixin:
                 params,
             ).fetchall()
         return [_row_to_note(r) for r in rows]
+
+    def checklist_note_bodies(
+        self, checklist_id: int, *, conn: Connection | None = None
+    ) -> list[str]:
+        """Every live note body on the checklist, across targets — the
+        argument-thread prose the mention sync reads alongside the item
+        fields and verdict evidence (gr746600)."""
+        sql = (
+            "SELECT body FROM checklist_notes "
+            "WHERE checklist_id = %s AND retired_at IS NULL ORDER BY created_at"
+        )
+        if conn is not None:
+            rows = conn.execute(sql, (checklist_id,)).fetchall()
+        else:
+            with self.pool.connection() as c:
+                rows = c.execute(sql, (checklist_id,)).fetchall()
+        return [str(r[0]) for r in rows]
 
     # -- generic ref resolution (any kind, not just checklist) ------------
 

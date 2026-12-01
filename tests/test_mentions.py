@@ -50,11 +50,9 @@ def test_extract_dedups_and_strips_hash() -> None:
     assert handles == [("memory", "6134", None)]
 
 
-def test_extract_gates_on_allowlist_and_low_signal() -> None:
-    # ``user:`` is not a precis kind; ``tag:`` is low-signal. Neither
-    # should surface, even though both match the ``noun:value`` shape.
-    handles = mentions.extract_handles("user:asa tag:open memory:1")
-    assert handles == [("memory", "1", None)]
+def test_extract_gates_on_kind_registry() -> None:
+    handles = mentions.extract_handles("user:asa tag:open learning:1 email:2 memory:1")
+    assert handles == [("tag", "open", None), ("memory", "1", None)]
 
 
 def test_linkify_kinds_cover_handle_registry() -> None:
@@ -62,12 +60,9 @@ def test_linkify_kinds_cover_handle_registry() -> None:
     expected = handle_registry.record_kinds() - mentions.LOW_SIGNAL_KINDS
     assert expected <= mentions.LINKIFY_KINDS
     assert not mentions.LINKIFY_KINDS & mentions.LOW_SIGNAL_KINDS
-    assert mentions.LINKIFY_KINDS - expected == {
-        "calc",
-        "math",
-        "provenance",
-        "random",
-    }
+    assert mentions.LINKIFY_KINDS - expected == (
+        set(handle_registry.CODELESS_KINDS) - mentions.NO_REFERENCE_KINDS
+    )
 
 
 def test_linkify_kinds_follow_plugin_registration(
@@ -167,11 +162,16 @@ def test_chunk_to_pos() -> None:
 
 class _FakeRef:
     def __init__(
-        self, ref_id: int, retired_at: object = None, kind: str = "memory"
+        self,
+        ref_id: int,
+        retired_at: object = None,
+        kind: str = "memory",
+        meta: dict[str, Any] | None = None,
     ) -> None:
         self.id = ref_id
         self.retired_at = retired_at
         self.kind = kind
+        self.meta = meta or {}
 
 
 class _FakeStore:
@@ -339,12 +339,45 @@ def test_unresolved_mentions_ignores_non_handle_words() -> None:
 
 def test_resolve_targets_numeric_slug_and_chunk() -> None:
     store = _FakeStore(
-        refs={6134: _FakeRef(6134), 7: _FakeRef(7)},
+        refs={6134: _FakeRef(6134), 7: _FakeRef(7, kind="paper")},
         cite_keys={"acheson26": 7},
     )
     targets = mentions.resolve_link_targets(store, "memory:6134 and paper:acheson26~3")
     pairs = {(t.dst_ref_id, t.dst_pos) for t in targets}
     assert pairs == {(6134, None), (7, 3)}
+
+
+def test_prefixed_mentions_require_matching_kind() -> None:
+    store = _FakeStore(refs={7: _FakeRef(7, kind="paper")}, cite_keys={"acheson26": 7})
+    assert mentions.resolve_link_targets(store, "tag:7 memory:acheson26") == []
+
+
+def test_prefixed_mention_follows_converted_from_kind() -> None:
+    # A ref converted paper -> datasheet keeps its ref_id and gains a
+    # ``converted_from_kind='paper'`` stamp; a ``paper:<id>`` /
+    # ``paper:<slug>`` mention written before the convert still resolves
+    # (the redirect ``resolve_handle`` / ``resolve_handle_tokens`` already
+    # honour, gr515477) instead of dropping the edge silently.
+    store = _FakeStore(
+        refs={
+            9: _FakeRef(9, kind="datasheet", meta={"converted_from_kind": "paper"}),
+        },
+        cite_keys={"convd9": 9},
+    )
+    targets = mentions.resolve_link_targets(store, "see paper:9 and paper:convd9")
+    assert [(t.dst_ref_id, t.dst_pos) for t in targets] == [(9, None)]
+
+
+def test_prefixed_mention_kind_mismatch_without_redirect() -> None:
+    # The converted stamp admits only the OLD kind: the same ref under
+    # another prefix still fails the kind check.
+    store = _FakeStore(
+        refs={
+            9: _FakeRef(9, kind="datasheet", meta={"converted_from_kind": "paper"}),
+        },
+        cite_keys={"convd9": 9},
+    )
+    assert mentions.resolve_link_targets(store, "memory:9 and todo:convd9") == []
 
 
 def test_resolve_targets_agentlog_handle() -> None:
@@ -609,6 +642,29 @@ def test_autolink_invariance_pin_ignored_for_link_targets(store: Any) -> None:
 
     assert [(t.dst_ref_id, t.dst_pos) for t in plain] == [(ref.id, None)]
     assert [(t.dst_ref_id, t.dst_pos) for t in pinned] == [(ref.id, None)]
+
+
+def test_resolve_prefixed_mention_on_converted_ref_db(store: Any) -> None:
+    """Review td775756: the slug path's SQL kind clause must also admit a
+    ref stamped ``converted_from_kind`` — ``paper:<slug>`` naming a ref
+    flipped paper -> datasheet still materialises the edge."""
+    ref = store.insert_ref(
+        kind="datasheet",
+        slug="convd2026",
+        title="t",
+        meta={"converted_from_kind": "paper"},
+    )
+
+    assert mentions.resolve_handle_ref(store, str(ref.id), kind="paper").id == ref.id
+    assert mentions.resolve_handle_ref(store, "convd2026", kind="paper").id == ref.id
+    # Its real kind resolves too; an unrelated prefix does not.
+    assert mentions.resolve_handle_ref(store, "convd2026", kind="datasheet") is not None
+    assert mentions.resolve_handle_ref(store, "convd2026", kind="memory") is None
+
+    targets = mentions.resolve_link_targets(
+        store, f"see paper:{ref.id} and paper:convd2026"
+    )
+    assert [(t.dst_ref_id, t.dst_pos) for t in targets] == [(ref.id, None)]
 
 
 # ---------------------------------------------------------------------------

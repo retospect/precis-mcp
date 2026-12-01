@@ -46,6 +46,9 @@ where each of its claims is homed: [[how-to-split-memory]].
    items concisely; retrying the same input should add nothing. An existing
    claim can still receive a missing link to genuinely new supplied evidence.
 
+Link each held source by handle in the claim or with `link`. Mark external
+sources as not held or queue a paper stub.
+
 Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outside quotes or derivations); if the canon does not fit what you are writing, file a gripe linked to skill:precis-notation-canon instead of improvising.
 
 One call can ask several independent questions, preserving labelled results:

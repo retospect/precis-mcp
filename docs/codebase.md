@@ -339,7 +339,10 @@ See `src/precis/workers/skill_audit.py::run_skill_audit_pass`.
 
 Checklist definitions retain their registry names and allocate a graph ref
 on first link. Provenance edges use the shared link graph, so paper and
-memory reads expose backlinks to the checklist definition.
+memory reads expose backlinks to the checklist definition. Current item,
+note and verdict-evidence prose drives generated mention edges on that
+endpoint. For other ref-backed tool writes, runtime dispatch reconciles
+mentions from stored prose unless the handler owns its own mention sync.
 
 | Box | Code | One-line |
 |---|---|---|

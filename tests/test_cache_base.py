@@ -399,18 +399,16 @@ def test_multi_block_body_renders_concatenated(store: Store) -> None:
 # ── cite-as self-pointer (dream memories auto-link consulted searches) ──
 
 
-def test_cite_pointer_gates_on_linkify_kinds() -> None:
-    """A handle-coded cache kind prints a `[handle]` self-pointer; a kind
-    off the autolinker allowlist prints nothing (no token that won't link)."""
+def test_cite_pointer_formats_registered_cache_refs() -> None:
     from precis.handlers._cache_base import _cite_pointer
 
-    # A handle-coded cache kind prints its bracketed universal handle.
     line = _cite_pointer("websearch", 12345)
     assert line is not None
     assert "`[wx12345]`" in line
-    # A kind off the allowlist with no handle code gets no self-pointer
-    # (it would dangle).
-    assert _cite_pointer("time", 999) is None
+    line = _cite_pointer("math", 999)
+    assert line is not None
+    assert "`math:999`" in line
+    assert _cite_pointer("unregistered-cache", 999) is None
 
 
 def test_render_self_pointer_actually_autolinks(

@@ -14,6 +14,8 @@ from typing import Any, cast
 import pytest
 
 from precis.errors import BadInput, NotFound
+from precis.runtime import PrecisRuntime
+from precis.store import Store
 from precis.taxonomy.nodes import (
     matches_term,
     resolves_term,
@@ -38,6 +40,31 @@ def _created_id(resp: Any) -> int:
     m = re.search(r"\btn(\d+)\b", resp.body)
     assert m is not None, f"no taxon handle in ack: {resp.body!r}"
     return int(m.group(1))
+
+
+def test_runtime_autolinks_and_reconciles_definition_sources(
+    store: Store, runtime_with_store: PrecisRuntime
+) -> None:
+    paper = store.insert_ref(kind="paper", slug="definition-evidence", title="Evidence")
+    dispatch = runtime_with_store.dispatch
+    put = {
+        "kind": "taxon",
+        "text": "test lineage — a definition grounded in paper:definition-evidence.",
+        "__extras__": {"dedup": False},
+    }
+    assert "[error:" not in dispatch("put", put)
+    (edge,) = store.links_for(paper.id, direction="in")
+    assert edge.relation == "related-to"
+    assert edge.meta["auto"] == "mention"
+    edit = {
+        "kind": "taxon",
+        "id": edge.src_ref_id,
+        "__extras__": {
+            "meta": {"definition": "A definition with its own distinguishing feature."},
+        },
+    }
+    assert "[error:" not in dispatch("edit", edit)
+    assert store.links_for(paper.id) == []
 
 
 class TestTaxonPut:

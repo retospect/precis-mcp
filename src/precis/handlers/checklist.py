@@ -53,7 +53,7 @@ status. Grammar and workflow: skill ``precis-checklist-help``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from precis.checklist import ItemStatus, bridge_for, compute_statuses
 from precis.checklist.status import NOT_CHECKABLE, VERDICTS, default_applies
@@ -66,6 +66,7 @@ from precis.errors import (
 )
 from precis.format import render_agent_table
 from precis.handlers._links_render import render_links_section, render_links_view
+from precis.handlers._memory_link_receipt import MentionSync, unresolved_notices
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store import Ref
@@ -92,6 +93,9 @@ from precis.utils.notes import (
     validate_about,
 )
 from precis.utils.relations import validate_relation
+
+if TYPE_CHECKING:
+    from psycopg import Connection
 
 _SEVERITIES: tuple[str, ...] = ("blocking", "advisory")
 _DECIDABILITY: tuple[str, ...] = ("tool", "judgment")
@@ -278,7 +282,7 @@ class ChecklistHandler(Handler):
         payloads = [_validate_item_payload(raw) for raw in (items or [])]
         kinds = _validate_kinds(default_for)
 
-        with self.store.tx() as conn:
+        with self.store.atomic() as conn:
             row = self.store.checklist_create(
                 name=name, origin="local", default_for=kinds, conn=conn
             )
@@ -296,11 +300,12 @@ class ChecklistHandler(Handler):
                     origin="local",
                     conn=conn,
                 )
+            notices = self._sync_sources(row["id"], conn)
         names = ", ".join(p["name"] for p in payloads) or "(none yet)"
         return Response(
             body=(
                 f"created checklist {name!r} (local) with {len(payloads)} "
-                f"item(s): {names}"
+                f"item(s): {names}{notices}"
             ),
             ref_id=row["id"],
         )
@@ -447,64 +452,75 @@ class ChecklistHandler(Handler):
                 ),
             )
         item_name = str(item).strip()
-        current = self._reject_if_shipped(checklist, item_name)
+        with self.store.atomic() as conn:
+            self._lock_definition(checklist["id"], conn)
+            current = self._reject_if_shipped(checklist, item_name)
 
-        resolved_severity = severity or (current["severity"] if current else "advisory")
-        if resolved_severity not in _SEVERITIES:
-            raise BadInput(
-                f"severity={severity!r} must be one of {list(_SEVERITIES)}",
-                options=list(_SEVERITIES),
+            resolved_severity = severity or (
+                current["severity"] if current else "advisory"
             )
-        resolved_decidability = decidability or (
-            current["decidability"] if current else "judgment"
-        )
-        if resolved_decidability not in _DECIDABILITY:
-            raise BadInput(
-                f"decidability={decidability!r} must be one of {list(_DECIDABILITY)}",
-                options=list(_DECIDABILITY),
+            if resolved_severity not in _SEVERITIES:
+                raise BadInput(
+                    f"severity={severity!r} must be one of {list(_SEVERITIES)}",
+                    options=list(_SEVERITIES),
+                )
+            resolved_decidability = decidability or (
+                current["decidability"] if current else "judgment"
             )
-        resolved_prevents = prevents or (current["prevents"] if current else None)
-        if not resolved_prevents or not str(resolved_prevents).strip():
-            raise BadInput(
-                f"item {item_name!r} requires prevents= (the failure this "
-                "item catches) — no failure statement, no item",
-                next=(
-                    "edit(kind='checklist', id=..., op='add_item', "
-                    f"item={item_name!r}, prevents='what breaks if this is "
-                    "skipped')"
-                ),
+            if resolved_decidability not in _DECIDABILITY:
+                raise BadInput(
+                    f"decidability={decidability!r} must be one of {list(_DECIDABILITY)}",
+                    options=list(_DECIDABILITY),
+                )
+            resolved_prevents = prevents or (current["prevents"] if current else None)
+            if not resolved_prevents or not str(resolved_prevents).strip():
+                raise BadInput(
+                    f"item {item_name!r} requires prevents= (the failure this "
+                    "item catches) — no failure statement, no item",
+                    next=(
+                        "edit(kind='checklist', id=..., op='add_item', "
+                        f"item={item_name!r}, prevents='what breaks if this is "
+                        "skipped')"
+                    ),
+                )
+            resolved_phase = (
+                phase if phase is not None else (current["phase"] if current else None)
             )
-        resolved_phase = (
-            phase if phase is not None else (current["phase"] if current else None)
-        )
-        resolved_applies = (
-            applies
-            if applies is not None
-            else (current["applies"] if current else None)
-        )
-        resolved_body = (
-            body if body is not None else (current["body"] if current else None)
-        )
-        target_ref_id = current["target_ref_id"] if current else None
-        if target is not None:
-            target_ref_id = self._resolve_target(target).id
+            resolved_applies = (
+                applies
+                if applies is not None
+                else (current["applies"] if current else None)
+            )
+            resolved_body = (
+                body if body is not None else (current["body"] if current else None)
+            )
+            target_ref_id = current["target_ref_id"] if current else None
+            if target is not None:
+                target_ref_id = self._resolve_target(target).id
 
-        rev = self.store.checklist_item_max_rev(checklist["id"], item_name) + 1
-        row = self.store.checklist_item_add_rev(
-            checklist_id=checklist["id"],
-            name=item_name,
-            rev=rev,
-            phase=resolved_phase,
-            severity=resolved_severity,
-            decidability=resolved_decidability,
-            prevents=str(resolved_prevents).strip(),
-            applies=resolved_applies,
-            body=resolved_body,
-            origin="local",
-            target_ref_id=target_ref_id,
-        )
+            rev = (
+                self.store.checklist_item_max_rev(checklist["id"], item_name, conn=conn)
+                + 1
+            )
+            row = self.store.checklist_item_add_rev(
+                checklist_id=checklist["id"],
+                name=item_name,
+                rev=rev,
+                phase=resolved_phase,
+                severity=resolved_severity,
+                decidability=resolved_decidability,
+                prevents=str(resolved_prevents).strip(),
+                applies=resolved_applies,
+                body=resolved_body,
+                origin="local",
+                target_ref_id=target_ref_id,
+                conn=conn,
+            )
+            notices = self._sync_sources(checklist["id"], conn)
         return Response(
-            body=(f"added {checklist['name']}.{item_name} rev {row['rev']} (local)")
+            body=(
+                f"added {checklist['name']}.{item_name} rev {row['rev']} (local){notices}"
+            )
         )
 
     def _edit_retire_item(
@@ -516,16 +532,57 @@ class ChecklistHandler(Handler):
                 next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
             )
         item_name = str(item).strip()
-        self._reject_if_shipped(checklist, item_name)
-        removed = self.store.checklist_item_retire(
-            checklist_id=checklist["id"], name=item_name
-        )
-        if not removed:
-            raise NotFound(
-                f"item {item_name!r} has no live rev on checklist {checklist['name']!r}",
-                next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+        with self.store.atomic() as conn:
+            self._lock_definition(checklist["id"], conn)
+            self._reject_if_shipped(checklist, item_name)
+            removed = self.store.checklist_item_retire(
+                checklist_id=checklist["id"], name=item_name, conn=conn
             )
-        return Response(body=f"retired {checklist['name']}.{item_name}")
+            if not removed:
+                raise NotFound(
+                    f"item {item_name!r} has no live rev on checklist {checklist['name']!r}",
+                    next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+                )
+            notices = self._sync_sources(checklist["id"], conn)
+        return Response(body=f"retired {checklist['name']}.{item_name}{notices}")
+
+    @staticmethod
+    def _lock_definition(checklist_id: int, conn: Connection) -> None:
+        conn.execute(
+            "SELECT id FROM checklists WHERE id = %s FOR UPDATE", (checklist_id,)
+        )
+
+    def _sync_sources(self, checklist_id: int, conn: Connection) -> str:
+        """Reconcile while holding the definition lock acquired before edits."""
+        from precis.utils.mentions import resolve_link_targets
+
+        items = self.store.checklist_items_current(
+            checklist_id, all_targets=True, conn=conn
+        )
+        texts = [
+            item[field]
+            for item in items
+            for field in ("name", "prevents", "applies", "body")
+            if item[field]
+        ]
+        # The argument threads are prose too: a source named only in a
+        # note body or a current verdict's evidence still grounds the
+        # checklist, so it links (and dangles) like an item mention.
+        texts.extend(self.store.checklist_note_bodies(checklist_id, conn=conn))
+        texts.extend(
+            self.store.checklist_verdict_evidence_texts(checklist_id, conn=conn)
+        )
+        text = "\n\n".join(texts)
+        ref_id = self.store.checklist_graph_ref_id(checklist_id, conn=conn)
+        targets = resolve_link_targets(self.store, text, exclude_ref_id=ref_id)
+        if targets and ref_id is None:
+            ref_id = self.store.checklist_ensure_graph_ref(checklist_id, conn=conn)
+        notices = unresolved_notices(self.store, text)
+        if ref_id is not None:
+            sync = MentionSync(self.store, ref_id, replace_links=True)
+            sync.apply(targets, conn=conn, skip_invalid=True)
+            notices.extend(sync.notices)
+        return "".join(f"\n\n{notice}" for notice in notices)
 
     def _edit_verdict(
         self,
@@ -626,23 +683,26 @@ class ChecklistHandler(Handler):
                 f"{ref.kind} has none — supply an opaque fingerprint= instead",
                 next="fingerprint='<digest>' — anchors= resolves only via a kind's bridge",
             )
-        self.store.checklist_verdict_insert(
-            target_ref_id=ref.id,
-            checklist_id=checklist["id"],
-            item_name=item_name,
-            item_rev=current["rev"],
-            verdict=verdict,
-            evidence=evidence,
-            fingerprint=fp,
-            checked_by=checked_by,
-            anchors=anchor_list,
-            origin=vorigin,
-            inputs=inputs,
-        )
+        with self.store.atomic() as conn:
+            self._lock_definition(checklist["id"], conn)
+            self.store.checklist_verdict_insert(
+                target_ref_id=ref.id,
+                checklist_id=checklist["id"],
+                item_name=item_name,
+                item_rev=current["rev"],
+                verdict=verdict,
+                evidence=evidence,
+                fingerprint=fp,
+                checked_by=checked_by,
+                anchors=anchor_list,
+                origin=vorigin,
+                inputs=inputs,
+            )
+            notices = self._sync_sources(checklist["id"], conn)
         return Response(
             body=(
                 f"recorded {checklist['name']}.{item_name} = {verdict} for "
-                f"{ref.kind}:{ref.label} (item rev {current['rev']}{note})"
+                f"{ref.kind}:{ref.label} (item rev {current['rev']}{note}){notices}"
             )
         )
 
@@ -662,12 +722,17 @@ class ChecklistHandler(Handler):
         stay shown until a human re-confirms."""
         ref = self._resolve_target(target)
         item_name = str(item).strip() if item else None
-        dropped = self.store.checklist_verdicts_forget(
-            target_ref_id=ref.id,
-            checklist_id=checklist["id"],
-            item_name=item_name,
-            input_name=str(consumed).strip() if consumed else None,
-        )
+        with self.store.atomic() as conn:
+            self._lock_definition(checklist["id"], conn)
+            dropped = self.store.checklist_verdicts_forget(
+                target_ref_id=ref.id,
+                checklist_id=checklist["id"],
+                item_name=item_name,
+                input_name=str(consumed).strip() if consumed else None,
+            )
+            # Forgotten evidence leaves the synced prose, so a source only
+            # it named loses its generated link.
+            notices = self._sync_sources(checklist["id"], conn) if dropped else ""
         scope = []
         if item_name:
             scope.append(f"item {item_name!r}")
@@ -688,6 +753,7 @@ class ChecklistHandler(Handler):
                 f"{checklist['name']} for {ref.kind}:{ref.label}{scoped}: "
                 + ", ".join(dropped)
                 + " — the next pass re-derives them; human verdicts kept"
+                + notices
             )
         )
 
@@ -743,19 +809,25 @@ class ChecklistHandler(Handler):
                 str(exc),
                 next="about=['<item-name>' or an anchor name] — a list of strings",
             ) from exc
-        note_id = self.store.checklist_note_insert(
-            target_ref_id=ref.id,
-            checklist_id=checklist["id"],
-            name=str(name).strip(),
-            kind=note_kind,
-            body=str(body).strip(),
-            item_name=item_name,
-            re=(str(re).strip() if re else None),
-            about=about_list,
-            origin=origin,
-        )
+        with self.store.atomic() as conn:
+            self._lock_definition(checklist["id"], conn)
+            note_id = self.store.checklist_note_insert(
+                target_ref_id=ref.id,
+                checklist_id=checklist["id"],
+                name=str(name).strip(),
+                kind=note_kind,
+                body=str(body).strip(),
+                item_name=item_name,
+                re=(str(re).strip() if re else None),
+                about=about_list,
+                origin=origin,
+            )
+            notices = self._sync_sources(checklist["id"], conn)
         return Response(
-            body=f"added {note_kind} {name!r} on {checklist['name']} (id={note_id})"
+            body=(
+                f"added {note_kind} {name!r} on {checklist['name']} "
+                f"(id={note_id}){notices}"
+            )
         )
 
     def _edit_remove_note(
@@ -774,18 +846,23 @@ class ChecklistHandler(Handler):
                 ),
             )
         ref = self._resolve_target(target)
-        removed = self.store.checklist_note_remove(
-            target_ref_id=ref.id, checklist_id=checklist["id"], name=str(name).strip()
-        )
-        if not removed:
-            raise NotFound(
-                f"no live note {name!r} on {checklist['name']!r}",
-                next=(
-                    f"get(kind='checklist', id={checklist['name']!r}, "
-                    f"target='{ref.kind}:{ref.label}') lists its notes"
-                ),
+        with self.store.atomic() as conn:
+            self._lock_definition(checklist["id"], conn)
+            removed = self.store.checklist_note_remove(
+                target_ref_id=ref.id,
+                checklist_id=checklist["id"],
+                name=str(name).strip(),
             )
-        return Response(body=f"removed note {name!r} from {checklist['name']}")
+            if not removed:
+                raise NotFound(
+                    f"no live note {name!r} on {checklist['name']!r}",
+                    next=(
+                        f"get(kind='checklist', id={checklist['name']!r}, "
+                        f"target='{ref.kind}:{ref.label}') lists its notes"
+                    ),
+                )
+            notices = self._sync_sources(checklist["id"], conn)
+        return Response(body=f"removed note {name!r} from {checklist['name']}{notices}")
 
     def _edit_assign(
         self, checklist: dict[str, Any], *, target: str | int | None

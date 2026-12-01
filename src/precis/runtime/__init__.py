@@ -13,6 +13,16 @@ stored bytes and one-hour read receipts persisted by authenticated credential.
 Without a bound principal, receipts remain session-local in process memory. The
 tool ledger retains the caller's reference envelope, never expanded content.
 
+Ref-backed puts and edits reconcile generated mention links from stored prose
+after handler success. The written ref is found from the handler receipt's PK
+or the caller's own id spelling — cite key, batch element or ``kind:``-prefixed
+handle — so an address dispatch left unrewritten still reconciles. A conversion
+receipt points to the resulting ref even when its kind changes. Reading the
+stored text keeps append and replacement edits consistent. Handlers with their
+own text boundaries or edge semantics reconcile within their write transaction.
+Checklist prose edits lock the definition before mutating rows, so the stored
+text and generated edges reconcile in the same serialized transaction.
+
 Writer labels go through the credential gate at payload validation because
 attribution is persisted even for handlers that accept opaque text.
 

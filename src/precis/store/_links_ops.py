@@ -2059,6 +2059,18 @@ class LinksMixin:
                     f" - '{key}'" for key in sorted(CONSIDER_JUDGMENT_KEYS)
                 )
             kept_meta = f"(links.meta{strip_judgment})"
+            # An explicit add claims an existing generated edge even when
+            # no new edge metadata or fingerprint was supplied.
+            promote_mention = (
+                relation == "related-to"
+                and not preserve_fingerprint
+                and ins_meta.get("auto") != "mention"
+            )
+            if promote_mention:
+                kept_meta = (
+                    "CASE WHEN links.meta->>'auto' = 'mention' "
+                    "THEN links.meta - 'auto' ELSE links.meta END"
+                )
 
             extra_params: tuple[Any, ...] = ()
             if asserted_sha is not None and not preserve_fingerprint:
@@ -2100,6 +2112,8 @@ class LinksMixin:
                         f", meta = {kept_meta} || (EXCLUDED.meta - "
                         f"'{ASSERTED_FINGERPRINT_META}')"
                     )
+            elif promote_mention:
+                meta_clause = f", meta = {kept_meta}"
             else:
                 meta_clause = ""
             sql = (
@@ -2299,6 +2313,7 @@ class LinksMixin:
         src_pos: int | None = None,
         dst_pos: int | None = None,
         conn: Connection | None = None,
+        generated_mention_only: bool = False,
     ) -> int:
         """Remove links matching ``(src, dst, [chunk pair, [relation]])``.
 
@@ -2337,6 +2352,8 @@ class LinksMixin:
             if relation is not None:
                 clauses.append("relation = %s")
                 params.append(relation)
+            if generated_mention_only:
+                clauses.append("meta->>'auto' = 'mention'")
             # RETURNING feeds the ``considered`` withdrawal stamp: an
             # explicit door delete marks the pair's judgments withdrawn
             # (review td662210) — unlike a chunk-cascade edge loss, which

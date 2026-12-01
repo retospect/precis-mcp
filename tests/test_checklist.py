@@ -121,6 +121,109 @@ def test_checklist_definition_provenance(
     assert f"link(kind='checklist', id={handle!r}" in empty
 
 
+def test_item_source_mentions_follow_current_revisions(
+    store: Store, runtime_with_store: PrecisRuntime
+) -> None:
+    name = "checklist-source-revisions"
+    paper = store.insert_ref(kind="paper", slug="checklist-evidence", title="Evidence")
+    memory = store.insert_ref(kind="memory", slug=None, title="Review notes")
+    paper_handle = format_handle("paper", paper.id)
+    memory_handle = format_handle("memory", memory.id)
+    h = _handler(store)
+    h.put(
+        id=name,
+        items=[
+            {**_ITEM, "prevents": f"Check the limits in [{paper_handle}]."},
+            {**_ITEM, "name": "second-item", "body": f"Read {memory_handle}."},
+        ],
+    )
+    checklist = store.checklist_get(name)
+    assert checklist is not None
+    ref_id = store.checklist_graph_ref_id(checklist["id"])
+    assert ref_id is not None
+    graph_handle = format_handle("checklist", ref_id)
+    dispatch = runtime_with_store.dispatch
+    assert paper_handle in dispatch("get", {"id": graph_handle, "view": "links"})
+    assert graph_handle in dispatch("get", {"id": paper_handle, "view": "links"})
+    h.link(id=name, target=paper_handle, rel="related-to")
+    h.link(id=name, target=memory_handle, rel="derived-from")
+
+    h.edit(id=name, op="add_item", item=_ITEM["name"], prevents="Check the limits.")
+    (paper_edge,) = store.links_for(paper.id)
+    assert paper_edge.meta.get("auto") is None
+    assert {edge.relation for edge in store.links_for(ref_id)} == {
+        "related-to",
+        "derived-from",
+    }
+
+    h.edit(id=name, op="retire_item", item="second-item")
+    assert sorted(edge.relation for edge in store.links_for(ref_id)) == [
+        "derived-from",
+        "related-to",
+    ]
+    (memory_edge,) = store.links_for(memory.id)
+    assert memory_edge.relation == "derived-from"
+
+
+def test_argument_prose_mentions_follow_notes_and_verdicts(store: Store) -> None:
+    name = "checklist-argument-sources"
+    paper = store.insert_ref(kind="paper", slug="argument-evidence", title="Evidence")
+    paper_handle = format_handle("paper", paper.id)
+    h = _handler(store)
+    h.put(id=name, items=[_ITEM])
+    target = _make_target(store, "argument-target")
+
+    # A note body naming a held source links the definition to it.
+    h.edit(
+        id=name,
+        op="add_note",
+        target=target,
+        name="q1",
+        note_kind="question",
+        body=f"Does [{paper_handle}] cover this case?",
+    )
+    (edge,) = store.links_for(paper.id)
+    assert edge.relation == "related-to"
+    assert edge.meta["auto"] == "mention"
+
+    # A dead handle in a note body is named in the ack, not silent.
+    ack = h.edit(
+        id=name,
+        op="add_note",
+        target=target,
+        name="q2",
+        note_kind="question",
+        body="Compare [me999999].",
+    ).body
+    assert "me999999" in ack and "does not resolve" in ack
+
+    # Removing the note drops the mention, so the generated link goes.
+    h.edit(id=name, op="remove_note", target=target, name="q1")
+    assert store.links_for(paper.id) == []
+
+    # Verdict evidence is prose too; a re-check restates the current
+    # ledger row, so its mention replaces the old one.
+    h.edit(
+        id=name,
+        op="verdict",
+        target=target,
+        item=_ITEM["name"],
+        verdict="pass",
+        evidence={"rationale": f"within the limits of [{paper_handle}]"},
+    )
+    (edge,) = store.links_for(paper.id)
+    assert edge.meta["auto"] == "mention"
+    h.edit(
+        id=name,
+        op="verdict",
+        target=target,
+        item=_ITEM["name"],
+        verdict="pass",
+        evidence={"rationale": "re-derived by hand"},
+    )
+    assert store.links_for(paper.id) == []
+
+
 # ── put ──────────────────────────────────────────────────────────────
 
 

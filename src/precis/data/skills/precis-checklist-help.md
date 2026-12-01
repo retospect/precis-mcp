@@ -198,6 +198,12 @@ unassigned — record `n/a` verdicts instead).
 
 ## Link a checklist to its sources
 
+Use a handle in item prose or an explicit `link` for every held source.
+Mentions in items, note bodies and current verdict evidence create
+`related-to` links on the checklist definition. A revision, note removal
+or re-check that drops the mention removes the generated link. Mark
+external sources as not held or queue a paper stub.
+
 ```python
 link(kind='checklist', id='automated-loop-design', target='me711200',
      rel='derived-from')

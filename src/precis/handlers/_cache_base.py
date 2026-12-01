@@ -90,18 +90,11 @@ def _cite_pointer(kind: str, ref_id: int) -> str | None:
     universal handle (``[wp12]``), the form the write-time autolinker
     resolves.
 
-    The remaining codeless tools (``calc``/``math``/``provenance``/
-    ``random``) are query/compute-addressed and carry no 2-char handle,
-    and their slugs contain ``~`` which ``REF_PATTERN`` can't parse as
-    one token — so a caller who *reads* one of those answers previously
-    had no printed identifier to cite, and a memory resting on it could
-    only mention it in prose (the edge was lost — the reason a dream
-    memory named "a precis websearch" but never linked it). The numeric
-    ``<kind>:<id>`` form does resolve, through the write-time
-    autolinker's numeric path (``mentions.resolve_handle_ref``), for any
-    kind on the :data:`~precis.utils.mentions.LINKIFY_KINDS` allowlist.
-    Kinds off the allowlist get no line rather than a token that
-    wouldn't link.
+    Codeless caches such as ``math`` use ``<kind>:<id>`` because their
+    query-addressed slugs can contain ``~``. The write-time autolinker
+    resolves that numeric token to a persisted ref of the same kind.
+    This helper receives a stored ref ID, so stateless handlers such as
+    ``time`` have no cache receipt to pass here.
     """
     handle = handle_registry.try_format(kind, ref_id)
     if handle is not None:

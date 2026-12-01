@@ -19,7 +19,9 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.paper import PaperHandler
 from precis.response import Response
+from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
+from precis.utils.handle_registry import format_handle
 
 _SHA = "a" * 64
 
@@ -647,3 +649,33 @@ def test_convert_to_door_passes_args_validator(runtime_with_store: Any) -> None:
     assert "not accepted by" not in body, body
     assert not is_error, body
     assert _kind(store, ref) == "paper"
+
+
+def test_convert_reconciles_mentions_under_result_kind(
+    store: Store, runtime_with_store: PrecisRuntime
+) -> None:
+    source = _seed(store, "conversionsource2026")
+    ref = _seed(
+        store,
+        "conversionmentions2026",
+        title=f"Manual citing [{format_handle('paper', source)}]",
+    )
+    assert store.links_for(source) == []
+
+    body, is_error = runtime_with_store.dispatch_with_status(
+        "edit",
+        {
+            "kind": "paper",
+            "id": f"pa{ref}",
+            "__extras__": {
+                "convert_to": "datasheet",
+                "subtype": "reference-manual",
+                "reason": "misfiled",
+            },
+        },
+    )
+    assert not is_error, body
+    assert _kind(store, ref) == "datasheet"
+    (edge,) = store.links_for(source, direction="in")
+    assert edge.src_ref_id == ref
+    assert edge.meta["auto"] == "mention"
