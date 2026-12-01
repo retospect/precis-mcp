@@ -90,6 +90,9 @@ class _FakeStore:
     def list_refs(self, **kw: Any) -> list[Any]:
         return []
 
+    def get_web_user(self, login: str) -> Any:
+        return SimpleNamespace(login=login, enabled=True)
+
 
 @dataclass
 class _FakeCtx:
@@ -485,6 +488,10 @@ def test_core_lock_busy_leaves_refs_unclaimed(
     import contextlib
 
     core = _arm_core(monkeypatch, ["reto"])
+    monkeypatch.setattr(
+        "precis.anki.creds.get_user_credentials",
+        lambda s, lg: ("reto@example.com", "pw"),
+    )
 
     @contextlib.contextmanager
     def no_lock(*a: Any, **kw: Any):

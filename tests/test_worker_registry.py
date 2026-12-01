@@ -9,8 +9,8 @@ are the CI guard that the table can no longer drift from the code:
 * every pass *wired* in ``cli/worker.py`` (a ``_pass_enabled("X")``
   literal or an appended ``_X_pass`` closure) must have a spec, and
 * every spec that claims to be a live ref-pass must be wired, and
-* the derived ``system`` / ``agent`` profile sets must equal the exact
-  literals they replaced (so slice 1 is provably a no-op refactor).
+* the derived ``system`` / ``agent`` profile sets must equal the explicit
+  membership snapshots, updated when a pass intentionally changes profiles.
 
 Parsing the module AST (mirroring
 ``test_ref_pass_priority_keys_match_registered_passes``) keeps this a
@@ -32,9 +32,7 @@ from precis.workers.registry import (
     service_names_for_profile,
 )
 
-# The frozen behaviour snapshot: exactly the pass names the old
-# hand-written ``frozenset`` literals gated into each profile. If a
-# future edit changes profile membership it must update this on purpose.
+# The frozen behaviour snapshot pins deliberate profile membership changes.
 # "embed" was removed §F cycle b (cluster-scheduling.md §F): the standing
 # embed pass lost its default rotation slot — the demand materializer's
 # embed_batch/job_inproc path drains the queue in prod now; ``--only
@@ -65,6 +63,7 @@ _EXPECTED_SYSTEM = frozenset(
         "clusterize",
         "corpus_reconcile",
         "paper_reconcile",
+        "memory_retirement",
         "survey_requeue",
         "llm_reconcile",
         "openalex_enrich",
@@ -209,17 +208,13 @@ def test_quest_loop_reconcile_gate_env_matches_registration() -> None:
 
 
 def test_derived_profiles_match_the_frozen_snapshot() -> None:
-    """Slice 1 is a no-op refactor: derived sets == the old literals."""
+    """The derived profiles match the reviewed membership sets exactly."""
     assert service_names_for_profile("system") == _EXPECTED_SYSTEM
     assert service_names_for_profile("agent") == _EXPECTED_AGENT
 
 
 def test_all_profile_is_the_exact_union_of_system_and_agent() -> None:
-    """§L-a collapsed-worker enablement: ``--profile all`` is a new value
-    nothing passes yet (dark), but it must be the exact union of the two
-    existing rotations — no pass gains or loses membership in ``system``
-    / ``agent`` by this change (pinned above), and ``all`` adds nothing
-    beyond their union."""
+    """The collapsed worker runs the exact union of both profile snapshots."""
     assert service_names_for_profile("all") == _EXPECTED_SYSTEM | _EXPECTED_AGENT
 
 
