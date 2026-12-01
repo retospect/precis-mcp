@@ -466,6 +466,11 @@ identifies `scripts/test` by the runner's always-exported
 Direct pytest invocations use their own environment setup. This lets
 pre-qland run its source-only lint checks before the next test image is built.
 
+A builder whose `scripts/test` stack will not start reports
+`tests: NOT RUN` and starts nothing itself: the brief forbids an ad-hoc
+`docker run` test database, and results from a database no admission
+controlled are not counted (gr824711).
+
 On a fleet builder, the lock-skew refusal supplies the final handoff line
 `tests: NOT RUN — builder image stale: coordinator task` (gr815620).
 `run_slice` can release the lease without charging an attempt when an

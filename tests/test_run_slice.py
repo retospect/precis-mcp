@@ -2431,6 +2431,70 @@ def test_render_brief_asks_for_the_tests_marker() -> None:
     assert "Your final message is posted on the todo as the `handoff:` comment" in brief
 
 
+def test_render_brief_forbids_adhoc_test_database() -> None:
+    """gr824711: a builder whose ``scripts/test`` stack will not start says
+    so (``tests: NOT RUN``) and starts no database of its own — in the
+    claude builder brief and the default Devin finishing contract."""
+    for adapter in (None, "devin_tree"):
+        brief = run_slice.render_brief(
+            todo_id=42,
+            title="Build the widget",
+            body="Do X.",
+            latest=None,
+            lane="claude-sub",
+            model="m",
+            effort="high",
+            adapter=adapter,
+        )
+        assert "no ad-hoc `docker run`" in brief
+        assert "start nothing yourself" in brief
+
+
+def test_repo_brief_omits_the_precis_test_database_rule() -> None:
+    """The rule names ``scripts/test``, which another repo lacks."""
+    profile = lanes.RepoProfile(name="other", base="main")
+    for adapter in (None, "devin_tree"):
+        brief = run_slice._render_repo_brief(
+            profile,
+            todo_id=42,
+            title="t",
+            body="b",
+            latest=None,
+            lane="claude-sub",
+            model="m",
+            effort="high",
+            adapter=adapter,
+        )
+        assert "docker run" not in brief
+        assert "scripts/test`'s own stack" not in brief
+
+
+def test_conflict_brief_scopes_the_test_database_rule_to_precis() -> None:
+    kwargs: dict[str, Any] = {
+        "todo_id": 42,
+        "title": "Resolve the conflict",
+        "body": "",
+        "latest": None,
+        "lane": "codex",
+        "model": None,
+        "effort": "high",
+        "adapter": "codex_exec",
+        "mcp": False,
+        "conflict": {"try": 1, "head": "a" * 40},
+    }
+    brief = run_slice.render_brief(**kwargs)
+    assert "Conflict-only attempt" in brief
+    assert "hand-off (`tests: NOT RUN — <why>`)" in brief
+    assert "no ad-hoc `docker run`/`docker compose` test database" in brief
+    assert "never reuse a database or container" in brief
+
+    repo_brief = run_slice.render_brief(
+        **kwargs, profile=lanes.REPO_PROFILES["catpath"]
+    )
+    assert "Conflict-only attempt" in repo_brief
+    assert "scripts/test`'s own stack" not in repo_brief
+
+
 def test_render_brief_names_the_skill_h2_cap() -> None:
     """gr610185: the builder brief names the skill H2 cap next to the
     run-your-tests step, so a diff under ``src/precis/data/skills/`` reds

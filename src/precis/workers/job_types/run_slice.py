@@ -4076,6 +4076,16 @@ _TESTS_MARKER_TEXT = (
     "first)."
 )
 
+#: The precis-only test-database rule (gr824711): other repos supply
+#: their own test commands, so :func:`_render_repo_brief` omits it.
+_TEST_DB_RULE_TEXT = (
+    "If `scripts/test`'s own stack will not start, say so in the "
+    "hand-off (`tests: NOT RUN — <why>`) and start nothing yourself: no "
+    "ad-hoc `docker run`/`docker compose` test database, and never reuse "
+    "a database or container you did not start through `scripts/test` — "
+    "results from a database nobody controls are not counted (gr824711)."
+)
+
 
 def _commit_steps(todo_id: int, first: int) -> tuple[str, str]:
     """The builder's numbered commit step and clean-tree step, numbered
@@ -4507,6 +4517,8 @@ def render_brief(
             + "worker-run tests do not replace the lander's impacted-test "
             "rerun.",
             "",
+            _TEST_DB_RULE_TEXT,
+            "",
             _devin_verdict_text(base),
             "",
             "Land lint steps (the last two read committed work only: run "
@@ -4567,7 +4579,7 @@ def render_brief(
         "",
         _SCRATCH_RULE_TEXT,
         "",
-        _TESTS_MARKER_TEXT,
+        _TESTS_MARKER_TEXT + " " + _TEST_DB_RULE_TEXT,
         "",
         *(
             _push_steps(
@@ -5025,6 +5037,8 @@ def _render_conflict_brief(
             "this lane). Then `git status --short` must print nothing: "
             "stage what the checks' fixers changed and amend it into the "
             "last commit (`git commit --amend --no-edit`) before the push.",
+            "",
+            _TEST_DB_RULE_TEXT,
         ]
         n_steps += 2
         checks = f"steps {n_steps - 1} and {n_steps}"
