@@ -1775,7 +1775,7 @@ class JobHandler(NumericRefHandler):
             loser_h = _h(loser, e.target_kind)
             winner_h = _h(winner, e.target_kind)
             state = e.verdict + (" — undone" if e.undone else "")
-            if e.outcome not in (None, "applied"):
+            if e.outcome is not None and e.outcome != "applied":
                 state += f" — closed: {e.outcome.replace('_', ' ')}"
             arrow = "↔" if e.outcome == "already_merged" else "→"
             lines.append("")

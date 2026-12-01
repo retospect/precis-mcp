@@ -41,6 +41,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from precis.backfill.candidates import LENS_CITATION, RecallCandidate
+from precis.store._links_ops import lock_s2_neighbors
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -262,6 +263,15 @@ def materialize_citation_edges(
             if batch_error is not None:
                 raise batch_error
             with store.pool.connection() as conn:
+                # The refresh's critical section opens BEFORE held-ID
+                # resolution, not at replace_s2_neighbors' write
+                # (gr823794, review td826691): a Fetch minting+stamping a
+                # stub into the gap would be overwritten by the stale
+                # NULL this refresh then carries. Under the lock the
+                # stamp either already committed — and the resolution
+                # below sees it — or waits out this commit and re-marks
+                # the fresh rows.
+                lock_s2_neighbors(conn, rid)
                 result = batch.get(qid) or {}
                 refs = result.get("references") or []
                 cby = result.get("cited_by") or []

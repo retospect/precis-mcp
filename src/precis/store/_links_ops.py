@@ -3505,9 +3505,23 @@ class LinksMixin:
         of ``held_ref_id`` against ``ref_identifiers`` is the caller's job
         (:mod:`precis.backfill.citation_recall`), this method is pure
         persistence. Returns the number of rows inserted (``len(neighbors)``).
+
+        The DELETE+INSERT runs under the per-ref advisory lock
+        :func:`lock_s2_neighbors` so a concurrent
+        :meth:`update_s2_neighbor_held` serializes before or after the
+        replacement — never stamping rows this call is about to delete.
+        The lock covers only the write: a caller that resolves
+        ``held_ref_id`` first must take it (:func:`lock_s2_neighbors`)
+        **before** resolving, or a Fetch's mint+stamp can commit into the
+        gap and be overwritten by the stale ``NULL`` this write then
+        carries — :mod:`precis.backfill.citation_recall` does exactly
+        that (gr823794).
         """
 
         def _do(c: Connection) -> int:
+            # Held to the caller's commit: delete+insert is one critical
+            # section per ref against update_s2_neighbor_held.
+            lock_s2_neighbors(c, ref_id)
             c.execute(
                 "DELETE FROM s2_neighbors WHERE ref_id = %s AND direction = %s",
                 (ref_id, direction),
@@ -3612,6 +3626,13 @@ class LinksMixin:
         ``citation_recall`` TTL refresh. No-op (returns 0, no query run) when
         neither identifier is given — the Fetch button never posts without
         at least one anyway (see ``routes/papers.py::fetch_ref``).
+
+        Takes the same per-ref advisory lock (:func:`lock_s2_neighbors`)
+        :meth:`replace_s2_neighbors` holds across its delete+insert, so the
+        stamp can't land on rows a refresh then deletes: it waits out the
+        replacement and marks the fresh rows (and a stamp committed first is
+        re-derived by the refresh's own ``held_ref_id`` resolution, which
+        the refresh performs under this same lock).
         """
         clauses: list[str] = []
         params: list[Any] = [held_ref_id, ref_id]
@@ -3629,6 +3650,7 @@ class LinksMixin:
         )
 
         def _do(c: Connection) -> int:
+            lock_s2_neighbors(c, ref_id)
             cur = c.execute(sql, params)
             return cur.rowcount or 0
 
@@ -3636,6 +3658,46 @@ class LinksMixin:
             return _do(conn)
         with self.pool.connection() as c:
             return _do(c)
+
+
+#: Text prefix of the per-ref ``s2_neighbors`` advisory-lock key — see
+#: :func:`lock_s2_neighbors`.
+_S2_NEIGHBORS_LOCK_PREFIX = "s2-neighbors"
+
+
+def s2_neighbors_lock_key(ref_id: int) -> str:
+    """The per-ref ``s2_neighbors`` advisory-lock key text
+    (:func:`lock_s2_neighbors`) — shared with tests probing the lock via
+    ``pg_try_advisory_xact_lock(hashtextextended(…, 0))``."""
+    return f"{_S2_NEIGHBORS_LOCK_PREFIX}:{int(ref_id)}"
+
+
+def lock_s2_neighbors(c: Connection, ref_id: int) -> None:
+    """Serialize ``s2_neighbors`` writers for one ref to transaction end.
+
+    :meth:`LinksMixin.replace_s2_neighbors` takes this across its
+    delete+insert refresh and :meth:`LinksMixin.update_s2_neighbor_held`
+    across its held-stamp (gr823794: unlocked, the stamp can hit rows an
+    in-flight refresh then deletes, and the committed replacements carry
+    no held id). A caller that resolves ``held_ref_id`` before writing —
+    :mod:`precis.backfill.citation_recall`'s refresh — must take it
+    *before* resolving too: the resolution is the read half of the same
+    critical section, and a Fetch mint+stamp committing into the gap
+    would be overwritten by the refresh's stale ``NULL``. Re-entrant per
+    session (Postgres counts advisory holds), so ``replace_s2_neighbors``
+    under a lock the caller already holds proceeds without waiting.
+
+    The key is a single bigint via ``hashtextextended`` (the
+    ``_draft_ops`` convention): the ``(int4, int4)`` overload's
+    ``integer`` halves would reject bigint ``ref_id`` values above 2^31−1,
+    and a text key can never collide with the per-ref int namespaces
+    (``_cad_ops.FIELD_PUT_LOCK_NAMESPACE``,
+    ``precis_se.persist.TREE_LOCK_NAMESPACE``).
+    """
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (s2_neighbors_lock_key(ref_id),),
+    )
 
 
 #: Base of the ``paper_note`` ord<0 band — note K stores at

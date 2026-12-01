@@ -18,6 +18,7 @@ from precis.backfill import candidates as candmod
 from precis.backfill import citation_recall as cl
 from precis.backfill.candidates import LENS_CITATION, LENS_TEXT, RecallCandidate
 from precis.dispatch import Hub
+from precis.store._links_ops import s2_neighbors_lock_key
 from precis.store.types import ChunkInsert
 
 
@@ -384,3 +385,77 @@ def test_merge_badges_agreement_and_appends_citation_only(
     assert out[0].chunk_handle == "pc1"  # kept the text lens's chunk
     assert [c.ref_id for c in out] == [101, 202]  # citation-only C appended
     assert out[1].lenses == (LENS_CITATION,)
+
+
+def test_materialize_holds_the_per_ref_lock_across_held_resolution(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr823794 (review td826691): the refresh's held-ID resolution is the
+    read half of ``replace_s2_neighbors``' critical section — it must run
+    under the per-ref ``s2_neighbors`` advisory lock, or a Fetch's
+    mint+stamp can commit into the gap and be overwritten by the
+    refresh's stale ``NULL``. Probed from a second session: while
+    ``_held_ref_for_neighbor`` runs, ``pg_try_advisory_xact_lock`` on the
+    ref's key must fail (the refresh's own transaction holds it)."""
+    g = _build_graph(hub.live_store)
+    lock_free: list[bool] = []
+    orig = cl._held_ref_for_neighbor
+
+    def spy(conn: object, neighbor: dict) -> object:
+        with hub.live_store.pool.connection() as probe:
+            row = probe.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))",
+                (s2_neighbors_lock_key(g["a"]),),
+            ).fetchone()
+            assert row is not None
+            lock_free.append(bool(row[0]))
+        return orig(conn, neighbor)
+
+    monkeypatch.setattr(cl, "_held_ref_for_neighbor", spy)
+    cl.materialize_citation_edges(hub.live_store, {g["a"]}, ttl_days=30)
+    assert lock_free  # resolution really ran
+    assert not any(lock_free)  # every probe found the lock taken
+
+
+def test_refresh_does_not_clobber_a_stamp_committed_while_it_waits(
+    hub: Hub,
+) -> None:
+    """The gr823794 ordering end to end: a Fetch mints the stub for a
+    non-held neighbour and stamps the OLD ``s2_neighbors`` rows while a
+    refresh still waits on the per-ref lock. Once the lock frees, the
+    refresh's held-ID resolution sees the committed stub and the fresh
+    rows carry it — the stamp is not overwritten by a stale ``NULL``."""
+    import threading
+
+    g = _build_graph(hub.live_store)
+    store = hub.live_store
+    a = g["a"]
+    cl.materialize_citation_edges(store, {a}, ttl_days=30)  # seed old rows
+    by_s2 = {n.s2_id: n for n in store.list_s2_neighbors(a, "cites")}
+    assert by_s2["S2D"].held_ref_id is None  # D starts non-held
+
+    done = threading.Event()
+
+    def _refresh() -> None:
+        cl.materialize_citation_edges(store, {a}, ttl_days=0)  # force refetch
+        done.set()
+
+    # The holder transaction takes the per-ref lock, then plays Fetch:
+    # mint the stub for S2D and stamp the OLD rows — all inside the lock
+    # the refresh must wait out.
+    with store.pool.connection() as holder:
+        holder.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (s2_neighbors_lock_key(a),),
+        )
+        t = threading.Thread(target=_refresh)
+        t.start()
+        d = _paper(store, "dee")
+        _add_id(store, d, "s2", "S2D")
+        store.update_s2_neighbor_held(a, d, s2_id="S2D", conn=holder)
+        assert not done.wait(0.5)  # blocked behind the holder's lock
+        holder.commit()  # releases the lock; the refresh may proceed
+    t.join(timeout=30)
+    assert done.is_set()
+    by_s2 = {n.s2_id: n for n in store.list_s2_neighbors(a, "cites")}
+    assert by_s2["S2D"].held_ref_id == d

@@ -9,6 +9,7 @@ that migration 0106 actually applies)."""
 from __future__ import annotations
 
 from precis.store import Store
+from precis.store._links_ops import s2_neighbors_lock_key
 
 
 def _paper(store: Store, slug: str) -> int:
@@ -303,3 +304,107 @@ def test_held_ref_id_set_null_when_held_ref_deleted(store: Store) -> None:
     rows = store.list_s2_neighbors(rid, "cites")
     assert len(rows) == 1
     assert rows[0].held_ref_id is None  # ON DELETE SET NULL, row itself survives
+
+
+def test_replace_s2_neighbors_holds_the_per_ref_advisory_lock(
+    store: Store,
+) -> None:
+    """``replace_s2_neighbors``' delete+insert runs under the per-ref
+    ``pg_advisory_xact_lock`` ``lock_s2_neighbors`` takes — the same
+    lock ``update_s2_neighbor_held`` takes (gr823794), so a stamp can never
+    sit between a refresh's DELETE and INSERT."""
+    rid = _paper(store, "wang")
+
+    def _try_lock() -> bool:
+        with store.pool.connection() as other:
+            row = other.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))",
+                (s2_neighbors_lock_key(rid),),
+            ).fetchone()
+            assert row is not None
+            return bool(row[0])
+
+    assert _try_lock() is True
+    with store.pool.connection() as conn:
+        store.replace_s2_neighbors(
+            rid,
+            "cites",
+            [
+                {
+                    "s2_id": "S2A",
+                    "doi": None,
+                    "title": "A",
+                    "year": 2019,
+                    "held_ref_id": None,
+                }
+            ],
+            conn=conn,
+        )
+        assert _try_lock() is False  # held by the refresh's transaction
+        conn.commit()
+    assert _try_lock() is True  # released with the commit
+
+
+def test_update_s2_neighbor_held_waits_out_a_refresh(store: Store) -> None:
+    """The gr823794 interleave end to end: a refresh transaction holding
+    the per-ref lock has already deleted the old rows and not yet committed
+    their replacements — a concurrent ``update_s2_neighbor_held`` must wait
+    it out and stamp the fresh rows, not the about-to-be-deleted ones."""
+    import threading
+
+    rid = _paper(store, "wang")
+    store.replace_s2_neighbors(
+        rid,
+        "cites",
+        [
+            {
+                "s2_id": "S2A",
+                "doi": None,
+                "title": "A",
+                "year": 2019,
+                "held_ref_id": None,
+            }
+        ],
+    )
+    stub = _paper(store, "a2019")
+    done = threading.Event()
+
+    with store.pool.connection() as refresh:
+        # Open refresh: lock held, old row deleted, replacement pending.
+        store.replace_s2_neighbors(
+            rid,
+            "cites",
+            [
+                {
+                    "s2_id": "S2A",
+                    "doi": None,
+                    "title": "A",
+                    "year": 2019,
+                    "held_ref_id": None,
+                }
+            ],
+            conn=refresh,
+        )
+
+        def _stamp_then_flag() -> None:
+            store.update_s2_neighbor_held(rid, stub, s2_id="S2A")
+            done.set()
+
+        t = threading.Thread(target=_stamp_then_flag)
+        t.start()
+        assert not done.wait(0.5)  # blocked behind the refresh's lock
+        refresh.commit()  # releases the xact lock; the stamp may proceed
+    t.join(timeout=30)
+    assert done.is_set()
+    assert store.list_s2_neighbors(rid, "cites")[0].held_ref_id == stub
+
+
+def test_s2_neighbors_lock_key_accepts_bigint_ref_ids(store: Store) -> None:
+    """gr823794 (review td826691): ``ref_id`` is ``bigint`` — the old
+    two-``integer`` ``pg_advisory_xact_lock(ns, ref_id)`` overload raised
+    ``integer out of range`` past 2^31−1. The ``hashtextextended`` key
+    takes the full range. No such ref exists, so both calls are the
+    lock + a no-op write (no FK touched)."""
+    big = 2**40 + 7
+    assert store.replace_s2_neighbors(big, "cites", []) == 0
+    assert store.update_s2_neighbor_held(big, 999, s2_id="S2X") == 0
