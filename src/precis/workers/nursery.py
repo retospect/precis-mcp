@@ -2543,16 +2543,22 @@ def _detect_worker_services_down(store: Store) -> list[Symptom]:
              LIMIT 50
             """
         ).fetchall()
-    return [
-        Symptom(
-            category="worker-service-down",
-            ref_id=None,
-            fingerprint_key=f"worker-service-down:{service}",
-            title=f"Worker service {service} has been down for at least 10 minutes",
-            detail="Check the owning worker's admission and liveness probe logs.",
+    out: list[Symptom] = []
+    for (host_service,) in rows:
+        host, _, service = str(host_service).partition(":")
+        out.append(
+            Symptom(
+                category="worker-service-down",
+                ref_id=None,
+                fingerprint_key=f"worker-service-down:{host}:{service}",
+                title=(
+                    f"Worker service {host}:{service} has been down "
+                    "for at least 10 minutes"
+                ),
+                detail="Check the owning worker's admission and liveness probe logs.",
+            )
         )
-        for (service,) in rows
-    ]
+    return out
 
 
 def _detect_embed_lane_stalled(store: Store) -> list[Symptom]:

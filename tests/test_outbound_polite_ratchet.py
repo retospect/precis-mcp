@@ -86,6 +86,10 @@ _ALLOWLIST: dict[str, str] = {
     "precis/workers/llm_serving.py": "cluster-internal LLM serving endpoints",
     "precis/workers/serving_metrics.py": "loopback scrape of the host's own SGLang /metrics",
     "precis/workers/capability_probe.py": "cluster-internal embedder readiness probe",
+    "precis/workers/local_services.py": (
+        "liveness probe of the host's own supervised embedder; the supervisor's "
+        "probe interval is the cadence and a failed probe restarts the service"
+    ),
     "precis/fixer/tick.py": "operator-configured readyz URL of our own server",
     "precis/workers/job_types/run_slice.py": (
         "one initialize preflight against our own precis MCP (the checkout's "

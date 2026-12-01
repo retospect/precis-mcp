@@ -14,8 +14,8 @@ from __future__ import annotations
 import argparse
 import json
 import random
-import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -1452,34 +1452,27 @@ class TestMergePairLockOrder:
         assert w < lo
         rec = apply_merge(store, lo, w, actor="reto")
         assert not _live(store, lo)
-        errors: list[BaseException] = []
 
-        def undo() -> None:
-            try:
-                undo_merge(store, rec.merge_id)
-            except BaseException as exc:
-                errors.append(exc)
-
-        with store.pool.connection() as conn:
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            store.pool.connection() as conn,
+        ):
             conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (w,))
-            worker = threading.Thread(target=undo)
-            worker.start()
+            undo = pool.submit(undo_merge, store, rec.merge_id)
             deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and worker.is_alive():
+            while time.monotonic() < deadline and not undo.done():
                 row = conn.execute(
                     "SELECT count(*) FROM pg_locks WHERE NOT granted"
                 ).fetchone()
                 if row is not None and row[0] > 0:
                     break
                 time.sleep(0.05)
-            assert worker.is_alive(), "undo did not wait on the winner lock"
+            assert not undo.done(), "undo did not wait on the winner lock"
             # Parked on the winner, the undo holds nothing on the loser.
             conn.execute("SET LOCAL lock_timeout = '5s'")
             conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (lo,))
             conn.commit()
-        worker.join(30)
-        assert not worker.is_alive()
-        assert errors == []
+            assert undo.exception(timeout=30) is None
         assert _live(store, lo)
 
     def test_apply_and_undo_on_the_pair_do_not_deadlock(self, store: Store) -> None:
@@ -1492,30 +1485,18 @@ class TestMergePairLockOrder:
 
         def race_once(merge_id: str) -> list[BaseException]:
             """Park apply and undo on the winner lock, release, join."""
-            errors: list[BaseException] = []
-
-            def apply_again() -> None:
-                try:
-                    apply_merge(store, lo, w, actor="reto")
-                except BaseException as exc:
-                    errors.append(exc)
-
-            def undo_again() -> None:
-                try:
-                    undo_merge(store, merge_id)
-                except BaseException as exc:
-                    errors.append(exc)
-
-            with store.pool.connection() as conn:
+            with (
+                ThreadPoolExecutor(max_workers=2) as pool,
+                store.pool.connection() as conn,
+            ):
                 conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (w,))
-                workers = [
-                    threading.Thread(target=f) for f in (apply_again, undo_again)
+                workers: list[Future[Any]] = [
+                    pool.submit(apply_merge, store, lo, w, actor="reto"),
+                    pool.submit(undo_merge, store, merge_id),
                 ]
-                for t in workers:
-                    t.start()
                 deadline = time.monotonic() + 30
-                while time.monotonic() < deadline and all(
-                    t.is_alive() for t in workers
+                while time.monotonic() < deadline and not any(
+                    t.done() for t in workers
                 ):
                     row = conn.execute(
                         "SELECT count(*) FROM pg_locks l JOIN pg_class c "
@@ -1526,10 +1507,8 @@ class TestMergePairLockOrder:
                         break
                     time.sleep(0.05)
                 conn.commit()
-            for t in workers:
-                t.join(30)
-            assert not any(t.is_alive() for t in workers)
-            return errors
+                outcomes = [t.exception(timeout=30) for t in workers]
+            return [e for e in outcomes if e is not None]
 
         for _ in range(3):
             if _live(store, lo):

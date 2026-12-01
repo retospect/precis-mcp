@@ -1668,18 +1668,23 @@ def _fetch_doi_handle_validity(doi: str, *, mailto: str | None) -> DoiStatus | N
     """Confirm DOI existence independently of the registration agency."""
     from httpx import HTTPError
 
-    from precis.utils.http import http_client, polite_user_agent
-    from precis.utils.safe_fetch import SsrfBlocked, safe_get
+    from precis.utils.http import (
+        VendorError,
+        http_client,
+        polite_safe_get,
+        polite_user_agent,
+    )
+    from precis.utils.safe_fetch import SsrfBlocked
 
     try:
         with http_client(
             timeout=_DOI_VALIDATE_TIMEOUT_S, user_agent=polite_user_agent(mailto)
         ) as client:
-            handle = safe_get(client, f"{_DOI_HANDLES_BASE}/{quote(doi)}")
+            handle = polite_safe_get(client, f"{_DOI_HANDLES_BASE}/{quote(doi)}")
             if handle.status_code not in (200, 404):
                 return None
             payload = handle.json()
-    except (HTTPError, OSError, SsrfBlocked, ValueError):
+    except (HTTPError, OSError, SsrfBlocked, ValueError, VendorError):
         return None
     code = payload.get("responseCode") if isinstance(payload, dict) else None
     if type(code) is not int:

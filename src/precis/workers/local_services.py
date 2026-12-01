@@ -118,6 +118,11 @@ def _watch(
             except TimeoutError:
                 return f"liveness probe exceeded {spec.probe_timeout_s:g}s"
             except Exception as exc:
+                log.warning(
+                    "worker service %s: liveness probe failed",
+                    spec.name,
+                    exc_info=True,
+                )
                 return f"liveness probe failed: {exc}"
             healthy()
             probe_at = time.monotonic() + spec.interval_s
