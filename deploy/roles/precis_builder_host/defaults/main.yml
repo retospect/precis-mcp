@@ -223,3 +223,24 @@ precis_builder_gate_lock_images:
 precis_builder_gate_image_source_repo: ""
 # Optional mapping from builder tag to source tag for distribution-only builds.
 precis_builder_gate_image_source_tags: {}
+
+# ── the vendor account (gr562902; Reto 2026-11-30, S27 G2, S28 a, S37 b) ──
+# A second account the lane CLIs run as (src/precis/utils/run_as.py,
+# PRECIS_RUN_AS). Empty (the default) = none: nothing below is created and
+# the worker runs the CLIs itself, as before. The vendor account owns its
+# home and ~<vendor>/precis-slices and holds the vendor logins; it gets
+# nothing of the worker's: no DB login (no pgpass include), no worker
+# socket, no sudo, no docker group, no shared group with the worker.
+# The sudo rule that lets the worker start named binaries as it is NOT
+# installed by any role: the operator installs it by hand from
+# docs/runbooks/dark-factory-arming.md step 10 (sudoers is Reto's).
+precis_vendor_user: ""
+precis_vendor_manage: "{{ (precis_vendor_user | default('')) | length > 0 }}"
+precis_vendor_home: "{{ ('/Users/' if os_family == 'darwin' else '/home/') ~ precis_vendor_user }}"
+# PRECIS_RUN_AS on the builder unit, kept apart from creating the account:
+# per the runbook the operator first installs the sudo rule and the vendor
+# logins and drains outstanding slices, then sets this true and redeploys.
+precis_vendor_run_as: false
+# Receipts, logs and stdin copies stay worker-owned (0700), outside the
+# vendor's area (PRECIS_SLICE_OPS_DIR; set on the unit only with run-as).
+precis_builder_slice_ops_dir: "{{ precis_builder_home }}/precis-slice-ops"

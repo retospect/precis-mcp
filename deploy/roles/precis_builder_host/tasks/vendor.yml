@@ -1,0 +1,191 @@
+---
+# The vendor account (precis_vendor_user, gr562902): the lane CLIs run as
+# it through the worker's sudo hop (src/precis/utils/run_as.py), so a
+# vendor process never runs with the worker's DB login, ssh keys or unit
+# environment. Included by main.yml only when precis_vendor_manage.
+#
+# Reto 2026-11-30: S27 G2 (the vendor account owns the slice clones and is
+# the only account that runs Git in them), S28 a (this role part is its own
+# branch), S37 b (the worker may start named binaries as the vendor through
+# one sudoers rule that he installs himself).
+#
+# Deliberately absent: any pgpass include, any copy of the worker's keys or
+# env file, any supplementary or shared group, any docker group, any
+# sudoers file. The operator's steps (sudo rule, vendor logins, lane CLIs
+# and uv under ~<vendor>/.local/bin, PRECIS_RUN_AS) are in
+# docs/runbooks/dark-factory-arming.md step 10.
+
+- name: The vendor account is its own account
+  ansible.builtin.assert:
+    that:
+      - precis_vendor_user != precis_builder_user
+      - precis_vendor_user not in ['deploy', 'root']
+    fail_msg: >-
+      precis_vendor_user must be its own account: neither the worker
+      account ({{ precis_builder_user }}), deploy nor root.
+    quiet: true
+
+# ── Linux ─────────────────────────────────────────────────────────────
+- name: Vendor account (Linux — locked password, own group, no extra groups)
+  when: os_family == "linux"
+  ansible.builtin.user:
+    name: "{{ precis_vendor_user }}"
+    system: false
+    create_home: true
+    home: "{{ precis_vendor_home }}"
+    shell: /bin/bash
+    password_lock: true
+    # An empty list REMOVES every supplementary group: own primary group
+    # only, never sudo, docker or the worker's group.
+    groups: ""
+    append: false
+    state: present
+  become: true
+
+# ── macOS ─────────────────────────────────────────────────────────────
+# The same shape as user.yml's builder account: a standard user with its
+# own primary group, a random password nobody keeps, hidden, not admin.
+# Not exercised on a Mac in CI: the first run on a real host is the check.
+- name: Vendor account (macOS)
+  when: os_family == "darwin"
+  become: true
+  block:
+    - name: Probe the vendor group
+      ansible.builtin.command: dscl . -read /Groups/{{ precis_vendor_user }} PrimaryGroupID
+      register: _vendor_group_probe
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Create the vendor group
+      when: _vendor_group_probe.rc != 0
+      ansible.builtin.command: dseditgroup -o create {{ precis_vendor_user }}
+
+    - name: Read the vendor group id
+      ansible.builtin.command: dscl . -read /Groups/{{ precis_vendor_user }} PrimaryGroupID
+      register: _vendor_gid
+      changed_when: false
+      check_mode: false
+
+    - name: Probe the vendor account
+      ansible.builtin.command: dscl . -read /Users/{{ precis_vendor_user }} UniqueID
+      register: _vendor_user_probe
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Create the vendor account (standard user, own primary group)
+      when: _vendor_user_probe.rc != 0
+      ansible.builtin.command: >-
+        sysadminctl -addUser {{ precis_vendor_user }}
+        -fullName "precis vendor CLIs"
+        -GID {{ _vendor_gid.stdout.split()[-1] }}
+        -shell /bin/zsh
+        -home {{ precis_vendor_home }}
+
+    - name: Create the vendor home from the system template
+      ansible.builtin.command: createhomedir -c -u {{ precis_vendor_user }}
+      args:
+        creates: "{{ precis_vendor_home }}/Library"
+
+    - name: Probe for a blank vendor password
+      ansible.builtin.command: dscl . -authonly {{ precis_vendor_user }} ""
+      register: _vendor_blank_before
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Set a random vendor password nobody keeps
+      when: _vendor_user_probe.rc != 0 or _vendor_blank_before.rc == 0
+      ansible.builtin.shell: >-
+        dscl . -passwd /Users/{{ precis_vendor_user }} "$(openssl rand -base64 33)"
+      no_log: true
+
+    - name: Probe the vendor account's login-window visibility
+      ansible.builtin.command: dscl . -read /Users/{{ precis_vendor_user }} IsHidden
+      register: _vendor_hidden_probe
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Hide the vendor account from the login window
+      when: _vendor_hidden_probe.rc != 0 or _vendor_hidden_probe.stdout.split()[-1] != '1'
+      ansible.builtin.command: dscl . -create /Users/{{ precis_vendor_user }} IsHidden 1
+
+    - name: Probe the vendor password again
+      ansible.builtin.command: dscl . -authonly {{ precis_vendor_user }} ""
+      register: _vendor_blank_after
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: The vendor account must not accept a blank password
+      ansible.builtin.assert:
+        that: _vendor_blank_after.rc != 0
+        fail_msg: >-
+          {{ precis_vendor_user }} accepts a blank password; set a random one
+          (dscl . -passwd /Users/{{ precis_vendor_user }} <password>).
+        quiet: true
+
+    - name: Probe vendor admin membership
+      ansible.builtin.command: dseditgroup -o checkmember -m {{ precis_vendor_user }} admin
+      register: _vendor_admin_probe
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: The vendor account must not be an administrator
+      ansible.builtin.assert:
+        that: _vendor_admin_probe.rc != 0
+        fail_msg: >-
+          {{ precis_vendor_user }} is in the admin group; remove it
+          (dseditgroup -o edit -d {{ precis_vendor_user }} -t user admin).
+        quiet: true
+
+# ── the vendor's directories ─────────────────────────────────────────────
+# The worker only traverses the vendor home (0711) to reach the slice area
+# and the CLI paths the sudo rule names; it never writes there except
+# through the hop. ~/precis-slices is 0755 so the worker can enumerate
+# attempt directories (runbook step 10). Per-repository caches and attempt
+# folders below it are created by the code through the hop, as the vendor.
+- name: Vendor home (owned by the vendor account, 0711)
+  ansible.builtin.file:
+    path: "{{ precis_vendor_home }}"
+    state: directory
+    owner: "{{ precis_vendor_user }}"
+    group: "{{ precis_vendor_user }}"
+    mode: "0711"
+  become: true
+
+- name: Vendor slice area and CLI directory (vendor-owned, 0755)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ precis_vendor_user }}"
+    group: "{{ precis_vendor_user }}"
+    mode: "0755"
+  loop:
+    - "{{ precis_vendor_home }}/precis-slices"
+    - "{{ precis_vendor_home }}/.local"
+    - "{{ precis_vendor_home }}/.local/bin"
+  become: true
+
+- name: Vendor npm prefix (~/.npmrc, vendor-owned)
+  ansible.builtin.copy:
+    dest: "{{ precis_vendor_home }}/.npmrc"
+    content: "prefix={{ precis_vendor_home }}/.local\n"
+    owner: "{{ precis_vendor_user }}"
+    group: "{{ precis_vendor_user }}"
+    mode: "0644"
+  become: true
+
+# ── the worker's private slice-ops directory ─────────────────────────────
+- name: Worker slice-ops directory (worker-owned, 0700)
+  ansible.builtin.file:
+    path: "{{ precis_builder_slice_ops_dir }}"
+    state: directory
+    owner: "{{ precis_builder_user }}"
+    mode: "0700"
+  become: true

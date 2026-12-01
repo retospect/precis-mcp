@@ -25,6 +25,22 @@
     pgpass_user_home: "{{ precis_builder_home }}"
     pgpass_user_roles: "{{ precis_builder_pg_roles }}"
 
+# The second account (gr562902): the lane CLIs run as it, the worker keeps
+# the DB login. Off unless precis_vendor_user is set; the sudo rule is the
+# operator's (runbook step 10), not this role's.
+- name: Vendor account and its directories
+  when: precis_vendor_manage | bool
+  ansible.builtin.import_tasks: vendor.yml
+
+- name: Run-as needs the vendor account
+  when: precis_vendor_run_as | bool
+  ansible.builtin.assert:
+    that: precis_vendor_manage | bool
+    fail_msg: >-
+      precis_vendor_run_as is true but precis_vendor_user is empty: set the
+      vendor account first (runbook step 10).
+    quiet: true
+
 # ── fix-repo checkout (PRECIS_SLICE_ROOT) ────────────────────────────
 # Slices build in worktrees of this clone; the worker's heartbeat probes
 # `repo_checkout` as <this path>/.git — without it the host never
@@ -380,6 +396,12 @@
          | combine(
              {'PRECIS_SLICE_REPOS': precis_builder_slice_repos | to_json}
              if ((precis_builder_slice_repos | default({})) | length > 0) else {}
+           )
+         | combine(
+             {'PRECIS_RUN_AS': precis_vendor_user,
+              'PRECIS_SLICE_OPS_DIR': precis_builder_slice_ops_dir,
+              'PRECIS_DEVIN_BIN': precis_vendor_home + '/.local/bin/devin'}
+             if ((precis_vendor_run_as | default(false)) | bool) else {}
            )
          | combine(
              {'PRECIS_HOST_NAME': precis_builder_slots_host,
