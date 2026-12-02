@@ -38,6 +38,7 @@ _ALLOWED = frozenset(
         "PRECIS_SLICE_JOB",
         "PRECIS_NO_AUTOREAP",
         "PRECIS_MCP_TOKEN",
+        "PRECIS_MCP_HTTP_PORT",
         "GIT_CEILING_DIRECTORIES",
         "GIT_INDEX_FILE",
         "KIMI_MODEL_API_KEY",

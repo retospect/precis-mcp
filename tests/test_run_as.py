@@ -57,6 +57,7 @@ def test_wrap_builds_a_sudo_hop_to_the_vendor_only() -> None:
         "HOME": "/home/coder",
         "LANG": "C.UTF-8",
         "PRECIS_MCP_TOKEN": "slice-token",
+        "PRECIS_MCP_HTTP_PORT": "9911",
         "SSH_AUTH_SOCK": "/tmp/agent.sock",
         "DOCKER_HOST": "unix:///run/user/1000/docker.sock",
     }
@@ -67,7 +68,7 @@ def test_wrap_builds_a_sudo_hop_to_the_vendor_only() -> None:
         "-H",
         "-u",
         "agent",
-        "--preserve-env=LANG,PATH,PRECIS_MCP_TOKEN",
+        "--preserve-env=LANG,PATH,PRECIS_MCP_HTTP_PORT,PRECIS_MCP_TOKEN",
     ]
     assert "root" not in argv[:5]
     tail = argv[argv.index("--") + 1 :]
@@ -76,6 +77,7 @@ def test_wrap_builds_a_sudo_hop_to_the_vendor_only() -> None:
     assert "slice-token" not in " ".join(argv)
     assert outer is not None
     assert outer["PRECIS_MCP_TOKEN"] == "slice-token"
+    assert outer["PRECIS_MCP_HTTP_PORT"] == "9911"
     assert outer["PATH"] == f"/home/agent/.local/bin:{run_as.SYSTEM_PATH}"
     for dropped in ("SSH_AUTH_SOCK", "DOCKER_HOST", "HOME", "UV_CACHE_DIR"):
         assert dropped not in outer

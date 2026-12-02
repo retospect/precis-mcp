@@ -6255,21 +6255,29 @@ def _answers_start_over(store: Any, ask_id: int) -> bool:
     return "start over" in answer.lower()
 
 
-def _rearmed_past_cancel(n: _Node, cancelled: _Node) -> bool:
-    """Whether an ask minted after the ``cancelled`` job re-armed ``n``
-    (gr826346). A cancelled op off :data:`_REQUEUE_ON_CANCEL` holds the
-    node for the rescue tick's ``cancelled`` class, whose ask a human
-    answers; :func:`_step_rearm` then stamps ``meta.rearmed_by_ask``. Its
-    ``rearmed_after_job`` floor cannot mark the answer, because a
-    cancelled job is not in ``_JOB_ENDED``. Without this check the hold
-    outlived the answer and the rescue tick asked again (td775496).
-    Todos and jobs share one ref id sequence, so an ask id above the
-    job's was minted after it."""
-    try:
-        ask = int(n.meta.get("rearmed_by_ask") or 0)
-    except (TypeError, ValueError):
+def _answers_cancelled_job(
+    plan: _Plan, store: Any, blocker: _Blocker, job_id: int
+) -> bool:
+    """Only an explicit retry or rewrite on this job's rescue ask authorizes it."""
+    ask = plan.nodes.get(blocker.id)
+    if (
+        not blocker.is_ask
+        or ask is None
+        or ask.status != "done"
+        or ask.meta.get("rescue_cls") != "cancelled"
+        or ask.meta.get("rescue_job") != job_id
+    ):
         return False
-    return ask > cancelled.id
+    answer = _release._newest_answer(store, ask.id)
+    return bool(answer and answer.casefold() in (*_ASK_OPTIONS[:2], "retry", "rewrite"))
+
+
+def _rearmed_past_cancel(plan: _Plan, store: Any, n: _Node, cancelled: _Node) -> bool:
+    """A cancelled side-effecting job needs its own answered rescue ask."""
+    return any(
+        _answers_cancelled_job(plan, store, blocker, cancelled.id)
+        for blocker in plan.blockers.get(n.id, [])
+    )
 
 
 def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
@@ -6357,17 +6365,23 @@ def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
             cls = cleared[0][len("rescue:") :]
             jobs = plan.jobs(n)
             job = jobs[-1].id if jobs else None
-            previous = n.meta.get("rescue_answered")
-            answer: dict[str, Any] = {"cls": cls, "ask": newest_ask.id, "job": job}
             if (
-                isinstance(previous, dict)
-                and previous.get("cls") == cls
-                and previous.get("job") == job
+                cls != "cancelled"
+                or not jobs
+                or jobs[-1].meta.get("job_type") in _REQUEUE_ON_CANCEL
+                or _answers_cancelled_job(plan, w.store, newest_ask, jobs[-1].id)
             ):
-                for key in ("rearmed", "escalated"):
-                    if previous.get(key):
-                        answer[key] = previous[key]
-            stamp["rescue_answered"] = answer
+                previous = n.meta.get("rescue_answered")
+                answer: dict[str, Any] = {"cls": cls, "ask": newest_ask.id, "job": job}
+                if (
+                    isinstance(previous, dict)
+                    and previous.get("cls") == cls
+                    and previous.get("job") == job
+                ):
+                    for key in ("rearmed", "escalated"):
+                        if previous.get(key):
+                            answer[key] = previous[key]
+                stamp["rescue_answered"] = answer
         w.stamp_meta(n, stamp)
         if n.status == "paused":
             # Resume lifts ``STATUS:paused`` (Reto 2026-11-16); a
@@ -12159,7 +12173,9 @@ def _step_dispatch(
         if newest is not None and newest.status == "cancelled":
             if newest.meta.get(
                 "job_type"
-            ) not in _REQUEUE_ON_CANCEL and not _rearmed_past_cancel(n, newest):
+            ) not in _REQUEUE_ON_CANCEL and not _rearmed_past_cancel(
+                plan, w.store, n, newest
+            ):
                 # The cancel the tick leaves alone: an op off the
                 # re-queue allowlist may carry side effects a kill did
                 # not roll back — a land killed mid-ship may already

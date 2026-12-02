@@ -3879,6 +3879,10 @@ def _ask_node(
         # re-flagged episode on it (gr598110).
         "rescue_cls": cls,
     }
+    if cls == "cancelled":
+        jobs = plan.jobs(n)
+        if jobs and jobs[-1].status == "cancelled":
+            meta["rescue_job"] = jobs[-1].id
     check_ask_meta(meta)
     lines = [f"td{n.id} sits in rescue ({cls}): {why}."]
     if diagnose is not None:

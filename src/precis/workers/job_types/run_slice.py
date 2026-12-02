@@ -677,6 +677,7 @@ ENV_ALLOWLIST: tuple[str, ...] = (
     "TZ",
     "SSH_AUTH_SOCK",
     "PRECIS_MCP_TOKEN",
+    "PRECIS_MCP_HTTP_PORT",
     "PRECIS_FACTORY",
     "PRECIS_CLAUDE_BIN",
     "CLAUDE_CONFIG_DIR",
@@ -7302,9 +7303,9 @@ _LINUX_DOCKER_SOCK = Path("/var/run/docker.sock")
 _MCP_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
-def _expand_mcp_env(value: str) -> str | None:
+def _expand_mcp_env(value: str, env: Mapping[str, str]) -> str | None:
     """Expand ``${VAR}`` and ``${VAR:-default}`` in a ``.mcp.json`` string
-    from ``os.environ``, as Claude Code does for the session (gr829310:
+    from the launch environment, as Claude Code does for the session (gr829310:
     the repo's url carries ``${PRECIS_MCP_HTTP_PORT:-8765}``, and the
     preflight called urlopen with the literal text). An unset variable
     takes its default; one with no default leaves no usable value, so
@@ -7313,7 +7314,7 @@ def _expand_mcp_env(value: str) -> str | None:
 
     def sub(m: re.Match[str]) -> str:
         nonlocal missing
-        val = os.environ.get(m.group(1))
+        val = env.get(m.group(1))
         if val is not None:
             return val
         if m.group(2) is None:
@@ -7325,7 +7326,7 @@ def _expand_mcp_env(value: str) -> str | None:
     return None if missing else out
 
 
-def _mcp_url(tree: Path) -> str | None:
+def _mcp_url(tree: Path, env: Mapping[str, str]) -> str | None:
     """The precis MCP URL the session will connect to: the checkout's
     ``.mcp.json`` ``mcpServers.precis.url``, with ``${VAR}`` /
     ``${VAR:-default}`` expanded from the environment (gr829310). ``None``
@@ -7338,11 +7339,11 @@ def _mcp_url(tree: Path) -> str | None:
         return None
     if not isinstance(url, str):
         return None
-    url = _expand_mcp_env(url)
+    url = _expand_mcp_env(url, env)
     return url if url is not None and url.startswith("http") else None
 
 
-def _preflight_mcp(tree: Path, token: str | None) -> None:
+def _preflight_mcp(url: str | None, token: str | None) -> None:
     """One ``initialize`` with the session's bearer against the checkout's
     precis MCP, before the session is launched. Anything but a 2xx raises,
     which fails the attempt in seconds: jo546987 and jo547598 each spent a
@@ -7362,7 +7363,6 @@ def _preflight_mcp(tree: Path, token: str | None) -> None:
     :class:`_McpPreflightOutage`: submit gives the lease back
     attempt-free and the tick retries, so an outage burns no
     lane-ladder rung."""
-    url = _mcp_url(tree)
     if url is None or not token:
         return
     body = json.dumps(
@@ -7465,7 +7465,9 @@ async def _validation_mcp_sha(url: str, token: str) -> str | None:
     return None
 
 
-def _preflight_validation_mcp(store: Any, tree: Path, token: str | None) -> None:
+def _preflight_validation_mcp(
+    store: Any, tree: Path, url: str | None, token: str | None
+) -> None:
     """Check the slice's own endpoint with its own bearer before live validation.
 
     No precis server in ``.mcp.json`` or no token: nothing to check, like
@@ -7477,7 +7479,6 @@ def _preflight_validation_mcp(store: Any, tree: Path, token: str | None) -> None
     The bearer-less case belongs to placement, not to this gate: a slice
     that needs live MCP evidence declares ``needs_mcp`` and waits on a
     ``precis_mcp``-advertising host (gr793277)."""
-    url = _mcp_url(tree)
     if url is None or not token:
         return
     head = (_release.read_prod_head(store) or {}).get("head")
@@ -9234,38 +9235,6 @@ def submit(ctx: Any, spec: Any) -> Any:
         if use_mcp:
             assert model is not None
             grant = _mint_slice_token(ctx, todo_id, model=model, brief=brief)
-        elif read_scope:
-            # The scoped grant path: mint + preflight, and for devin the
-            # per-tree MCP config. Any failure launches as today — never
-            # the shared token — with the grant revoked, the brief
-            # rewritten to the no-MCP wording and mint_error naming the
-            # reason in the launch event.
-            try:
-                read_url = _mcp_url(tree)
-                if read_url is None:
-                    raise RuntimeError("checkout names no precis MCP (.mcp.json)")
-                grant = _mint_slice_token(
-                    ctx,
-                    todo_id,
-                    model=model,
-                    brief=brief,
-                    scope=read_scope,
-                    refs=_fixes_refs(store, todo_id),
-                )
-                if grant is None:
-                    raise RuntimeError("slice-token mint failed")
-                _preflight_mcp(tree, grant["token"])
-                if adapter.name == "devin_tree":
-                    grant["devin_config"] = str(
-                        _devin_mcp_config(tree, read_url, grant["token"])
-                    )
-            except Exception as exc:
-                _revoke_slice_grant(ctx, todo_id, grant, "aborted")
-                grant = None
-                read_url = None
-                mint_error = str(exc)[:200]
-                brief = render_brief(**brief_kwargs)
-                _run_as.write_file(brief_path, brief)
         if adapter.name == "codex_exec":
             # A retry reuses the tree: never accept a previous run's handoff.
             _run_as.unlink(scratch / "last-message.md")
@@ -9295,6 +9264,39 @@ def submit(ctx: Any, spec: Any) -> Any:
             gate_slot_root=gate_root,
             worktrees_root=tree.parent,
         )
+        if not use_mcp and read_scope:
+            # The scoped grant path: mint + preflight, and for devin the
+            # per-tree MCP config. Any failure launches as today — never
+            # the shared token — with the grant revoked, the brief
+            # rewritten to the no-MCP wording and mint_error naming the
+            # reason in the launch event.
+            try:
+                read_url = _mcp_url(tree, env)
+                if read_url is None:
+                    raise RuntimeError("checkout names no precis MCP (.mcp.json)")
+                grant = _mint_slice_token(
+                    ctx,
+                    todo_id,
+                    model=model,
+                    brief=brief,
+                    scope=read_scope,
+                    refs=_fixes_refs(store, todo_id),
+                )
+                if grant is None:
+                    raise RuntimeError("slice-token mint failed")
+                _preflight_mcp(read_url, grant["token"])
+                if adapter.name == "devin_tree":
+                    grant["devin_config"] = str(
+                        _devin_mcp_config(tree, read_url, grant["token"])
+                    )
+                env["PRECIS_MCP_TOKEN"] = grant["token"]
+            except Exception as exc:
+                _revoke_slice_grant(ctx, todo_id, grant, "aborted")
+                grant = None
+                read_url = None
+                mint_error = str(exc)[:200]
+                brief = render_brief(**brief_kwargs)
+                _run_as.write_file(brief_path, brief)
         if profile is not None:
             if not use_mcp:
                 env.pop("PRECIS_MCP_TOKEN", None)
@@ -9317,7 +9319,8 @@ def submit(ctx: Any, spec: Any) -> Any:
         # sends the session to precis-status invites a false failure or a
         # fabricated served_sha.
         precis_mcp = bool(env.get("PRECIS_MCP_TOKEN"))
-        if use_mcp and needs_mcp and not (precis_mcp and _mcp_url(tree)):
+        mcp_url = _mcp_url(tree, env) if use_mcp else None
+        if use_mcp and needs_mcp and not (precis_mcp and mcp_url):
             # The slice declared live-MCP evidence: never degrade to the
             # blind launch below, and never a launch whose token cannot
             # reach a server — a bearer in env is no precis MCP when the
@@ -9371,9 +9374,11 @@ def submit(ctx: Any, spec: Any) -> Any:
                 _KIMI_SUBMIT_KEYS[job] = env["KIMI_MODEL_API_KEY"]
         if use_mcp:
             if task_class == _outcome.TEST_TASK_CLASS:
-                _preflight_validation_mcp(store, tree, env.get("PRECIS_MCP_TOKEN"))
+                _preflight_validation_mcp(
+                    store, tree, mcp_url, env.get("PRECIS_MCP_TOKEN")
+                )
             else:
-                _preflight_mcp(tree, env.get("PRECIS_MCP_TOKEN"))
+                _preflight_mcp(mcp_url, env.get("PRECIS_MCP_TOKEN"))
         handle: dict[str, Any] = {
             "worktree": str(tree),
             "log": str(log_path),

@@ -5568,62 +5568,71 @@ def test_a_cancelled_land_is_never_re_run_by_the_tick(store: Store) -> None:
     assert (res.dispatched, res.asks, res.rescued) == (0, 0, 0)
 
 
-def test_an_answered_ask_after_a_cancelled_land_dispatches_the_rebuild(
-    store: Store,
+@pytest.mark.parametrize(
+    "answer", ["retry with a different lane/model", "rewrite the brief"]
+)
+def test_answered_rescue_ask_for_cancelled_land_dispatches_a_rebuild(
+    store: Store, answer: str
 ) -> None:
-    """gr826346 (td775496): the rescue ask a cancelled land raises is the
-    human's way back in. Once it is answered, the tick dispatches the
-    node's own op, a run_slice rebuild, and never re-runs the cancelled
-    land. Before the fix the hold outlived the answer, because the re-arm
-    floor skips cancelled jobs, and the rescue tick asked again."""
+    from precis.workers import factory_rescue
+
     mint = _one_task_plan(store)
     task = mint.ids["task"]
     _slice_job(store, task, "run_slice", "succeeded")
     land = _slice_job(store, task, "land_slice", "cancelled")
-    ask = _ask_child(store, mint.root_id, "dispatch")
-    store.add_link(src_ref_id=task, dst_ref_id=ask, relation="blocked-by")
-    # The open ask blocks the node.
-    res = pd.run_pass(store)
-    assert res.dispatched == 0
-    assert len(_jobs_under(store, task)) == 2
+    store.add_tag(task, Tag.open("rescue:cancelled"), set_by="system")
+    rescue = factory_rescue.run_rescue_pass(store, datetime.now(UTC))
+    assert rescue.asked == [task], rescue.notes
+    ask = int(_meta(store, task)["rescue"]["ask"].removeprefix("td"))
+    assert _meta(store, ask)["rescue_job"] == land
+    assert pd.run_pass(store).dispatched == 0
 
-    _answer_ask(store, ask, "rewrite the brief")
+    _answer_ask(store, ask, answer)
     res = pd.run_pass(store)
     assert res.dispatched == 1
     assert _meta(store, task)["rearmed_by_ask"] == ask
     jobs = _jobs_under(store, task)
-    assert jobs[-1][0] != land
+    assert len(jobs) == 3
     assert jobs[-1][1]["job_type"] == "run_slice"
-    assert not any("was cancelled; not redispatched" in n for n in res.notes)
-
-
-def test_an_ask_older_than_the_cancelled_land_keeps_the_hold(store: Store) -> None:
-    """gr826346: only an ask minted after the cancel lifts the hold. A
-    re-arm left over from an earlier ask says nothing about the cancelled
-    land, whose merge may be half done."""
-    mint = _one_task_plan(store)
-    task = mint.ids["task"]
-    _slice_job(store, task, "run_slice", "succeeded")
-    old_ask = _ask_child(store, mint.root_id, "dispatch")
-    store.stamp_ref_meta(task, {"rearmed_by_ask": old_ask})
-    _slice_job(store, task, "land_slice", "cancelled")
-    res = pd.run_pass(store)
-    assert res.dispatched == 0
-    assert any("was cancelled; not redispatched" in n for n in res.notes)
 
 
 @pytest.mark.parametrize(
-    ("stamp", "lifted"),
-    [(None, False), ("junk", False), ([7], False), (99, False), (101, True)],
+    ("binding", "answer", "status"),
+    [
+        ("unrelated", "retry", "done"),
+        ("unrelated", None, "auto-timeout"),
+        ("other_job", "retry", "done"),
+        ("same_job", "retry", "auto-timeout"),
+        ("same_job", None, "done"),
+        ("same_job", "won't do", "done"),
+    ],
 )
-def test_rearmed_past_cancel_reads_only_a_later_int_ask(
-    stamp: Any, lifted: bool
+def test_cancelled_land_stays_held_without_its_explicit_retry_or_rewrite(
+    store: Store, binding: str, answer: str | None, status: str
 ) -> None:
-    """gr826346: a missing or malformed ``rearmed_by_ask`` keeps the hold;
-    only an ask id above the cancelled job's lifts it."""
-    node: Any = SimpleNamespace(meta={"rearmed_by_ask": stamp})
-    cancelled: Any = SimpleNamespace(id=100)
-    assert pd._rearmed_past_cancel(node, cancelled) is lifted
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    build = _slice_job(store, task, "run_slice", "succeeded")
+    land = _slice_job(store, task, "land_slice", "cancelled")
+    ask = _ask_child(store, mint.root_id, f"td{task}")
+    store.add_link(src_ref_id=task, dst_ref_id=ask, relation="blocked-by")
+    if binding != "unrelated":
+        store.stamp_ref_meta(
+            ask,
+            {
+                "rescue_cls": "cancelled",
+                "rescue_job": land if binding == "same_job" else build,
+            },
+        )
+    if answer is not None:
+        _answer_ask(store, ask, answer)
+    store.add_tag(
+        ask, Tag.closed("STATUS", status), set_by="system", replace_prefix=True
+    )
+
+    res = pd.run_pass(store)
+    assert res.dispatched == 0
+    assert any("was cancelled; not redispatched" in note for note in res.notes)
 
 
 @pytest.mark.parametrize(
