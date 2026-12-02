@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 import yaml
@@ -125,3 +126,70 @@ def test_coverage_monitor_preserves_suite_result_and_reaps_child(
                 os.kill(int(monitor_pid.read_text(encoding="utf-8")), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+class _FakeItem:
+    """Just enough pytest.Item for pytest_collection_modifyitems."""
+
+    def __init__(
+        self, nodeid: str, marks: set[str] | None = None, fixtures: tuple[str, ...] = ()
+    ) -> None:
+        self.nodeid = nodeid
+        self._marks = set(marks or ())
+        self.fixturenames = fixtures
+
+    def get_closest_marker(self, name: str) -> object | None:
+        return object() if name in self._marks else None
+
+    def add_marker(self, marker: object) -> None:
+        self._marks.add(getattr(marker, "name", str(marker)))
+
+
+class _FakeCollectConfig:
+    def __init__(self) -> None:
+        self.deselected: list[str] = []
+        self.hook = self
+        self.option = type("_O", (), {"maxprocesses": None})()
+        self.pluginmanager = self
+
+    def pytest_deselected(self, items: list[_FakeItem]) -> None:
+        self.deselected.extend(item.nodeid for item in items)
+
+    def hasplugin(self, name: str) -> bool:
+        return name == "xdist"
+
+    def getoption(self, name: str, default: object = None) -> object:
+        if name == "maxprocesses":
+            return self.option.maxprocesses
+        return None if name == "--shard" else ""
+
+
+def test_coverage_run_keeps_slow_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tests.conftest as conftest
+
+    monkeypatch.setenv("PRECIS_COVERAGE_RUN", "1")
+    items = [_FakeItem("tests/a.py::test_slow", marks={"slow"})]
+    config = _FakeCollectConfig()
+    conftest.pytest_collection_modifyitems(
+        cast("pytest.Config", config), cast("list[pytest.Item]", items)
+    )
+
+    assert [item.nodeid for item in items] == ["tests/a.py::test_slow"]
+    assert config.deselected == []
+
+
+def test_coverage_run_caps_workers_at_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tests.conftest as conftest
+
+    monkeypatch.setenv("PRECIS_COVERAGE_RUN", "1")
+    monkeypatch.setattr(conftest._worker_budget, "cgroup_limit_bytes", lambda: None)
+    for requested, want in [(4, 2), (2, 2), (1, 1), (None, 2)]:
+        config = _FakeCollectConfig()
+        config.option.maxprocesses = requested
+        gen = conftest.pytest_cmdline_main(cast("pytest.Config", config))
+        next(gen)
+        try:
+            assert config.option.maxprocesses == want
+        finally:
+            with pytest.raises(StopIteration):
+                next(gen)

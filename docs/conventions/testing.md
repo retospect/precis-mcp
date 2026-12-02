@@ -241,15 +241,21 @@ the `tests/test_posix_only_guards.py` walk remain until a separate cleanup
 removes them.
 
 The nightly coverage job sets `PRECIS_COVERAGE_RUN=1`, which caps xdist at
-three workers in `tests/conftest.py`. Hosted runners lost communication
-with six workers (gr564777) and again with four (gr647528). The cap leaves
-more headroom for the traced suite, and the job logs memory snapshots and
-test names to diagnose runner losses. It deselects `nightly` as well as
-`no_cov`: the ≥30 s tests are what cannot finish under the tracer (a
-pytest-timeout kill ends the session, since worker restart is off, and the
-uploaded map stops there), and the map feeds the fast-test selection, which
-never runs them. macOS splits the complete suite
-across two shards per Python version (td568389): the unsharded run expired
+two workers in `tests/conftest.py`. Hosted runners lost communication
+with six workers (gr564777), four (gr647528), and three (gr829660). Three
+workers at the observed peak of about 5.4 GB RSS each leave no headroom
+for PostgreSQL and the OS on the 16 GB runner. The job logs memory
+snapshots and test names to diagnose runner losses.
+
+The job uses coverage's default tracing core for `--cov-context=test`.
+Coverage 7.15.2's sysmon core can omit hits when a later test executes a
+site already measured on the same worker. The job deselects `nightly` and
+`no_cov`. A timeout in the traced nightly cluster ends the coverage run
+because worker restart is off. The job measures eligible `slow` tests
+because gate-fast's measured tier can select them.
+
+macOS splits the complete suite across two shards per Python version
+(td568389): the unsharded run expired
 at 67% after 72 minutes of tests plus 13 minutes of setup. The job cap is
 180 minutes: shard 1 finished in 49–86 minutes and shard 2 was cancelled at
 the old 90-minute cap on 17 legs between 2026-11-08 and 11-18. In run

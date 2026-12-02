@@ -983,10 +983,11 @@ def _check_canonical_test_image() -> None:
 @pytest.hookimpl(hookwrapper=True)
 def pytest_cmdline_main(config: pytest.Config) -> Iterator[None]:
     # xdist builds its worker specs in this hook, before pytest_configure.
-    # Leave more headroom after runner losses with four traced workers.
+    # Three traced workers at the observed ~5.4 GB RSS each leave no room
+    # for PostgreSQL and the OS on the 16 GB hosted runner (gr829660).
     if os.environ.get(COVERAGE_ENV) == "1" and config.pluginmanager.hasplugin("xdist"):
         requested = config.getoption("maxprocesses")
-        config.option.maxprocesses = min(requested, 3) if requested else 3
+        config.option.maxprocesses = min(requested, 2) if requested else 2
     # gr788515: keep workers x ~5 GB inside the container's mem_limit.
     fit = _worker_budget.max_workers(_worker_budget.cgroup_limit_bytes())
     if fit is not None and config.pluginmanager.hasplugin("xdist"):
