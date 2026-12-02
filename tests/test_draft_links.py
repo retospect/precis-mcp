@@ -912,6 +912,39 @@ def test_text_edit_keeps_a_ref_level_auto_mention_edge(
     assert "from a mention" not in receipt
 
 
+def test_text_edit_hints_at_removed_ref_level_mention(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    _, target, _, paragraph = _two_para_draft(draft, hub)
+    store = hub.live_store
+    ref = store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    store.add_link(
+        src_ref_id=ref.id,
+        dst_ref_id=target,
+        relation="related-to",
+        meta={"auto": "mention"},
+    )
+    draft_id = handle_registry.format_handle("draft", ref.id)
+    target_id = handle_registry.format_handle("memory", target)
+
+    receipt = draft.edit(id=paragraph, text=f"still memory:{target}").body
+    assert "from a mention" not in receipt
+
+    receipt = draft.edit(id=paragraph, text="Evidence omitted.").body
+    assert (
+        f"this link came from a mention you just removed: {target_id}. "
+        "Keep it (default) or drop it: "
+        f"link(kind='draft', id={draft_id!r}, target='<handle>', "
+        "rel='related-to', mode='remove')"
+    ) in receipt
+    ack = draft.link(
+        id=draft_id, target=target_id, rel="related-to", mode="remove"
+    ).body
+    assert "-1 link" in ack
+    assert (target, None) in _auto_links(hub, "nt")  # Chunk edge remains.
+
+
 def test_put_resolves_only_the_new_chunk(
     draft: DraftHandler, hub: Hub, monkeypatch: pytest.MonkeyPatch
 ) -> None:

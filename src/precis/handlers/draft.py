@@ -5477,8 +5477,10 @@ class DraftHandler(Handler):
         when the pre-edit chunk named its target and the rewrite drops it.
         A replaced body chunk compares against the new span because the
         replacement may carry forward the mention under a new chunk id.
-        Chunk-grounded edges are named with their ``dc`` source handle so
-        the spelled-out removal call reaches the right ``src_pos``.
+        Legacy ref-level edges compare the whole edited span because they
+        have no source chunk. The removal call uses the edge's source
+        handle, a draft handle for ref-level edges or a chunk handle for
+        chunk-grounded edges.
         """
         from precis.handlers._memory_link_receipt import mention_edge_handle
         from precis.utils import draft_markup
@@ -5491,19 +5493,24 @@ class DraftHandler(Handler):
                 )
             }
 
-        candidates: dict[int, list[Link]] = {}
+        candidates: dict[int | None, list[Link]] = {}
         for link in kept:
             source_id = link.src_chunk_id
-            if source_id is not None and source_id in previous_text:
+            if source_id is None or source_id in previous_text:
                 candidates.setdefault(source_id, []).append(link)
         if not candidates:
             return ""
         replacement_text = "\n\n".join(current_text.values())
-        dropped: list[tuple[int, Link]] = []
+        dropped: list[tuple[int | None, Link]] = []
         for source_id, links in candidates.items():
-            lost = named(previous_text[source_id]) - named(
-                current_text.get(source_id, replacement_text)
-            )
+            if source_id is None:
+                lost = named("\n\n".join(previous_text.values())) - named(
+                    replacement_text
+                )
+            else:
+                lost = named(previous_text[source_id]) - named(
+                    current_text.get(source_id, replacement_text)
+                )
             dropped.extend(
                 (source_id, link)
                 for link in links
@@ -5515,12 +5522,16 @@ class DraftHandler(Handler):
             sorted({link.dst_ref_id for _, link in dropped}),
             include_deleted=True,
         )
-        by_src: dict[int, list[Link]] = {}
+        by_src: dict[int | None, list[Link]] = {}
         for source_id, link in dropped:
             by_src.setdefault(source_id, []).append(link)
         sentences: list[str] = []
         for source_id, links in by_src.items():
-            src_id = handle_registry.format_handle("draft", source_id, chunk=True)
+            src_id = (
+                handle_registry.format_handle("draft", ref_id)
+                if source_id is None
+                else handle_registry.format_handle("draft", source_id, chunk=True)
+            )
             handles = [mention_edge_handle(refs, link) for link in links]
             if len(links) == 1:
                 subject, mention, pronoun = "this link", "a mention", "it"
