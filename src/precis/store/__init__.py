@@ -9,16 +9,13 @@ Public surface:
     Ref, ChunkRow, Link, Tag, CacheEntry, ChunkInsert  — frozen row types
     Density, CacheFreshness, Namespace, Relation, ActorSlug  — type aliases
 
-The shared corpus uses server-side visibility predicates from
-:mod:`precis.store._secret_scope`. Apply them to the owning ref before
-sampling, ranking or aggregating a read. Link reads check both endpoints.
-Tag usage counts are evaluated per request because a privacy tag can
-change on another process between reads. Cache writes recheck visibility
-while holding the ref lock so a lookup miss cannot overwrite private data.
-Worker dispatch checks dependencies independently of board visibility to
-preserve work ordering. A trigger keeps dependency links acyclic on every
-write. Direct SQL bypasses the store and remains subject
-to the standing restriction on reading private rows.
+Apply :mod:`precis.store._secret_scope` predicates to owning refs before
+sampling, ranking or aggregation. Check both link endpoints. Count tags per
+request because other processes can change privacy tags. Cache writes recheck
+visibility under the ref lock so lookup misses cannot overwrite private data.
+Worker dispatch checks dependencies regardless of board visibility, preserving
+work order. A trigger prevents dependency cycles on writes. Private-row read
+restrictions also apply to direct SQL.
 
 Superseded-ref restoration clears retirement, merge markers and incoming
 supersedes edges; garden merges retain reversal records for
@@ -138,6 +135,10 @@ links but leave this current-selection view.
 Baseline generation rejects extra server roles for reproducible ACLs.
 Loading provisions extension prerequisites and uses a transaction-local
 public search path to resolve sealed seed triggers' helpers.
+
+``identifier_schemes`` registers namespaces for ``ref_aliases``, whose
+scheme/value pairs map uniquely to refs. Nullable ``refs.code`` lets
+existing refs await assignment while enforcing uniqueness for assigned codes.
 
 Lexical counts and chunk retrieval optionally report the executed OR
 fallback through call-local metadata, preserving integer count returns —

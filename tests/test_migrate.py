@@ -75,6 +75,13 @@ def test_apply_creates_all_tables(fresh_db: str) -> None:
     assert expected.issubset(names), f"missing tables: {expected - names}"
 
 
+def test_identifier_alias_ddl_can_be_reapplied(fresh_db: str) -> None:
+    Migrator(fresh_db, MIGRATIONS_DIR).apply_all()
+    migration = MIGRATIONS_DIR / "0384_identifier_aliases.sql"
+    with psycopg.connect(fresh_db, autocommit=True) as conn:
+        conn.execute(migration.read_text(encoding="utf-8"))
+
+
 def test_llm_call_log_hash_indexes_and_foreign_keys_kept(fresh_db: str) -> None:
     # gr482932: 0200 dropped both indexes on an idx_scan=0 reading, but the
     # orphan-blob sweep's OR'd anti-join was unsargable and the llm_blob-delete

@@ -42,6 +42,9 @@ Everything is one Postgres DB (pgvector). Two ideas carry the whole model:
   edge shows the latest verdict, the table keeps them all. The links table
   refuses cycles across `blocked-by` and inverse `blocks` edges, including
   dependencies between different kinds.
+- **Identifier storage** adds registered alias namespaces and optional
+  unique codes to the ref model. Registration and backfill are separate
+  from the schema migration.
 - **Anchors** record immutable text, code or structured-ref observations with
   a separate current resolution. Measures and finding evidence link to text
   anchors. The Python kind resolves code anchors across indexed files and
