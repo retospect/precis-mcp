@@ -96,6 +96,7 @@ offender; it's disabled session-wide via ``PRECIS_ORACLE_AUTO_REINGEST``.
 from __future__ import annotations
 
 import faulthandler
+import fnmatch
 import importlib.util
 import json
 import logging
@@ -689,8 +690,10 @@ def pytest_addoption(
         "so the N shards partition the suite exactly, a file's tests stay "
         "together (module fixtures build once per gate, not once per "
         "shard), and any subset of shards is reproducible on its own. CI "
-        "(check.yml) hands each shard only its own files to collect; "
-        "--shard stays as the partition's safety net.",
+        "(check.yml) hands each Linux shard only its own files to "
+        "collect; a bare --shard run skips non-shard files at collection "
+        "(pytest_ignore_collect), and the deselect in "
+        "pytest_collection_modifyitems stays the partition's safety net.",
     )
 
 
@@ -741,6 +744,36 @@ def parse_shard(spec: str) -> tuple[int, int]:
     if n < 1 or not 1 <= k <= n:
         raise pytest.UsageError(f"--shard {spec!r}: need 1 <= K <= N")
     return k, n
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Collect only this ``--shard``'s test files; skip the rest pre-import.
+
+    Without a file list — check.yml's macOS ``test-other`` legs run a
+    bare ``pytest --shard K/2`` — every xdist worker collected the whole
+    ~2.4k-file suite, and module import plus assertion-rewrite alone ate
+    most of the leg's 180-min timeout (run 46774897447, gr830681). The
+    key here is the file's path exactly as ``shard_index`` sees it in a
+    node id (``path.relative_to(rootpath)``), so collection keeps only
+    what the deselect would have kept. Explicitly named file args are
+    initial paths — pytest skips this hook for them — and stay covered
+    by the deselect in ``pytest_collection_modifyitems`` below."""
+    spec = config.getoption("--shard")
+    if not spec or collection_path.is_dir():
+        return None
+    if collection_path.suffix != ".py" or not any(
+        fnmatch.fnmatch(collection_path.name, pattern)
+        for pattern in config.getini("python_files")
+    ):
+        return None
+    k, n = parse_shard(spec)
+    try:
+        rel = collection_path.relative_to(config.rootpath).as_posix()
+    except ValueError:
+        return None
+    if shard_index(rel, n) != k - 1:
+        return True
+    return None
 
 
 # --- slice-lane bare-suite refusal (gr626270) --------------------------------

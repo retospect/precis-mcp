@@ -540,6 +540,87 @@ def test_ci_shard_files_matches_conftest_partition() -> None:
     assert len(all_files) > 2000  # the suite's ~2450 test files
 
 
+def test_shard_skips_other_shards_files_at_collection(tmp_path: Path) -> None:
+    """``--shard`` must drop non-shard files during collection, not after
+    it (gr830681): check.yml's macOS test-other legs run a bare ``pytest
+    --shard K/2`` — no file list — so every xdist worker imported and
+    assertion-rewrote the whole ~2.4k-file suite, and collection alone
+    burned most of the leg's 180-min cap (run 46774897447). A directory
+    walk collects only this shard's files; a file named explicitly is an
+    initial path (the ignore hook is skipped) and still deselects via
+    the modifyitems net."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    (tests / "conftest.py").write_text(
+        "import sys\n\n"
+        f"sys.path.insert(0, {str(REPO)!r})\n\n"
+        "from tests.conftest import (\n"
+        "    pytest_addoption,\n"
+        "        pytest_collection_modifyitems,\n"
+        "        pytest_ignore_collect,\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    names = [f"test_mod{i}.py" for i in range(16)]
+    for name in names:
+        (tests / name).write_text(
+            f"def test_{name[:-3]}():\n    pass\n", encoding="utf-8"
+        )
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        # Keep the synthetic collection independent of the runner's
+        # config, injected options, installed third-party plugins and
+        # any PRECIS_* env (the lane/suite refusals in the re-exported
+        # conftest read them).
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PRECIS_")}
+        env.update(
+            {
+                "PYTEST_ADDOPTS": "",
+                "PYTEST_PLUGINS": "",
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            }
+        )
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-c",
+                str(config),
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "no:xdist",
+                *args,
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+        )
+
+    shard1 = {f"tests/{n}" for n in names if shard_index(f"tests/{n}", 2) == 0}
+    assert 0 < len(shard1) < len(names)
+    collected = run("--shard", "1/2", "--collect-only", "tests")
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    got = {
+        line.split("::", 1)[0]
+        for line in collected.stdout.splitlines()
+        if line.startswith("tests/test_")
+    }
+    assert got == shard1
+    # An explicitly named out-of-shard file still collects (initial paths
+    # bypass pytest_ignore_collect) and the modifyitems net deselects it.
+    other = next(n for n in names if shard_index(f"tests/{n}", 2) == 1)
+    explicit = run("--shard", "1/2", f"tests/{other}")
+    assert explicit.returncode == int(pytest.ExitCode.NO_TESTS_COLLECTED), (
+        explicit.stdout + explicit.stderr
+    )
+
+
 def test_weights_table_balances_within_tolerance() -> None:
     """The shipped table's predicted shard seconds (from its embedded
     per-file totals) stay within 5% of the mean — the LPT pack's target;
