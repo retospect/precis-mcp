@@ -263,7 +263,15 @@ the old 90-minute cap on 17 legs between 2026-11-08 and 11-18. In run
 cap hit. The long-board cases now run in their own nightly job. The 2-way
 split uses `tests/shard_weights.json`'s `"2"` table, initially estimated
 from the existing Linux timing snapshot. Use the `macos-diagnostics-*`
-artifacts to measure the split on macOS (gr647529).
+artifacts to measure the split on macOS (gr647529). `tests/conftest.py`
+defaults OpenMP and BLAS to two threads on macOS before imports can load
+the native runtimes. This reduces potential memory pressure from thread
+stacks and scratch space across xdist workers. The cause of gr829798
+remains unconfirmed pending macOS diagnostics. The xdist message
+`worker 'gwN' crashed while running` also occurs with OpenMP library-load
+crashes (gr778235). Set both `OMP_NUM_THREADS` and `OMP_THREAD_LIMIT` before
+starting pytest to raise the effective OpenMP cap above two. Set the
+backend's own thread variable to override a BLAS default.
 The full shape is 28 jobs; one gate's blocking leg
 beside it (12) fills the 40 slots exactly, and two concurrent gates
 with both soaks live fit at 34. Named test output, durations, JUnit and hang-stack

@@ -111,6 +111,29 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+# gr495146: the OpenMP runtime reads OMP_STACKSIZE once, when tblite is first
+# imported. relax._xtb_calculator floors it too, but a test's
+# ``importorskip("tblite")`` (or an earlier test in the same xdist worker)
+# imports tblite first, so on macOS (512 KB default worker stack) the floor
+# came too late and tblite segfaulted in its error callback. Set it before
+# third-party and project imports can load native libraries.
+os.environ.setdefault("OMP_STACKSIZE", "1G")
+# gr829798: concurrent native threads may put the hosted macOS runners
+# under memory pressure. The xdist crash alone cannot establish the cause.
+# Apply the defaults before imports can initialise NumPy's BLAS backend.
+# To raise the OpenMP cap above two, set both OMP_NUM_THREADS and
+# OMP_THREAD_LIMIT before starting pytest.
+if sys.platform == "darwin":
+    for _var in (
+        "OMP_NUM_THREADS",
+        "OMP_THREAD_LIMIT",
+        "OPENBLAS_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ.setdefault(_var, "2")
+
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -136,13 +159,6 @@ from tests._timing import COVERAGE_ENV
 # collection — before any session fixture runs. Tests of the unset behavior
 # monkeypatch ``struct_relax._NODE`` / delenv per-test.
 os.environ.setdefault("PRECIS_DFT_NODE", "dft-test-node")
-# gr495146: the OpenMP runtime reads OMP_STACKSIZE once, when tblite is first
-# imported. relax._xtb_calculator floors it too, but a test's
-# ``importorskip("tblite")`` (or an earlier test in the same xdist worker)
-# imports tblite first, so on macOS (512 KB default worker stack) the floor
-# came too late and tblite segfaulted in its error callback. Set it before
-# any test module can import tblite.
-os.environ.setdefault("OMP_STACKSIZE", "1G")
 
 PG_TEST_DSN = os.environ.get(
     "PRECIS_TEST_PG_URL",
