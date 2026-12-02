@@ -945,6 +945,78 @@ def test_text_edit_hints_at_removed_ref_level_mention(
     assert (target, None) in _auto_links(hub, "nt")  # Chunk edge remains.
 
 
+def _ref_level_edge(hub: Hub, ref_id: int, dst: int) -> None:
+    hub.live_store.add_link(
+        src_ref_id=ref_id,
+        dst_ref_id=dst,
+        relation="related-to",
+        meta={"auto": "mention"},
+    )
+
+
+def test_text_edit_hints_at_several_removed_ref_level_mentions(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    a, b, _p1, p2 = _two_para_draft(draft, hub)
+    ref = hub.live_store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    draft.edit(id=p2, text=f"memory:{a} and memory:{b}")
+    _ref_level_edge(hub, ref.id, a)
+    _ref_level_edge(hub, ref.id, b)
+    draft_id = handle_registry.format_handle("draft", ref.id)
+
+    receipt = draft.edit(id=p2, text="Nothing cited.").body
+    ref_sentence = receipt.split(f"link(kind='draft', id={draft_id!r},")[0]
+    assert "these 2 links came from mentions you just removed: " in ref_sentence
+    for target in (a, b):
+        assert handle_registry.format_handle("memory", target) in ref_sentence
+    assert "Keep them (default) or drop them: " in ref_sentence
+    assert f"link(kind='draft', id={draft_id!r}," in receipt
+
+
+def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    # b has only a chunk-grounded edge (from p2's own text); a also gets a
+    # ref-level edge. Each source gets its own sentence, one handle apiece.
+    a, b, _p1, p2 = _two_para_draft(draft, hub)
+    ref = hub.live_store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    draft.edit(id=p2, text=f"memory:{a} and memory:{b}")
+    _ref_level_edge(hub, ref.id, a)
+    draft_id = handle_registry.format_handle("draft", ref.id)
+    a_id = handle_registry.format_handle("memory", a)
+
+    receipt = draft.edit(id=p2, text="Nothing cited.").body
+    assert (
+        f"this link came from a mention you just removed: {a_id}. "
+        f"Keep it (default) or drop it: link(kind='draft', id={draft_id!r},"
+    ) in receipt
+    assert f"link(kind='draft', id={p2!r}, target='<handle>'" in receipt
+
+
+def test_text_edit_hints_at_ref_level_mention_kept_in_another_chunk(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    # p1 still names ``a`` after p2 drops it. The ref-level edge has no
+    # source chunk, so it is judged against the edited span alone and the
+    # hint fires; the edge itself survives either way.
+    a, _b, _p1, p2 = _two_para_draft(draft, hub)
+    ref = hub.live_store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    draft.edit(id=p2, text=f"memory:{a} again")
+    _ref_level_edge(hub, ref.id, a)
+    draft_id = handle_registry.format_handle("draft", ref.id)
+    a_id = handle_registry.format_handle("memory", a)
+
+    receipt = draft.edit(id=p2, text="Nothing cited.").body
+    assert (
+        f"this link came from a mention you just removed: {a_id}. "
+        f"Keep it (default) or drop it: link(kind='draft', id={draft_id!r},"
+    ) in receipt
+    assert (a, None) in _auto_links(hub, "nt")
+
+
 def test_put_resolves_only_the_new_chunk(
     draft: DraftHandler, hub: Hub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
