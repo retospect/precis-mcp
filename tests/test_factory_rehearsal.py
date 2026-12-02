@@ -1489,6 +1489,21 @@ def test_end_matching_processes_ends_tagged_orphans(
         [*argv[: argv.index("-m")], "-c", "import time; time.sleep(300)"],
         start_new_session=True,
     )
+    # pgrep excludes its ancestors on macOS, so the watcher cannot keep
+    # itself alive by self-matching the way it does on Linux: the stranger
+    # carries the pattern for its pgrep to see (a bare mention is not
+    # watcher-shaped, so ``_clean_match`` still spares it).
+    stranger = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; time.sleep(300)",
+            str(tmp_path / "unrelated"),
+            "factory-rehearsal -s host-lost",
+        ],
+        start_new_session=True,
+    )
+    time.sleep(0.2)
     watcher = subprocess.Popen(
         [
             "bash",
@@ -1498,7 +1513,6 @@ def test_end_matching_processes_ends_tagged_orphans(
         start_new_session=True,
         stdout=subprocess.DEVNULL,
     )
-    stranger = _sleeper(str(tmp_path / "unrelated"))
     try:
         process_table = procguard.process_table
         test_groups = {orphan.pid, watcher.pid, stranger.pid}
@@ -1508,7 +1522,7 @@ def test_end_matching_processes_ends_tagged_orphans(
             lambda: [row for row in process_table() if row[1] in test_groups],
         )
         time.sleep(0.5)
-        assert watcher.poll() is None, "the legacy watcher must match itself"
+        assert watcher.poll() is None, "the watcher loop must still be running"
         match = runner._clean_match(set())
         assert procguard.group_matches(orphan.pid, match)
         assert procguard.group_matches(watcher.pid, match)
