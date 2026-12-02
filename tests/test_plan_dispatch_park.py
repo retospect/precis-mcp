@@ -285,6 +285,39 @@ def test_answering_start_over_arms_the_drop_and_keeps_the_pin_record(
     assert meta["build_ref"]["host"] == "build-host-1"
 
 
+@pytest.mark.parametrize(
+    "comment",
+    [
+        # Closed with no ``answer:`` line: a hold note that names the option.
+        "hold note: do not start over, the parked work is good",
+        # An answer that mentions the option without opening with it.
+        "answer: resume, don't start over",
+    ],
+)
+def test_only_an_answer_opening_with_start_over_drops_the_work(
+    store: Store, comment: str
+) -> None:
+    """gr833816: ``start over`` deletes the parked work, so only an
+    ``answer:`` line that opens with it counts."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    store.stamp_ref_meta(task, {"build_ref": _build_ref(task)})
+    _failed_job(store, task, "boom")
+    ask = _ask_blocking(store, task, mint.root_id)
+    pd.run_pass(store)
+    store.chunks.insert_chunks(
+        ask, [ChunkInsert(ord=1, text=comment, meta={"chunk_kind": "todo_comment"})]
+    )
+    store.add_tag(
+        ask, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+    pd.run_pass(store)
+    meta = _meta(store, task)
+    assert not meta.get("start_over")
+    assert meta["parked"]["head"] == _HEAD
+    assert meta["rearmed_by_ask"] == ask
+
+
 def test_any_other_answer_keeps_the_parked_work_for_resume(store: Store) -> None:
     mint = _one_task_plan(store)
     task = mint.ids["task"]

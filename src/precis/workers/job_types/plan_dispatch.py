@@ -651,7 +651,7 @@ import logging
 import math
 import os
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -6244,32 +6244,50 @@ def _step_reopen(plan: _Plan, w: _Writer, res: PassResult) -> None:
         )
 
 
+def _answer_opens_with(answer: str | None, options: Iterable[str]) -> bool:
+    """``answer`` starts with one of ``options`` (any case) — the option a
+    human picked, optionally followed by why (``rewrite the brief (Reto
+    S61 a)``). Never a substring further in: a note that merely mentions
+    an option is not that answer (gr833816)."""
+    text = (answer or "").strip().casefold()
+    return any(text.startswith(option.casefold()) for option in options)
+
+
 def _answers_start_over(store: Any, ask_id: int) -> bool:
-    """The closing answer on ask ``ask_id`` says ``start over`` (any case):
-    the ``answer:`` comment, else the ask's newest comment. The ask's body
-    names the option and so is never read."""
-    answer = _release._newest_answer(store, ask_id)
-    if answer is None:
-        newest = _comments(store, ask_id)
-        answer = str(newest[0].text) if newest else ""
-    return "start over" in answer.lower()
+    """The ``answer:`` comment on ask ``ask_id`` opens with ``start over``
+    (any case). Only that line counts: an ask closed without one, or a hold
+    note that mentions the option, deletes no parked work (gr833816). The
+    ask's body names the option and so is never read."""
+    return _answer_opens_with(_release._newest_answer(store, ask_id), ("start over",))
 
 
 def _answers_cancelled_job(
     plan: _Plan, store: Any, blocker: _Blocker, job_id: int
 ) -> bool:
-    """Only an explicit retry or rewrite on this job's rescue ask authorizes it."""
+    """Only an explicit retry or rewrite on this job's rescue ask authorizes it.
+
+    The ask binds the job by ``meta.rescue_job``; one naming another job
+    never does. An ask minted before rescue stamped that key (td775496's
+    td827852) binds the cancelled job it was minted after instead — its id
+    is the higher one. The answer opens with the option (td775496 "2b")."""
     ask = plan.nodes.get(blocker.id)
     if (
         not blocker.is_ask
         or ask is None
         or ask.status != "done"
         or ask.meta.get("rescue_cls") != "cancelled"
-        or ask.meta.get("rescue_job") != job_id
     ):
         return False
-    answer = _release._newest_answer(store, ask.id)
-    return bool(answer and answer.casefold() in (*_ASK_OPTIONS[:2], "retry", "rewrite"))
+    bound = ask.meta.get("rescue_job")
+    if bound is None:
+        if ask.id <= job_id:
+            return False
+    elif bound != job_id:
+        return False
+    return _answer_opens_with(
+        _release._newest_answer(store, ask.id),
+        (*_ASK_OPTIONS[:2], "retry", "rewrite"),
+    )
 
 
 def _rearmed_past_cancel(plan: _Plan, store: Any, n: _Node, cancelled: _Node) -> bool:
@@ -6277,6 +6295,19 @@ def _rearmed_past_cancel(plan: _Plan, store: Any, n: _Node, cancelled: _Node) ->
     return any(
         _answers_cancelled_job(plan, store, blocker, cancelled.id)
         for blocker in plan.blockers.get(n.id, [])
+    )
+
+
+def _cancel_hold_lifts(plan: _Plan, store: Any, n: _Node, ask: _Blocker) -> bool:
+    """An ask that already re-armed ``n`` left its ``rescue:cancelled`` tag
+    because the answer did not then authorize the cancelled job, and now
+    does — an engine fix after the answer (td775496). :func:`_step_rearm`
+    runs again for it once; the cleared tag stops a second run."""
+    jobs = plan.jobs(n)
+    return (
+        "rescue:cancelled" in n.open_tags
+        and bool(jobs)
+        and _answers_cancelled_job(plan, store, ask, jobs[-1].id)
     )
 
 
@@ -6303,7 +6334,9 @@ def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
         newest_ask = max(asks, key=lambda b: (b.created_at, b.id))
         if plan.status_of(newest_ask) not in BLOCKER_TERMINAL_STATUSES:
             continue
-        if n.meta.get("rearmed_by_ask") == newest_ask.id:
+        if n.meta.get("rearmed_by_ask") == newest_ask.id and not _cancel_hold_lifts(
+            plan, w.store, n, newest_ask
+        ):
             continue
         ended = [j for j in plan.jobs(n) if j.status in _JOB_ENDED]
         # A succeeded ``land_slice`` as the newest ended job means the

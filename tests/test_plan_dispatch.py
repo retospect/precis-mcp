@@ -5635,6 +5635,71 @@ def test_cancelled_land_stays_held_without_its_explicit_retry_or_rewrite(
     assert any("was cancelled; not redispatched" in note for note in res.notes)
 
 
+def _legacy_cancel_ask(store: Store, root: int, task: int, answer: str) -> int:
+    """A cancelled-class rescue ask minted before rescue stamped
+    ``meta.rescue_job`` (td775496's td827852), answered and closed."""
+    ask = _ask_child(store, root, f"td{task}")
+    store.add_link(src_ref_id=task, dst_ref_id=ask, relation="blocked-by")
+    store.stamp_ref_meta(ask, {"rescue_cls": "cancelled"})
+    _answer_ask(store, ask, answer)
+    return ask
+
+
+def test_unbound_cancel_ask_minted_after_the_land_rearms_on_a_suffixed_answer(
+    store: Store,
+) -> None:
+    """td775496 "2b": no ``rescue_job`` falls back to the ask being newer
+    than the cancelled land, and the answer opens with the option."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _slice_job(store, task, "land_slice", "cancelled")
+    _legacy_cancel_ask(
+        store, mint.root_id, task, "Rewrite the brief (Reto S61 a, applied by SEAT)"
+    )
+    assert pd.run_pass(store).dispatched == 1
+    assert _jobs_under(store, task)[-1][1]["job_type"] == "run_slice"
+
+
+def test_unbound_cancel_ask_older_than_the_land_never_rearms_it(store: Store) -> None:
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _legacy_cancel_ask(store, mint.root_id, task, "rewrite the brief")
+    _slice_job(store, task, "land_slice", "cancelled")
+    res = pd.run_pass(store)
+    assert res.dispatched == 0
+    assert any("was cancelled; not redispatched" in note for note in res.notes)
+
+
+def test_a_mention_of_an_option_is_not_its_answer(store: Store) -> None:
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _slice_job(store, task, "land_slice", "cancelled")
+    _legacy_cancel_ask(store, mint.root_id, task, "won't do; do not rewrite the brief")
+    assert pd.run_pass(store).dispatched == 0
+
+
+def test_an_ask_that_rearmed_but_left_the_cancel_tag_lifts_it_once(
+    store: Store,
+) -> None:
+    """td775496: the ask already re-armed the node (``rearmed_by_ask``),
+    but the answer did not then authorize the cancelled land, so
+    ``rescue:cancelled`` stayed. Once it does, the re-arm runs again,
+    clears the tag and the rebuild dispatches."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _slice_job(store, task, "land_slice", "cancelled")
+    ask = _legacy_cancel_ask(store, mint.root_id, task, "rewrite the brief (S61 a)")
+    store.stamp_ref_meta(task, {"rearmed_by_ask": ask})
+    store.add_tag(task, Tag.open("rescue:cancelled"), set_by="system")
+    assert pd.run_pass(store).dispatched == 1
+    assert "rescue:cancelled" not in {str(t.value) for t in store.tags_for(task)}
+    assert _meta(store, task)["rescue_answered"]["ask"] == ask
+
+
 @pytest.mark.parametrize(
     ("op", "job_type"),
     [
