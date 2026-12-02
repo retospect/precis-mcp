@@ -129,14 +129,7 @@ def _parse_link_target(
     if parsed is not None:
         resolved = store.resolve_handle(handle)
         if resolved is None and include_retired:
-            h_kind, h_chunk, h_pk = parsed
-            dead_ref = (
-                None
-                if h_chunk
-                else store.get_ref(kind=h_kind, id=h_pk, include_deleted=True)
-            )
-            if dead_ref is not None:
-                return LinkTarget(ref_id=dead_ref.id, pos=None, kind=h_kind, raw=target)
+            resolved = store.resolve_handle(handle, include_retired=True)
         if resolved is None:
             raise NotFound(
                 f"link target {handle!r} resolves to no live ref",

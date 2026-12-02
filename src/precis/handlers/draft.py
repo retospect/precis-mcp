@@ -87,7 +87,7 @@ from precis.handlers._slug_ref_shared import (
 )
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response, ResponseImage
-from precis.store import SEMANTIC_DISTANCE_FLOOR, Ref
+from precis.store import SEMANTIC_DISTANCE_FLOOR, Link, Ref
 from precis.store._draft_ops import (
     _HEADING_LINE_RE,
     DraftChunk,
@@ -881,6 +881,61 @@ class DraftHandler(Handler):
             return place_ref(
                 self.store, kind="draft", ref=ref, target=target, mode=mode
             )
+        if rel == "related-to":
+            # The explicit removal door for a kept generated mention edge
+            # (gr826807) — the edit ack's keep-hint spells this call out,
+            # naming the chunk (``dc<N>``) for a chunk-grounded edge or the
+            # slug for a ref-level one. Adds stay in prose: a mention the
+            # autolinker resolves is the one supported add path.
+            if mode != "remove":
+                raise BadInput(
+                    "draft link rel='related-to' supports only mode='remove' "
+                    "(dropping a kept mention edge)",
+                    next="name the ref in the chunk prose — the autolinker "
+                    "materialises the related-to edge",
+                )
+            target = require_link_target("draft", target)
+            src_pos = None
+            if _is_draft_chunk_handle(str(id).strip()):
+                handle = self._require_chunk_id(str(id).strip(), verb="link")
+                chunk = self.store.drafts.get_draft_chunk(handle)
+                if (
+                    chunk is not None
+                    and self.store.get_ref(kind="draft", id=chunk.ref_id) is not None
+                ):
+                    src_pos = chunk.chunk_ord
+                if chunk is None or src_pos is None:
+                    raise NotFound(
+                        f"draft chunk {handle!r} not found",
+                        next="get(kind='draft', id='<slug>', view='toc') lists "
+                        "live chunk handles",
+                    )
+                src_ref_id, ref_label = chunk.ref_id, chunk.dc
+            else:
+                ref = resolve_live_slug_ref(
+                    self.store, kind="draft", id=str(id).strip()
+                )
+                src_ref_id, ref_label = ref.id, str(ref.slug or ref.id)
+            n_added, n_removed, proposals = apply_link_ops(
+                self.store,
+                src_ref_id,
+                src_pos=src_pos,
+                link=None,
+                unlink=target,
+                rel=rel,
+                hub=getattr(self, "hub", None),
+            )
+            return Response(
+                body=format_link_tag_ack(
+                    kind=self.spec.kind,
+                    ref_label=ref_label,
+                    n_links_added=n_added,
+                    n_links_removed=n_removed,
+                    n_tags_added=0,
+                    n_tags_removed=0,
+                    proposals=proposals,
+                )
+            )
         if rel == "derived-from" or rel in self._GENERIC_LINK_RELS:
             target = require_link_target("draft", target)
             validate_link_mode(mode)
@@ -890,15 +945,12 @@ class DraftHandler(Handler):
                 chunk = self.store.drafts.get_draft_chunk(handle)
                 if (
                     chunk is not None
-                    and not chunk.retired
                     and self.store.get_ref(kind="draft", id=chunk.ref_id) is not None
                 ):
-                    src_pos = self.store.drafts.chunk_ord_map(chunk.ref_id).get(
-                        chunk.chunk_id
-                    )
+                    src_pos = chunk.chunk_ord
                 if chunk is None or src_pos is None:
                     raise NotFound(
-                        f"live draft chunk {handle!r} not found",
+                        f"draft chunk {handle!r} not found",
                         next="get(kind='draft', id='<slug>', view='toc') lists "
                         "live chunk handles",
                     )
@@ -943,8 +995,9 @@ class DraftHandler(Handler):
         raise BadInput(
             "draft link supports only rel='parent' (folder placement), "
             "rel='serves' (mark this draft as serving a quest), "
-            "rel='draft-of' (bind/unbind the owning project todo), or "
-            "rel='derived-from' (record a draft chunk's provenance)",
+            "rel='draft-of' (bind/unbind the owning project todo), "
+            "rel='derived-from' (record a draft chunk's provenance), or "
+            "rel='related-to' with mode='remove' (drop a kept mention edge)",
             next=[
                 "link(kind='draft', id='<slug>', target='folder:N', "
                 "rel='parent') places; mode='remove' unfiles",
@@ -959,6 +1012,8 @@ class DraftHandler(Handler):
                 "edit(kind='draft', id='dc<src>', text='…existing… "
                 "[dc<target>]') and the autolinker materialises the "
                 "related-to backlink",
+                "link(kind='draft', id='dc<N>', target='<handle>', "
+                "rel='related-to', mode='remove') drops a kept mention edge",
             ],
         )
 
@@ -1942,6 +1997,7 @@ class DraftHandler(Handler):
         facts_budget = datasheets.FactsBudget()
         deferred = 0
         written = 0
+        mention_notices: list[str] = []
         for _slug, c, new_text, _n in changes:
             # base_sha = the sha of the text this chunk was scoped against
             # (``old``, folded into ``changes`` above) — a concurrent edit
@@ -1958,6 +2014,8 @@ class DraftHandler(Handler):
                     res.ref_id,
                     restamp_chunk_ids={res.chunk_id},
                     budget=facts_budget,
+                    previous_text={c.chunk_id: c.text or ""},
+                    notices_out=mention_notices,
                 )
                 self._attribute_touch([res.chunk_id])
                 written += 1
@@ -1974,6 +2032,7 @@ class DraftHandler(Handler):
             "\n\nEach edited chunk re-embeds on the worker's next pass (not "
             "inline); the original text is kept in chunk history."
         )
+        body += "".join(f"\n\n{notice}" for notice in mention_notices)
         return Response(body=_facts_deferred(body, deferred))
 
     def _sub_dryrun(
@@ -4388,7 +4447,13 @@ class DraftHandler(Handler):
                         "matched, text inserted at each" if insert_mode else "replaced"
                     )
                     body += f" ({occurrences} occurrences of find= {suffix})"
-                self.sync_draft_links(c.ref_id, restamp_chunk_ids={c.chunk_id})
+                mention_notices: list[str] = []
+                self.sync_draft_links(
+                    c.ref_id,
+                    restamp_chunk_ids={c.chunk_id},
+                    previous_text={c.chunk_id: old_text},
+                    notices_out=mention_notices,
+                )
                 self._attribute_touch([c.chunk_id])
                 with _write_advisories() as notices:
                     ref = self.store.get_ref(kind="draft", id=int(c.ref_id))
@@ -4426,6 +4491,7 @@ class DraftHandler(Handler):
                             self.store, new_text, old_text
                         )
                 body += "".join(notices)
+                body += "".join(f"\n\n{notice}" for notice in mention_notices)
                 body += _landed_sha_line(c.text)
             return Response(body=body)
         if text is not None:
@@ -4445,7 +4511,13 @@ class DraftHandler(Handler):
             )
             body = f"edited {c.dc}" if c else "edited"
             if c is not None:
-                self.sync_draft_links(c.ref_id, restamp_chunk_ids={c.chunk_id})
+                mention_notices = []
+                self.sync_draft_links(
+                    c.ref_id,
+                    restamp_chunk_ids={c.chunk_id},
+                    previous_text={c.chunk_id: old_text},
+                    notices_out=mention_notices,
+                )
                 self._attribute_touch([c.chunk_id])
                 with _write_advisories() as notices:
                     ref = self.store.get_ref(kind="draft", id=int(c.ref_id))
@@ -4489,6 +4561,7 @@ class DraftHandler(Handler):
                             self.store, str(text), old_text
                         )
                 body += "".join(notices)
+                body += "".join(f"\n\n{notice}" for notice in mention_notices)
                 body += _landed_sha_line(c.text)
             return Response(body=body)
         raise BadInput(
@@ -4596,10 +4669,26 @@ class DraftHandler(Handler):
             else:
                 old_shown = old_text
             return self._render_draft_dry_run(chunk.dc, old_shown, shown, mode=dry_mode)
+        previous_text = {c.chunk_id: c.text or "" for c in own}
+        if len(own) > 1:
+            # The replacement also retires the body chunks' children
+            # (for example, list items). Reading order visits parents first.
+            replaced_body = {c.chunk_id for c in own[1:]}
+            for child in self.store.drafts.reading_order(chunk.ref_id):
+                if child.parent_chunk_id in replaced_body:
+                    replaced_body.add(child.chunk_id)
+                    previous_text[child.chunk_id] = child.text or ""
         block, n_retired, inserted, span_sha = self.store.drafts.replace_block_content(
             chunk.dc, new_raw, base_sha=base_sha, source=source
         )
-        self.sync_draft_links(int(block.ref_id))
+        mention_notices: list[str] = []
+        changed_ids = {block.chunk_id, *(c.chunk_id for c in inserted)}
+        self.sync_draft_links(
+            int(block.ref_id),
+            restamp_chunk_ids=changed_ids,
+            previous_text=previous_text,
+            notices_out=mention_notices,
+        )
         self._attribute_touch([block.chunk_id, *(c.chunk_id for c in inserted)])
         made = {c.chunk_id for c in inserted}
         top = [c for c in inserted if c.parent_chunk_id not in made]
@@ -4663,6 +4752,7 @@ class DraftHandler(Handler):
             )
             body += _draft_lint.dangling_edit_hint(self.store, new_raw, old_text)
         body += "".join(notices)
+        body += "".join(f"\n\n{notice}" for notice in mention_notices)
         # The chained-edit token: the span sha of what landed, computed
         # inside the write tx, so a follow-up replace-content needs no
         # re-read (``sha:`` for a leaf — same value, one label).
@@ -4752,12 +4842,15 @@ class DraftHandler(Handler):
                 "chunk handles",
             )
         self._refuse_if_machine_owned(int(chunk.ref_id))
+        deleted_ids = {chunk.chunk_id}
+        if mode == "cascade":
+            deleted_ids.update(self.store.drafts.descendant_chunk_ids(chunk.chunk_id))
         self.store.drafts.retire_chunk(
             chunk.dc,
             mode=mode,
             source={"actor": "draft-delete", "reason": r} if r else None,
         )
-        self.sync_draft_links(chunk.ref_id)
+        self.sync_draft_links(chunk.ref_id, deleted_chunk_ids=deleted_ids)
         return Response(body=f"retired {chunk.dc}")
 
     # ── structural block edits for the web inline editor ─────────────
@@ -5001,6 +5094,9 @@ class DraftHandler(Handler):
         *,
         restamp_chunk_ids: set[int] | None = None,
         budget: Any = None,
+        previous_text: dict[int, str] | None = None,
+        notices_out: list[str] | None = None,
+        deleted_chunk_ids: set[int] | None = None,
     ) -> int:
         """Materialise graph edges from this draft to every ref its chunks
         reference — the superset grammar (``kind:ref`` mentions, ``¶``
@@ -5018,8 +5114,16 @@ class DraftHandler(Handler):
         whole concatenated draft, as this once did, threw the source chunk
         away and every edge landed ref-level ``dr<id>``.)
 
-        Replaces the prior ``auto='mention'`` set in BOTH relations so a
-        removed reference loses its edge. With ``restamp_chunk_ids=None`` it
+        Replaces the prior ``auto='mention'`` ``cites`` set so a removed
+        citation loses its edge — the bibliography mirrors the prose. A
+        generated ``related-to`` edge is different (gr826807, Reto's
+        ruling): a reference edited out of the prose KEEPS its edge, and
+        the sync's notices hint at it with the explicit
+        ``link(..., rel='related-to', mode='remove')`` call that drops it —
+        removing a link is never a rewording side effect. The hint fires
+        only when ``previous_text`` (keyed by source chunk id) named the
+        target and the rewrite drops it. Explicit chunk deletion still
+        removes generated edges from the chunks it retired. With ``restamp_chunk_ids=None`` it
         re-resolves every chunk; with ``restamp_chunk_ids`` it re-resolves
         only those chunks and carries every other live chunk's existing
         auto-mention edges over unchanged (their text did not change). A
@@ -5168,7 +5272,8 @@ class DraftHandler(Handler):
                 # on the source chunk id, not its ord (``links_for`` still
                 # reports a retired chunk's old ord). A ref-level edge (no
                 # source chunk) is never carried: a full recompute never
-                # wants one, so it drops below as it would there.
+                # wants one, so below it is dropped when it is a ``cites``
+                # edge and kept when ``related-to`` (gr826807).
                 for relation, link in existing_links:
                     if (link.meta or {}).get("auto") != "mention":
                         continue
@@ -5179,15 +5284,19 @@ class DraftHandler(Handler):
                     wanted.setdefault(
                         (link.src_ord, link.dst_ref_id, link.dst_ord), relation
                     )
-            # Drop stale auto-mention edges in BOTH relations (a removed
-            # reference, one whose routed relation changed, or one that
-            # moved to a different source chunk). Also record every
-            # currently-live edge's meta, keyed the same way as ``wanted``
-            # plus its relation — the stamping loop below needs to tell a
-            # brand-new edge from one that already carries a pin.
+            # Drop stale auto-mention ``cites`` edges (a removed citation,
+            # one whose routed relation changed, or one that moved to a
+            # different source chunk) — the bibliography mirrors the prose.
+            # A generated ``related-to`` edge is KEPT instead (gr826807):
+            # dropping it is an explicit link(mode='remove'), hinted below.
+            # Also record every currently-live edge's meta, keyed the same
+            # way as ``wanted`` plus its relation — the stamping loop below
+            # needs to tell a brand-new edge from one that already carries
+            # a pin.
             existing_meta: dict[
                 tuple[int | None, int, int | None, str], dict[str, Any]
             ] = {}
+            kept_unmentioned: list[Link] = []
             for relation, link in existing_links:
                 existing_meta[
                     (link.src_ord, link.dst_ref_id, link.dst_ord, relation)
@@ -5196,6 +5305,13 @@ class DraftHandler(Handler):
                     continue
                 key = (link.src_ord, link.dst_ref_id, link.dst_ord)
                 if wanted.get(key) != relation:
+                    if relation == "related-to" and not (
+                        deleted_chunk_ids
+                        and link.src_chunk_id in deleted_chunk_ids
+                        and link.src_chunk_id not in ord_by_chunk
+                    ):
+                        kept_unmentioned.append(link)
+                        continue
                     self.store.remove_link(
                         src_ref_id=ref_id,
                         src_pos=link.src_ord,
@@ -5203,6 +5319,37 @@ class DraftHandler(Handler):
                         dst_pos=link.dst_ord,
                         relation=relation,
                     )
+            if (
+                kept_unmentioned
+                and previous_text is not None
+                and notices_out is not None
+            ):
+                try:
+                    notice = self._kept_mention_notice(
+                        ref_id,
+                        kept_unmentioned,
+                        previous_text,
+                        {
+                            c.chunk_id: c.text
+                            for c in chunks
+                            if c.chunk_kind != "code"
+                            and (
+                                restamp_chunk_ids is None
+                                or c.chunk_id in restamp_chunk_ids
+                            )
+                        },
+                    )
+                except Exception:
+                    # The hint is a courtesy; its failure must not cost the
+                    # adds and job queueing below.
+                    log.warning(
+                        "draft: kept-mention hint failed for ref %s",
+                        ref_id,
+                        exc_info=True,
+                    )
+                else:
+                    if notice:
+                        notices_out.append(notice)
             # Version-pin cites to a finding hub (docs/backlog/
             # cite-pins-hub-version.md): batch-fetch the current pub_id
             # for every finding hub this draft cites, so the write loop
@@ -5313,6 +5460,77 @@ class DraftHandler(Handler):
                 "draft: autolink mentions failed for ref %s", ref_id, exc_info=True
             )
             return 0
+
+    def _kept_mention_notice(
+        self,
+        ref_id: int,
+        kept: list[Link],
+        previous_text: dict[int, str],
+        current_text: dict[int, str],
+    ) -> str:
+        """The keep-hint for related-to edges whose mention this edit removed.
+
+        Mirrors the memory receipt's hint (gr826807): an edge qualifies
+        when the pre-edit chunk named its target and the rewrite drops it.
+        A replaced body chunk compares against the new span because the
+        replacement may carry forward the mention under a new chunk id.
+        Chunk-grounded edges are named with their ``dc`` source handle so
+        the spelled-out removal call reaches the right ``src_pos``.
+        """
+        from precis.handlers._memory_link_receipt import mention_edge_handle
+        from precis.utils import draft_markup
+
+        def named(text: str) -> set[tuple[int, int | None]]:
+            return {
+                (target.dst_ref_id, target.dst_pos)
+                for target in draft_markup.resolve_draft_link_targets(
+                    self.store, text, exclude_ref_id=ref_id, include_retired=True
+                )
+            }
+
+        candidates: dict[int, list[Link]] = {}
+        for link in kept:
+            source_id = link.src_chunk_id
+            if source_id is not None and source_id in previous_text:
+                candidates.setdefault(source_id, []).append(link)
+        if not candidates:
+            return ""
+        replacement_text = "\n\n".join(current_text.values())
+        dropped: list[tuple[int, Link]] = []
+        for source_id, links in candidates.items():
+            lost = named(previous_text[source_id]) - named(
+                current_text.get(source_id, replacement_text)
+            )
+            dropped.extend(
+                (source_id, link)
+                for link in links
+                if (link.dst_ref_id, link.dst_ord) in lost
+            )
+        if not dropped:
+            return ""
+        refs = self.store.fetch_refs_by_ids(
+            sorted({link.dst_ref_id for _, link in dropped}),
+            include_deleted=True,
+        )
+        by_src: dict[int, list[Link]] = {}
+        for source_id, link in dropped:
+            by_src.setdefault(source_id, []).append(link)
+        sentences: list[str] = []
+        for source_id, links in by_src.items():
+            src_id = handle_registry.format_handle("draft", source_id, chunk=True)
+            handles = [mention_edge_handle(refs, link) for link in links]
+            if len(links) == 1:
+                subject, mention, pronoun = "this link", "a mention", "it"
+            else:
+                subject = f"these {len(links)} links"
+                mention, pronoun = "mentions", "them"
+            sentences.append(
+                f"{subject} came from {mention} you just removed: "
+                f"{', '.join(handles)}. Keep {pronoun} (default) or drop "
+                f"{pronoun}: link(kind='draft', id={src_id!r}, "
+                "target='<handle>', rel='related-to', mode='remove')"
+            )
+        return " ".join(sentences)
 
     def _attribute_touch(self, chunk_ids: list[int]) -> None:
         """Attribute the just-written chunks to the current agent run.

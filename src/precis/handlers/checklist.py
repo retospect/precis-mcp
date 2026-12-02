@@ -502,6 +502,14 @@ class ChecklistHandler(Handler):
                 self.store.checklist_item_max_rev(checklist["id"], item_name, conn=conn)
                 + 1
             )
+            # A revise can drop a mention the prior rev carried; snapshot
+            # the pre-mutation prose so the keep-hint names only what this
+            # edit removed (gr826807). A fresh item only adds prose.
+            prior = (
+                self._sources_text(checklist["id"], conn)
+                if current is not None
+                else None
+            )
             row = self.store.checklist_item_add_rev(
                 checklist_id=checklist["id"],
                 name=item_name,
@@ -516,7 +524,7 @@ class ChecklistHandler(Handler):
                 target_ref_id=target_ref_id,
                 conn=conn,
             )
-            notices = self._sync_sources(checklist["id"], conn)
+            notices = self._sync_sources(checklist["id"], conn, previous_text=prior)
         return Response(
             body=(
                 f"added {checklist['name']}.{item_name} rev {row['rev']} (local){notices}"
@@ -535,6 +543,7 @@ class ChecklistHandler(Handler):
         with self.store.atomic() as conn:
             self._lock_definition(checklist["id"], conn)
             self._reject_if_shipped(checklist, item_name)
+            prior = self._sources_text(checklist["id"], conn)
             removed = self.store.checklist_item_retire(
                 checklist_id=checklist["id"], name=item_name, conn=conn
             )
@@ -543,7 +552,7 @@ class ChecklistHandler(Handler):
                     f"item {item_name!r} has no live rev on checklist {checklist['name']!r}",
                     next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
                 )
-            notices = self._sync_sources(checklist["id"], conn)
+            notices = self._sync_sources(checklist["id"], conn, previous_text=prior)
         return Response(body=f"retired {checklist['name']}.{item_name}{notices}")
 
     @staticmethod
@@ -552,10 +561,8 @@ class ChecklistHandler(Handler):
             "SELECT id FROM checklists WHERE id = %s FOR UPDATE", (checklist_id,)
         )
 
-    def _sync_sources(self, checklist_id: int, conn: Connection) -> str:
-        """Reconcile while holding the definition lock acquired before edits."""
-        from precis.utils.mentions import resolve_link_targets
-
+    def _sources_text(self, checklist_id: int, conn: Connection) -> str:
+        """The checklist's full mention-bearing prose, as one string."""
         items = self.store.checklist_items_current(
             checklist_id, all_targets=True, conn=conn
         )
@@ -572,15 +579,32 @@ class ChecklistHandler(Handler):
         texts.extend(
             self.store.checklist_verdict_evidence_texts(checklist_id, conn=conn)
         )
-        text = "\n\n".join(texts)
+        return "\n\n".join(texts)
+
+    def _sync_sources(
+        self, checklist_id: int, conn: Connection, *, previous_text: str | None = None
+    ) -> str:
+        """Reconcile while holding the definition lock acquired before edits.
+
+        ``previous_text`` is the pre-mutation :meth:`_sources_text`: an op
+        that can remove prose (a revised or retired item, a re-checked or
+        forgotten verdict, a removed note) snapshots it first, so the
+        keep-hint names only a mention this edit removed (gr826807) —
+        the dropped mention's generated edge stays either way.
+        """
+        from precis.utils.mentions import resolve_link_targets
+
+        text = self._sources_text(checklist_id, conn)
         ref_id = self.store.checklist_graph_ref_id(checklist_id, conn=conn)
         targets = resolve_link_targets(self.store, text, exclude_ref_id=ref_id)
         if targets and ref_id is None:
             ref_id = self.store.checklist_ensure_graph_ref(checklist_id, conn=conn)
         notices = unresolved_notices(self.store, text)
         if ref_id is not None:
-            sync = MentionSync(self.store, ref_id, replace_links=True)
-            sync.apply(targets, conn=conn, skip_invalid=True)
+            sync = MentionSync(
+                self.store, ref_id, replace_links=True, previous_text=previous_text
+            )
+            sync.apply(targets, text=text, conn=conn, skip_invalid=True)
             notices.extend(sync.notices)
         return "".join(f"\n\n{notice}" for notice in notices)
 
@@ -685,6 +709,10 @@ class ChecklistHandler(Handler):
             )
         with self.store.atomic() as conn:
             self._lock_definition(checklist["id"], conn)
+            # A re-check replaces the current verdict's evidence prose;
+            # snapshot it so the keep-hint names only a mention this
+            # verdict dropped (gr826807).
+            prior = self._sources_text(checklist["id"], conn)
             self.store.checklist_verdict_insert(
                 target_ref_id=ref.id,
                 checklist_id=checklist["id"],
@@ -698,7 +726,7 @@ class ChecklistHandler(Handler):
                 origin=vorigin,
                 inputs=inputs,
             )
-            notices = self._sync_sources(checklist["id"], conn)
+            notices = self._sync_sources(checklist["id"], conn, previous_text=prior)
         return Response(
             body=(
                 f"recorded {checklist['name']}.{item_name} = {verdict} for "
@@ -724,15 +752,21 @@ class ChecklistHandler(Handler):
         item_name = str(item).strip() if item else None
         with self.store.atomic() as conn:
             self._lock_definition(checklist["id"], conn)
+            # Forgotten evidence leaves the synced prose, so a source only
+            # it named keeps its generated link, hinted (gr826807);
+            # snapshot the pre-mutation prose for the before/after diff.
+            prior = self._sources_text(checklist["id"], conn)
             dropped = self.store.checklist_verdicts_forget(
                 target_ref_id=ref.id,
                 checklist_id=checklist["id"],
                 item_name=item_name,
                 input_name=str(consumed).strip() if consumed else None,
             )
-            # Forgotten evidence leaves the synced prose, so a source only
-            # it named loses its generated link.
-            notices = self._sync_sources(checklist["id"], conn) if dropped else ""
+            notices = (
+                self._sync_sources(checklist["id"], conn, previous_text=prior)
+                if dropped
+                else ""
+            )
         scope = []
         if item_name:
             scope.append(f"item {item_name!r}")
@@ -848,6 +882,7 @@ class ChecklistHandler(Handler):
         ref = self._resolve_target(target)
         with self.store.atomic() as conn:
             self._lock_definition(checklist["id"], conn)
+            prior = self._sources_text(checklist["id"], conn)
             removed = self.store.checklist_note_remove(
                 target_ref_id=ref.id,
                 checklist_id=checklist["id"],
@@ -861,7 +896,7 @@ class ChecklistHandler(Handler):
                         f"target='{ref.kind}:{ref.label}') lists its notes"
                     ),
                 )
-            notices = self._sync_sources(checklist["id"], conn)
+            notices = self._sync_sources(checklist["id"], conn, previous_text=prior)
         return Response(body=f"removed note {name!r} from {checklist['name']}{notices}")
 
     def _edit_assign(

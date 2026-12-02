@@ -64,7 +64,9 @@ def test_runtime_autolinks_and_reconciles_definition_sources(
         },
     }
     assert "[error:" not in dispatch("edit", edit)
-    assert store.links_for(paper.id) == []
+    # gr826807: the dropped mention's edge stays, hinted in the ack.
+    (edge,) = store.links_for(paper.id, direction="in")
+    assert edge.meta["auto"] == "mention"
 
 
 class TestTaxonPut:

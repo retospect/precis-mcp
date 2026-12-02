@@ -261,15 +261,23 @@ def test_todo_text_naming_c_numbers_autolinks_their_part_refs(seeded):
 
 
 def test_todo_edit_resyncs_c_number_mentions(seeded):
-    """replace=True drops the removed mention's auto edge."""
+    """replace=True keeps the removed mention's auto edge, hinted (gr826807)."""
     from precis.handlers.todo import TodoHandler
 
     todo = TodoHandler(hub=Hub(store=seeded))
     todo.put(text="buy C25804 for the BOM")
     tid = _ref_id(seeded, "todo")
-    assert _auto_mentions(seeded, tid) == {seeded.part_ref_id("C25804")}
-    todo.edit(id=tid, mode="replace", text="buy C1525 instead")
-    assert _auto_mentions(seeded, tid) == {seeded.part_ref_id("C1525")}
+    part_a = seeded.part_ref_id("C25804")
+    assert _auto_mentions(seeded, tid) == {part_a}
+    resp = todo.edit(id=tid, mode="replace", text="buy C1525 instead")
+    part_b = seeded.part_ref_id("C1525")
+    assert _auto_mentions(seeded, tid) == {part_a, part_b}
+    assert (
+        f"this link came from a mention you just removed: pn{part_a}. "
+        "Keep it (default) or drop it: "
+        f"link(kind='todo', id={tid}, target='<handle>', "
+        "rel='related-to', mode='remove')"
+    ) in resp.body
 
 
 def test_link_door_to_a_part_queues_its_pull(seeded):

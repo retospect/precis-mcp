@@ -23,21 +23,20 @@ markdown file.
 Five verbs, no new ones: `put` (create / add a chunk), `edit` (change text
 **or** structure), `get` (outline / verbatim), `delete` (soft-retire),
 `search` (lexical / semantic over prose). `tag` on `kind='draft'` raises
-`Unsupported`; `link` takes only `rel='parent'`, `'serves'`, `'draft-of'`
-(whole draft) and `'derived-from'` (one chunk, below).
-Cross-references are markdown refs embedded in prose (how a handle routes:
-`precis-draft-cite-help`); the per-chunk autolinker adds a backlink —
-`cites` for a citable source (paper/patent/finding), `related-to`
-otherwise. The edge is grounded on both ends: the source `dc<id>` (which
-paragraph cites it) and the target. On export only a `cites` edge to a
-source-grounded finding hub (or a paper/patent/datasheet it grounds on)
-is a citation (Reto, 2026-10-07): links made while authoring — fisheye
-hops to memory, concept or note nodes — are authoring aids and drop. A
-claim that lives only in such a node needs a finding minted or found
-before it can be cited.
+`Unsupported`. Use `link` with `parent`, `serves` or `draft-of` for a
+whole draft and `derived-from` for one chunk. Editing out a mention keeps
+its edge. Drop it with
+`link(kind='draft', id='dc<id>', target='<handle>', rel='related-to', mode='remove')`
+or use the draft slug for an edge from the whole draft.
 
-The web reader URL `/smartdraft/<id>` or `/smartdraft/<slug>` is this
-draft: read it with `get(kind='draft', id='dr<id>')`, not `webfetch`.
+The autolinker grounds each cross-reference on its source chunk and target
+(see `precis-draft-cite-help`). It creates `cites` for papers, patents and
+findings, and `related-to` for other mentions. Export omits authoring links.
+For exportable citations, cite a source-grounded finding hub or the paper,
+patent or datasheet it grounds on.
+
+Read a `/smartdraft/<id>` or `/smartdraft/<slug>` page with
+`get(kind='draft', id='dr<id>')`.
 
 ## Quick reference — verbs, views, edit params, grammar
 

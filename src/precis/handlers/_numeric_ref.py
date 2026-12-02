@@ -5346,6 +5346,8 @@ class NumericRefHandler(Handler):
         *,
         conn: Any,
         replace: bool = False,
+        notices_out: list[str] | None = None,
+        previous_text: str | None = None,
     ) -> int:
         """Materialise ``related-to`` links to every live ref ``text`` names.
 
@@ -5355,20 +5357,29 @@ class NumericRefHandler(Handler):
         resolution failure must never roll back the note write, so the
         whole pass is wrapped and only ever logs.
 
-        ``replace=True`` (the edit path) drops the previous auto-mention
-        links (those carrying ``meta={'auto': 'mention'}``) the rewritten
-        text no longer names, so a handle removed from the body loses its
-        link; a still-named edge keeps its row and its stored
+        ``replace=True`` (the edit path) adds links for new mentions and
+        keeps every existing auto-mention edge — an edge whose mention the
+        rewrite dropped stays, and the sync's notices name it with the
+        explicit ``link(mode='remove')`` call that drops it (gr826807);
+        removing a link is never a rewording side effect. The hint fires
+        only when ``previous_text`` (the pre-edit prose) named the target
+        and ``text`` no longer does — without it the edges are kept
+        silently. A kept or still-named edge keeps its row and its stored
         ``asserted_fingerprint`` — only a reviewed re-link may refresh
         that (gr568170). Hand-added ``related-to`` links are left
-        untouched. Returns how many explicit part mentions deferred past
+        untouched. ``notices_out`` collects the sync's notices (the
+        keep-hint, unresolved handles) for the caller's ack; without a
+        sink they render only through the memory receipt collector.
+        Returns how many explicit part mentions deferred past
         this write's facts cap — the caller folds it into its reply note.
         """
         from precis.handlers._memory_link_receipt import MentionSync
         from precis.utils import mentions
 
         try:
-            sync = MentionSync(self.store, ref_id, replace_links=replace)
+            sync = MentionSync(
+                self.store, ref_id, replace_links=replace, previous_text=previous_text
+            )
             # Mint the lazy part ref for every C-number the text names so
             # the resolve pass below can see it (the resolver itself never
             # mints — its read-side users stay pure). An uncatalogued
@@ -5390,7 +5401,9 @@ class NumericRefHandler(Handler):
             hub = getattr(self, "hub", None)
             py_handler = hub.handler_for("python") if hub is not None else None
             mentions.mint_python_mentions(self.store, text, py_handler)
-            sync.apply(sync.resolve(text), conn=conn)
+            sync.apply(sync.resolve(text), text=text, conn=conn)
+            if notices_out is not None:
+                notices_out.extend(sync.notices)
             # Linking a part queues its datasheet pull (gr520243); only
             # an explicit ``part:C…`` mention may also queue the BIG-tier
             # facts read, under the per-write and daily spend caps —

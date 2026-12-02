@@ -2441,11 +2441,13 @@ def test_anchored_edit_resyncs_mentions_and_preserves_manual_links(
     manual = _make(handler, "manual target")
     mid = _make(handler, f"see memory:{old}")
     store.add_link(src_ref_id=mid, dst_ref_id=manual, relation="related-to")
-    handler.edit(
+    receipt = handler.edit(
         id=mid, mode="find-replace", find=f"memory:{old}", text=f"memory:{new}"
-    )
+    ).body
     links = store.links_for(mid, direction="out", relation="related-to")
-    assert {link.dst_ref_id for link in links} == {new, manual}
+    # gr826807: the edited-out mention's edge stays, hinted in the receipt.
+    assert {link.dst_ref_id for link in links} == {old, new, manual}
+    assert f"this link came from a mention you just removed: me{old}. " in receipt
     synced = next(link for link in links if link.dst_ref_id == new).meta
     assert synced == {
         "auto": "mention",
@@ -2819,11 +2821,18 @@ def test_reciprocal_memory_edits_persist_bodies_events_and_mentions(
     sync_mentions = handler._sync_mention_links
 
     def synchronized_mentions(
-        ref_id: int, text: str, *, conn: Any, replace: bool = False
+        ref_id: int,
+        text: str,
+        *,
+        conn: Any,
+        replace: bool = False,
+        previous_text: str | None = None,
     ) -> int:
         conn.execute("SET LOCAL statement_timeout = '5s'")
         before_mentions.wait()
-        return sync_mentions(ref_id, text, conn=conn, replace=replace)
+        return sync_mentions(
+            ref_id, text, conn=conn, replace=replace, previous_text=previous_text
+        )
 
     monkeypatch.setattr(handler, "_sync_mention_links", synchronized_mentions)
     bodies = {

@@ -129,17 +129,58 @@ class PlanHandler(Handler):
         rel: str | None = None,
         **_kw: Any,
     ) -> Response:
-        """Folder placement via the reserved virtual ``rel='parent'`` — the
-        only accepted relation (a ``refs.parent_id`` write into a
-        ``kind='folder'`` container), mirroring draft."""
+        """Folder placement via the reserved virtual ``rel='parent'`` (a
+        ``refs.parent_id`` write into a ``kind='folder'`` container),
+        mirroring draft — or an explicit ``rel='related-to'`` edge edit.
+
+        The related-to door exists for the mention lifecycle (gr826807):
+        node prose auto-links every handle it names, and an edit that
+        drops a mention *keeps* the generated edge — removing it is this
+        explicit call, the one the edit receipt's keep-hint spells out.
+        """
         from precis.handlers._placement import RESERVED_PARENT_REL, place_ref
 
         if rel == RESERVED_PARENT_REL:
             ref = resolve_live_slug_ref(self.store, kind="plan", id=str(id).strip())
             return place_ref(self.store, kind="plan", ref=ref, target=target, mode=mode)
+        if rel == "related-to":
+            from precis.utils.link_tag_ops import (
+                apply_link_ops,
+                format_link_tag_ack,
+                require_link_target,
+                validate_link_mode,
+            )
+
+            target = require_link_target("plan", target)
+            validate_link_mode(mode)
+            ref = resolve_live_slug_ref(self.store, kind="plan", id=str(id).strip())
+            n_added, n_removed, proposals = apply_link_ops(
+                self.store,
+                ref.id,
+                link=target if mode == "add" else None,
+                unlink=target if mode == "remove" else None,
+                rel=rel,
+                hub=getattr(self, "hub", None),
+            )
+            return Response(
+                body=format_link_tag_ack(
+                    kind="plan",
+                    ref_label=str(ref.slug or ref.id),
+                    n_links_added=n_added,
+                    n_links_removed=n_removed,
+                    n_tags_added=0,
+                    n_tags_removed=0,
+                    proposals=proposals,
+                )
+            )
         raise BadInput(
-            "plan link supports only rel='parent' (folder placement)",
-            next="link(kind='plan', id='<slug>', target='folder:N', rel='parent')",
+            "plan link supports only rel='parent' (folder placement) and "
+            "rel='related-to' (explicit mention-edge add/remove)",
+            next=[
+                "link(kind='plan', id='<slug>', target='folder:N', rel='parent')",
+                "link(kind='plan', id='<slug>', target='<handle>', "
+                "rel='related-to', mode='remove') drops a kept mention edge",
+            ],
         )
 
     # ── get ──────────────────────────────────────────────────────────

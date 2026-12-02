@@ -2,8 +2,11 @@
 chunks carry as ``related-to`` graph edges.
 
 Mirrors the note autolinker: ``kind:ref`` mentions, ``dc`` cross-refs, and
-``§`` citations resolve to live links; removing a reference drops its
-link; intra-draft ``dc`` refs are a within-document concern, not edges.
+``§`` citations resolve to live links; a removed citation drops its
+``cites`` edge (the bibliography mirrors the prose) while a reference
+edited out of the prose KEEPS its generated ``related-to`` edge — the ack
+hints at it and removal is an explicit ``link(mode='remove')`` (gr826807);
+intra-draft ``dc`` refs are a within-document concern, not edges.
 """
 
 from __future__ import annotations
@@ -76,7 +79,13 @@ def test_universal_handle_ref_materialises_link(draft: DraftHandler, hub: Hub) -
     assert (target, None) in _auto_links(hub, "nt")
 
 
-def test_editing_out_a_mention_drops_its_link(draft: DraftHandler, hub: Hub) -> None:
+@pytest.mark.parametrize("mode", ["find-replace", "replace-content"])
+def test_editing_out_a_mention_keeps_its_link_with_a_hint(
+    draft: DraftHandler, hub: Hub, mode: str
+) -> None:
+    """gr826807: a reference edited out of the prose keeps its generated
+    related-to edge — the ack hints at it, and the hinted call (naming the
+    chunk handle) is the explicit removal step."""
     a = hub.live_store.insert_ref(kind="memory", slug=None, title="A").id
     b = hub.live_store.insert_ref(kind="memory", slug=None, title="B").id
     proj = _proj(hub)
@@ -94,8 +103,28 @@ def test_editing_out_a_mention_drops_its_link(draft: DraftHandler, hub: Hub) -> 
     para_h = hub.live_store.drafts.reading_order(ref.id)[1].handle
     assert {(a, None), (b, None)} <= _auto_links(hub, "nt")
 
-    # drop the reference to B → its link disappears, A survives
-    draft.edit(id=f"{para_h}", text=f"see only memory:{a} now")
+    # Drop the reference to B → its link stays, hinted; A is still named.
+    receipt = draft.edit(id=para_h, mode=mode, text=f"see only memory:{a} now").body
+    links = _auto_links(hub, "nt")
+    assert (a, None) in links and (b, None) in links
+    me_b = handle_registry.format_handle("memory", b)
+    assert (
+        f"this link came from a mention you just removed: {me_b}. "
+        "Keep it (default) or drop it: "
+        f"link(kind='draft', id={para_h!r}, target='<handle>', "
+        "rel='related-to', mode='remove')"
+    ) in receipt
+
+    # A later unrelated edit does not repeat the hint.
+    receipt = draft.edit(id=f"{para_h}", text=f"see only memory:{a} now, reworded").body
+    assert "from a mention" not in receipt
+    assert (b, None) in _auto_links(hub, "nt")
+
+    # The hinted call is the explicit removal step.
+    ack = draft.link(
+        id=para_h, target=f"memory:{b}", rel="related-to", mode="remove"
+    ).body
+    assert "-1 link" in ack
     links = _auto_links(hub, "nt")
     assert (a, None) in links and (b, None) not in links
 
@@ -790,18 +819,22 @@ def test_text_edit_does_not_reupsert_unchanged_edges(
     assert {(a, None), (b, None)} <= _auto_links(hub, "nt")
 
 
-def test_text_edit_still_drops_a_removed_reference_and_adds_a_new_one(
+def test_text_edit_keeps_a_removed_reference_and_adds_a_new_one(
     draft: DraftHandler, hub: Hub
 ) -> None:
+    """gr826807: the removed reference's edge stays (hinted in the ack);
+    the new reference's edge lands as before."""
     a, b, _p1, p2 = _two_para_draft(draft, hub)
     c = hub.live_store.insert_ref(kind="memory", slug=None, title="C").id
 
-    draft.edit(id=p2, text=f"now memory:{c} instead")
+    receipt = draft.edit(id=p2, text=f"now memory:{c} instead").body
 
     links = _auto_links(hub, "nt")
     assert (a, None) in links
     assert (c, None) in links
-    assert (b, None) not in links
+    assert (b, None) in links
+    me_b = handle_registry.format_handle("memory", b)
+    assert f"came from a mention you just removed: {me_b}. " in receipt
 
 
 def test_deleting_a_chunk_drops_its_edges(draft: DraftHandler, hub: Hub) -> None:
@@ -814,11 +847,45 @@ def test_deleting_a_chunk_drops_its_edges(draft: DraftHandler, hub: Hub) -> None
     assert (b, None) not in links
 
 
-def test_text_edit_drops_a_ref_level_auto_mention_edge(
+def test_replacing_heading_content_hints_at_edge_from_retired_chunk(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    store = hub.live_store
+    target = store.insert_ref(kind="memory", slug=None, title="Evidence").id
+    draft.put(id="nt", title="T", project=_proj(hub))
+    ref = store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    root = store.drafts.reading_order(ref.id)[0].dc
+    draft.put(id="nt", text="Section", chunk_kind="heading", at={"after": root})
+    heading = store.drafts.reading_order(ref.id)[1].dc
+    draft.put(
+        id="nt",
+        text=f"Evidence memory:{target}",
+        chunk_kind="paragraph",
+        at={"into": heading},
+    )
+    paragraph = store.drafts.reading_order(ref.id)[2].dc
+
+    receipt = draft.edit(id=heading, mode="replace-content", text="Summary.").body
+    assert f"came from a mention you just removed: me{target}." in receipt
+    assert f"link(kind='draft', id={paragraph!r}," in receipt
+    assert (target, None) in _auto_links(hub, "nt")
+    assert (
+        "-1 link"
+        in draft.link(
+            id=paragraph, target=f"me{target}", rel="related-to", mode="remove"
+        ).body
+    )
+    assert (target, None) not in _auto_links(hub, "nt")
+
+
+def test_text_edit_keeps_a_ref_level_auto_mention_edge(
     draft: DraftHandler, hub: Hub
 ) -> None:
     # A legacy ref-level auto-mention edge (no source chunk) is one a full
-    # recompute never wants; a scoped write must drop it too, not carry it.
+    # recompute never wants; a scoped write keeps it all the same
+    # (gr826807) — its target is named nowhere in the edited chunk's old
+    # text, so no keep-hint fires either.
     a, b, _p1, p2 = _two_para_draft(draft, hub)
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
@@ -830,13 +897,13 @@ def test_text_edit_drops_a_ref_level_auto_mention_edge(
         meta={"auto": "mention"},
     )
 
-    draft.edit(id=p2, text=f"and memory:{b} again")
+    receipt = draft.edit(id=p2, text=f"and memory:{b} again").body
 
     dsts = {
         link.dst_ref_id for link in hub.live_store.links_for(ref.id, direction="out")
     }
-    assert c not in dsts
-    assert {a, b} <= dsts
+    assert {a, b, c} <= dsts
+    assert "from a mention" not in receipt
 
 
 def test_put_resolves_only_the_new_chunk(

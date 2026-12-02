@@ -152,15 +152,17 @@ soft-retires (recoverable). `mode='cascade'` retires the node and its
 descendants; `mode='promote'` retires just the node and lifts its
 children into its slot.
 
-## link — folder placement only
+## link — folder placement and mention edges
 
 ```python
 link(kind="plan", id="nanotrans-plan", target="folder:7", rel="parent")
+link(kind="plan", id="nanotrans-plan", target="me42", rel="related-to", mode="remove")
 ```
 
-The only accepted relation is `rel='parent'` (a folder placement, ADR
-0045). The project join (`plan-of`) is made for you at create time from
-`project=`.
+Use `rel='parent'` for folder placement. Editing out a mention
+keeps its `related-to` edge. Use `mode='remove'` with the plan slug to
+drop that edge, or `mode='add'` to add an explicit edge. The project join
+(`plan-of`) is made at create time from `project=`.
 
 ## Toolpath — start a plan, work it, walk away
 

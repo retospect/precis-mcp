@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from precis.dispatch import Hub
 from precis.handlers.plan import PlanHandler
+from precis.handlers.taxon import TaxonHandler
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.utils.handle_registry import format_handle
@@ -54,11 +57,17 @@ def test_batch_edit_handles_reconcile_mentions(
         },
     )
     assert "[error:" not in out
-    assert store.links_for(paper_id) == []
+    # gr826807: the dropped mentions' edges stay, each hinted in the ack.
+    edges = store.links_for(paper_id, direction="in")
+    assert {edge.src_ref_id for edge in edges} == {first.id, second.id}
+    assert out.count("came from a mention you just removed") == 2
 
 
+@pytest.mark.parametrize(
+    "address", ["zirconium standard", "material standards/zirconium standard"]
+)
 def test_prefixed_handle_and_path_edits_reconcile(
-    store: Store, runtime_with_store: PrecisRuntime
+    address: str, store: Store, runtime_with_store: PrecisRuntime
 ) -> None:
     paper_id, paper_handle = _paper_handle(store, "prefixed-evidence")
     dispatch = runtime_with_store.dispatch
@@ -75,6 +84,14 @@ def test_prefixed_handle_and_path_edits_reconcile(
     assert m is not None, f"no taxon handle in ack: {out!r}"
     node_id = int(m.group(1))
 
+    taxon = TaxonHandler(hub=Hub(store=store))
+    parent = taxon.put(
+        text="material standards — specifications for materials.", dedup=False
+    )
+    parent_handle = re.search(r"\btn\d+\b", parent.body)
+    assert parent_handle is not None, parent.body
+    taxon.link(id=node_id, target=parent_handle[0], rel="specialises")
+
     # A kind:-prefixed handle id reaches the handler (and the sync)
     # unrewritten; the handle decoder resolves it kind-checked.
     out = dispatch(
@@ -90,18 +107,19 @@ def test_prefixed_handle_and_path_edits_reconcile(
     assert edge.src_ref_id == node_id
     assert edge.meta["auto"] == "mention"
 
-    # A path-form id resolves only inside the handler; the receipt's
-    # ref_id carries the node to the sync.
+    # Both term and path addresses have a pre-edit snapshot.
     out = dispatch(
         "edit",
         {
             "kind": "taxon",
-            "id": "zirconium standard",
+            "id": address,
             "__extras__": {"meta": {"definition": "no sources named now"}},
         },
     )
     assert "[error:" not in out
-    assert store.links_for(paper_id) == []
+    (edge,) = store.links_for(paper_id, direction="in")
+    assert edge.src_ref_id == node_id
+    assert f"came from a mention you just removed: {paper_handle}." in out
 
 
 def test_plan_node_edit_reconciles_mentions(
@@ -126,3 +144,53 @@ def test_plan_node_edit_reconciles_mentions(
     (edge,) = store.links_for(paper_id, direction="in")
     assert edge.src_ref_id == chunk.ref_id
     assert edge.meta["auto"] == "mention"
+
+    # Editing the mention out keeps the generated edge and hints at it
+    # (gr826807) — the removal call names the plan by its slug, the only
+    # spelling the plan link door resolves.
+    out = dispatch("edit", {"kind": "plan", "id": node, "text": "no sources named"})
+    assert "[error:" not in out
+    (edge,) = store.links_for(paper_id, direction="in")
+    assert edge.src_ref_id == chunk.ref_id
+    assert (
+        f"this link came from a mention you just removed: {paper_handle}. "
+        "Keep it (default) or drop it: "
+        "link(kind='plan', id='p', target='<handle>', "
+        "rel='related-to', mode='remove')"
+    ) in out
+
+    # The hinted call works against the plan door.
+    ack = plan.link(id="p", target=paper_handle, rel="related-to", mode="remove").body
+    assert "-1 link" in ack
+    assert store.links_for(paper_id, direction="in") == []
+
+
+def test_make_edit_hints_at_a_removable_tree_edge(
+    store: Store, runtime_with_store: PrecisRuntime
+) -> None:
+    paper_id, paper_handle = _paper_handle(store, "assembly-evidence")
+    dispatch = runtime_with_store.dispatch
+    slug = "assembly"
+    assert "[error:" not in dispatch("put", {"kind": "make", "id": slug})
+    made = dispatch(
+        "put", {"kind": "make", "id": slug, "text": f"Fit per [{paper_handle}]"}
+    )
+    step = re.search(r"\bmk\d+\b", made)
+    assert step is not None, made
+    receipt = dispatch("edit", {"kind": "make", "id": step[0], "text": "Fit the part"})
+    assert f"came from a mention you just removed: {paper_handle}." in receipt
+    (edge,) = store.links_for(paper_id, direction="in")
+    ref = store.get_ref(kind="make", id=slug)
+    assert ref is not None and edge.src_ref_id == ref.id
+    receipt = dispatch(
+        "link",
+        {
+            "kind": "make",
+            "id": slug,
+            "target": paper_handle,
+            "rel": "related-to",
+            "mode": "remove",
+        },
+    )
+    assert "-1 link" in receipt
+    assert store.links_for(paper_id, direction="in") == []

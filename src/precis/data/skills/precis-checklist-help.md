@@ -201,8 +201,10 @@ unassigned — record `n/a` verdicts instead).
 Use a handle in item prose or an explicit `link` for every held source.
 Mentions in items, note bodies and current verdict evidence create
 `related-to` links on the checklist definition. A revision, note removal
-or re-check that drops the mention removes the generated link. Mark
-external sources as not held or queue a paper stub.
+or re-check that drops the mention keeps the generated link — the ack
+hints at it, and dropping it is an explicit
+`link(kind='checklist', id=<name>, target=<handle>, mode='remove')`
+(gr826807). Mark external sources as not held or queue a paper stub.
 
 ```python
 link(kind='checklist', id='automated-loop-design', target='me711200',

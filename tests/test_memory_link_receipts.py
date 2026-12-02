@@ -1,8 +1,8 @@
-"""Memory edit receipts expose mention-link changes without changing sync policy."""
+"""Memory edit receipts expose mention-link changes; an edit never removes
+a generated mention edge — it keeps it and hints (gr826807)."""
 
 from __future__ import annotations
 
-import ast
 from typing import Any
 
 import pytest
@@ -14,7 +14,7 @@ from precis.handlers.memory import MemoryHandler
 from precis.handlers.todo import TodoHandler
 from precis.store import Store
 from precis.store.revision_context import revision_context
-from precis.utils.link_target import parse_link_target
+from precis.utils import handle_registry
 from tests.conftest import id_of
 
 
@@ -31,6 +31,27 @@ def _body(handler: MemoryHandler, store: Store, ref_id: int) -> str:
     ref = store.get_ref(kind="memory", id=ref_id)
     assert ref is not None
     return handler._body_text(ref)
+
+
+def _hint(source: int, handles: str, *, dry_run: bool = False, n: int = 1) -> str:
+    """The keep-hint one edit receipt carries for its dropped mentions."""
+    if n == 1:
+        subject, verb, mention, pronoun = (
+            "this link",
+            "comes" if dry_run else "came",
+            "a mention",
+            "it",
+        )
+    else:
+        subject = f"these {n} links"
+        verb, mention, pronoun = ("come" if dry_run else "came"), "mentions", "them"
+    when = "this edit removes" if dry_run else "you just removed"
+    return (
+        f"{subject} {verb} from {mention} {when}: {handles}. "
+        f"Keep {pronoun} (default) or drop {pronoun}: "
+        f"link(kind='memory', id={source}, target='<handle>', "
+        "rel='related-to', mode='remove')"
+    )
 
 
 def test_mention_chain_from_target_side(handler: MemoryHandler, store: Store) -> None:
@@ -61,21 +82,36 @@ def test_mention_chain_from_target_side(handler: MemoryHandler, store: Store) ->
     assert_inbound(second, {source})
     assert_inbound(source, {second})
 
-    handler.edit(id=source, mode="replace", text="I am 13")
-    assert_inbound(first, set())
-    assert_inbound(second, set())
+    receipt = handler.edit(id=source, mode="replace", text="I am 13").body
+    # gr826807: the rewritten body names neither handle, and both edges
+    # stay — the receipt hints instead of dropping them.
+    hint_line = next(
+        line for line in receipt.splitlines() if "came from mentions" in line
+    )
+    assert "these 2 links came from mentions you just removed: " in hint_line
+    assert f"me{first}" in hint_line
+    assert f"me{second}" in hint_line
+    assert (
+        "Keep them (default) or drop them: "
+        f"link(kind='memory', id={source}, target='<handle>', "
+        "rel='related-to', mode='remove')"
+    ) in hint_line
+    assert_inbound(first, {source})
+    assert_inbound(second, {source})
     assert_inbound(source, {second})
-    assert handler.get(id=first, view="links").result_count == 0
-    assert not store.links_for(source, direction="out")
+    assert handler.get(id=first, view="links").result_count == 1
 
     # Use a guaranteed absent handle rather than a fixture-dependent me123.
     text = f"I am 13 and [{_DEAD_HANDLE}]"
     receipt = handler.edit(id=source, mode="replace", text=text).body
     assert f"Mention [{_DEAD_HANDLE}] does not resolve to a live ref" in receipt
     assert _body(handler, store, source) == text
-    assert not store.links_for(source, direction="out")
-    assert_inbound(first, set())
-    assert_inbound(second, set())
+    assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
+        first,
+        second,
+    }
+    assert_inbound(first, {source})
+    assert_inbound(second, {source})
     assert_inbound(source, {second})
 
 
@@ -100,7 +136,7 @@ def test_memory_mention_visible_on_todo_target(
 
 
 @pytest.mark.parametrize("dry_run", [True, "full"])
-def test_preview_lists_removed_mention_without_writes(
+def test_preview_hints_at_the_mention_the_edit_removes(
     handler: MemoryHandler, store: Store, dry_run: bool | str
 ) -> None:
     target = _memory(handler, "Mention target")
@@ -117,26 +153,23 @@ def test_preview_lists_removed_mention_without_writes(
         dry_run=dry_run,
     ).body
 
-    assert "Links:" in receipt
-    assert (
-        f"- would remove related-to me{source} -> me{target} (generated mention edge)"
-    ) in receipt
-    assert (
-        f"link(kind='memory', id={source}, target='memory:{target}', "
-        "rel='related-to', meta={'auto': 'mention'})"
-    ) in receipt
+    assert _hint(source, f"me{target}", dry_run=True) in receipt
+    assert "would remove" not in receipt
+    assert "Links:" not in receipt
     assert store.links_for(source, direction="out") == before_links
     assert store.chunks.list_chunks_for_ref(source) == before_chunks
     assert _body(handler, store, source) == original
 
 
 @pytest.mark.parametrize("mode", ["find-replace", "replace"])
-def test_real_edit_reports_removed_and_added_edges_and_restore_call(
+def test_real_edit_keeps_the_dropped_mention_and_adds_the_new_edge(
     handler: MemoryHandler, store: Store, mode: str
 ) -> None:
     old = _memory(handler, "Old evidence")
     new = _memory(handler, "New evidence")
     source = _memory(handler, f"Evidence: memory:{old}")
+    before = store.links_for(source, direction="out")
+    assert [link.dst_ref_id for link in before] == [old]
     args: dict[str, Any] = {"id": source, "mode": mode}
     if mode == "find-replace":
         args.update(find=f"memory:{old}", text=f"memory:{new}")
@@ -146,44 +179,43 @@ def test_real_edit_reports_removed_and_added_edges_and_restore_call(
     receipt = handler.edit(**args).body
 
     assert (
-        f"- removed related-to me{source} -> me{old} (generated mention edge)"
-    ) in receipt
-    assert (
         f"- added related-to me{source} -> me{new} (generated mention edge)"
     ) in receipt
-    assert "would remove" not in receipt
-    assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
-        new
-    }
-    restore = (
-        f"link(kind='memory', id={source}, target='memory:{old}', "
-        "rel='related-to', meta={'auto': 'mention'})"
-    )
-    assert restore in receipt
-    # Parse the printed call as data and invoke that exact payload. No eval:
-    # an apparently plausible receipt is insufficient if its call cannot restore.
-    call = ast.parse(restore, mode="eval").body
-    assert isinstance(call, ast.Call)
-    payload: dict[str, Any] = {}
-    for kw in call.keywords:
-        assert kw.arg is not None
-        payload[kw.arg] = ast.literal_eval(kw.value)
-    assert payload.pop("kind") == "memory"
-    handler.link(**payload)
+    assert _hint(source, f"me{old}") in receipt
+    assert "- removed" not in receipt
     links = store.links_for(source, direction="out")
     assert {link.dst_ref_id for link in links} == {old, new}
-    # gr568170: the restore re-stamps the target's write-time sha.
-    assert next(link for link in links if link.dst_ref_id == old).meta == {
-        "auto": "mention",
-        "asserted_fingerprint": store.target_sha("ref", old),
+    # gr568170: the kept edge's row — and its write-time sha — is untouched.
+    kept = next(link for link in links if link.dst_ref_id == old)
+    assert kept.id == before[0].id
+    assert kept.meta == before[0].meta
+
+
+def test_hint_drop_call_removes_the_kept_edge(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """The hint's drop call, with the named handle filled in, removes the
+    kept edge — removal is this explicit step, never the rewording."""
+    target = _memory(handler, "Old evidence")
+    source = _memory(handler, f"Evidence memory:{target}")
+
+    receipt = handler.edit(
+        id=source, mode="find-replace", find=f"memory:{target}", text="condensed"
+    ).body
+
+    assert _hint(source, f"me{target}") in receipt
+    assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
+        target
     }
+    handler.link(id=source, target=f"memory:{target}", rel="related-to", mode="remove")
+    assert not store.links_for(source, direction="out")
 
 
 @pytest.mark.parametrize("dry_run", [False, True, "full"])
-def test_batch_edit_reports_every_sources_link_removal(
+def test_batch_edit_reports_every_sources_kept_mention_hint(
     handler: MemoryHandler, store: Store, dry_run: bool | str
 ) -> None:
-    """Caught nested collectors losing receipts in the batch's first-line summary."""
+    """Each batch source keeps its dropped-mention edge, hinted once."""
     target = _memory(handler, "Shared evidence")
     originals = [f"First account memory:{target}", f"Second account memory:{target}"]
     sources = [_memory(handler, body) for body in originals]
@@ -199,22 +231,14 @@ def test_batch_edit_reports_every_sources_link_removal(
         dry_run=dry_run,
     ).body
 
-    action = "would remove" if dry_run else "removed"
     for index, source in enumerate(sources):
-        removal = (
-            f"- {action} related-to me{source} -> me{target} (generated mention edge)"
-        )
-        assert receipt.count(removal) == 1
-        assert (
-            f"link(kind='memory', id={source}, target='memory:{target}', "
-            "rel='related-to', meta={'auto': 'mention'})"
-        ) in receipt
+        hint = _hint(source, f"me{target}", dry_run=bool(dry_run))
+        assert receipt.count(hint) == 1
+        assert store.links_for(source, direction="out") == before_links[index]
         if dry_run:
-            assert store.links_for(source, direction="out") == before_links[index]
             assert store.chunks.list_chunks_for_ref(source) == before_chunks[index]
             assert _body(handler, store, source) == originals[index]
         else:
-            assert not store.links_for(source, direction="out")
             assert _body(handler, store, source) == originals[index].replace(
                 f"memory:{target}", "condensed"
             )
@@ -247,6 +271,8 @@ def test_explicit_edge_is_never_reported_removed(
     ).body
 
     assert "Links:" not in receipt
+    assert "came from a mention" not in receipt
+    assert "comes from a mention" not in receipt
     assert store.links_for(source, direction="out") == before
 
 
@@ -270,6 +296,7 @@ def test_unchanged_links_have_no_receipt_section(
     ).body
 
     assert "Links:" not in receipt
+    assert "from a mention" not in receipt
     links = store.links_for(source, direction="out")
     assert {link.dst_ref_id for link in links} == ({target} if with_mention else set())
     assert _body(handler, store, source) == (
@@ -324,22 +351,21 @@ def test_ops_receipt_reports_only_final_link_effects(
         dry_run=dry_run,
     ).body
 
-    remove = "would remove" if dry_run else "removed"
     add = "would add" if dry_run else "added"
-    assert (
-        f"- {remove} related-to me{source} -> me{old} (generated mention edge)"
-    ) in receipt
     assert (
         f"- {add} related-to me{source} -> me{final} (generated mention edge)"
     ) in receipt
+    assert _hint(source, f"me{old}", dry_run=dry_run) in receipt
     assert f"-> me{intermediate} " not in receipt
+    hint_line = next(line for line in receipt.splitlines() if "from a mention" in line)
+    assert f"me{intermediate}" not in hint_line
     if dry_run:
         assert store.links_for(source, direction="out") == before
         assert _body(handler, store, source) == f"Evidence memory:{old}"
     else:
         assert {
             link.dst_ref_id for link in store.links_for(source, direction="out")
-        } == {final}
+        } == {old, final}
 
 
 @pytest.mark.parametrize(
@@ -349,13 +375,11 @@ def test_ops_receipt_reports_only_final_link_effects(
         ({"reason": "Source provenance"}, "explicit/provenance edge"),
     ],
 )
-@pytest.mark.parametrize("action", ["added", "removed"])
 def test_renderer_distinguishes_generated_and_explicit_edges(
     handler: MemoryHandler,
     store: Store,
     meta: dict[str, str],
     origin: str,
-    action: str,
 ) -> None:
     """Renderer labels retained metadata; this does not change sync policy."""
     source = _memory(handler, "Source account")
@@ -367,26 +391,17 @@ def test_renderer_distinguishes_generated_and_explicit_edges(
         relation="related-to",
         meta=dict(meta),
     )
-    if action == "added":
-        sync.added(link)
-    else:
-        sync = MentionSync(store, source, replace_links=True)
-        sync.removed(link)
+    sync.added(link)
 
     receipt = sync.render()
 
-    assert f"- {action} related-to me{source} -> me{target} ({origin})" in receipt
+    assert f"- added related-to me{source} -> me{target} ({origin})" in receipt
     other_origin = (
         "explicit/provenance edge"
         if origin == "generated mention edge"
         else "generated mention edge"
     )
     assert other_origin not in receipt
-    if action == "removed":
-        assert (
-            f"link(kind='memory', id={source}, target='memory:{target}', "
-            f"rel='related-to', meta={meta!r})"
-        ) in receipt
 
 
 def test_codeless_target_uses_its_public_address(
@@ -404,18 +419,13 @@ def test_codeless_target_uses_its_public_address(
         text="the source account",
     ).body
 
-    assert (
-        f"- removed related-to me{source} -> math:receipt-source "
-        "(generated mention edge)"
-    ) in receipt
-    assert (
-        f"link(kind='memory', id={source}, target='math:receipt-source', "
-        "rel='related-to', meta={'auto': 'mention'})"
-    ) in receipt
-    assert not store.links_for(source, direction="out")
+    assert _hint(source, "math:receipt-source") in receipt
+    assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
+        target.id
+    }
 
 
-def test_chunk_target_removal_preserves_selector_in_restore_call(
+def test_chunk_target_hint_preserves_the_selector(
     handler: MemoryHandler, store: Store
 ) -> None:
     target = _memory(handler, "A source paragraph")
@@ -431,37 +441,27 @@ def test_chunk_target_removal_preserves_selector_in_restore_call(
         text="a shortened description",
     ).body
 
+    endpoint = handle_registry.try_format("memory", before[0].dst_chunk_id, chunk=True)
+    endpoint = endpoint or f"memory:{target}~0"
+    assert _hint(source, endpoint) in receipt
+    after = store.links_for(source, direction="out")
+    assert len(after) == 1
+    assert (after[0].dst_ref_id, after[0].dst_ord) == (target, 0)
+    assert after[0].id == before[0].id
     assert (
-        f"- removed related-to me{source} -> me{target}~0 (generated mention edge)"
-    ) in receipt
-    restore = (
-        f"link(kind='memory', id={source}, target='memory:{target}~0', "
-        "rel='related-to', meta={'auto': 'mention'})"
+        "1 edge removed"
+        in handler.link(
+            id=source, target=endpoint, rel="related-to", mode="remove"
+        ).body
     )
-    assert restore in receipt
-    assert not store.links_for(source, direction="out")
-    call = ast.parse(restore, mode="eval").body
-    assert isinstance(call, ast.Call)
-    payload: dict[str, Any] = {}
-    for kw in call.keywords:
-        assert kw.arg is not None
-        payload[kw.arg] = ast.literal_eval(kw.value)
-    assert payload.pop("kind") == "memory"
-    handler.link(**payload)
-    restored = store.links_for(source, direction="out")
-    assert len(restored) == 1
-    assert (restored[0].dst_ref_id, restored[0].dst_ord) == (target, 0)
-    assert restored[0].meta == {
-        "auto": "mention",
-        "asserted_fingerprint": store.target_sha("chunk", restored[0].dst_chunk_id),
-    }
+    assert store.links_for(source, direction="out") == []
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_card_chunk_restore_call_parses_and_restores(
+def test_card_chunk_hint_names_the_card_handle(
     handler: MemoryHandler, store: Store, dry_run: bool
 ) -> None:
-    """Caught card receipts emitting the rejected paper:slug~-1 target."""
+    """A card pin's kept edge is named by its pc handle, not paper:N~-1."""
     target = store.insert_ref(kind="paper", slug="example2026", title="Card fixture")
     card_id = store.chunks.upsert_card_combined(target.id, "Synthetic card fixture")
     handle = f"pc{card_id}"
@@ -483,47 +483,17 @@ def test_card_chunk_restore_call_parses_and_restores(
         dry_run=dry_run,
     ).body
 
-    restore = next(
-        line.removeprefix("  Restore: ")
-        for line in receipt.splitlines()
-        if line.startswith("  Restore: ")
-    )
-    call = ast.parse(restore, mode="eval").body
-    assert isinstance(call, ast.Call)
-    payload: dict[str, Any] = {}
-    for kw in call.keywords:
-        assert kw.arg is not None
-        payload[kw.arg] = ast.literal_eval(kw.value)
-    assert payload.pop("kind") == "memory"
-    assert payload["target"] == handle
-    resolved = parse_link_target(payload["target"], store=store)
-    assert (resolved.ref_id, resolved.pos) == (target.id, -1)
+    assert _hint(source, handle, dry_run=dry_run) in receipt
+    assert "example2026~-1" not in receipt
+    assert store.links_for(source, direction="out") == before
     if dry_run:
-        assert store.links_for(source, direction="out") == before
         assert _body(handler, store, source) == original
     else:
-        assert not store.links_for(source, direction="out")
         assert _body(handler, store, source) == "Evidence condensed"
-        handler.link(**payload)
-        restored = store.links_for(source, direction="out")
-        assert len(restored) == 1
-        assert (
-            restored[0].dst_ref_id,
-            restored[0].dst_ord,
-            restored[0].dst_chunk_id,
-        ) == (
-            target.id,
-            -1,
-            card_id,
-        )
-        assert restored[0].meta == {
-            "auto": "mention",
-            "asserted_fingerprint": store.target_sha("chunk", card_id),
-        }
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_invalid_chunk_stops_additions_after_reporting_prior_removal(
+def test_invalid_chunk_stops_additions_and_the_kept_edge_is_hinted(
     handler: MemoryHandler, store: Store, dry_run: bool
 ) -> None:
     old = _memory(handler, "Previous evidence")
@@ -542,10 +512,7 @@ def test_invalid_chunk_stops_additions_after_reporting_prior_removal(
         dry_run=dry_run,
     ).body
 
-    action = "would remove" if dry_run else "removed"
-    assert (
-        f"- {action} related-to me{source} -> me{old} (generated mention edge)"
-    ) in receipt
+    assert _hint(source, f"me{old}", dry_run=dry_run) in receipt
     assert "- would add " not in receipt
     assert "- added " not in receipt
     if dry_run:
@@ -553,7 +520,9 @@ def test_invalid_chunk_stops_additions_after_reporting_prior_removal(
         assert store.links_for(source, direction="out") == before
         assert _body(handler, store, source) == original
     else:
-        assert not store.links_for(source, direction="out")
+        assert {
+            link.dst_ref_id for link in store.links_for(source, direction="out")
+        } == {old}
         assert _body(handler, store, source) == f"Evidence {replacement}"
 
 
@@ -591,9 +560,11 @@ def test_preview_reports_unminted_part_without_write_calls(
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_retired_target_restore_call_names_liveness_requirement(
-    handler: MemoryHandler, store: Store, dry_run: bool
+@pytest.mark.parametrize("keep_mention", [False, True])
+def test_retired_target_hint_requires_removing_the_mention(
+    handler: MemoryHandler, store: Store, dry_run: bool, keep_mention: bool
 ) -> None:
+    """Retirement leaves the edge intact and the hint tracks the prose."""
     target = _memory(handler, "Former evidence")
     original = f"Earlier account memory:{target}"
     source = _memory(handler, original)
@@ -604,27 +575,55 @@ def test_retired_target_restore_call_names_liveness_requirement(
     receipt = handler.edit(
         id=source,
         mode="find-replace",
-        find="Earlier",
-        text="Revised",
+        find="Earlier" if keep_mention else f" memory:{target}",
+        text="Revised" if keep_mention else "",
         dry_run=dry_run,
     ).body
 
-    action = "would remove" if dry_run else "removed"
     assert (
-        f"- {action} related-to me{source} -> me{target} (generated mention edge)"
-    ) in receipt
-    assert (
-        "Restore after target is live (currently retired): "
-        f"link(kind='memory', id={source}, target='memory:{target}', "
-        "rel='related-to', meta={'auto': 'mention'})"
-    ) in receipt
-    assert "Restore: link(" not in receipt
+        _hint(source, f"me{target}", dry_run=dry_run) in receipt
+    ) is not keep_mention
+    assert "Links:" not in receipt
+    assert store.links_for(source, direction="out") == before
     if dry_run:
-        assert store.links_for(source, direction="out") == before
         assert _body(handler, store, source) == original
-    else:
-        assert not store.links_for(source, direction="out")
+    elif keep_mention:
         assert _body(handler, store, source) == original.replace("Earlier", "Revised")
+    else:
+        assert _body(handler, store, source) == "Earlier account"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_later_unrelated_edit_does_not_repeat_the_hint(
+    handler: MemoryHandler, store: Store, dry_run: bool
+) -> None:
+    """The hint names a mention *this* edit removed (gr826807 review): an
+    edge an earlier edit already kept is not re-reported by every later
+    edit whose text still does not name it."""
+    target = _memory(handler, "Old evidence")
+    source = _memory(handler, f"Evidence memory:{target}")
+    first = handler.edit(
+        id=source, mode="find-replace", find=f"memory:{target}", text="condensed"
+    ).body
+    assert _hint(source, f"me{target}") in first
+
+    receipt = handler.edit(
+        id=source,
+        mode="find-replace",
+        find="condensed",
+        text="summary",
+        dry_run=dry_run,
+    ).body
+
+    assert "from a mention" not in receipt
+    assert "Links:" not in receipt
+    assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
+        target
+    }
+    if dry_run:
+        assert _body(handler, store, source) == "Evidence condensed"
+    else:
+        assert _body(handler, store, source) == "Evidence summary"
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -650,21 +649,20 @@ def test_machine_writer_preview_matches_mention_admission_refusal(
             dry_run=dry_run,
         ).body
 
-    action = "would remove" if dry_run else "removed"
-    assert f"- {action} related-to me{source} -> me{old}" in receipt
+    assert _hint(source, f"me{old}", dry_run=dry_run) in receipt
     assert "- would add " not in receipt
     assert "- added " not in receipt
     if dry_run:
         assert "Mention sync would stop: machine-edge-human-only" in receipt
         assert store.links_for(source, direction="out") == before
     else:
-        assert not store.links_for(source, direction="out")
+        assert {
+            link.dst_ref_id for link in store.links_for(source, direction="out")
+        } == {old}
 
 
-def test_tilde_slug_restore_call_names_the_handle(
-    handler: MemoryHandler, store: Store
-) -> None:
-    """Caught paper:source~notes parsing as slug source, selector notes."""
+def test_tilde_slug_hint_names_the_handle(handler: MemoryHandler, store: Store) -> None:
+    """A slug carrying ``~`` is named by its handle, never re-parsed."""
     target = store.insert_ref(kind="paper", slug="source~notes", title="Tilde fixture")
     handle = f"pa{target.id}"
     source = _memory(handler, f"Evidence [{handle}]")
@@ -673,7 +671,7 @@ def test_tilde_slug_restore_call_names_the_handle(
         id=source, mode="find-replace", find=f"[{handle}]", text="condensed"
     ).body
 
-    assert f"target={handle!r}" in receipt
+    assert f"removed: {handle}. " in receipt
     assert "source~notes" not in receipt
 
 
@@ -803,9 +801,11 @@ def test_put_ack_names_unresolved_bare_handle(
     assert not store.links_for(source, direction="out")
 
 
-def test_bare_mention_edit_drops_the_edge(handler: MemoryHandler, store: Store) -> None:
-    """A bare mention edited out loses its link on the next write, exactly
-    like the bracketed form."""
+def test_bare_mention_edit_keeps_the_edge_with_a_hint(
+    handler: MemoryHandler, store: Store
+) -> None:
+    """A bare mention edited out keeps its link (gr826807), exactly like
+    the bracketed form — the receipt hints at the kept edge."""
     target = _memory(handler, "Old evidence")
     source = _memory(handler, f"Evidence me{target} bare.")
     assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
@@ -819,8 +819,7 @@ def test_bare_mention_edit_drops_the_edge(handler: MemoryHandler, store: Store) 
         text="condensed",
     ).body
 
-    assert (
-        f"- removed related-to me{source} -> me{target} (generated mention edge)"
-        in receipt
-    )
-    assert not store.links_for(source, direction="out")
+    assert _hint(source, f"me{target}") in receipt
+    assert {link.dst_ref_id for link in store.links_for(source, direction="out")} == {
+        target
+    }

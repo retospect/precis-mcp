@@ -85,6 +85,7 @@ class MakeHandler(Handler):
         supports_edit=True,
         supports_delete=True,
         supports_link=True,
+        supports_chunk_selectors=False,  # Steps use mk<N>, including on edit.
         is_numeric=False,
         id_required=False,
         note_like=True,
@@ -98,7 +99,7 @@ class MakeHandler(Handler):
             raise InitError("make: store required")
         self.store = hub.store
 
-    # ── link: placement only (made-by edges are written cad-side) ────
+    # ── link: placement and explicit removal of kept mentions ────
 
     def link(  # type: ignore[override]
         self,
@@ -114,8 +115,32 @@ class MakeHandler(Handler):
         if rel == RESERVED_PARENT_REL:
             ref = resolve_live_slug_ref(self.store, kind="make", id=str(id).strip())
             return place_ref(self.store, kind="make", ref=ref, target=target, mode=mode)
+        if rel == "related-to" and mode == "remove":
+            from precis.utils.link_tag_ops import (
+                apply_link_ops,
+                format_link_tag_ack,
+                require_link_target,
+            )
+
+            target = require_link_target("make", target)
+            ref = resolve_live_slug_ref(self.store, kind="make", id=id)
+            n_added, n_removed, proposals = apply_link_ops(
+                self.store, ref.id, link=None, unlink=target, rel=rel
+            )
+            return Response(
+                body=format_link_tag_ack(
+                    kind="make",
+                    ref_label=str(ref.slug or ref.id),
+                    n_links_added=n_added,
+                    n_links_removed=n_removed,
+                    n_tags_added=0,
+                    n_tags_removed=0,
+                    proposals=proposals,
+                )
+            )
         raise BadInput(
-            "make link supports only rel='parent' (folder placement) — "
+            "make link accepts rel='parent' (folder placement) or "
+            "rel='related-to' with mode='remove' (drop a kept mention edge); "
             "made-by edges are written from the design side",
             next=(
                 "link(kind='cad', id='<design>', target='mk<id>', "

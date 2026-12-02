@@ -16,7 +16,10 @@ tool ledger retains the caller's reference envelope, never expanded content.
 Ref-backed puts and edits reconcile generated mention links from stored prose
 after handler success. The written ref is found from the handler receipt's PK
 or the caller's own id spelling — cite key, batch element or ``kind:``-prefixed
-handle — so an address dispatch left unrewritten still reconciles. A conversion
+handle — so an address dispatch left unrewritten still reconciles. The
+pre-edit snapshot uses the taxon handler's grammar for terms and paths.
+Rewording keeps generated mention edges. The receipt gives an explicit
+removal call for edges whose last mention this edit removed. A conversion
 receipt points to the resulting ref even when its kind changes. Reading the
 stored text keeps append and replacement edits consistent. Handlers with their
 own text boundaries or edge semantics reconcile within their write transaction.

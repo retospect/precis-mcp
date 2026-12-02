@@ -2908,6 +2908,7 @@ class TodoHandler(NumericRefHandler):
         cleared_body: str | None = None
         edge_rehomes: list[ChunkLinkRehome] = []
         facts_deferred = 0
+        mention_notices: list[str] = []
         with self.store.tx() as conn:
             if has_text:
                 assert text is not None
@@ -3040,11 +3041,18 @@ class TodoHandler(NumericRefHandler):
                     conn=conn,
                 )
             if prose_changed:
+                # The pre-edit title+body mirrors the post-edit pair
+                # below, so the keep-hint names only a mention this edit
+                # removed (gr826807).
                 facts_deferred = self._sync_mention_links(
                     ref.id,
                     post_title + "\n" + post_body,
                     conn=conn,
                     replace=True,
+                    notices_out=mention_notices,
+                    previous_text=(ref.title or "")
+                    + "\n"
+                    + (body_chunk.text if body_chunk is not None else ""),
                 )
         parts: list[str] = []
         if has_text:
@@ -3083,6 +3091,7 @@ class TodoHandler(NumericRefHandler):
                 body=(
                     f"replaced {' + '.join(parts)} of todo id={ref.id}. "
                     "view='log' for the full diff."
+                    + "".join(f"\n\n{notice}" for notice in mention_notices)
                 )
             ),
             facts_deferred,
@@ -3326,6 +3335,7 @@ class TodoHandler(NumericRefHandler):
                 )
             )
         edge_rehomes: list[ChunkLinkRehome] = []
+        mention_notices: list[str] = []
         with self.store.tx() as conn:
             self.store.chunks.replace_body_chunk(
                 ref.id,
@@ -3341,6 +3351,8 @@ class TodoHandler(NumericRefHandler):
                 (ref.title or "") + "\n" + new_body,
                 conn=conn,
                 replace=True,
+                notices_out=mention_notices,
+                previous_text=(ref.title or "") + "\n" + old_body,
             )
         verb = (
             "edited"
@@ -3373,6 +3385,8 @@ class TodoHandler(NumericRefHandler):
                         f" — {rehome.evidence_lost} evidence anchor(s) went with them"
                     )
                 ack += "."
+        for notice in mention_notices:
+            ack += f"\n\n{notice}"
         return self._facts_note(Response(body=ack), facts_deferred)
 
     # ── comments: render + hide ───────────────────────────────────

@@ -1,18 +1,29 @@
 """Net link effects from the mention synchronizer, scoped to one edit call.
 
-The sync hands this collector the links it selects for removal and the links
-returned by successful additions. Preview uses the same selection and resolver,
-without minting parts, queuing jobs or writing links. Retained mention edges
-keep their row (and its ``asserted_fingerprint``) — an edge the rewritten
-text still names is not a graph change, not even a remove+re-add the receipt
-could hide. The sync also flags explicit handle mentions that resolve to
-nothing live (a ``[meN]`` bracket naming a not-yet-existing node) into its
-notices, so the write-time ack names the dead handle instead of letting a
-later mint under the same number leave the stale bracket pointing at the
-wrong node (gr570723). A handle written bare in prose (``me5`` without
-brackets) is the same mention — it links the same and warns the same
-(gr702966); the notice says "written bare" so the ack echoes the form
-the author actually typed.
+The sync hands this collector the links returned by successful additions;
+an edit never removes a generated mention edge. When the rewritten text
+drops the last mention of a handle, the edge stays and the receipt hints
+at it — naming the handles and the explicit ``link(..., mode='remove')``
+call that drops each — because removing a link is always an explicit
+step, never a side effect of rewording (gr826807, Reto's ruling). The
+hint fires only for a mention *this* edit removed: the sync compares the
+pre-edit prose (``previous_text``) with the rewritten text, so a later
+unrelated edit does not re-report an edge an earlier edit already kept,
+and a retired target is reported only when its handle leaves the text. A caller that cannot
+supply the pre-edit prose (a post-commit reconcile) keeps the edges
+silently — the keep is the ruling, the hint is the courtesy. Preview
+uses the same selection and resolver, without minting parts, queuing jobs
+or writing links. Retained mention edges keep their row (and its
+``asserted_fingerprint``) — an edge the rewritten text still names is not
+a graph change, not even a remove+re-add the receipt could hide. The sync
+also flags explicit handle mentions that resolve to nothing live (a
+``[meN]`` bracket naming a not-yet-existing node) into its notices, so
+the write-time ack names the dead handle instead of letting a later mint
+under the same number leave the stale bracket pointing at the wrong node
+(gr570723). A handle written bare in prose (``me5`` without brackets) is
+the same mention — it links the same and warns the same (gr702966); the
+notice says "written bare" so the ack echoes the form the author actually
+typed.
 Context-local collection keeps handler instances safe for concurrent requests;
 a retry replaces its prior attempt's collector. Rendering lives here so memory
 authoring lanes need only a decorator and a preview hook in the handler.
@@ -65,7 +76,6 @@ class Edge:
     pos: int | None
     relation: str
     meta: dict[str, Any]
-    chunk_id: int | None = None
 
     @property
     def key(self) -> tuple[int, int, int | None, str]:
@@ -79,8 +89,26 @@ class Edge:
             link.dst_ord,
             link.relation,
             link.meta,
-            link.dst_chunk_id,
         )
+
+
+def mention_edge_handle(refs: dict[int, Any], link: Link) -> str:
+    """The handle a keep-hint names for one kept generated edge.
+
+    ``refs`` maps every ``link.dst_ref_id`` to its fetched ref (retired
+    rows included). A chunk-pinned edge names a chunk handle or a
+    kind-qualified ordinal so the hinted unlink can resolve it.
+    """
+    dst = refs[link.dst_ref_id]
+    handle = handle_registry.try_format(dst.kind, dst.id) or (
+        f"{dst.kind}:{dst.public_id}"
+    )
+    if link.dst_ord is not None:
+        chunk_handle = handle_registry.try_format(
+            dst.kind, link.dst_chunk_id, chunk=True
+        )
+        handle = chunk_handle or f"{dst.kind}:{dst.public_id}~{link.dst_ord}"
+    return handle
 
 
 _COLLECT: ContextVar[dict[int, MentionSync] | None] = ContextVar(
@@ -91,14 +119,28 @@ _COLLECT: ContextVar[dict[int, MentionSync] | None] = ContextVar(
 class MentionSync:
     """One sync attempt's selected links and successful net effects."""
 
-    def __init__(self, store: Store, ref_id: int, *, replace_links: bool) -> None:
+    def __init__(
+        self,
+        store: Store,
+        ref_id: int,
+        *,
+        replace_links: bool,
+        previous_text: str | None = None,
+    ) -> None:
         self.store = store
         self.ref_id = ref_id
         self.dry_run = False
         self.collecting = _COLLECT.get() is not None
         self.notices: list[str] = []
-        # Only ref-level outgoing sources are touched by the sync's remove
-        # and add calls. links_for may also return an inverse-relation row.
+        # The pre-edit prose, when the caller has it: the keep-hint fires
+        # only for a mention this edit removed, so the sync compares the
+        # old text's resolved targets with the rewritten text's. ``None``
+        # (a post-commit reconcile never sees the old prose) keeps every
+        # edge silently — the keep is the ruling, the hint the courtesy.
+        self.previous_text = previous_text
+        self._previous_named: set[tuple[int, int | None]] | None = None
+        # Only ref-level outgoing sources are touched by the sync's add
+        # calls. links_for may also return an inverse-relation row.
         links: list[Link] = (
             [
                 link
@@ -112,11 +154,12 @@ class MentionSync:
         )
         self.before = {Edge.from_link(link).key: Edge.from_link(link) for link in links}
         self.after = dict(self.before)
-        self.removals = [
+        self.generated = [
             link
             for link in links
             if replace_links and (link.meta or {}).get("auto") == "mention"
         ]
+        self.kept_unmentioned: list[Link] = []
         sink = _COLLECT.get()
         if sink is not None:
             sink[ref_id] = self
@@ -128,42 +171,119 @@ class MentionSync:
         self.notices.extend(unresolved_notices(self.store, text, dry_run=self.dry_run))
         return targets
 
-    def unmentioned_removals(self, targets: Iterable[LinkTarget]) -> list[Link]:
-        """Removal candidates whose target the text no longer names.
+    def _named_by_previous(self) -> set[tuple[int, int | None]]:
+        """Targets the pre-edit prose named, resolved lazily once.
 
-        A still-named edge must survive the sync untouched: deleting and
-        re-inserting its row would stamp a fresh ``asserted_fingerprint``
-        and silently clear the suspect flag with no reviewed re-link
-        (gr568170). Only an auto edge the text dropped is removed.
+        Include retired targets for comparison only. The add path still
+        resolves live endpoints.
         """
-        kept = {(t.dst_ref_id, t.dst_pos) for t in targets}
-        return [
-            link
-            for link in self.removals
-            if (link.dst_ref_id, link.dst_ord) not in kept
-        ]
+        if self._previous_named is None:
+            if self.previous_text is None:
+                self._previous_named = set()
+            else:
+                targets = mentions.resolve_link_targets(
+                    self.store,
+                    self.previous_text,
+                    exclude_ref_id=self.ref_id,
+                    include_retired=True,
+                )
+                self._previous_named = {(t.dst_ref_id, t.dst_pos) for t in targets}
+        return self._previous_named
 
-    def removed(self, link: Link) -> None:
-        self.after.pop(Edge.from_link(link).key, None)
+    def unmentioned_kept(self, text: str, targets: Iterable[LinkTarget]) -> list[Link]:
+        """Generated edges whose mention *this edit* removed; they stay.
+
+        They stay (gr826807): dropping a link is an explicit
+        ``link(mode='remove')`` step, never a side effect of rewording.
+        The receipt names them so the author can drop them deliberately;
+        a kept row also keeps its ``asserted_fingerprint`` — only a
+        reviewed re-link may refresh that (gr568170). An edge qualifies
+        only when the pre-edit prose named its target and the rewritten
+        text does not — an edge an earlier edit already kept, or one
+        whose retired target still sits in the text, earns no repeated
+        hint.
+        """
+        named = {(t.dst_ref_id, t.dst_pos) for t in targets}
+        dropped = [
+            link
+            for link in self.generated
+            if (link.dst_ref_id, link.dst_ord) not in named
+        ]
+        if not dropped:
+            return []
+        previously = self._named_by_previous()
+        if not previously.intersection(
+            (link.dst_ref_id, link.dst_ord) for link in dropped
+        ):
+            return []
+        named_with_retired = {
+            (t.dst_ref_id, t.dst_pos)
+            for t in mentions.resolve_link_targets(
+                self.store, text, exclude_ref_id=self.ref_id, include_retired=True
+            )
+        }
+        lost = previously - named_with_retired
+        return [link for link in dropped if (link.dst_ref_id, link.dst_ord) in lost]
+
+    def _kept_hint(self) -> str:
+        """Name the edges kept although the edit removed their mentions."""
+        kept = self.kept_unmentioned
+        if not kept:
+            return ""
+        refs = self.store.fetch_refs_by_ids(
+            sorted({self.ref_id, *(link.dst_ref_id for link in kept)}),
+            include_deleted=True,
+        )
+        src = refs[self.ref_id]
+        # The link door's id spelling differs per kind: a checklist door
+        # addresses a definition by name, never by its graph ref's
+        # numeric id (the ref title carries that name); a slug kind's
+        # door resolves the slug, not the numeric id (a plan hint naming
+        # the id fails its own removal call).
+        src_id: int | str = src.id
+        if src.kind == "checklist" and src.title:
+            src_id = src.title
+        elif src.slug:
+            src_id = src.slug
+        handles = [mention_edge_handle(refs, link) for link in kept]
+        call = (
+            f"link(kind={src.kind!r}, id={src_id!r}, target='<handle>', "
+            "rel='related-to', mode='remove')"
+        )
+        if len(kept) == 1:
+            subject, mention, pronoun = "this link", "a mention", "it"
+        else:
+            subject = f"these {len(kept)} links"
+            mention, pronoun = "mentions", "them"
+        if self.dry_run:
+            verb = "comes" if len(kept) == 1 else "come"
+            when = "this edit removes"
+        else:
+            verb, when = "came", "you just removed"
+        return (
+            f"{subject} {verb} from {mention} {when}: {', '.join(handles)}. "
+            f"Keep {pronoun} (default) or drop {pronoun}: {call}"
+        )
 
     def added(self, link: Link) -> None:
         edge = Edge.from_link(link)
         self.after[edge.key] = edge
 
     def apply(
-        self, targets: list[LinkTarget], *, conn: Connection, skip_invalid: bool = False
+        self,
+        targets: list[LinkTarget],
+        *,
+        text: str,
+        conn: Connection,
+        skip_invalid: bool = False,
     ) -> None:
-        """Reconcile generated edges while retaining explicit links and pins."""
-        for link in self.unmentioned_removals(targets):
-            if self.store.remove_link(
-                src_ref_id=self.ref_id,
-                dst_ref_id=link.dst_ref_id,
-                dst_pos=link.dst_ord,
-                relation="related-to",
-                generated_mention_only=True,
-                conn=conn,
-            ):
-                self.removed(link)
+        """Add the mentions' missing edges; never remove one (gr826807)."""
+        self.kept_unmentioned = self.unmentioned_kept(text, targets)
+        # The hint precedes the add loop: a failed add aborts the strict
+        # path, and the kept edges (and their hint) are still true.
+        hint = self._kept_hint()
+        if hint:
+            self.notices.append(hint)
         for target in targets:
             try:
                 with conn.transaction() if skip_invalid else nullcontext():
@@ -200,8 +320,7 @@ class MentionSync:
                     "it and add a generated related-to edge."
                 )
         targets = self.resolve(text)
-        for link in self.unmentioned_removals(targets):
-            self.removed(link)
+        self.kept_unmentioned = self.unmentioned_kept(text, targets)
         for target in targets:
             machine_writer = _machine_write_context() is not None
             if target.dst_pos is not None or machine_writer:
@@ -227,7 +346,7 @@ class MentionSync:
                             )
                 except BadInput as exc:
                     # The best-effort sync stops at the first failed add;
-                    # earlier removals/additions still reach its commit.
+                    # earlier additions still reach its commit.
                     self.notices.append(f"Mention sync would stop: {exc.cause}")
                     break
             edge = Edge(
@@ -239,85 +358,52 @@ class MentionSync:
             )
             # add_link's conflict path leaves explicit provenance untouched.
             self.after.setdefault(edge.key, edge)
+        hint = self._kept_hint()
+        if hint:
+            self.notices.append(hint)
 
     def notices_block(self) -> str:
         return "".join(f"\n\n{notice}" for notice in self.notices)
 
     def render(self) -> str:
-        # Edge-validity keys (asserted_fingerprint, suspect_cleared_*) are
-        # store-stamped, not caller meta: add_link refuses them and a
-        # restore re-stamps the target's sha fresh anyway (gr568170).
-        from precis.store._links_ops import _EDGE_VALIDITY_META_KEYS
-
-        removed = [v for k, v in self.before.items() if k not in self.after]
         added = [v for k, v in self.after.items() if k not in self.before]
         notices = self.notices_block()
-        if not removed and not added:
+        if not added:
             return notices
         refs = self.store.fetch_refs_by_ids(
-            sorted({e.src for e in removed + added} | {e.dst for e in removed + added}),
+            sorted({e.src for e in added} | {e.dst for e in added}),
             include_deleted=True,
         )
         lines = ["", "", "Links:"]
-        for action, edges in (("remove", removed), ("add", added)):
-            verb = (
-                f"would {action}"
-                if self.dry_run
-                else {"remove": "removed", "add": "added"}[action]
+        verb = "would add" if self.dry_run else "added"
+        for edge in added:
+            src = refs[edge.src]
+            dst = refs[edge.dst]
+            source = handle_registry.try_format(src.kind, src.id) or (
+                f"{src.kind}:{src.public_id}"
             )
-            for edge in edges:
-                src = refs[edge.src]
-                dst = refs[edge.dst]
-                source = handle_registry.try_format(src.kind, src.id) or (
-                    f"{src.kind}:{src.public_id}"
-                )
-                target = handle_registry.try_format(dst.kind, dst.id) or (
-                    f"{dst.kind}:{dst.public_id}"
-                )
-                suffix = f"~{edge.pos}" if edge.pos is not None else ""
-                origin = (
-                    "generated mention edge"
-                    if edge.meta.get("auto") == "mention"
-                    else "explicit/provenance edge"
-                )
-                lines.append(
-                    f"- {verb} {edge.relation} {source} -> {target}{suffix} ({origin})"
-                )
-                if action == "remove":
-                    address = f"{dst.kind}:{dst.public_id}{suffix}"
-                    if "~" in str(dst.public_id) or (
-                        edge.pos is not None and edge.pos < 0
-                    ):
-                        # The link parser reads a slug's ``~`` as a selector
-                        # and refuses negative card ordinals; handles do both.
-                        address = (
-                            target
-                            if edge.pos is None
-                            else handle_registry.try_format(
-                                dst.kind, edge.chunk_id, chunk=True
-                            )
-                        ) or address
-                    restore_meta = {
-                        k: v
-                        for k, v in edge.meta.items()
-                        if k not in _EDGE_VALIDITY_META_KEYS
-                    }
-                    meta = f", meta={restore_meta!r}" if restore_meta else ""
-                    restore = (
-                        "Restore after target is live (currently retired)"
-                        if dst.retired_at is not None
-                        else "Restore"
-                    )
-                    lines.append(
-                        f"  {restore}: link(kind={src.kind!r}, id={src.id}, "
-                        f"target={address!r}, rel={edge.relation!r}{meta})"
-                    )
+            target = handle_registry.try_format(dst.kind, dst.id) or (
+                f"{dst.kind}:{dst.public_id}"
+            )
+            suffix = f"~{edge.pos}" if edge.pos is not None else ""
+            origin = (
+                "generated mention edge"
+                if edge.meta.get("auto") == "mention"
+                else "explicit/provenance edge"
+            )
+            lines.append(
+                f"- {verb} {edge.relation} {source} -> {target}{suffix} ({origin})"
+            )
         return "\n".join(lines) + notices
 
 
-def preview_link_effects(store: Store, ref_id: int, text: str) -> None:
+def preview_link_effects(
+    store: Store, ref_id: int, text: str, *, previous_text: str | None = None
+) -> None:
     """Resolve the sync's proposed links using read-only paths only."""
-    MentionSync(store, ref_id, replace_links=True).preview(text)
+    MentionSync(store, ref_id, replace_links=True, previous_text=previous_text).preview(
+        text
+    )
 
 
 def link_effect_receipt[**P](fn: Callable[P, Response]) -> Callable[P, Response]:

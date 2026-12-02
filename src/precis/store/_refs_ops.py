@@ -871,7 +871,11 @@ class RefsMixin:
             return _do(c)
 
     def resolve_handle(
-        self, handle: str, *, conn: Connection | None = None
+        self,
+        handle: str,
+        *,
+        conn: Connection | None = None,
+        include_retired: bool = False,
     ) -> ResolvedHandle | None:
         """Resolve a universal handle to its ref or chunk.
 
@@ -889,20 +893,25 @@ class RefsMixin:
         paper → datasheet convert door) resolves under its NEW kind
         with ``redirected_from`` set — the old-kind handle keeps
         working so stored text references don't break (gr515477).
+
+        Mention comparisons and unlink can opt into resolving retired rows.
         """
         parsed = handle_registry.parse(handle)
         if parsed is None:
             return None
         kind, is_chunk, pk = parsed
         if is_chunk:
-            return self._resolve_chunk_handle(pk, kind, conn=conn)
+            return self._resolve_chunk_handle(
+                pk, kind, conn=conn, include_retired=include_retired
+            )
         sql = (
             "SELECT r.kind, "
             "(SELECT id_value FROM ref_identifiers ri "
             " WHERE ri.ref_id = r.ref_id AND ri.id_kind = 'cite_key' "
             " ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug, r.pdf_role, "
             "r.meta->>'converted_from_kind' "
-            "FROM refs r WHERE r.ref_id = %s AND r.retired_at IS NULL AND "
+            "FROM refs r WHERE r.ref_id = %s AND "
+            + ("" if include_retired else "r.retired_at IS NULL AND ")
             + secret_fence("r", path="resolve")
         )
 
@@ -1001,7 +1010,8 @@ class RefsMixin:
                 checklist = c.execute(
                     "SELECT cl.name FROM checklist_graph_refs cg "
                     "JOIN checklists cl ON cl.id = cg.checklist_id "
-                    "WHERE cg.ref_id = %s AND cl.retired_at IS NULL",
+                    "WHERE cg.ref_id = %s"
+                    + ("" if include_retired else " AND cl.retired_at IS NULL"),
                     (pk,),
                 ).fetchone()
                 if checklist is None:
@@ -1112,7 +1122,12 @@ class RefsMixin:
             return _do(c)
 
     def _resolve_chunk_handle(
-        self, chunk_id: int, kind: str, *, conn: Connection | None = None
+        self,
+        chunk_id: int,
+        kind: str,
+        *,
+        conn: Connection | None = None,
+        include_retired: bool = False,
     ) -> ResolvedHandle | None:
         """Resolve a chunk handle (``chunk_id`` PK) to its chunk + owning ref.
 
@@ -1132,7 +1147,8 @@ class RefsMixin:
             " ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug, "
             " r.pdf_role, r.meta->>'converted_from_kind' "
             "FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
-            "WHERE c.chunk_id = %s AND r.retired_at IS NULL AND "
+            "WHERE c.chunk_id = %s AND "
+            + ("" if include_retired else "r.retired_at IS NULL AND ")
             + secret_fence("r", path="resolve")
         )
 

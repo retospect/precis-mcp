@@ -93,7 +93,7 @@ from precis.runtime.canon import (
     refuse_exact_mode,
 )
 from precis.runtime.canon import resolve as resolve_canon
-from precis.runtime.provenance import sync_write_mentions
+from precis.runtime.provenance import capture_prior_prose, sync_write_mentions
 from precis.runtime.trust_verb import (
     TRUST_VERBS,
     WRITER_NUDGE,
@@ -5686,10 +5686,29 @@ class DispatchMixin(RuntimeShape):
                 call_ctx = IN_FLIGHT_CALL.set((verb, kind, dict(clean)))
                 try:
                     try:
+                        prior_prose = None
+                        if verb == "edit":
+                            from precis.handlers.taxon import TaxonHandler
+
+                            prior_prose = capture_prior_prose(
+                                self.store,
+                                kind,
+                                clean,
+                                resolve_node=(
+                                    handler.resolve_node
+                                    if isinstance(handler, TaxonHandler)
+                                    else None
+                                ),
+                            )
                         response = method(**clean)
                         if verb in {"put", "edit"}:
                             response = sync_write_mentions(
-                                self.store, verb, kind, clean, response
+                                self.store,
+                                verb,
+                                kind,
+                                clean,
+                                response,
+                                previous=prior_prose,
                             )
                     except Upstream as exc:
                         # gr714744: an explicit mode='semantic' search

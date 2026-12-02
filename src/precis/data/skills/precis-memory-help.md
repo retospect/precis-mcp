@@ -748,8 +748,10 @@ Write the `[handle]` exactly as a `search` / `get` result printed it
 (`[me5]` a memory, `[pa5]` / `[pc10]` a paper, `[pt6]` a patent,
 `[or3]` an oracle, …). The same handle written as a bare whole word
 (`me5` without brackets) is the same mention: it links the same and a
-dead one warns the same. Editing a mention out drops its link on the next
-write; adding one adds the link. This is the lightweight alternative to
+dead one warns the same. Adding a mention adds the link; editing a
+mention out keeps the link and the receipt hints at the kept edge —
+dropping it is an explicit `link(..., mode='remove')`, never a
+rewording side effect (gr826807). This is the lightweight alternative to
 an explicit `link()` — reach for it when the reference lives naturally in
 the prose, and `link()` when it doesn't. See `precis-addressing-help` for
 the handle form.
@@ -1077,14 +1079,18 @@ Before compacting or splitting, read the full body and
 `get(kind='memory', id=N, view='links')`. Review each edge's disposition:
 keep it on this node, link it from the appropriate child, or deliberately
 drop it. Preserve evidence and provenance links even when the shortened
-body no longer names their handles. A body edit re-syncs generated
-`related-to` mention edges; an explicit edge survives that sync.
+body no longer names their handles. A body edit adds generated
+`related-to` mention edges for new mentions and keeps every existing
+edge: an edge whose mention you edited out stays, and the receipt hints
+at it. Dropping a link is always an explicit `link(..., mode='remove')`,
+never a rewording side effect (gr826807).
 
 Preview an anchored rewrite with `dry_run=True` (or `ops=[...]` plus
-`dry_run=True`). The receipt's `Links:` section lists net additions and
-removals by relation and handle, labels generated versus explicit/provenance
-edges, and gives a `link(...)` restoration call for each removal. Unchanged
-links produce no section. A whole-body `mode='replace'` takes
+`dry_run=True`). The receipt's `Links:` section lists additions by
+relation and handle and labels generated versus explicit/provenance
+edges; the keep-hint names each kept edge whose mention the edit
+removed, with the `link(..., mode='remove')` call that drops it.
+Unchanged links produce no section. A whole-body `mode='replace'` takes
 `dry_run=True` too — the preview diffs the old body against the new one,
 and a metadata-only edit (no `text=`) previews the patch keys and title.
 Preview never mints a part ref: if a part has no live handle yet, it names
@@ -1095,10 +1101,10 @@ the full body and `view='links'` (or `extent='fisheye+1hop'` for neighbour
 context), and compare with the dispositions you chose. For a split, do
 this on the parent and every child: a child gets its `part-of` edge and
 the evidence/scope edges its claim needs. Finish any explicit relinking
-before retiring a source node. A restoration call restores the recorded
-edge and its metadata; a generated edge will still follow later body
-edits. A retired target must be live again before its restoration call
-can succeed. Receipts do not block edits or provide undo/reviewed apply.
+before retiring a source node. A kept edge the compaction meant to lose
+goes with the hint's `link(..., mode='remove')` call; a retired target
+must be live again before a re-add can succeed. Receipts do not block
+edits or provide undo/reviewed apply.
 
 ## Scratch memories — throwaway nodes that clean themselves up
 

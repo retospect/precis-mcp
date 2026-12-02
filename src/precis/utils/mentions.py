@@ -583,7 +583,9 @@ class LinkTarget:
     dst_pos: int | None
 
 
-def resolve_handle_target(store: Store, token: str) -> LinkTarget | None:
+def resolve_handle_target(
+    store: Store, token: str, *, include_retired: bool = False
+) -> LinkTarget | None:
     """A bare universal handle (``me5`` a memory, ``dc41`` a draft
     chunk, ``pc10`` a paper chunk, …) → a live ``LinkTarget`` via the one
     decoder ``store.resolve_handle``. ``None`` if ``token`` is not a
@@ -595,7 +597,11 @@ def resolve_handle_target(store: Store, token: str) -> LinkTarget | None:
     if not handle_registry.is_well_formed(handle_registry.normalize(token)):
         return None
     try:
-        r = store.resolve_handle(token)
+        r = (
+            store.resolve_handle(token, include_retired=True)
+            if include_retired
+            else store.resolve_handle(token)
+        )
     except Exception:
         log.debug("mentions: resolve_handle failed for %r", token, exc_info=True)
         return None
@@ -820,6 +826,7 @@ def resolve_link_targets(
     body: str,
     *,
     exclude_ref_id: int | None = None,
+    include_retired: bool = False,
 ) -> list[LinkTarget]:
     """Resolve every handle in ``body`` to a live ``LinkTarget``.
 
@@ -832,26 +839,28 @@ def resolve_link_targets(
     soft-deleted ref, or point back at ``exclude_ref_id`` (the note we're
     linking *from* — no self-loops). Deduplicated by
     ``(dst_ref_id, dst_pos)`` so two mentions of the same chunk produce
-    one link.
+    one link. Use ``include_retired`` only for comparing existing mentions.
     """
     targets: dict[tuple[int, int | None], LinkTarget] = {}
     for kind, ident, chunk in extract_handles(body):
         ref = resolve_handle_ref(store, ident, kind=kind)
-        if ref is None or getattr(ref, "retired_at", None) is not None:
+        if ref is None or (
+            not include_retired and getattr(ref, "retired_at", None) is not None
+        ):
             continue
         if exclude_ref_id is not None and ref.id == exclude_ref_id:
             continue
         pos = chunk_to_pos(chunk)
         targets.setdefault((ref.id, pos), LinkTarget(ref.id, pos))
     for token in _universal_handle_tokens(body):
-        tgt = resolve_handle_target(store, token)
+        tgt = resolve_handle_target(store, token, include_retired=include_retired)
         if tgt is None:
             continue
         if exclude_ref_id is not None and tgt.dst_ref_id == exclude_ref_id:
             continue
         targets.setdefault((tgt.dst_ref_id, tgt.dst_pos), tgt)
     for token in _bare_prose_handle_tokens(body):
-        tgt = resolve_handle_target(store, token)
+        tgt = resolve_handle_target(store, token, include_retired=include_retired)
         if tgt is None:
             continue
         if exclude_ref_id is not None and tgt.dst_ref_id == exclude_ref_id:
@@ -893,7 +902,8 @@ def resolve_link_targets(
 
         profile_gate = _PROFILE_MENTION.search(body) is not None
         if profile_gate or conv_read_scope() is not None:
-            refs = fetch(sorted({t.dst_ref_id for t in targets.values()}))
+            ids = sorted({t.dst_ref_id for t in targets.values()})
+            refs = fetch(ids, include_deleted=True) if include_retired else fetch(ids)
             hidden: set[int] = set()
             if profile_gate:
                 from precis import profiles

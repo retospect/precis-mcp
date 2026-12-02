@@ -157,12 +157,17 @@ def test_item_source_mentions_follow_current_revisions(
     }
 
     h.edit(id=name, op="retire_item", item="second-item")
+    # gr826807: the retired item's dropped mention keeps its generated
+    # edge, alongside the explicit derived-from on the same target.
     assert sorted(edge.relation for edge in store.links_for(ref_id)) == [
         "derived-from",
         "related-to",
+        "related-to",
     ]
-    (memory_edge,) = store.links_for(memory.id)
-    assert memory_edge.relation == "derived-from"
+    assert sorted(edge.relation for edge in store.links_for(memory.id)) == [
+        "derived-from",
+        "related-to",
+    ]
 
 
 def test_argument_prose_mentions_follow_notes_and_verdicts(store: Store) -> None:
@@ -197,12 +202,20 @@ def test_argument_prose_mentions_follow_notes_and_verdicts(store: Store) -> None
     ).body
     assert "me999999" in ack and "does not resolve" in ack
 
-    # Removing the note drops the mention, so the generated link goes.
-    h.edit(id=name, op="remove_note", target=target, name="q1")
-    assert store.links_for(paper.id) == []
+    # Removing the note drops the mention; the generated link stays and
+    # the ack hints at the kept edge (gr826807).
+    ack = h.edit(id=name, op="remove_note", target=target, name="q1").body
+    (edge,) = store.links_for(paper.id)
+    assert edge.meta["auto"] == "mention"
+    assert (
+        f"this link came from a mention you just removed: {paper_handle}. "
+        "Keep it (default) or drop it: "
+        f"link(kind='checklist', id={name!r}, target='<handle>', "
+        "rel='related-to', mode='remove')"
+    ) in ack
 
     # Verdict evidence is prose too; a re-check restates the current
-    # ledger row, so its mention replaces the old one.
+    # ledger row, and its dropped mention keeps the edge the same way.
     h.edit(
         id=name,
         op="verdict",
@@ -213,15 +226,17 @@ def test_argument_prose_mentions_follow_notes_and_verdicts(store: Store) -> None
     )
     (edge,) = store.links_for(paper.id)
     assert edge.meta["auto"] == "mention"
-    h.edit(
+    ack = h.edit(
         id=name,
         op="verdict",
         target=target,
         item=_ITEM["name"],
         verdict="pass",
         evidence={"rationale": "re-derived by hand"},
-    )
-    assert store.links_for(paper.id) == []
+    ).body
+    (edge,) = store.links_for(paper.id)
+    assert edge.meta["auto"] == "mention"
+    assert "came from a mention you just removed" in ack
 
 
 # ── put ──────────────────────────────────────────────────────────────

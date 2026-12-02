@@ -4466,12 +4466,20 @@ class MemoryHandler(AuditedRetirementHandler):
                     )
                 if meta_patch or applied_title is not None:
                     self.store.chunks.sync_header_card(ref_id, conn=conn)
-                # Re-sync auto-mention links to the rewritten body: drop the
-                # auto links the text no longer names, add the new mentions.
-                # A still-named edge keeps its row and fingerprint;
+                # Re-sync auto-mention links to the rewritten body: add
+                # links for new mentions; an edge whose mention the text
+                # dropped stays, named by the receipt's keep-hint
+                # (gr826807) — removal is an explicit link(mode='remove').
+                # The hint compares the pre-edit body (``previous_text``)
+                # with the rewrite, so only a mention this edit removed is
+                # named. A still-named edge keeps its row and fingerprint;
                 # hand-added links survive.
                 deferred = self._sync_mention_links(
-                    ref_id, new_text, conn=conn, replace=True
+                    ref_id,
+                    new_text,
+                    conn=conn,
+                    replace=True,
+                    previous_text=old_body if old_body is not None else "",
                 )
                 if deferred_out is not None:
                     # ``retry_locked`` can re-invoke this closure — assign,
@@ -4498,6 +4506,8 @@ class MemoryHandler(AuditedRetirementHandler):
         *,
         conn: Connection,
         replace: bool = False,
+        notices_out: list[str] | None = None,
+        previous_text: str | None = None,
     ) -> int:
         """Keep best-effort resolution, but require a healthy caller transaction.
 
@@ -4509,7 +4519,14 @@ class MemoryHandler(AuditedRetirementHandler):
         A refused create can be retried as submitted. An edit should reread
         the existing memory first because another writer may have changed it.
         """
-        added = super()._sync_mention_links(ref_id, text, conn=conn, replace=replace)
+        added = super()._sync_mention_links(
+            ref_id,
+            text,
+            conn=conn,
+            replace=replace,
+            notices_out=notices_out,
+            previous_text=previous_text,
+        )
         if conn.info.transaction_status != TransactionStatus.INTRANS:
             raise Upstream(
                 "memory mention synchronization failed in the database; "
@@ -4642,7 +4659,7 @@ class MemoryHandler(AuditedRetirementHandler):
             ref, new_body, old_body=old_body, new_title=new_title, meta_patch=meta_patch
         )
         if dry_mode is not None:
-            preview_link_effects(self.store, ref.id, new_body)
+            preview_link_effects(self.store, ref.id, new_body, previous_text=old_body)
             header = render_dry_run_header(
                 region_label=label,
                 edited_spans=result.edited_spans,
@@ -4780,7 +4797,7 @@ class MemoryHandler(AuditedRetirementHandler):
             ref, new_body, old_body=old_body, new_title=new_title, meta_patch=meta_patch
         )
         if dry_mode is not None:
-            preview_link_effects(self.store, ref.id, new_body)
+            preview_link_effects(self.store, ref.id, new_body, previous_text=old_body)
             start = old_body.count("\n") + 1
             end = new_body.count("\n") + 1
             header = render_dry_run_header(
@@ -4867,7 +4884,7 @@ class MemoryHandler(AuditedRetirementHandler):
         """
         label = f"{self.kind} {ref.id}"
         if has_body:
-            preview_link_effects(self.store, ref.id, new_body)
+            preview_link_effects(self.store, ref.id, new_body, previous_text=old_body)
             edited_spans = ((1, new_body.count("\n") + 1),)
             header = render_dry_run_header(
                 region_label=label,
@@ -4993,7 +5010,7 @@ class MemoryHandler(AuditedRetirementHandler):
             ref, new_body, old_body=old_body, new_title=new_title, meta_patch=meta_patch
         )
         if dry_mode is not None:
-            preview_link_effects(self.store, ref.id, new_body)
+            preview_link_effects(self.store, ref.id, new_body, previous_text=old_body)
             header = render_dry_run_header(
                 region_label=label,
                 edited_spans=tuple(spans),

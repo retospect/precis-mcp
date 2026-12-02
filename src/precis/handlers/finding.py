@@ -2568,6 +2568,35 @@ class FindingHandler(AuditedRetirementHandler):
                     "# alone, no other kwargs",
                 )
             return self._refine_now(id, refine, dry_run)
+        from precis.utils.edit_resolve import normalize_dry_run
+
+        prose_sync = (
+            id is not None
+            and (text is not None or title is not None)
+            and normalize_dry_run(dry_run) is None
+        )
+        prior_prose: str | None = None
+        if prose_sync:
+            # Snapshot the pre-edit prose for the keep-hint's before/after
+            # comparison (gr826807): the mention re-sync below runs after
+            # the edit commits, when the old text is already gone.
+            assert id is not None
+            try:
+                prior_ref_id = _finding_edit._resolve_finding_ref_id(
+                    self.store, kind=self.kind, raw_id=id
+                )
+                prior_ref = self._resolve_live_ref(prior_ref_id)
+                prior_body = next(
+                    (
+                        c.text
+                        for c in self.store.chunks.list_chunks_for_ref(prior_ref_id)
+                        if c.chunk_kind == "finding_body"
+                    ),
+                    "",
+                )
+                prior_prose = (prior_ref.title or "") + "\n" + prior_body
+            except (Gone, NotFound):
+                prior_prose = None
         resp = _finding_edit.edit(
             self.store,
             kind=self.kind,
@@ -2593,17 +2622,13 @@ class FindingHandler(AuditedRetirementHandler):
             dry_run=dry_run,
         )
         # A prose door (body rewrite ``text=`` or hub retitle ``title=``)
-        # re-resolves mention autolinks against the new text — removed
-        # mentions drop their auto edge, new C-numbers link their part
-        # ref (gr520243). ``_sync_mention_links`` is best-effort; the
-        # edit's own response stands either way.
-        from precis.utils.edit_resolve import normalize_dry_run
-
-        if (
-            id is not None
-            and (text is not None or title is not None)
-            and normalize_dry_run(dry_run) is None
-        ):
+        # re-resolves mention autolinks against the new text — new
+        # mentions link, an edge whose mention the rewrite dropped stays
+        # with a keep-hint in the ack (gr826807), and new C-numbers link
+        # their part ref (gr520243). ``_sync_mention_links`` is
+        # best-effort; the edit's own response stands either way.
+        if prose_sync:
+            assert id is not None
             ref_id = _finding_edit._resolve_finding_ref_id(
                 self.store, kind=self.kind, raw_id=id
             )
@@ -2616,14 +2641,25 @@ class FindingHandler(AuditedRetirementHandler):
                 ),
                 "",
             )
+            mention_notices: list[str] = []
             with self.store.tx() as conn:
                 facts_deferred = self._sync_mention_links(
                     ref_id,
                     (ref.title or "") + "\n" + fbody,
                     conn=conn,
                     replace=True,
+                    notices_out=mention_notices,
+                    previous_text=prior_prose,
                 )
             resp = self._facts_note(resp, facts_deferred)
+            if mention_notices:
+                from dataclasses import replace as _replace
+
+                resp = _replace(
+                    resp,
+                    body=resp.body
+                    + "".join(f"\n\n{notice}" for notice in mention_notices),
+                )
         # Mutation review (gr626866): every edit preview carries the
         # Dependants block; every real ack the one-line summary — the
         # mutation surface never hides who relies on the edited hub.

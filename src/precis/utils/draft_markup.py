@@ -172,7 +172,9 @@ def resolve_universal_handle(store: Store, token: str) -> LinkTarget | None:
     return resolve_handle_target(store, token)
 
 
-def _resolve_reference(store: Store, ref: Reference) -> LinkTarget | None:
+def _resolve_reference(
+    store: Store, ref: Reference, *, include_retired: bool = False
+) -> LinkTarget | None:
     """One parsed bracket reference → a live ``LinkTarget`` (or ``None``).
 
     A handle-shaped target (``[[dc41]]`` / ``[label](me5)``) resolves
@@ -185,24 +187,32 @@ def _resolve_reference(store: Store, ref: Reference) -> LinkTarget | None:
     (gr693825).
     """
     if ref.cls in (AUTHORING, XREF):
-        universal = resolve_universal_handle(store, ref.target.lstrip("¶"))
+        universal = resolve_handle_target(
+            store, ref.target.lstrip("¶"), include_retired=include_retired
+        )
         if universal is not None:
             return universal
     if ref.cls == XREF:
-        return resolve_draft_handle(store, ref.target)
+        return resolve_draft_handle(store, ref.target, include_retired=include_retired)
     if ref.cls == CITE:
         m = DRAFT_CITE_PATTERN.fullmatch(ref.target)
         if m is None:
             return None
         r = resolve_handle_ref(store, m.group("slug"))
-        if r is None or getattr(r, "retired_at", None) is not None:
+        if r is None or (
+            not include_retired and getattr(r, "retired_at", None) is not None
+        ):
             return None
         return LinkTarget(r.id, chunk_to_pos(m.group("chunk")))
     return None
 
 
 def resolve_draft_link_targets(
-    store: Store, text: str, *, exclude_ref_id: int | None = None
+    store: Store,
+    text: str,
+    *,
+    exclude_ref_id: int | None = None,
+    include_retired: bool = False,
 ) -> list[LinkTarget]:
     """Resolve the *superset* of references in a draft's prose to live
     ``LinkTarget``s: bare ``kind:ref`` mentions (incl. those inside
@@ -217,10 +227,12 @@ def resolve_draft_link_targets(
     concern (surfaced by the renderer / TOC), not a graph edge.
     """
     targets: dict[tuple[int, int | None], LinkTarget] = {}
-    for t in resolve_link_targets(store, text, exclude_ref_id=exclude_ref_id):
+    for t in resolve_link_targets(
+        store, text, exclude_ref_id=exclude_ref_id, include_retired=include_retired
+    ):
         targets.setdefault((t.dst_ref_id, t.dst_pos), t)
     for ref in parse_references(text):
-        tgt = _resolve_reference(store, ref)
+        tgt = _resolve_reference(store, ref, include_retired=include_retired)
         if tgt is None:
             continue
         if exclude_ref_id is not None and tgt.dst_ref_id == exclude_ref_id:
