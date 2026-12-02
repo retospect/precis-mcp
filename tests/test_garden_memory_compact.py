@@ -954,8 +954,8 @@ def _seed_reviews_corpus(store: Store) -> None:
         conn.execute(
             "INSERT INTO reviews (target_kind, target_id, actor, content_sha, "
             "verdict, note) SELECT 'ref', 950000 + g, 'graph-garden', 'sha', "
-            '\'proposed\', \'{"garden":{"v":1,"detector":"restated_claim",'
-            '"payload":{"keeper":"me\' || (800000 + g) || \'"}}}\' '
+            '\'proposed\', \'{"garden":{"v":1,"detector": "restated_claim",'
+            '"payload":{"keeper": "me\' || (800000 + g) || \'"}}}\' '
             "FROM generate_series(1, 1500) g"
         )
         conn.execute("ANALYZE reviews")
