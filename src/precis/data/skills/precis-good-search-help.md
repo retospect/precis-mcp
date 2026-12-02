@@ -65,8 +65,12 @@ put(kind="job", args={
 - `want` defaults to `chunks`. `papers` also returns a deduplicated paper
   list in ranked encounter order. `citations` currently returns the
   same kind of shortlist as `chunks`.
-- `budget_usd` is accepted in direct-job params as metadata. The
-  campaign does not enforce it as a spending cap.
+- `budget_usd` (direct-job params only) paces the campaign: the
+  coordinator releases one triage batch at a time and releases the
+  next only while billed spend stays under the budget — a soft cap,
+  since cost lands on return and an in-flight batch can overshoot.
+  Batches never released drop out: `partial: true`, a
+  "budget reached" note, and the ledger total in `spend_usd`.
 - The worker defaults are a pool of **100 candidates**, **30 per
   triage batch**, and **at most 4 triage children**. Operators can
   configure these with `PRECIS_GOOD_SEARCH_POOL`,
