@@ -272,9 +272,15 @@ def test_pcb_change_selects_workspace_pcb_local(selector: sel.Selector) -> None:
     assert sel._all_slow(REPO / "tests/workspaces/test_pcb_local.py")
 
 
+@pytest.mark.nightly(
+    reason="67.8 s for the untraced whole-repo selection locally. The coverage-db "
+    "worker crashed in run 46774897447 (gr830684); run this assertion in the "
+    "full matrix without coverage tracing."
+)
 def test_never_selects_everything(selector: sel.Selector) -> None:
     """A leaf-module diff must stay a fraction of the suite — the whole
     point of the mode is that it is cheaper than the full gate."""
     targets, _ = selector.select(["src/precis/utils/link_target.py"])
     all_tests = sorted((REPO / "tests").rglob("test_*.py"))
+    assert targets != ["FULL"]
     assert len(targets) < len(all_tests) // 2
