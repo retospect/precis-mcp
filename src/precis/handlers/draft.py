@@ -5290,8 +5290,9 @@ class DraftHandler(Handler):
             # Drop stale auto-mention ``cites`` edges (a removed citation,
             # one whose routed relation changed, or one that moved to a
             # different source chunk) — the bibliography mirrors the prose.
-            # A generated ``related-to`` edge is KEPT instead (gr826807):
-            # dropping it is an explicit link(mode='remove'), hinted below.
+            # A generated ``related-to`` edge is KEPT instead (gr826807),
+            # ref-level edges included: dropping it is an explicit
+            # link(mode='remove'), hinted below.
             # Also record every currently-live edge's meta, keyed the same
             # way as ``wanted`` plus its relation — the stamping loop below
             # needs to tell a brand-new edge from one that already carries
