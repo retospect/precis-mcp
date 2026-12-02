@@ -18756,3 +18756,27 @@ def test_landed_review_followups_inherit_priority_and_are_idempotent(
             (str(build),),
         ).fetchone()
     assert row == (2, sha, gripe.id)
+
+
+@pytest.mark.parametrize(
+    "head_line",
+    [
+        "verified head {h}",
+        "verified head `{h}`",
+        "verified head {h}.",
+        "verified head `{h}`;",
+        "verified head {h} (read-only; diff reviewed)",
+        "verified head `{h}` (static read).",
+        "Verified Head {h}",
+    ],
+)
+def test_strict_head_grammar_aligned_with_judged_head_scan(head_line: str) -> None:
+    """Every head line the strict findings grammar admits is a head the
+    dispatcher's judged-head scan reads (the two regexes are separate)."""
+    from precis.plans import review_findings as rf
+
+    h = "a1" * 20
+    line = head_line.format(h=h)
+    assert rf._VERIFIED_HEAD_RE.fullmatch(line) is not None
+    assert rf.classified_findings(line, strict=True) == ([], {})
+    assert pd._verdict_heads(line) == [h]
