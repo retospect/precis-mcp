@@ -2193,6 +2193,40 @@ def test_find_replace_refuses_leaked_tool_parameter_markup(
     assert ref is not None and ref.title == original.title
 
 
+@pytest.mark.parametrize("replace_all", [True, "true", False, "false"])
+def test_runtime_edit_find_replace_all_alias(
+    runtime_with_store: PrecisRuntime, store: Store, replace_all: bool | str
+) -> None:
+    created = runtime_with_store.dispatch(
+        "put",
+        {
+            "kind": "memory",
+            "title": "Replacement example",
+            "text": "one stale path\ntwo stale paths",
+        },
+    )
+    mid = id_of(created)
+    out = runtime_with_store.dispatch(
+        "edit",
+        {
+            "kind": "memory",
+            "id": mid,
+            "mode": "find-replace",
+            "find": "stale",
+            "text": "fresh",
+            "__extras__": {"replace_all": replace_all},
+        },
+    )
+    handler = runtime_with_store.hub.handler_for("memory")
+    assert isinstance(handler, MemoryHandler)
+    if replace_all in (True, "true"):
+        assert "[error" not in out, out
+        assert _body(handler, store, mid) == "one fresh path\ntwo fresh paths"
+    else:
+        assert "2 matches" in out
+        assert _body(handler, store, mid) == "one stale path\ntwo stale paths"
+
+
 def test_runtime_edit_default_mode_find_replace_reaches_handler(
     runtime_with_store: PrecisRuntime, store: Store
 ) -> None:

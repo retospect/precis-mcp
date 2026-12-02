@@ -3592,6 +3592,7 @@ class MemoryHandler(AuditedRetirementHandler):
         where: str | None = None,
         match: str = "unique",
         nth: int | None = None,
+        replace_all: bool | str | None = None,
         ops: list[dict[str, Any]] | None = None,
         dry_run: bool | str = False,
         reason: str | None = None,
@@ -3607,6 +3608,7 @@ class MemoryHandler(AuditedRetirementHandler):
           header (omit to keep it).
         - ``mode='find-replace'``: ``find=`` locates an anchored span in the body
           and ``text=`` replaces it (``text=''`` deletes the span).
+          ``args={'replace_all': True}`` aliases ``match='all'``.
         - ``mode='insert'``: ``text=`` goes ``where='before'|'after'`` the
           ``find=`` match.
         - ``mode='append'``: ``text=`` is tacked onto the end of the body —
@@ -3689,6 +3691,27 @@ class MemoryHandler(AuditedRetirementHandler):
         ``id=[...]`` (``batch_ids``) applies the same edit to every id in
         one transaction — :meth:`_edit_batch` (gr514482).
         """
+        if replace_all is not None:
+            if not isinstance(replace_all, bool) and replace_all not in (
+                "true",
+                "false",
+            ):
+                raise BadInput(
+                    "replace_all requires a boolean",
+                    next="use match='all' to replace every matching span",
+                )
+            if mode != "find-replace" or not find or text is None or ops is not None:
+                raise BadInput(
+                    "replace_all requires a single find-replace operation",
+                    next="edit(kind='memory', id=N, find='old', text='new', match='all')",
+                )
+            if replace_all is True or replace_all == "true":
+                if match not in ("unique", "all") or nth is not None:
+                    raise BadInput(
+                        "replace_all=True conflicts with match= or nth=",
+                        next="use match='all' without nth=, or drop replace_all",
+                    )
+                match = "all"
         if isinstance(id, list):
             pending_ids: list[int] = []
             token = _PROCESSING_HINT_IDS.set(pending_ids)
