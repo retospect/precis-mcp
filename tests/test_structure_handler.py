@@ -209,6 +209,61 @@ def test_atom_and_neighborhood_and_bonds_probes(structure):
     assert "Pd1" in bonds.body and "Pd2" in bonds.body
 
 
+# gr830784: a rejected-or-never-relaxed template — atoms and a cell but no
+# declared bonds and no relax ever run — stores zero ``struct_bonds`` rows.
+# The O·Si·C motif mirrors the quest's case (an over-valent O whose third
+# neighbour is the carbon a vacancy fix targets): O–C 1.43 Å and O–Si 1.8 Å
+# sit inside the 1.2× covalent-sum cutoffs; C–Si (2.30 Å) and Si–Si
+# (3.6 Å) do not.
+_NO_BONDS_SIO = json.dumps(
+    {
+        "cell": {"a": 20.0, "b": 20.0, "c": 20.0, "pbc": [False, False, False]},
+        "ops": [
+            {"op": "add_atom", "element": "O", "frac": [0.5, 0.5, 0.5]},
+            {"op": "add_atom", "element": "C", "frac": [0.5715, 0.5, 0.5]},
+            {"op": "add_atom", "element": "Si", "frac": [0.5, 0.59, 0.5]},
+            {"op": "add_atom", "element": "Si", "frac": [0.5, 0.41, 0.5]},
+        ],
+    }
+)
+
+
+def test_bonds_view_exposes_inferred_adjacency_for_never_relaxed(structure):
+    """gr830784: ``view='bonds'`` and the TOC bond count fell back to
+    geometry-inferred bonds (``provenance='inferred'``) when the stored
+    graph is empty — the same rule the web routes already applied."""
+    structure.put(id="sio_tmpl", text=_NO_BONDS_SIO)
+    bonds = structure.get(id="sio_tmpl", view="bonds")
+    assert "# 3 bonds (inferred from geometry" in bonds.body
+    assert "inferred" in bonds.body
+    for name in ("O1", "C2", "Si3", "Si4"):
+        assert name in bonds.body
+    toc = structure.get(id="sio_tmpl")
+    assert "3 bonds (inferred — no stored bond graph)" in toc.body
+    # The stored-graph gates are untouched: validate still reports the
+    # over-valent O (coordination is distance-computed, declared-bond rules
+    # skip inferred edges) and the design saved no inferred rows.
+    val = structure.get(id="sio_tmpl", view="validate")
+    assert "over_valence" in val.body
+
+
+def test_bond_graph_nav_views_use_inferred_adjacency(structure):
+    """gr830784 remainder: fragments/path/bonds_in_sphere read the inferred
+    graph for a stored-graph-empty design, not an empty one."""
+    structure.put(id="sio_tmpl", text=_NO_BONDS_SIO)
+    frag = structure.get(id="sio_tmpl", view="fragments")
+    assert "1 fragment(s)" in frag.body and "C1O1Si2" in frag.body
+    path = structure.get(id="sio_tmpl", view="path", args={"a": "Si3", "b": "C2"})
+    assert "2 bonds" in path.body and "O1" in path.body
+    sphere = structure.get(
+        id="sio_tmpl",
+        view="bonds_in_sphere",
+        args={"center": [10.0, 10.0, 10.0], "radius": 2.0},
+    )
+    assert "# 3 bonds" in sphere.body
+    assert "C2" in sphere.body and "Si3" in sphere.body and "Si4" in sphere.body
+
+
 def test_edit_applies_ops_and_persists(structure):
     structure.put(id="pd_pair", text=_PD)
     resp = structure.edit(

@@ -204,6 +204,10 @@ The rest of the op vocabulary, also used by `edit`:
 geometry gets fixed by `relax`, and DFT consumes positions + cell (bonds are
 dropped on export). Auto-detected bonds from geometry show up in
 probes tagged `inferred` — you always see the best picture of reality.
+A design whose stored graph is empty (rejected or never relaxed — atoms
+and a cell only) still reads back its inferred adjacency: `view='bonds'`,
+the `bonds_*`/`path`/`rings`/`fragments`/`diff` nav views and the TOC
+bond/fragment counts all use it.
 
 ## Build a slab — `precis-structure-slab-help`
 

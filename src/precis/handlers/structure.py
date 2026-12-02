@@ -23,6 +23,14 @@ the seven-verb surface:
 Neighborhood reads pair live atom labels with stored fractional and minimum-image
 Cartesian coordinates, so a vacancy can target a nearby atom even across a
 periodic boundary without inferring adjacency from the explicit bond graph.
+When the stored bond graph is empty — a rejected or never-relaxed template —
+the bond-graph reads (``view='bonds'``, the ``bonds_*`` nav probes,
+``path``/``rings``/``fragments``/``diff``, section crossings, the TOC's
+bond/fragment counts and ``view='stats'``) fall back to geometry-inferred
+bonds tagged ``provenance='inferred'`` (gr830784; the same fallback the web
+routes apply). The declared-only gates (``validate``/``vsepr`` findings and
+``view='pair'``/``'neb'`` endpoint correspondence) still read the stored
+graph.
 
 The relaxer/DFT and file export are rented backends. A dispatched edit
 validates and queues an immutable scene; it writes no structure revision.
@@ -169,6 +177,26 @@ def _atom_display(scene: Scene, label: str) -> str:
     measure operands can outlive the atom they name, and the stored key
     is the honest residue."""
     return scene.atom_name(label) if label in scene.atoms else label
+
+
+def _infer_bonds_for_read(scene: Scene) -> bool:
+    """Populate a hydrated read-scene's missing bond graph from geometry
+    (gr830784): a rejected or never-relaxed template stores zero
+    ``struct_bonds`` rows, and without this every bond-graph read
+    (``view='bonds'``, the ``bonds_*`` nav probes, ``path``/``rings``/
+    ``fragments``/``diff``, section crossings, the TOC bond count)
+    reports an empty graph for a structure that physically has
+    neighbours — "bonds are auto-detected, never withheld", the same
+    ``scene.bonds or detect_bonds`` fallback the web routes apply inline.
+    The detected edges carry ``provenance='inferred'``, and the scene is
+    hydrated fresh per ``get`` and never re-saved, so the write is
+    read-local. Returns True when the graph now holds inferred edges —
+    the stored graph was empty AND detection found bonding (an empty or
+    truly unbonded scene reports False)."""
+    if scene.bonds:
+        return False
+    scene.bonds = probe.detect_bonds(scene)
+    return bool(scene.bonds)
 
 
 _PROBE_VIEWS = ("atom", "neighborhood", "bonds", "find", "validate", "stats")
@@ -5638,6 +5666,9 @@ class StructureHandler(Handler):
         from precis.handlers._structure_eye import _pi_data
         from precis.structure import inspectview as iv
 
+        # gr830784: section crossings ride the bond graph — infer it for a
+        # stored-graph-empty design (rejected/never relaxed).
+        _infer_bonds_for_read(scene)
         handle = handle_registry.try_format("structure", int(ref.id)) or str(ref.slug)
         base = f"get(kind='structure', id={handle!r}, view='inspect'"
         spec = iv.parse_spec(args, length=iv.bare_A, next_base=base)
@@ -6790,6 +6821,13 @@ class StructureHandler(Handler):
         all describe the *saved* version's coordinates, so a preview
         carries none of them — everything shown is computed from ``scene``
         itself."""
+        # gr830784: the validator/advisory findings run on the stored
+        # graph first, THEN the missing-graph case gets inferred bonds —
+        # injected edges (``provenance='inferred'``) never change the
+        # validate tally, but they do let the TOC report the template's
+        # real bond/fragment counts instead of a bare "0 bonds".
+        findings = validate(scene) + vsepr.advisories(scene)
+        inferred_bonds = _infer_bonds_for_read(scene)
         t = probe.toc(scene)
         pbc = "".join("T" if p else "F" for p in scene.cell.pbc)
         handle = handle_registry.try_format("structure", ref.id, chunk=False) or "—"
@@ -6800,9 +6838,12 @@ class StructureHandler(Handler):
         head = f"# {ref.slug}{verb}"
         if title and title != str(ref.slug or ""):
             head += f" · {title}"
+        bonds_txt = f"{t['nbonds']} bonds"
+        if inferred_bonds:
+            bonds_txt += " (inferred — no stored bond graph)"
         head += (
             f" · {t['formula']} · {t['natoms']} atoms · "
-            f"pbc[{pbc}] · {t['nbonds']} bonds · {handle}"
+            f"pbc[{pbc}] · {bonds_txt} · {handle}"
         )
         lr = None if preview else (relax_summary or (ref.meta or {}).get("last_relax"))
         if lr:
@@ -6831,7 +6872,6 @@ class StructureHandler(Handler):
                 "" if preview else f" · tier: {self._geometry_tier(ref, relax_summary)}"
             )
             head += f"\n# geometry: {gline}{tier}"
-        findings = validate(scene) + vsepr.advisories(scene)
         n_err = sum(1 for f in findings if f.severity == "error")
         n_warn = sum(1 for f in findings if f.severity == "warn")
         head += f"\n# validate: {n_err} error(s), {n_warn} warning(s)"
@@ -7019,6 +7059,7 @@ class StructureHandler(Handler):
     ) -> Response:
         scene.number_atoms()
         if view == "stats":
+            _infer_bonds_for_read(scene)
             return Response(
                 body=geometry_stats.render(
                     geometry_stats.compute(scene),
@@ -7124,6 +7165,7 @@ class StructureHandler(Handler):
                 )
             )
         if view == "bonds":
+            inferred = _infer_bonds_for_read(scene)
             rows = [
                 {
                     "i": _atom_display(scene, b.i),
@@ -7135,8 +7177,12 @@ class StructureHandler(Handler):
                 }
                 for b in scene.bonds
             ]
+            head = f"# {len(rows)} bonds"
+            if inferred:
+                head += " (inferred from geometry — stored bond graph empty)"
             return Response(
-                body=f"# {len(rows)} bonds\n"
+                body=head
+                + "\n"
                 + render_agent_table(
                     rows, schema=["i", "j", "order", "kind", "provenance", "image"]
                 )
@@ -7192,6 +7238,9 @@ class StructureHandler(Handler):
         spheres, graph topology (path/rings/fragments), diff, and the uniform
         embodiment readout. All pure reads over the hydrated Scene."""
         scene.number_atoms()
+        # gr830784: a stored-graph-empty design (rejected/never relaxed)
+        # still gets its inferred adjacency on the bond-graph probes.
+        _infer_bonds_for_read(scene)
         if view == "line":
             origin = _vec(args, "origin", default=[0.0, 0.0, 0.0])
             direction = _vec(args, "direction", "dir")
@@ -7343,6 +7392,7 @@ class StructureHandler(Handler):
                 )
             oref = resolve_live_slug_ref(self.store, kind="structure", id=other)
             oscene, _ = self.store.structure_load(oref.id)
+            _infer_bonds_for_read(oscene)
             d = probe.diff(oscene, scene)
             head = f"# diff {other} → this · RMSD {d.rmsd:.3f} Å · max move {d.max_disp:.3f} Å"
             parts = [head]
