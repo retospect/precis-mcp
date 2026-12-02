@@ -13288,12 +13288,12 @@ def test_review_malformed_verdict_rescue_keeps_the_signature_key(
     ref = store.get_ref(kind="gripe", id=gripe)
     assert ref is not None
     gripe_body = "\n".join(str(c.text) for c in store.chunks.list_chunks_for_ref(gripe))
-    # The key is the verdict line alone — the stray tail text must not
-    # enter it, else each stray tails off its own signature gripe.
+    # Match the entire signature line so an appended rejection reason fails
+    # the test. The key must stay stable across different stray tails.
     assert (
         "signature key: review job:# left a malformed verdict "
-        "'review: land with follow-ups'" in gripe_body
-    )
+        "'review: land with follow-ups'"
+    ) in gripe_body.splitlines()
     # The rejected tail still lands in the evidence — the gripe's log
     # tail and the node's own rescue comment.
     assert "unparsed tail line: 'what about this stray line'" in gripe_body
