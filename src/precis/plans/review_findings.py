@@ -1,7 +1,7 @@
 """Classified findings and explicit builder declines for pre-land review.
 
-Strict parsing accepts inline-code SHAs to match the dispatcher's judged-head
-check.
+Strict parsing accepts inline-code SHAs, a trailing parenthetical note and a
+closing punctuation mark to match the dispatcher's judged-head check.
 """
 
 import re
@@ -29,7 +29,10 @@ _FINDING_RE = re.compile(
 _DECLINE_RE = re.compile(
     r"^[ \t]*declined (F[1-9][0-9]*):[ \t]*(.+)$", re.IGNORECASE | re.MULTILINE
 )
-_VERIFIED_HEAD_RE = re.compile(r"verified head (`?)[0-9a-f]{7,40}\1", re.IGNORECASE)
+_VERIFIED_HEAD_RE = re.compile(
+    r"verified head (`?)[0-9a-f]{7,40}\1(?:[ \t]*\([^()\n]*\))?[.;,]?",
+    re.IGNORECASE,
+)
 
 
 def _scan_findings(

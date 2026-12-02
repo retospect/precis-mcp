@@ -18556,6 +18556,35 @@ def test_classified_review_verdict(report: str, accepted: bool) -> None:
     assert (pd.parse_verdict(report) is not None) == accepted
 
 
+@pytest.mark.parametrize(
+    "head_line",
+    [
+        "verified head {h}",
+        "verified head `{h}`",
+        "verified head {h}.",
+        "verified head `{h}`.",
+        "verified head {h} (read-only; diff reviewed)",
+        "verified head `{h}` (static read)",
+    ],
+)
+def test_followup_verdict_accepts_head_line_decoration(head_line: str) -> None:
+    h = "a1" * 20
+    report = (
+        "review: LAND WITH FOLLOW-UPS\n"
+        f"{head_line.format(h=h)}\nfollow-up F1: Handle empty rows"
+    )
+    verdict = pd.parse_verdict(report)
+    assert verdict is not None and verdict[0] == "LAND WITH FOLLOW-UPS"
+
+
+def test_followup_verdict_still_rejects_stray_tail_prose() -> None:
+    report = (
+        "review: LAND WITH FOLLOW-UPS\nverified head " + "a1" * 20 + "\n"
+        "Looks fine overall.\nfollow-up F1: Handle empty rows"
+    )
+    assert pd.parse_verdict(report) is None
+
+
 @pytest.mark.parametrize("quote", ["", "`"])
 def test_preland_approval_passes_followups_to_land(store: Store, quote: str) -> None:
     head = "a1" * 20
