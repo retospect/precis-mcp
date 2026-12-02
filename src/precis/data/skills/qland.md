@@ -75,7 +75,8 @@ directly, and check the same selection beforehand with
 1. **Decide the message.** Use `$ARGUMENTS` if non-empty; otherwise write a
    concise conventional-commit one-liner for what this branch changes. The
    message is required (`-m`, or derived from the branch's own commit); ship
-   refuses `ship(...)`/`wip(...)`/unprefixed subjects before linting.
+   refuses `ship(...)`/`wip(...)`/unprefixed subjects before linting. Aim
+   for 80 characters or fewer; ship refuses a subject over 120.
 
 2. **Run the tests you added, once.** The pre-qland lint catches the
    lint/type class; it cannot catch a test that was never executed. On

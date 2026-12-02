@@ -54,7 +54,8 @@ when no subagent runtime exists.
    write a concise one-line, conventional-commit-style summary of what this
    branch changes (look at the diff vs `main` if unsure). The message is
    required (`-m`, or derived from the branch's own commit); ship refuses
-   `ship(...)`/`wip(...)`/unprefixed subjects before any gate.
+   `ship(...)`/`wip(...)`/unprefixed subjects before any gate. Aim for 80
+   characters or fewer; ship refuses a subject over 120.
 
 2. **Refresh touched docs (terse, in-place).** For each subsystem this
    branch's diff changes, re-read the owning package docstring
