@@ -227,6 +227,11 @@ COMMANDS: tuple[Command, ...] = (
         "ref_bytes_backfill",
         "Fill the ref_body_bytes side table from live chunk text (0266).",
     ),
+    _c(
+        "backfill-mention-links",
+        "mention_backfill",
+        "Count missing prose mention links by kind and optionally insert them.",
+    ),
     _c("podcast", "podcast", "Publish/list private audio-feed episodes."),
     _c("gripes", "gripe", "Dump all filed gripes for human triage."),
     _c(

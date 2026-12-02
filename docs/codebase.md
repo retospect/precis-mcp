@@ -349,6 +349,14 @@ memory reads expose backlinks to the checklist definition. Current item,
 note and verdict-evidence prose drives generated mention edges on that
 endpoint. For other ref-backed tool writes, runtime dispatch reconciles
 mentions from stored prose unless the handler owns its own mention sync.
+Historical rows and writes that bypass dispatch can have gaps. Run
+`uv run precis backfill-mention-links` to count missing outgoing endpoint
+pairs by source kind. Use `--kind` to restrict the scan and `--apply` to
+insert the missing rows. It scans live ref titles, hooks, definitions and
+body prose, and the current prose of checklist definitions. Draft body
+links retain their source chunk. The scan uses the shared mention grammar,
+which suppresses low-signal `tag:` and `link:` tokens and excludes private
+`email`, `learning` and `gtd` stores.
 
 | Box | Code | One-line |
 |---|---|---|

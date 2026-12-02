@@ -46,6 +46,11 @@ griped proposals are read from parked review todos, but acceptance only
 edits the tracked six-field JSON benchmark and prints its diff. No graph
 write, commit or push is hidden in the command; query text can be private,
 so the operator reviews the diff before landing it in this public repo.
+
+The mention-link backfill uses the authoring resolver and adds only missing
+endpoint pairs. A dry run counts gaps by source kind before an operator
+applies them. Keeping both modes on the same scan avoids a second handle
+grammar, and insert-only replay preserves reviewed provenance.
 """
 
 from __future__ import annotations

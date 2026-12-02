@@ -76,7 +76,7 @@ _GRADE_BY_KIND: dict[str, SourceGrade] = {
 }
 
 #: Kinds the recall sweep searches — the kinds a draft can actually **cite**
-#: (``handlers/citation._ACCEPTED_SOURCE_KINDS``; ``DraftHandler._CITABLE_KINDS``
+#: (``handlers/citation._ACCEPTED_SOURCE_KINDS``; ``draft_markup.CITABLE_KINDS``
 #: adds ``finding``, but an ``fi`` hub is already-cited evidence, never a
 #: suggestion). ``cfp``/``datasheet``/``web`` stay out: surfacing a source the
 #: agent then cannot cite is noise (gr553420). Internal kinds are never

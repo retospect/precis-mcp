@@ -207,6 +207,9 @@ def _resolve_reference(
     return None
 
 
+CITABLE_KINDS = frozenset({"paper", "patent", "finding"})
+
+
 def resolve_draft_link_targets(
     store: Store,
     text: str,

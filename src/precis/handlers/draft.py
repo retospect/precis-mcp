@@ -5089,8 +5089,6 @@ class DraftHandler(Handler):
     #: ``cites`` edge (the bibliography / "who cites this?" graph), not a
     #: ``related-to`` provenance edge. Citations are to the literature;
     #: links (a memory, another draft) are to our own notes.
-    _CITABLE_KINDS: ClassVar[frozenset[str]] = frozenset({"paper", "patent", "finding"})
-
     def sync_draft_links(
         self,
         ref_id: int,
@@ -5258,7 +5256,7 @@ class DraftHandler(Handler):
                 tref = refs_by_id.get(t.dst_ref_id)
                 rel = (
                     "cites"
-                    if tref is not None and tref.kind in self._CITABLE_KINDS
+                    if tref is not None and tref.kind in draft_markup.CITABLE_KINDS
                     else "related-to"
                 )
                 wanted[(src_ord, t.dst_ref_id, t.dst_pos)] = rel

@@ -129,6 +129,22 @@ class ChecklistMixin:
             ).fetchone()
         return None if row is None else _row_to_checklist(row)
 
+    def checklist_sources_text(self, checklist_id: int, conn: Connection) -> str:
+        """The checklist's full mention-bearing prose, as one string."""
+        items = self.checklist_items_current(checklist_id, all_targets=True, conn=conn)
+        texts = [
+            item[field]
+            for item in items
+            for field in ("name", "prevents", "applies", "body")
+            if item[field]
+        ]
+        # The argument threads are prose too: a source named only in a
+        # note body or a current verdict's evidence still grounds the
+        # checklist, so it links (and dangles) like an item mention.
+        texts.extend(self.checklist_note_bodies(checklist_id, conn=conn))
+        texts.extend(self.checklist_verdict_evidence_texts(checklist_id, conn=conn))
+        return "\n\n".join(texts)
+
     def checklist_graph_ref_id(
         self, checklist_id: int, *, conn: Connection | None = None
     ) -> int | None:
