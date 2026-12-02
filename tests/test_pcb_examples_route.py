@@ -157,7 +157,9 @@ BOARD_MARKS = {
         _LONG_BOARD,
         pytest.mark.slow,
         pytest.mark.nightly,
-        pytest.mark.timeout(3600),
+        # gr829796: the nightly worker disappeared with a one-hour limit.
+        # Allow two hours for the route alongside the other long boards.
+        pytest.mark.timeout(7200),
         pytest.mark.xfail(
             strict=True,
             raises=AssertionError,
