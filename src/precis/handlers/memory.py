@@ -50,6 +50,10 @@ Semantics (`precis-memory-help`):
                                      drill-down: per-claim status, cited
                                      evidence, audit history, affected
                                      consumers when stale (gr634490)
+    - get(id=N, view='trust')      — the node's trust stamp alone
+                                     (gr823455): the ``grounding:`` /
+                                     ``written:`` / ``trust:`` block a
+                                     bare read trails, as the answer
     - get(id='/recent')            — list recent memories
     - get(id='/toc')               — the kind's TOC: every root of the
                                      live graph, paged (gr568237); the
@@ -513,13 +517,18 @@ _BODY_KIND = "memory_body"
 #: ``'index'`` reads as the links view (the hub index). ``'body'`` is
 #: the ``~body`` section read and ``'meta'`` the shared meta view —
 #: each handled on its own branch, not folded (gr631571: the fold
-#: answered "show me the body/meta" with the card plus its link rows).
+#: answered "show me the body/meta" with the card plus its link rows);
+#: ``'trust'`` likewise reads its own branch (gr823455 review: the fold
+#: returned the card minus the trust stamp the view asked for).
 #: Each alias runs the canonical call and returns with the
 #: ``interpreted:`` reading line (gr494831's shape, via
 #: :mod:`precis.handlers._interpret`).
 _VIEW_ALIASES: dict[str, str | None] = {
     "full": None,
     "index": "links",
+    # gr823455: ``'abstract'`` is a paper/patent view — on a memory it
+    # is read as "just the node" (the card carries body, meta, hook).
+    "abstract": None,
 }
 
 # ── dream-write guards (2026-10 dream hygiene) ──────────────────
@@ -1802,6 +1811,24 @@ class MemoryHandler(AuditedRetirementHandler):
                 self._render_section(ref, "body", offset=offset),
                 [f"view='body' read as id='{handle}~body'"],
             )
+        if concrete and q is None and view == "trust":
+            # gr823455 review (td823502): ``view='trust'`` asks for the
+            # trust stamp — the ``grounding:``/``written:``/``trust:``
+            # block the dispatcher appends to a bare get
+            # (:meth:`DispatchMixin._append_trust_line` runs only on
+            # ``view=None``). Folding it to the default read returned
+            # strictly less than a bare get, so it gets its own branch
+            # (the gr631571 precedent just above).
+            if isinstance(id, list):
+                raise BadInput(
+                    "view='trust' requires one memory id",
+                    next="get(kind='memory', id=N, view='trust')",
+                )
+            ref = self._resolve_live_ref(self._coerce_id(id))
+            return interpreted(
+                self._render_trust_stamp(ref),
+                ["view='trust' read as the node's trust stamp"],
+            )
         if concrete and q is None and view in _VIEW_ALIASES:
             canon = _VIEW_ALIASES[view]
             shown = f"view={canon!r}" if canon is not None else "the default view"
@@ -1827,6 +1854,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 "members",
                 "processing",
                 "toc",
+                "trust",
                 *EYE_LADDER,
                 *_BASE_VIEWS,
             ]
@@ -1848,6 +1876,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 "· body (the ~body read) · members (paged part-of listing) "
                 "· toc (generated part-of tree) "
                 "· grounding (claim-level support/coverage drill-down) "
+                "· trust (the node's trust stamp) "
                 "· processing (before recall) "
                 "· environment (graph neighbourhood + shape smells) "
                 "· links, log, raw (generic)"
@@ -2245,6 +2274,46 @@ class MemoryHandler(AuditedRetirementHandler):
                 result_budget_hint=self._body_page_call(ref.id),
                 budget_fit=_fit_page,
             ),
+        )
+
+    def _render_trust_stamp(self, ref: Ref) -> Response:
+        """``view='trust'`` — the trust block a bare read trails, as the
+        answer rather than a footer (gr823455): the ``grounding:``
+        summary, the ``written:`` writer stamp and the ``trust:`` line
+        carrying the sha ``edit(mode='trust')`` names as
+        ``expected_sha``. The runnable consider recipe follows the bare
+        read's own serve policy — once per session, never in a
+        read-scoped run (:func:`precis.runtime.trust_verb.served_line`).
+        Best-effort like the dispatcher's append — a stamp or a writer
+        lookup that fails to resolve reads as a line naming the gap,
+        never a failed get."""
+        from precis.graph.garden.grounding import grounding_line
+        from precis.runtime.trust_verb import (
+            served_line,
+            trust_footer,
+            written_line,
+        )
+
+        handle = handle_registry.try_format(self.kind, ref.id) or str(ref.id)
+        try:
+            footer = trust_footer(self.store, self.kind, ref.id)
+        except Exception:
+            log.debug("trust stamp for me%s failed", ref.id, exc_info=True)
+            return Response(body=f"# {handle} trust\n\ntrust: (lookup failed)")
+        if footer is None:
+            return Response(body=f"# {handle} trust\n\ntrust: no stamp resolved")
+        try:
+            written = written_line(self.store, self.kind, ref.id)
+        except Exception:
+            log.debug("written line for me%s failed", ref.id, exc_info=True)
+            written = "written: (lookup failed)"
+        parts = [
+            grounding_line(self.store, footer.ref_id),
+            written,
+            served_line(footer),
+        ]
+        return Response(
+            body=f"# {handle} trust\n\n" + "\n\n".join(p for p in parts if p)
         )
 
     def _with_budget_outline(self, resp: Response, id: Any) -> Response:

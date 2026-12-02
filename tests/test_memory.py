@@ -204,6 +204,155 @@ def test_get_view_full_reads_as_default(handler: MemoryHandler) -> None:
     assert "a complete node" in full.body
 
 
+def test_get_view_abstract_reads_as_default(handler: MemoryHandler) -> None:
+    """gr823455: the paper-flavoured ``view='abstract'`` folds to the
+    plain read with an ``interpreted:`` line, not an Unsupported."""
+    new_id = id_of(handler.put(text="a complete node").body)
+    plain = handler.get(id=new_id)
+    r = handler.get(id=new_id, view="abstract")
+    assert denonce(r.body) == (
+        f"interpreted: view='abstract' read as the default view\n{denonce(plain.body)}"
+    )
+
+
+def test_get_view_trust_renders_the_stamp(handler: MemoryHandler) -> None:
+    """gr823455 review: ``view='trust'`` is its own read — the trust
+    block a bare get trails (``trust:`` stamp + sha, ``written:``,
+    ``grounding:``), not a fold to the default view, which the
+    dispatcher leaves stamp-less (the append runs only on
+    ``view=None``)."""
+    new_id = id_of(handler.put(text="a trusted node").body)
+    r = handler.get(id=new_id, view="trust")
+    assert r.body.startswith(
+        "interpreted: view='trust' read as the node's trust stamp\n"
+    )
+    assert f"# me{new_id} trust" in r.body
+    stamp = next(ln for ln in r.body.splitlines() if ln.startswith("trust: "))
+    # the asked-for datum: the stamp and the sha edit(mode='trust')
+    # names as expected_sha — the runnable consider call trails it.
+    assert " · sha " in stamp
+    assert "mode='trust'" in stamp
+
+
+def test_get_view_trust_refuses_a_batch(handler: MemoryHandler) -> None:
+    """``view='trust'`` is a single-node read — a batch refuses with
+    the corrected call, like the other concrete views."""
+    a = id_of(handler.put(text="node a").body)
+    b = id_of(handler.put(text="node b").body)
+    with pytest.raises(BadInput, match="requires one memory id"):
+        handler.get(id=[a, b], view="trust")
+
+
+def test_get_view_trust_through_dispatch_stamps_once(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """The gripe's call shape: dispatch serves the stamp the view names
+    — exactly once (the dispatcher's bare-get append stays off a
+    view= read, so the branch's own render is the whole story)."""
+    out = runtime_with_store.dispatch(
+        "put", {"kind": "memory", "text": "dispatch-stamped node"}
+    )
+    new_id = id_of(out)
+    r = runtime_with_store.dispatch(
+        "get", {"kind": "memory", "id": new_id, "view": "trust"}
+    )
+    assert r.count("trust: ") == 1
+    assert " · sha " in r
+
+
+def test_get_view_trust_omits_the_recipe_in_read_scope(
+    handler: MemoryHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr823455 review: the stamp read runs the bare get's recipe
+    policy — a read-scoped run cannot run the consider call, so
+    ``view='trust'`` keeps the stamp and sha and drops the runnable
+    edit (gr499041's read-scope suppression)."""
+    new_id = id_of(handler.put(text="a trust stamp read in read scope").body)
+    monkeypatch.setenv("PRECIS_MCP_READ_ONLY", "1")
+    r = handler.get(id=new_id, view="trust")
+    stamp = next(ln for ln in r.body.splitlines() if ln.startswith("trust: "))
+    assert " · sha " in stamp
+    assert "mode='trust'" not in r.body
+
+
+def test_get_view_trust_serves_the_recipe_once_per_session(
+    handler: MemoryHandler,
+) -> None:
+    """The recipe ledger keys the session, not the view: the first
+    ``view='trust'`` serves the runnable call, every later one the
+    stamp and sha alone (gr823455 review)."""
+    from precis import serve_ledger
+    from precis.utils.hint_ledger import _clear_for_tests
+
+    _clear_for_tests()
+    a = id_of(handler.put(text="first stamped node").body)
+    b = id_of(handler.put(text="second stamped node").body)
+    with serve_ledger.session_scope(object()):
+        first = handler.get(id=a, view="trust")
+        again = handler.get(id=a, view="trust")
+        other = handler.get(id=b, view="trust")
+    assert "mode='trust'" in first.body
+    for r in (again, other):
+        assert "mode='trust'" not in r.body
+        assert " · sha " in r.body
+
+
+def test_get_view_trust_shares_the_recipe_ledger_with_bare_gets(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """The once-per-session key is one template across surfaces: a
+    bare get that already served the consider call leaves
+    ``view='trust'`` the stamp and sha alone."""
+    from precis import serve_ledger
+    from precis.utils.hint_ledger import _clear_for_tests
+
+    _clear_for_tests()
+    out = runtime_with_store.dispatch(
+        "put", {"kind": "memory", "text": "shared-ledger node"}
+    )
+    new_id = id_of(out)
+    with serve_ledger.session_scope(object()):
+        bare = runtime_with_store.dispatch("get", {"kind": "memory", "id": new_id})
+        stamped = runtime_with_store.dispatch(
+            "get", {"kind": "memory", "id": new_id, "view": "trust"}
+        )
+    assert "mode='trust'" in bare
+    assert "mode='trust'" not in stamped
+    assert " · sha " in stamped
+
+
+def test_get_view_trust_survives_a_writer_lookup_failure(
+    handler: MemoryHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr823455 review: writer attribution is best-effort — a
+    ``written_line`` fault reads as a gap line, never a failed get."""
+    new_id = id_of(handler.put(text="a node whose writers are opaque").body)
+
+    def _boom(*_a: Any, **_k: Any) -> str | None:
+        raise RuntimeError("writer ledger gone")
+
+    monkeypatch.setattr("precis.runtime.trust_verb.written_line", _boom)
+    r = handler.get(id=new_id, view="trust")
+    assert "written: (lookup failed)" in r.body
+    stamp = next(ln for ln in r.body.splitlines() if ln.startswith("trust: "))
+    assert " · sha " in stamp
+
+
+def test_get_view_trust_survives_a_stamp_lookup_failure(
+    handler: MemoryHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A footer that cannot resolve reads as the gap line the
+    renderer's docstring promises, never a failed get."""
+    new_id = id_of(handler.put(text="an unlucky node").body)
+
+    def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("trust store gone")
+
+    monkeypatch.setattr("precis.runtime.trust_verb.trust_footer", _boom)
+    r = handler.get(id=new_id, view="trust")
+    assert "trust: (lookup failed)" in r.body
+
+
 def test_get_view_body_reads_the_body_section(handler: MemoryHandler) -> None:
     """gr631571: ``view='body'`` is the ``~body`` section read — body
     prose alone, not the card + link rows it used to fold to."""

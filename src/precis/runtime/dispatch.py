@@ -105,6 +105,7 @@ from precis.runtime.trust_verb import (
     pop_trust_payload,
     pop_writer_payload,
     producer_kwargs,
+    served_line,
     trust_footer,
     written_line,
 )
@@ -5809,21 +5810,10 @@ class DispatchMixin(RuntimeShape):
             return response
         if footer is None:
             return response
-        line = footer.line
-        if footer.recipe is not None:
-            # gr499041 (reopened): the runnable consider call is one
-            # template — keying the ledger on the whole line let the
-            # per-node sha make every read "new", and a per-kind key
-            # re-served it on the session's first read of each kind.
-            # Serve it once per session across kinds, and never in a
-            # read-scoped run that cannot run it. The stamp and sha stay
-            # on every footer because edit(mode='trust') needs
-            # expected_sha; a sessionless caller always gets the full
-            # line.
-            from precis.utils.hint_ledger import was_shown
-
-            if _put_denied() or was_shown("trust recipe"):
-                line = footer.short
+        # gr499041 (reopened): the runnable consider call is served once
+        # per session across kinds, never in a read-scoped run — the
+        # policy lives in served_line so view='trust' serves the same.
+        line = served_line(footer)
         # The trust line stays last: the web lifts it off the end of the body.
         lead = f"{written}\n\n" if written else ""
         ground = f"{grounding}\n\n" if grounding is not None else ""

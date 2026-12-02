@@ -569,6 +569,17 @@ Oversized batch views keep whole blocks and name unread IDs for continuation.
 `q=` on a single id is find-in-ref — matching passages with context instead of the whole
 body (`get(kind='memory', id=73, q='…')`, see `precis-get-help`).
 
+`get(kind='memory', id=N, view='trust')` reads one node's trust block
+alone — the `grounding:`/`written:`/`trust:` lines a bare get trails,
+without the card. The `trust:` line carries the stamp and the sha
+`edit(mode='trust')` names as `expected_sha`, plus the runnable
+consider call on a write-capable session's first sight of it. It
+takes a single id; a batch `id=[...]` is refused.
+
+`view='abstract'` is a paper/patent view — on a memory it reads the
+default card and says so on the `interpreted:` line, not an
+Unsupported.
+
 Body record handles also get a read-time `referenced entities` line: machine
 role and heartbeat status (`live`, `stale`, `no heartbeat`), gripe/todo
 `STATUS`, skill/markdown title, or `retired → <successor>` when the retired

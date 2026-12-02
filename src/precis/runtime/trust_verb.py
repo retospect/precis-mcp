@@ -347,6 +347,32 @@ def trust_line(store: Any, kind: str, ident: Any) -> str | None:
     return None if footer is None else footer.line
 
 
+def served_line(footer: TrustFooter) -> str:
+    """Which of ``footer.line``/``footer.short`` one read serves — the
+    recipe policy behind every ``trust:`` footer render (the bare-get
+    append and memory ``view='trust'``, gr823455).
+
+    The runnable consider call is one template — keying the ledger on
+    the whole line let the per-node sha make every read "new", and a
+    per-kind key re-served it on the session's first read of each kind
+    (gr499041, reopened). It is served once per session across kinds
+    and never in a read-scoped run that cannot run it; the stamp and
+    sha stay on every serve because ``edit(mode='trust')`` needs
+    ``expected_sha``. A sessionless caller on a write-scoped run
+    always gets the full line — ``was_shown`` never suppresses
+    without a session to remember the show against. The read-scope
+    check is the process's, not the session's, so a read-scoped run
+    suppresses the recipe session or none (review td823502)."""
+    if footer.recipe is None:
+        return footer.line
+    from precis.runtime.scope import current_scope
+    from precis.utils.hint_ledger import was_shown
+
+    if current_scope() == "read" or was_shown("trust recipe"):
+        return footer.short
+    return footer.line
+
+
 def edit_trust(
     store: Any,
     *,
