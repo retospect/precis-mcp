@@ -13,6 +13,11 @@ from typing import cast
 
 import pytest
 import yaml
+
+# These private APIs follow the pytest version in uv.lock, not the minimum in
+# pyproject.toml. When updating that pin, run this file via scripts/test and
+# verify that Expression.evaluate still accepts the MarkMatcher built from
+# pytest marks, so the assertion uses the same -m semantics as the suite.
 from _pytest.mark import MarkMatcher
 from _pytest.mark.expression import Expression
 
