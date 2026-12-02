@@ -3694,6 +3694,28 @@ def test_stale_image_preflight_declines_without_an_attempt(
     assert "STATUS:open" in store.tag_strings(42)
 
 
+@pytest.mark.parametrize("lack", ["image precis-mcp:premodels", "tool uv"])
+def test_missing_gate_preflight_declines_without_an_attempt(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, lack: str
+) -> None:
+    """gr829145: a host the rollout placement hatch routed a build to before
+    it held the gate fails attempt-free — the provisioning gap is the
+    coordinator's repair, never a burned ladder rung."""
+    from precis.workers import capability_probe
+
+    monkeypatch.setattr(capability_probe, "gate_host_lack", lambda: lack)
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams)
+
+    assert handle is None
+    assert ctx.status == "failed"
+    assert ctx.meta_set[run_slice.ATTEMPT_FREE_KEY] == "host-lacks-gate"
+    assert f"host lacks {lack}" in (ctx.failure or "")
+    assert "STATUS:open" in store.tag_strings(42)
+    assert not any(t.startswith("attempt:") for t in store.tag_strings(42))
+
+
 @pytest.mark.parametrize(
     ("exit_code", "is_error", "suffix", "waived"),
     [

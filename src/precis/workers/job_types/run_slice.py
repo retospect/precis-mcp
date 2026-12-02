@@ -550,6 +550,17 @@ _BUILDER_IMAGE_STALE_ACCEPTANCE_RE = re.compile(
     re.MULTILINE,
 )
 
+#: ``meta.attempt_free`` of a submit the gate preflight refused because the
+#: claiming host lacks a gate image or tool (gr829145): the host's
+#: provisioning is the coordinator's repair, not the slice's — the same
+#: give-back as ``land_slice``'s "host-lacks-gate" and the stale-image arm
+#: above. While placement's rollout hatch (``ROLLOUT_PLACEMENT_TOKENS``)
+#: can still route a build to a host no heartbeat has vetted, an
+#: unprovisioned host must not burn the todo's ladder on it: the tick
+#: re-queues, its free-failure run backs off identical repeats (gr662077),
+#: and a sustained gap parks behind a coordinator ask.
+HOST_LACKS_GATE_KEY = "host-lacks-gate"
+
 #: ``meta.attempt_free`` of a launch whose precis MCP preflight got no
 #: usable answer — a timeout, a refused connection or an unparseable HTTP
 #: reply, the server or its local proxy being down (gr731751, closing gr707371; both symptoms live
@@ -8384,6 +8395,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
             ctx.record_failure(f"run_slice: {BUILDER_IMAGE_STALE_MARK} ({lack})")
         else:
+            ctx.set_meta(**{ATTEMPT_FREE_KEY: HOST_LACKS_GATE_KEY})
             ctx.record_failure(f"run_slice: host lacks {lack}")
         return None
     reason = _acceptance_artifacts_rejection(params.get("acceptance_tests", {}))
