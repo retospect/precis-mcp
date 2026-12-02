@@ -15,6 +15,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.draft import lint as _draft_lint
+from precis.errors import NotFound
 from precis.handlers.draft import DraftHandler
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import mint_hub, refine_claim_sentence
@@ -870,6 +871,11 @@ def test_replacing_heading_content_hints_at_edge_from_retired_chunk(
     assert f"came from a mention you just removed: me{target}." in receipt
     assert f"link(kind='draft', id={paragraph!r}," in receipt
     assert (target, None) in _auto_links(hub, "nt")
+    for mode in ("add", "remove"):
+        with pytest.raises(NotFound, match="live draft chunk"):
+            draft.link(
+                id=paragraph, target=f"me{target}", rel="derived-from", mode=mode
+            )
     assert (
         "-1 link"
         in draft.link(

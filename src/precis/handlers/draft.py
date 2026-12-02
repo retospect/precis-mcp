@@ -945,12 +945,15 @@ class DraftHandler(Handler):
                 chunk = self.store.drafts.get_draft_chunk(handle)
                 if (
                     chunk is not None
+                    and not chunk.retired
                     and self.store.get_ref(kind="draft", id=chunk.ref_id) is not None
                 ):
-                    src_pos = chunk.chunk_ord
+                    src_pos = self.store.drafts.chunk_ord_map(chunk.ref_id).get(
+                        chunk.chunk_id
+                    )
                 if chunk is None or src_pos is None:
                     raise NotFound(
-                        f"draft chunk {handle!r} not found",
+                        f"live draft chunk {handle!r} not found",
                         next="get(kind='draft', id='<slug>', view='toc') lists "
                         "live chunk handles",
                     )
