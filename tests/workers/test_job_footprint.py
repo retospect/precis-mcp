@@ -66,6 +66,10 @@ def _footprint(store: Store, ref_id: int) -> dict:
 #: A child that burns real CPU (~1s of utime on a typical host).
 _BURN_CHILD = "s = 0\nfor i in range(30_000_000):\n    s += i\n"
 
+#: The largest fat child the isolation test will spawn (MiB): above it the
+#: gate container's memory limit, not the code under test, decides the run.
+_FAT_CHILD_MAX_MB = 1536
+
 
 def _fat_child_above_parent_peak() -> str:
     """A child whose peak RSS dwarfs a trivial ``python -c`` (>=400 MiB
@@ -82,6 +86,14 @@ def _fat_child_above_parent_peak() -> str:
         float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     )
     payload_mb = max(400, int(parent_mb) + 300)
+    if payload_mb > _FAT_CHILD_MAX_MB:
+        # Late in a full gate the xdist worker's high-water is GBs, so the
+        # payload would be too: the gate container OOM-kills the child
+        # (rc -9) and the test measures the container, not the isolation.
+        pytest.skip(
+            f"parent RSS high-water {int(parent_mb)} MiB needs a {payload_mb} MiB"
+            f" child (> {_FAT_CHILD_MAX_MB}); run alone to measure isolation"
+        )
     return f"import time\nb = bytearray({payload_mb} << 20)\ntime.sleep(0.3)\n"
 
 

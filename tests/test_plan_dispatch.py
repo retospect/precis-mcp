@@ -5568,6 +5568,64 @@ def test_a_cancelled_land_is_never_re_run_by_the_tick(store: Store) -> None:
     assert (res.dispatched, res.asks, res.rescued) == (0, 0, 0)
 
 
+def test_an_answered_ask_after_a_cancelled_land_dispatches_the_rebuild(
+    store: Store,
+) -> None:
+    """gr826346 (td775496): the rescue ask a cancelled land raises is the
+    human's way back in. Once it is answered, the tick dispatches the
+    node's own op, a run_slice rebuild, and never re-runs the cancelled
+    land. Before the fix the hold outlived the answer, because the re-arm
+    floor skips cancelled jobs, and the rescue tick asked again."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    land = _slice_job(store, task, "land_slice", "cancelled")
+    ask = _ask_child(store, mint.root_id, "dispatch")
+    store.add_link(src_ref_id=task, dst_ref_id=ask, relation="blocked-by")
+    # The open ask blocks the node.
+    res = pd.run_pass(store)
+    assert res.dispatched == 0
+    assert len(_jobs_under(store, task)) == 2
+
+    _answer_ask(store, ask, "rewrite the brief")
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    assert _meta(store, task)["rearmed_by_ask"] == ask
+    jobs = _jobs_under(store, task)
+    assert jobs[-1][0] != land
+    assert jobs[-1][1]["job_type"] == "run_slice"
+    assert not any("was cancelled; not redispatched" in n for n in res.notes)
+
+
+def test_an_ask_older_than_the_cancelled_land_keeps_the_hold(store: Store) -> None:
+    """gr826346: only an ask minted after the cancel lifts the hold. A
+    re-arm left over from an earlier ask says nothing about the cancelled
+    land, whose merge may be half done."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    old_ask = _ask_child(store, mint.root_id, "dispatch")
+    store.stamp_ref_meta(task, {"rearmed_by_ask": old_ask})
+    _slice_job(store, task, "land_slice", "cancelled")
+    res = pd.run_pass(store)
+    assert res.dispatched == 0
+    assert any("was cancelled; not redispatched" in n for n in res.notes)
+
+
+@pytest.mark.parametrize(
+    ("stamp", "lifted"),
+    [(None, False), ("junk", False), ([7], False), (99, False), (101, True)],
+)
+def test_rearmed_past_cancel_reads_only_a_later_int_ask(
+    stamp: Any, lifted: bool
+) -> None:
+    """gr826346: a missing or malformed ``rearmed_by_ask`` keeps the hold;
+    only an ask id above the cancelled job's lifts it."""
+    node: Any = SimpleNamespace(meta={"rearmed_by_ask": stamp})
+    cancelled: Any = SimpleNamespace(id=100)
+    assert pd._rearmed_past_cancel(node, cancelled) is lifted
+
+
 @pytest.mark.parametrize(
     ("op", "job_type"),
     [

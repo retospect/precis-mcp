@@ -109,8 +109,11 @@
       changed_when: false
       check_mode: false
 
+    # A fresh account has no IsHidden key: dscl prints "No such key" to
+    # stderr and exits 0 with empty stdout, so compare the last word as a
+    # slice ([] != ['1']) rather than index an empty list.
     - name: Hide the builder account from the login window
-      when: _builder_hidden_probe.rc != 0 or _builder_hidden_probe.stdout.split()[-1] != '1'
+      when: _builder_hidden_probe.rc != 0 or _builder_hidden_probe.stdout.split()[-1:] != ['1']
       ansible.builtin.command: dscl . -create /Users/{{ precis_builder_user }} IsHidden 1
 
     - name: Probe the builder password again

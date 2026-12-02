@@ -171,6 +171,17 @@ def test_macos_account_has_no_blank_password_and_is_hidden() -> None:
         == "dscl . -create /Users/{{ precis_builder_user }} IsHidden 1"
     )
 
+    # A fresh account has no IsHidden key: dscl exits 0 with empty stdout.
+    # The condition must hide it then, not fail indexing an empty list.
+    jinja2 = pytest.importorskip("jinja2")
+    when = jinja2.Environment().compile_expression(hide["when"])
+    assert when(_builder_hidden_probe={"rc": 0, "stdout": ""}) is True
+    assert when(_builder_hidden_probe={"rc": 1, "stdout": ""}) is True
+    assert (
+        when(_builder_hidden_probe={"rc": 0, "stdout": "dsAttrTypeNative:IsHidden: 1"})
+        is False
+    )
+
     guard = _task(block, "The builder account must not accept a blank password")
     assert "_builder_blank_after.rc != 0" in str(
         guard["ansible.builtin.assert"]["that"]

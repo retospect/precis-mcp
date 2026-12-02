@@ -7298,16 +7298,48 @@ _mcp_preflight_open = urllib.request.urlopen
 _LINUX_DOCKER_SOCK = Path("/var/run/docker.sock")
 
 
+#: ``${VAR}`` / ``${VAR:-default}``, the env-expansion syntax of ``.mcp.json``.
+_MCP_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand_mcp_env(value: str) -> str | None:
+    """Expand ``${VAR}`` and ``${VAR:-default}`` in a ``.mcp.json`` string
+    from ``os.environ``, as Claude Code does for the session (gr829310:
+    the repo's url carries ``${PRECIS_MCP_HTTP_PORT:-8765}``, and the
+    preflight called urlopen with the literal text). An unset variable
+    takes its default; one with no default leaves no usable value, so
+    ``None``."""
+    missing = False
+
+    def sub(m: re.Match[str]) -> str:
+        nonlocal missing
+        val = os.environ.get(m.group(1))
+        if val is not None:
+            return val
+        if m.group(2) is None:
+            missing = True
+            return ""
+        return m.group(2)
+
+    out = _MCP_ENV_REF.sub(sub, value)
+    return None if missing else out
+
+
 def _mcp_url(tree: Path) -> str | None:
     """The precis MCP URL the session will connect to: the checkout's
-    ``.mcp.json`` ``mcpServers.precis.url``. ``None`` when the checkout
-    names no such server (nothing to preflight)."""
+    ``.mcp.json`` ``mcpServers.precis.url``, with ``${VAR}`` /
+    ``${VAR:-default}`` expanded from the environment (gr829310). ``None``
+    when the checkout names no such server, or its url needs an unset
+    variable (nothing to preflight)."""
     try:
         data = json.loads(_run_as.read_file(tree / ".mcp.json"))
         url = data["mcpServers"]["precis"]["url"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return url if isinstance(url, str) and url.startswith("http") else None
+    if not isinstance(url, str):
+        return None
+    url = _expand_mcp_env(url)
+    return url if url is not None and url.startswith("http") else None
 
 
 def _preflight_mcp(tree: Path, token: str | None) -> None:

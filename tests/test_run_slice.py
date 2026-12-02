@@ -4639,6 +4639,51 @@ def test_submit_mcp_preflight_outage_waits_attempt_free(
     assert not any(t.startswith("attempt:") for t in tags)
 
 
+def _plant_mcp_url(tree: Path, url: str) -> None:
+    (tree / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"precis": {"url": url}}}), encoding="utf-8"
+    )
+
+
+def test_mcp_url_expands_the_default_when_the_var_is_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr829310: ``${VAR:-default}`` resolves like Claude Code does."""
+    monkeypatch.delenv("PRECIS_MCP_HTTP_PORT", raising=False)
+    _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT:-8765}/mcp")
+    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:8765/mcp"
+
+
+def test_mcp_url_uses_the_env_value_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRECIS_MCP_HTTP_PORT", "9911")
+    _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT:-8765}/mcp")
+    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:9911/mcp"
+    _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT}/mcp")
+    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:9911/mcp"
+
+
+def test_mcp_url_is_none_for_an_unset_var_without_a_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PRECIS_MCP_HTTP_PORT", raising=False)
+    _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT}/mcp")
+    assert run_slice._mcp_url(tmp_path) is None
+
+
+def test_mcp_url_leaves_a_plain_url_unchanged(tmp_path: Path) -> None:
+    _plant_mcp_url(tmp_path, "http://127.0.0.1:8765/mcp")
+    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:8765/mcp"
+
+
+def test_mcp_url_is_none_for_a_non_string_url(tmp_path: Path) -> None:
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"precis": {"url": 8765}}}), encoding="utf-8"
+    )
+    assert run_slice._mcp_url(tmp_path) is None
+
+
 def test_submit_skips_the_preflight_without_a_precis_server(
     seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -6255,6 +6255,23 @@ def _answers_start_over(store: Any, ask_id: int) -> bool:
     return "start over" in answer.lower()
 
 
+def _rearmed_past_cancel(n: _Node, cancelled: _Node) -> bool:
+    """Whether an ask minted after the ``cancelled`` job re-armed ``n``
+    (gr826346). A cancelled op off :data:`_REQUEUE_ON_CANCEL` holds the
+    node for the rescue tick's ``cancelled`` class, whose ask a human
+    answers; :func:`_step_rearm` then stamps ``meta.rearmed_by_ask``. Its
+    ``rearmed_after_job`` floor cannot mark the answer, because a
+    cancelled job is not in ``_JOB_ENDED``. Without this check the hold
+    outlived the answer and the rescue tick asked again (td775496).
+    Todos and jobs share one ref id sequence, so an ask id above the
+    job's was minted after it."""
+    try:
+        ask = int(n.meta.get("rearmed_by_ask") or 0)
+    except (TypeError, ValueError):
+        return False
+    return ask > cancelled.id
+
+
 def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
     """An answered retry-cap ask re-arms its node with a fresh budget whatever
     ran between the ask and its answer (gr561075). :func:`_attempts` counts
@@ -12140,14 +12157,18 @@ def _step_dispatch(
         newest = jobs[-1] if jobs else None
         requeued_cancel: int | None = None
         if newest is not None and newest.status == "cancelled":
-            if newest.meta.get("job_type") not in _REQUEUE_ON_CANCEL:
+            if newest.meta.get(
+                "job_type"
+            ) not in _REQUEUE_ON_CANCEL and not _rearmed_past_cancel(n, newest):
                 # The cancel the tick leaves alone: an op off the
                 # re-queue allowlist may carry side effects a kill did
                 # not roll back — a land killed mid-ship may already
                 # have merged, a release step or ``pr_action`` may
                 # already have fired — so a blind re-run is never safe
                 # (gr587772). The rescue tick's ``cancelled`` class owns
-                # the node.
+                # the node until a human answers its ask: the answer
+                # re-arms it (``_rearmed_past_cancel``) and this branch
+                # dispatches the node's own op, never the cancelled job.
                 res.dispatch_hold(
                     n, f"newest job:{newest.id} was cancelled; not redispatched"
                 )

@@ -58,7 +58,7 @@ def test_aggregate_child_roundtrip(monkeypatch):
     code = (
         "import sys;from precis_pathway import runner;"
         "runner.aggregate_seed_partials="
-        "lambda cfg, rs, force_backend=None: {'n': len(rs), 'name': cfg['name']};"
+        "lambda cfg, rs, force_backend=None, **k: {'n': len(rs), 'name': cfg['name']};"
         "sys.exit(runner._subprocess_main(['x',sys.argv[1],sys.argv[2]]))"
     )
     monkeypatch.setattr(
