@@ -977,8 +977,10 @@ def test_text_edit_hints_at_several_removed_ref_level_mentions(
 def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
     draft: DraftHandler, hub: Hub
 ) -> None:
-    # b has only a chunk-grounded edge (from p2's own text); a also gets a
-    # ref-level edge. Each source gets its own sentence, one handle apiece.
+    # b has only a chunk-grounded edge (from p2's own text); a gets a
+    # ref-level edge on top of its chunk-grounded one. Each source gets its
+    # own sentence: the ref-level sentence names a alone, p2's sentence
+    # names both of its removed targets.
     a, b, _p1, p2 = _two_para_draft(draft, hub)
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
@@ -986,13 +988,21 @@ def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
     _ref_level_edge(hub, ref.id, a)
     draft_id = handle_registry.format_handle("draft", ref.id)
     a_id = handle_registry.format_handle("memory", a)
+    b_id = handle_registry.format_handle("memory", b)
 
     receipt = draft.edit(id=p2, text="Nothing cited.").body
-    assert (
+    ref_sentence = (
         f"this link came from a mention you just removed: {a_id}. "
-        f"Keep it (default) or drop it: link(kind='draft', id={draft_id!r},"
-    ) in receipt
-    assert f"link(kind='draft', id={p2!r}, target='<handle>'" in receipt
+        f"Keep it (default) or drop it: link(kind='draft', id={draft_id!r}, "
+        "target='<handle>', rel='related-to', mode='remove')"
+    )
+    assert ref_sentence in receipt
+    chunk_part = receipt.replace(ref_sentence, "")
+    assert "these 2 links came from mentions you just removed: " in chunk_part
+    for handle in (a_id, b_id):
+        assert handle in chunk_part
+    assert "Keep them (default) or drop them: " in chunk_part
+    assert f"link(kind='draft', id={p2!r}, target='<handle>'" in chunk_part
 
 
 def test_text_edit_hints_at_ref_level_mention_kept_in_another_chunk(
