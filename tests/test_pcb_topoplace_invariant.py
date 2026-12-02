@@ -733,6 +733,7 @@ def test_near_zero_split_halves_ignore_each_other(
         for order in ORDERS
     ],
 )
+@pytest.mark.timeout(900)  # CI worst >300s macos-3.13 (gr829797) x3
 @pytest.mark.nightly(
     reason="68 s at run 42354225792 (me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
 )
