@@ -25,34 +25,57 @@ _FINDING_RE = re.compile(
 _DECLINE_RE = re.compile(
     r"^[ \t]*declined (F[1-9][0-9]*):[ \t]*(.+)$", re.IGNORECASE | re.MULTILINE
 )
+_VERIFIED_HEAD_RE = re.compile(r"verified head [0-9a-f]{7,40}", re.IGNORECASE)
+
+
+def _scan_findings(
+    text: str, strict: bool
+) -> tuple[str | None, list[str], dict[str, str]]:
+    """One scan behind :func:`classified_findings` and
+    :func:`findings_reject_reason`: the rejection reason (``None`` when the
+    text classifies) plus the blockers/followups read before it. A strict
+    text admits only finding lines and the judged head — the first other
+    non-blank line is the rejection."""
+    blockers: list[str] = []
+    followups: dict[str, str] = {}
+    for line in text.splitlines():
+        match = _FINDING_RE.fullmatch(line)
+        if match is None:
+            stripped = line.strip()
+            if strict and stripped and not _VERIFIED_HEAD_RE.fullmatch(stripped):
+                return f"unparsed tail line: {stripped!r}", blockers, followups
+            continue
+        number, finding = match[2], match[3].strip()
+        if not finding:
+            return f"finding with no text: {line.strip()!r}", blockers, followups
+        if number and number.upper() in followups:
+            return f"duplicate finding number {number.upper()}", blockers, followups
+        if number:
+            followups[number.upper()] = finding
+        else:
+            blockers.append(finding)
+    return None, blockers, followups
 
 
 def classified_findings(
     text: str, *, strict: bool = False
 ) -> tuple[list[str], dict[str, str]] | None:
     """Read finding lines. A new approval admits only findings and the judged head."""
-    blockers: list[str] = []
-    followups: dict[str, str] = {}
-    for line in text.splitlines():
-        match = _FINDING_RE.fullmatch(line)
-        if match is None:
-            if (
-                strict
-                and line.strip()
-                and not re.fullmatch(
-                    r"verified head [0-9a-f]{7,40}", line.strip(), re.IGNORECASE
-                )
-            ):
-                return None
-            continue
-        number, finding = match[2], match[3].strip()
-        if not finding or (number and number.upper() in followups):
-            return None
-        if number:
-            followups[number.upper()] = finding
-        else:
-            blockers.append(finding)
-    return blockers, followups
+    reason, _blockers, _followups = _scan_findings(text, strict)
+    if reason is not None:
+        return None
+    return _blockers, _followups
+
+
+def findings_reject_reason(text: str, *, strict: bool = False) -> str | None:
+    """Why :func:`classified_findings` rejects ``text``: the first tail
+    line that is neither a finding nor (in strict mode) a judged head, or
+    the empty/duplicate finding that failed the parse — ``None`` when the
+    text classifies. Naming the offending line keeps a strict rejection
+    diagnosable from the malformed-verdict note (gr829407: it printed only
+    the verdict line, hiding which tail line failed)."""
+    reason, _blockers, _followups = _scan_findings(text, strict)
+    return reason
 
 
 def declined_findings(handoff: str, followups: dict[str, str]) -> dict[str, str]:

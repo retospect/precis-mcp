@@ -689,6 +689,7 @@ from precis.plans.review_findings import (
     LAND_WITH_FOLLOWUPS,
     classified_findings,
     declined_findings,
+    findings_reject_reason,
 )
 from precis.plans.todo_chain import (
     BRIEF_GRAMMAR,
@@ -2661,7 +2662,27 @@ def parse_verdict(text: str) -> tuple[str, str] | None:
     the token to its narration (``… on landed main.review: FIX — …``,
     gr573564) — the fallback's surviving candidates rule: a FIX with
     findings wins over a LAND; REVERT never comes from a token; anything
-    else is a miss."""
+    else is a miss. A rejection the verdict line cannot explain (a strict
+    tail line, a shape miss) is named by :func:`findings_reject_reason`
+    via :func:`_parse_verdict_reason` for the malformed-verdict note
+    (gr829407)."""
+    verdict, _why = _parse_verdict_reason(text)
+    return verdict
+
+
+def _parse_verdict_reason(text: str) -> tuple[tuple[str, str] | None, str | None]:
+    """:func:`parse_verdict`'s work, keeping the reason a parse was
+    refused: ``(None, why)`` where ``why`` names the first non-finding
+    tail line (or the empty/duplicate finding) the strict read rejected,
+    or the verdict-shape miss (findings on a plain LAND, a blocking
+    finding or no follow-ups on a LAND WITH FOLLOW-UPS, follow-ups but
+    no blockers on a FIX). ``(None, None)`` for every other malformed
+    shape — disagreeing verdict lines, a placeholder echo, a missing
+    reason — and ``(verdict, None)`` for a clean verdict. Only
+    classification and shape rejections carry a reason: those are the
+    ones the comment's first line cannot show (gr829407 — a strict
+    rejection read as ``a malformed verdict 'review: LAND …'`` hid which
+    tail line failed)."""
     result = _parse_verdict_masked(_review_body(text))
     verdict = None
     if result is not None:
@@ -2672,19 +2693,26 @@ def parse_verdict(text: str) -> tuple[str, str] | None:
         # A boundary can stop the regex before it consumes the separator.
         if word == "LAND" or _VERDICT_LEAD_RE.fullmatch(rest) is None:
             verdict = (word, rest)
-    if verdict is not None:
-        word, rest = verdict
-        findings = classified_findings(rest, strict=word == LAND_WITH_FOLLOWUPS)
-        if findings is None:
-            return None
-        blockers, followups = findings
-        if word == LAND_WITH_FOLLOWUPS and (blockers or not followups):
-            return None
-        if word == "LAND" and (blockers or followups):
-            return None
-        if word == "FIX" and followups and not blockers:
-            return None
-    return verdict
+    if verdict is None:
+        return None, None
+    word, rest = verdict
+    strict = word == LAND_WITH_FOLLOWUPS
+    findings = classified_findings(rest, strict=strict)
+    if findings is None:
+        return None, findings_reject_reason(rest, strict=strict)
+    blockers, followups = findings
+    if word == LAND_WITH_FOLLOWUPS and (blockers or not followups):
+        why = (
+            "a blocking finding on a LAND WITH FOLLOW-UPS"
+            if blockers
+            else "no follow-ups on a LAND WITH FOLLOW-UPS"
+        )
+        return None, why
+    if word == "LAND" and (blockers or followups):
+        return None, "findings on a plain LAND"
+    if word == "FIX" and followups and not blockers:
+        return None, "follow-ups but no blockers on a FIX"
+    return verdict, None
 
 
 def _parse_verdict_masked(text: str) -> tuple[str, str] | None:
@@ -2749,12 +2777,14 @@ def _is_review_line(text: str) -> bool:
 
 def _read_verdict(
     store: Any, todo_id: int, since: datetime
-) -> tuple[tuple[str, str] | None, str | None]:
-    """``(verdict, raw line)`` from the comments posted at or after
-    ``since``; ``(None, None)`` when there is none, ``(None, line)`` when
-    it is malformed. A comment STARTING ``review:`` — the reviewer's own
-    verdict — always wins over a token glued inside a ``handoff:``, newest
-    first within each class."""
+) -> tuple[tuple[str, str] | None, str | None, str | None]:
+    """``(verdict, raw line, reject reason)`` from the comments posted at
+    or after ``since``; ``(None, None, None)`` when there is none,
+    ``(None, line, why)`` when it is malformed — ``why`` names the
+    offending tail line or shape miss when the verdict line alone cannot
+    (gr829407). A comment STARTING ``review:`` — the reviewer's own
+    verdict — always wins over a token glued inside a ``handoff:``,
+    newest first within each class."""
     comments: list[Any] = []
     for c in _comments(store, todo_id):
         if c.created_at < since:
@@ -2763,12 +2793,14 @@ def _read_verdict(
     for c in comments:
         text = str(c.text)
         if text.strip().lower().startswith("review:"):
-            return parse_verdict(text), text.strip()
+            verdict, why = _parse_verdict_reason(text)
+            return verdict, text.strip(), why
     for c in comments:
         text = str(c.text)
         if _is_review_line(text):
-            return parse_verdict(text), text.strip()
-    return None, None
+            verdict, why = _parse_verdict_reason(text)
+            return verdict, text.strip(), why
+    return None, None, None
 
 
 def _landed_sha(store: Any, todo_id: int) -> str | None:
@@ -5412,7 +5444,7 @@ def _step_reviews(
             continue
         if isinstance(seen, dict) and seen.get("job") == newest.id:
             continue
-        verdict, raw = _read_verdict(store, n.id, newest.created_at)
+        verdict, raw, why = _read_verdict(store, n.id, newest.created_at)
         pending = _pending_targets(plan, n)
         preland = bool(pending) and len(pending) == len(_review_targets(plan, n))
         if verdict is not None and verdict[0] == LAND_WITH_FOLLOWUPS and not preland:
@@ -5469,7 +5501,9 @@ def _step_reviews(
                 )
                 continue
             what = (
-                f"a malformed verdict {_first_line(raw)!r}"
+                f"a malformed verdict {_first_line(raw)!r} — {_first_line(why)}"
+                if raw and why
+                else f"a malformed verdict {_first_line(raw)!r}"
                 if raw
                 else "no `review:` comment"
             )
@@ -13650,7 +13684,7 @@ def _review_miss(store: Any, n: _Node, last: _Node) -> str | None:
         and seen.get("verdict") is None
     ):
         return None
-    verdict, raw = _read_verdict(store, n.id, last.created_at)
+    verdict, raw, why = _read_verdict(store, n.id, last.created_at)
     if verdict is not None:
         # A verdict landed after the judging stamped the miss — never
         # sign a miss that no longer holds.
@@ -13660,7 +13694,14 @@ def _review_miss(store: Any, n: _Node, last: _Node) -> str | None:
     )
     # ``left``, not ``succeeded with``: the miss line IS the signature
     # key, and ``succeeded``'s ``cceeded`` tail normalizes to ``<sha>``.
-    return f"review job:{last.id} left {what}"
+    # The rejection detail rides its own line — ``_rescue_node``'s
+    # ``error_line`` is the first non-preamble line, so the tail text
+    # lands in the log-tail evidence without touching the key: stray
+    # text in the key would split one verdict-line failure into a gripe
+    # per tail and orphan new misses from the original signature
+    # (td829553).
+    miss = f"review job:{last.id} left {what}"
+    return f"{miss}\n — {_first_line(why)}" if why else miss
 
 
 def _sampled_review(last: _Node) -> list[str]:

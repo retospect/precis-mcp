@@ -24,6 +24,7 @@ from precis.plans import release as R
 from precis.plans import route as _route
 from precis.plans import templates as T
 from precis.plans.nodes import RESCUE_PASS_LOCK_KEY
+from precis.plans.review_findings import findings_reject_reason
 from precis.plans.todo_chain import REPORT_BOUNDARY
 from precis.store import Store
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
@@ -13155,6 +13156,151 @@ def test_review_disagreeing_lines_are_malformed(store: Store) -> None:
     assert "malformed verdict" in _todo_comments(store, review)[-1]
     assert res.dispatched == 1  # a format miss retries on the picked lane
     assert sorted(_children(store, mint.root_id)) == sorted([build, review])
+
+
+def test_parse_verdict_reason_names_the_rejected_tail_line() -> None:
+    """gr829407: a strict rejection is diagnosable — the reason names the
+    first non-finding tail line, not only the well-formed verdict line."""
+    verdict, why = pd._parse_verdict_reason(
+        "review: LAND WITH FOLLOW-UPS\nfollow-up F1: fine\noops stray line"
+    )
+    assert verdict is None
+    assert why == "unparsed tail line: 'oops stray line'"
+    # A shape miss names the shape, not a line.
+    assert pd._parse_verdict_reason("review: LAND\nfollow-up F1: x") == (
+        None,
+        "findings on a plain LAND",
+    )
+    head = "a" * 40
+    assert pd._parse_verdict_reason(
+        f"review: LAND WITH FOLLOW-UPS\nverified head {head}"
+    ) == (None, "no follow-ups on a LAND WITH FOLLOW-UPS")
+    # Malformed shapes with no line to name stay silent (disagreeing lines).
+    assert pd._parse_verdict_reason("review: LAND\nreview: FIX — x") == (None, None)
+    # A clean verdict carries no reason.
+    assert pd._parse_verdict_reason("review: LAND") == (("LAND", ""), None)
+
+
+def test_findings_reject_reason() -> None:
+    """The strict scanner's reason: the first line that is neither a
+    finding nor a judged head, or the empty/duplicate finding."""
+    assert findings_reject_reason("follow-up F1: ok", strict=True) is None
+    assert (
+        findings_reject_reason("follow-up F1: ok\njunk here", strict=True)
+        == "unparsed tail line: 'junk here'"
+    )
+    # Non-strict ignores stray lines entirely.
+    assert findings_reject_reason("follow-up F1: ok\njunk here") is None
+    assert (
+        findings_reject_reason("blocking:", strict=True)
+        == "finding with no text: 'blocking:'"
+    )
+    assert (
+        findings_reject_reason("follow-up F1: a\nfollow-up F1: b")
+        == "duplicate finding number F1"
+    )
+    assert (
+        findings_reject_reason(
+            f"verified head {'a' * 40}\nfollow-up F1: ok", strict=True
+        )
+        is None
+    )
+
+
+def test_review_malformed_verdict_comment_names_the_failed_tail_line(
+    store: Store,
+) -> None:
+    """gr829407: when the strict tail read rejects the verdict, the
+    malformed-verdict note and the pass notes name the offending tail
+    line — the verdict line alone hid it (gr829228 was undiagnosable from
+    its own log tail for the same gap)."""
+    mint = _reviewed(
+        store,
+        "review: LAND WITH FOLLOW-UPS\nfollow-up F1: fine\nwhat about this stray line",
+    )
+    review = mint.ids["review"]
+    res = pd.run_pass(store)
+    assert res.reviews == 0
+    assert _meta(store, review)["review"]["verdict"] is None
+    comment = _todo_comments(store, review)[-1]
+    assert "malformed verdict" in comment
+    assert "unparsed tail line: 'what about this stray line'" in comment
+    assert any(
+        "unparsed tail line: 'what about this stray line'" in n for n in res.notes
+    )
+
+
+def test_review_malformed_verdict_rescue_keeps_the_signature_key(
+    store: Store,
+) -> None:
+    """td829553: the rejected tail is log-tail evidence, never the
+    signature — the miss's first line stays the verdict-line key, so
+    malformed reviews on one verdict line with different stray tails
+    share one gripe and join the pre-gr829407 key."""
+    mint = _reviewed(
+        store,
+        "review: LAND WITH FOLLOW-UPS\nfollow-up F1: fine\nwhat about this stray line",
+    )
+    review = mint.ids["review"]
+    res = pd.run_pass(store)
+    assert res.dispatched == 1
+    (_old, (retry, _retry_meta)) = _jobs_under(store, review)
+    # The retry session posts the same malformed verdict — its comment
+    # is the one the miss judges (posted after the retry's creation).
+    _todo_comment(
+        store,
+        review,
+        "review: LAND WITH FOLLOW-UPS\nfollow-up F1: fine\nwhat about this stray line",
+    )
+    store.chunks.insert_chunks(
+        retry,
+        [
+            ChunkInsert(
+                ord=1,
+                text=(
+                    f"run_slice: launched td{review} on lane devin "
+                    "(model swe-2-high, effort high) pid 42 in /work "
+                    "(mcp token: none)"
+                ),
+                meta={"chunk_kind": "job_event"},
+            ),
+            ChunkInsert(
+                ord=2,
+                text=(
+                    f"run_slice td{review} on lane devin: exit 0.\n"
+                    f"branch slice/{review}: up to date with origin"
+                ),
+                meta={"chunk_kind": "job_summary"},
+            ),
+        ],
+    )
+    _set_job_status(store, retry, "succeeded")
+    res = pd.run_pass(store)
+    assert (res.dispatched, res.asks, res.rescued) == (0, 0, 1)
+    assert "rescue:review" in _open_tags(store, review)
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT dst_ref_id FROM links WHERE src_ref_id = %s "
+            "AND relation = 'related-to'",
+            (review,),
+        ).fetchall()
+    (gripe,) = [int(r[0]) for r in rows]
+    ref = store.get_ref(kind="gripe", id=gripe)
+    assert ref is not None
+    gripe_body = "\n".join(str(c.text) for c in store.chunks.list_chunks_for_ref(gripe))
+    # The key is the verdict line alone — the stray tail text must not
+    # enter it, else each stray tails off its own signature gripe.
+    assert (
+        "signature key: review job:# left a malformed verdict "
+        "'review: land with follow-ups'" in gripe_body
+    )
+    # The rejected tail still lands in the evidence — the gripe's log
+    # tail and the node's own rescue comment.
+    assert "unparsed tail line: 'what about this stray line'" in gripe_body
+    (rescue_comment,) = [
+        c for c in _todo_comments(store, review) if c.startswith("rescue: review")
+    ]
+    assert "unparsed tail line: 'what about this stray line'" in rescue_comment
 
 
 def test_review_skips_a_voided_job(store: Store) -> None:
