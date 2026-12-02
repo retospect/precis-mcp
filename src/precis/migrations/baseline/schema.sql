@@ -16165,6 +16165,9 @@ BEGIN
         EXECUTE 'GRANT SELECT ON TABLE public.web_user_key_memory TO agent_ro';
         EXECUTE 'GRANT SELECT(is_developer) ON TABLE public.web_users TO agent_ro';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'precis_ingress') THEN
+        EXECUTE 'GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.web_user_key_memory TO precis_ingress';
+    END IF;
 END
 $$;
 
