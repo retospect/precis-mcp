@@ -18556,11 +18556,13 @@ def test_classified_review_verdict(report: str, accepted: bool) -> None:
     assert (pd.parse_verdict(report) is not None) == accepted
 
 
-def test_preland_approval_passes_followups_to_land(store: Store) -> None:
-    head = "a" * 40
+@pytest.mark.parametrize("quote", ["", "`"])
+def test_preland_approval_passes_followups_to_land(store: Store, quote: str) -> None:
+    head = "a1" * 20
     mint = _reviewed_pending(
         store,
-        f"review: LAND WITH FOLLOW-UPS — verified head {head}\n"
+        f"handoff: review: LAND WITH FOLLOW-UPS — verified head {quote}{head}{quote} "
+        "(read-only, tests not run)\n"
         "follow-up F1: Handle empty rows\nfollow-up F2: Cover concurrent inserts",
         head=head,
     )
