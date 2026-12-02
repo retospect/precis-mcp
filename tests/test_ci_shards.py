@@ -548,7 +548,10 @@ def test_shard_skips_other_shards_files_at_collection(tmp_path: Path) -> None:
     burned most of the leg's 180-min cap (run 46774897447). A directory
     walk collects only this shard's files; a file named explicitly is an
     initial path (the ignore hook is skipped) and still deselects via
-    the modifyitems net."""
+    the modifyitems net. The final item list alone cannot tell a
+    collection-time skip from import-then-deselect (gr831245), so one
+    out-of-shard file raises at import: if the walk ever imports it,
+    the collect-only run below goes red instead of silently passing."""
     tests = tmp_path / "tests"
     tests.mkdir()
     config = tmp_path / "pytest.ini"
@@ -564,10 +567,19 @@ def test_shard_skips_other_shards_files_at_collection(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     names = [f"test_mod{i}.py" for i in range(16)]
+    out_of_shard = [n for n in names if shard_index(f"tests/{n}", 2) == 1]
+    assert len(out_of_shard) >= 2
+    sentinel = out_of_shard[0]
     for name in names:
-        (tests / name).write_text(
-            f"def test_{name[:-3]}():\n    pass\n", encoding="utf-8"
-        )
+        body = f"def test_{name[:-3]}():\n    pass\n"
+        if name == sentinel:
+            body = (
+                "raise RuntimeError(\n"
+                "    '--shard walk imported an out-of-shard file "
+                f"({sentinel})'\n"
+                ")\n"
+            )
+        (tests / name).write_text(body, encoding="utf-8")
 
     def run(*args: str) -> subprocess.CompletedProcess[str]:
         # Keep the synthetic collection independent of the runner's
@@ -614,7 +626,9 @@ def test_shard_skips_other_shards_files_at_collection(tmp_path: Path) -> None:
     assert got == shard1
     # An explicitly named out-of-shard file still collects (initial paths
     # bypass pytest_ignore_collect) and the modifyitems net deselects it.
-    other = next(n for n in names if shard_index(f"tests/{n}", 2) == 1)
+    # Not the sentinel: an initial path IS imported, so this one must not
+    # raise.
+    other = next(n for n in out_of_shard if n != sentinel)
     explicit = run("--shard", "1/2", f"tests/{other}")
     assert explicit.returncode == int(pytest.ExitCode.NO_TESTS_COLLECTED), (
         explicit.stdout + explicit.stderr
