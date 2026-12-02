@@ -240,15 +240,32 @@ def test_title_boost_df1_token_pins_taproot_help_on_its_own_identity(
 
 
 def test_title_boost_ubiquitous_token_alone_does_not_bypass_coverage_bar(
-    skill: SkillHandler,
+    skill: SkillHandler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A multi-word query whose only identity overlap is a ubiquitous
-    word ("help" — a title/slug token on 100+ skills) must NOT get
+    word ("help" — a slug token on every ``*-help`` skill) must NOT get
     title-boosted just because the word is present; it's exactly the
-    "documented limitation guard" the 70% bar exists to keep. (The filler
-    words must stay off every skill's identity: "reference" left this
-    query when ``precis-draft-reference-help`` made it a DF==1 token.)"""
-    out = skill.search(q="help documentation manual guide extra words here")
+    "documented limitation guard" the 70% bar exists to keep.
+
+    Controlled corpus: "help" is the ONLY token any skill's identity
+    shares with the query, and every slug carries it (DF > 1 — neither
+    rare nor single-word), so no pin path can legitimately fire. On the
+    real catalogue a wrongly admitted pin could pass undetected — the
+    gap cut can hide it, or a lexical hit can rank above it (gr830685);
+    asserting on the first row only caught a leading pin. An explicit
+    ``page_size`` bypasses the cut, so any pin — full-strength or
+    demoted (gr575142) — renders and fails the ``== []`` check."""
+    _install_corpus(
+        monkeypatch,
+        {
+            "precis-aaa-help": _md(body="documentation manual guide here"),
+            "precis-bbb-help": _md(body="zzz unrelated body"),
+            "precis-ccc-help": _md(body="zzz unrelated body"),
+        },
+    )
+    out = skill.search(
+        q="help documentation manual guide extra words here", page_size=10
+    )
     assert _pinned_slugs(out.body) == [], out.body
 
 

@@ -1247,8 +1247,17 @@ def _norm_score(row: _SkillSearchRow) -> float:
     express — a literal phrase match is a different signal, not a weak
     cosine. Normalising per regime is what makes "the tail clearly
     drops" honest.
+
+    A ``title`` row below ``_TITLE_MATCH_SCORE`` is a demoted
+    rare-identity pin (gr575142), scored by :func:`_word_overlap_score`
+    on the lexical scale — it normalises by the same cap, else a plain
+    word-overlap top reads its tail as "dominated" (gr830685). Full
+    pins can't reach a cut page: the cut only runs when the top row
+    scores under ``_TITLE_MATCH_SCORE``.
     """
-    return row.score / (_LEXICAL_SCORE_CAP if row.source == "lexical" else 1.0)
+    return row.score / (
+        _LEXICAL_SCORE_CAP if row.source in ("lexical", "title") else 1.0
+    )
 
 
 def _gap_cut_index(rows: list[_SkillSearchRow]) -> int:
@@ -2693,17 +2702,22 @@ class SkillHandler(Handler):
         total_wired = len(wired_rows)
 
         # gr496170 (rerank-after-top-k, slice 1): on a default-page,
-        # non-verbatim search whose top hit is NOT title-pinned, trim
-        # the rendered menu at the first decisive score drop — one
-        # dominant hit makes the tail menu bloat the agent would only
-        # get() anyway. A page carrying a title pin never cuts: the pin
-        # already declared the intent match and the skill-eval probe
-        # corpus (recall@cut bar) shows the tail below a pin still
-        # carries the named answer — the cut only runs where the score
-        # curve is the sole dominance signal. The cut index also sets
-        # the page-1/page-2 boundary so ``page=2`` returns exactly the
-        # rows the cut hid (a plain (page-1)*page_size stride when
-        # nothing was cut).
+        # non-verbatim search not led by a full-strength pin
+        # (``_TITLE_MATCH_SCORE`` or better), trim the rendered menu at
+        # the first decisive score drop — one dominant hit makes the
+        # tail menu bloat the agent would only get() anyway. The pin
+        # exempts its page because it already declared the intent match
+        # and the skill-eval probe corpus (recall@cut bar) shows the
+        # tail below a pin still carries the named answer — the cut
+        # only runs where the score curve is the sole dominance signal.
+        # A demoted pin (gr575142: a rare-identity admission scored as
+        # plain word overlap) declares no such intent, so it
+        # participates in the cutoff like any lexical row whether it
+        # leads or sits in the tail (gr830685 — ``_norm_score`` reads it
+        # on the lexical scale). The cut index also sets the
+        # page-1/page-2 boundary so ``page=2`` returns exactly the rows
+        # the cut hid (a plain (page-1)*page_size stride when nothing
+        # was cut).
         first_len = page_size
         if (
             not page_size_explicit
