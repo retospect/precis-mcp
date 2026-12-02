@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -880,7 +881,7 @@ def test_graph_mode_stale_reads_the_manifest_date_not_the_export_mtime(
     epoch = int(now.timestamp())
     # /usr/bin/date exists on GNU but not macOS (BSD lives at /bin/date);
     # resolve the real binary before PATH gains the stub's directory.
-    real_date = shutil.which("date") or "/bin/date"
+    real_date = shlex.quote(shutil.which("date") or "/bin/date")
     date = tmp_path / "date"
     date.write_text(
         "#!/bin/sh\n"
