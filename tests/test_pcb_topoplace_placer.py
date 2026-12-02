@@ -64,7 +64,9 @@ def test_try_move_commit_matches_full_recompute_1000_moves() -> None:
     reason="31 s at run 42354225792 (me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
 )
 @pytest.mark.no_cov(
-    reason="the assert is thread CPU and the tracer burns it inside the measured loop: coverage-db traced the flow lane at 81/s under the 100/s floor (gr701510, run 43879167068) — tracer overhead, not a proxy regression; thread-CPU pricing (gr829662) drops sibling-worker contention, not the tracer's own per-call cost, so the trace-free nightly legs still run it and enforce both floors"
+    reason="thread CPU time includes the tracer's per-call overhead inside the measured loop. "
+    "With tracing, coverage-db measured 81/s on the flow lane against its 100/s floor "
+    "(gr701510, run 43879167068). Trace-free nightly legs enforce both floors."
 )
 def test_proxy_throughput_floor_and_printed_rate() -> None:
     """Proxy evals/s on the 100-part synthetic, printed every run —
@@ -80,15 +82,13 @@ def test_proxy_throughput_floor_and_printed_rate() -> None:
     for the prior margin term (a 1.19× label-axis cost, accepted: the
     axis is what keeps refdes labels on their parts), ~220/s on
     instrumented Linux CI shards (coverage + typeguard), and a loaded
-    shared CI runner measured 144/s in r141 — so 100 trips only on a
-    genuine ~2× regression, not on runner noise.
-    The asserted rate is priced in thread CPU time, not wall time
-    (gr829662): check.yml fans every shard across ``-n auto`` workers, so
-    a contended macos-latest leg measured 94/s wall — under the floor —
-    on unchanged code. A preempted loop's thread clock does not accrue
-    while it sleeps, so sibling workers can't trip the assert; the wall
-    rate is still printed for the runner-load picture. A real slowdown
-    burns its own CPU and trips either clock."""
+    shared CI runner measured 144/s in r141. The 100/s floor leaves
+    headroom below those measurements.
+    The assertion uses thread CPU time (gr829662) after a contended
+    macos-latest leg measured 94/s wall on unchanged code. The thread
+    clock excludes time when the test thread is descheduled. Contention
+    can still affect measured CPU time through cache interference and
+    CPU frequency changes. The test also prints the wall-clock rate."""
     from precis.pcb.topoplace.design import PRESETS
 
     d, _inst, _nets = synth_design(seed=0)
