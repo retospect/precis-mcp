@@ -139,8 +139,12 @@ job per 10 min naming host, work class and needed vs free units.
 
 A second family rides the same door:
 `census.resident.<host>:<owner>:<name>` declares one process or
-container a standing resident of `<host>`'s unadmitted-load census
-(`unadmitted-load`, gr647996). The fields are `:`-separated because both
+container a standing resident of the physical host `<host>` names
+(`unadmitted-load`, gr647996). `<host>` keys the declaring heartbeat
+identity, but the ruling applies machine-wide: on a host that also runs
+a `<host>-<user>` builder identity beside the deploy one, declare it
+once under either and every identity's census honours it (gr829137).
+The fields are `:`-separated because both
 a hostname (`gate.local`) and a name may carry dots. `<owner>` is the
 launching user (`*`
 matches any owner), `<name>` the exact process `comm`, and the value is

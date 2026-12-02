@@ -513,6 +513,17 @@ def collect_top_cpu(n: int = 3) -> list[dict[str, Any]]:
 # matches the launching user AND the process name, ``*`` for any owner),
 # and the legacy ``PRECIS_CENSUS_EXEMPT`` (comma-separated regexes
 # over comm/container names, read once from the worker environment).
+#
+# The ledger and the resident list are read across the machine's whole
+# identity COHORT (:func:`_census_identity_names`), not just this
+# heartbeat's own name: a ``<host>-<user>`` builder identity heartbeats
+# and claims under its own name on the same physical host, while the
+# census sees the whole process table — read per identity, the second
+# identity's census flagged the first's admitted work as unadmitted
+# (gr829137), and a resident declaration keyed under one identity
+# failed to cover the other. ``meta.unadmitted`` stays per-identity
+# (each heartbeat row keeps its own beats counter); only the admitted
+# set and declared residents are shared.
 
 #: A process group counts as real load past this RSS …
 CENSUS_RSS_MB = 512.0
@@ -536,7 +547,10 @@ _census_exempt_loaded = False
 #: ``*`` = any; ``<name>`` is the exact process or container name (or
 #: image — a tag's own ``:`` stays inside it). The value is JSON
 #: ``{"by": ..., "reason": ...}`` written by ``put(kind='job',
-#: mode='setting')``.
+#: mode='setting')``. ``<host>`` keys the declaring heartbeat identity;
+#: the declaration applies machine-wide — every identity's census reads
+#: the whole identity cohort's keys (:func:`_declared_residents`,
+#: gr829137).
 CENSUS_RESIDENT_KEY_PREFIX = "census.resident."
 
 
@@ -556,17 +570,77 @@ def parse_census_resident_key(key: str) -> tuple[str, str, str] | None:
     return parts[0], parts[1], parts[2]
 
 
-def _declared_residents(store: Any, host: str) -> set[tuple[str, str]]:
-    """``{(owner, name)}`` declared standing residents of ``host``. A read
+def _census_identity_names(host: str) -> frozenset[str]:
+    """The base identities this census's physical machine answers to: the
+    heartbeat identity plus the machine's own ``gethostname()``.
+
+    A ``<host>-<user>`` builder identity (gr695674: a dedicated builder
+    account heartbeats and claims under its own name — ``maple-coder``
+    beside ``maple``) runs on the SAME machine as the deploy identity,
+    while the census sees the machine's whole process table. Read per
+    identity, the second one's census flagged the first's admitted work
+    as unadmitted (gr829137). The machine's ``gethostname()`` reaches the
+    deploy identity from a builder's own name; when ``PRECIS_HOST_NAME``
+    is an alias the hostname branch reaches ``<hostname>-<user>``
+    builders while the alias branch reaches ``<alias>-<user>`` ones."""
+    import socket
+
+    names = {host}
+    try:
+        hostname = socket.gethostname()
+    except Exception:
+        hostname = ""
+    names.add(hostname)
+    # An FQDN or ``.local`` hostname still reaches the short-named
+    # identity: ``gate.local``'s deploy identity is ``gate``.
+    names.add(hostname.partition(".")[0])
+    names.discard("")
+    return frozenset(names)
+
+
+def _identity_in_cohort(identity: str, names: frozenset[str]) -> bool:
+    """Whether *identity* belongs to this machine — a cohort name, or a
+    ``<name>-<user>`` builder identity under one. The branch over-matches
+    a dash-named sibling host: fleet hostnames are single tokens, so in
+    practice every ``<name>-<x>`` identity is a same-machine builder (the
+    convention :func:`collect_slices_running` already accepts, gr695674)."""
+    return identity in names or any(identity.startswith(f"{name}-") for name in names)
+
+
+def _like_escape(value: str) -> str:
+    """Escape LIKE's metacharacters so *value* matches literally — an
+    identity carrying ``_``, ``%`` or ``\\`` must not widen its own
+    cohort pattern."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _cohort_like(names: frozenset[str]) -> list[str]:
+    """SQL LIKE patterns matching every cohort identity: each name
+    exactly plus its ``<name>-%`` builder branch."""
+    return sorted(
+        {*(_like_escape(n) for n in names), *(f"{_like_escape(n)}-%" for n in names)}
+    )
+
+
+def _declared_residents(store: Any, names: frozenset[str]) -> set[tuple[str, str]]:
+    """``{(owner, name)}`` declared standing residents of this machine. A
+    declaration keys on the declaring heartbeat identity
+    (``census.resident.<host>:<owner>:<name>``) but applies host-wide:
+    every identity's census reads the whole cohort's, so a standing
+    resident is declared once per physical host (gr829137). A read
     failure yields none declared (the census then over-flags, never
     under-flags)."""
-    like = f"{CENSUS_RESIDENT_KEY_PREFIX}{host}:%"
+    like = [
+        f"{CENSUS_RESIDENT_KEY_PREFIX}{pattern}"
+        for n in names
+        for pattern in (f"{_like_escape(n)}:%", f"{_like_escape(n)}-%")
+    ]
     try:
         with store.pool.connection() as conn:
             keys = [
                 str(r[0])
                 for r in conn.execute(
-                    "SELECT key FROM app_state WHERE key LIKE %s", (like,)
+                    "SELECT key FROM app_state WHERE key LIKE ANY(%s)", (like,)
                 ).fetchall()
             ]
     except Exception:
@@ -575,7 +649,7 @@ def _declared_residents(store: Any, host: str) -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
     for k in keys:
         parsed = parse_census_resident_key(k)
-        if parsed and parsed[0] == host:
+        if parsed and _identity_in_cohort(parsed[0], names):
             out.add((parsed[1], parsed[2]))
     return out
 
@@ -1342,13 +1416,19 @@ def _own_group_chain(rows: list[dict[str, Any]]) -> set[int]:
     return out
 
 
-def _live_admissions(store: Any, host: str) -> dict[str, Any]:
-    """Live holds covering this host + this host's running jobs.
+def _live_admissions(store: Any, names: frozenset[str]) -> dict[str, Any]:
+    """Live holds covering this machine + this machine's running jobs.
 
-    Holds admit a *local* pid only when the holder is this host's own —
+    ``names`` is the physical host's identity cohort
+    (:func:`_census_identity_names`): the heartbeat identity plus the
+    machine hostname, each standing for itself and its ``<name>-<user>``
+    builder identities — a sibling identity's holds, jobs and residents
+    are this machine's own admissions, not unadmitted load (gr829137).
+
+    Holds admit a *local* pid only when the holder is this machine's own —
     the stamped ``holder_host`` column when present, else the
-    ``host:<pid>`` holder prefix. A row selected via ``host = this
-    host`` whose holder names another host is a REMOTE client holding
+    ``<identity>:<pid>`` holder prefix. A row selected via ``host`` in
+    the cohort whose holder names another host is a REMOTE client holding
     this host's slots (``local_serving._acquire_remote`` reserves
     against the serving host's row): its pid lives on the client, so
     attributing it here would let a same-numbered local pid hide
@@ -1357,7 +1437,7 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     ``holder_mem``, the drift arm's local pid→holder map. A ``job:``
     hold's row arrives with no ``host:`` prefix and usually no stamped
     ``holder_host`` (``spawn`` never mints one, an unadvertised
-    worker's ``hold`` can't) — on this host's own slot row it is local
+    worker's ``hold`` can't) — on a cohort slot row it is local
     work: every job-hold site reserves on ``local_host()``. The hold is
     parsed by :func:`admission.job_holder`'s own shape: the
     second field of ``job:<id>:<pgid>[:<ttl_s>]`` is the child's process
@@ -1382,7 +1462,12 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
     hold_pgids: set[int] = set()
     holder_mem: dict[str, int] = {}
     services: dict[int, dict[str, str | int]] = {}
-    service_prefix = f"{host}:{SERVICE_HOLDER}:"
+    host_like = _cohort_like(names)
+    holder_like = [
+        pattern
+        for n in names
+        for pattern in (f"{_like_escape(n)}:%", f"{_like_escape(n)}-%")
+    ]
     admitted_mem_mb = 0
     job_pgids: set[int] = set()
     job_pids: set[int] = set()
@@ -1394,9 +1479,9 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
             "SELECT holder, resource, units, host, holder_host "
             "  FROM resource_slot_holds "
             "WHERE expires_at > now() "
-            "  AND (host = %(host)s OR holder LIKE %(prefix)s "
-            "       OR holder_host = %(host)s)",
-            {"host": host, "prefix": f"{host}:%"},
+            "  AND (host LIKE ANY(%(hosts)s) OR holder LIKE ANY(%(holders)s) "
+            "       OR holder_host LIKE ANY(%(hosts)s))",
+            {"hosts": host_like, "holders": holder_like},
         ).fetchall()
         job_rows = conn.execute(
             "SELECT r.ref_id, "
@@ -1409,10 +1494,10 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
             "  JOIN tags t ON t.tag_id = rt.tag_id "
             " WHERE r.kind = 'job' AND r.retired_at IS NULL "
             "   AND t.namespace = 'STATUS' AND t.value = 'running' "
-            "   AND (r.meta->>'lease_host' = %(host)s "
-            "        OR r.meta->'params'->>'target_node' = %(host)s) "
+            "   AND (r.meta->>'lease_host' LIKE ANY(%(hosts)s) "
+            "        OR r.meta->'params'->>'target_node' LIKE ANY(%(hosts)s)) "
             "   AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'",
-            {"host": host},
+            {"hosts": host_like},
         ).fetchall()
     for holder, resource, units, row_host, holder_host in hold_rows:
         holder = str(holder)
@@ -1422,15 +1507,18 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
         # children with no identity by design (the child outlives the
         # worker), and an unadvertised worker's synchronous ``hold``
         # mints none either (``worker_identity``). Every job-hold site
-        # reserves on ``local_host()``, so a job hold on THIS host's
-        # slot row names a child launched here; the stamped column
+        # reserves on ``local_host()``, so a job hold on a cohort slot
+        # row names a child launched here; the stamped column
         # still decides when present, keeping explicit remote
         # ownership remote (gr822654 review).
         local = (
-            str(holder_host) == host
+            _identity_in_cohort(str(holder_host), names)
             if holder_host
-            else holder.startswith(f"{host}:")
-            or (holder.startswith(JOB_HOLDER_PREFIX) and str(row_host) == host)
+            else _identity_in_cohort(holder.split(":", 1)[0], names)
+            or (
+                holder.startswith(JOB_HOLDER_PREFIX)
+                and _identity_in_cohort(str(row_host), names)
+            )
         )
         if local:
             if holder.startswith(JOB_HOLDER_PREFIX):
@@ -1446,12 +1534,13 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
                 if pid_str.isdigit():
                     pid = int(pid_str)
                     hold_pids.add(pid)
-                    if holder.startswith(service_prefix):
-                        name = holder.removeprefix(service_prefix).rsplit(":", 1)[0]
+                    parts = holder.split(":")
+                    if len(parts) >= 4 and parts[1] == SERVICE_HOLDER:
+                        name = ":".join(parts[2:-1])
                         services.setdefault(pid, {"name": name})[str(resource)] = units
-            if str(resource) == "mem_mb" and str(row_host) == host:
+            if str(resource) == "mem_mb" and _identity_in_cohort(str(row_host), names):
                 holder_mem[holder] = holder_mem.get(holder, 0) + units
-        if str(resource) == "mem_mb" and str(row_host) == host:
+        if str(resource) == "mem_mb" and _identity_in_cohort(str(row_host), names):
             admitted_mem_mb += units
     for ref_id, handle, container, params, lease_host in job_rows:
         # The claimant (``lease_host``) minted any pid/pgid in the handle;
@@ -1459,8 +1548,8 @@ def _live_admissions(store: Any, host: str) -> dict[str, Any]:
         # (struct_relax ssh's there), else on the claimant itself.
         target = params.get("target_node") if isinstance(params, dict) else None
         exec_host = str(target) if target else str(lease_host or "")
-        local_pids = str(lease_host or "") == host
-        if exec_host != host:
+        local_pids = _identity_in_cohort(str(lease_host or ""), names)
+        if not _identity_in_cohort(exec_host, names):
             container = None
             params = None
         else:
@@ -1547,7 +1636,13 @@ def _admission_census(
     matches its launching user and exact name (``*`` for any owner); a
     container declaration requires owner ``*`` and matches either the
     exact container name or the exact image. ``PRECIS_CENSUS_EXEMPT``
-    matches a process or container name by regex. ``containers`` is the
+    matches a process or container name by regex. The admission ledger
+    and resident list are read across the physical host's identity
+    cohort — this identity, the machine hostname and every
+    ``<name>-<user>`` builder identity under either
+    (:func:`_census_identity_names`) — so a sibling identity's holds,
+    jobs and declared residents are this machine's own (gr829137);
+    ``meta.unadmitted`` stays per-identity. ``containers`` is the
     beat's
     already-collected :func:`_collect_containers` list when the caller
     has one (the memory snapshot shares it, gr813107); ``None``
@@ -1556,15 +1651,16 @@ def _admission_census(
     rows = _collect_process_rows()
     if rows is None:
         return {}
+    names = _census_identity_names(host)
     try:
-        admitted = _live_admissions(store, host)
+        admitted = _live_admissions(store, names)
         prev = _prev_unadmitted(store, host)
     except Exception:
         log.warning("heartbeat: admission ledger read failed", exc_info=True)
         return {}
     if containers is None:
         containers = _collect_containers()
-    residents = _declared_residents(store, host)
+    residents = _declared_residents(store, names)
     own = _own_group_chain(rows)
     by_pid = {int(r["pid"]): r for r in rows}
     #: Groups a running job's launch sits inside — the launches a
@@ -2859,8 +2955,11 @@ def _collect_and_upsert(
     # gr647996 S7b: the running-vs-admitted census — ``meta.unadmitted``
     # (what burns without a hold/job/daemon match), ``admitted_mem_mb`` /
     # ``used_mem_mb``, ``meta.footprint_drift``. Best-effort: the census
-    # is a report, never a liveness dependency. Residents match on the
-    # audited ``census.resident.<host>:<owner>:<name>`` setting (read each
+    # is a report, never a liveness dependency. The admitted ledger and
+    # residents read across this machine's identity cohort (the
+    # ``<host>-<user>`` builder identities included, gr829137). Residents
+    # match on the audited ``census.resident.<host>:<owner>:<name>``
+    # setting (read each
     # beat) or ``PRECIS_CENSUS_EXEMPT``; a failed resident lookup runs the
     # census without audited exemptions, a failed admission-ledger lookup
     # skips it. Reuses the beat's container collection (gr813107).

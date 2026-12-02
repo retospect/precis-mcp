@@ -2203,7 +2203,10 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
     gr822654). A declared
     resident — a ``census.resident.<host>:<owner>:<name>`` setting whose
     owner ('*' = any) and name match, or a ``PRECIS_CENSUS_EXEMPT``
-    regex — suppresses the entry before it lands; what matches nothing
+    regex — suppresses the entry before it lands; a declaration under
+    any of the physical host's heartbeat identities (a ``<host>-<user>``
+    builder's included) covers the whole machine (gr829137). What matches
+    nothing
     writes to ``host_heartbeat.meta.unadmitted`` with a
     consecutive-``beats`` counter. Fire per host on any entry persisting
     two beats (a transient compile is one beat; the gr601479-class

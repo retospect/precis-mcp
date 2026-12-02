@@ -14,6 +14,7 @@ the ``job_footprint_summary`` p95/p50 spread.
 from __future__ import annotations
 
 import platform
+import socket
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -607,6 +608,129 @@ def test_census_holder_host_column_decides(store, monkeypatch):
     assert meta["admitted_mem_mb"] == 1024
     keys = {e["key"] for e in meta["unadmitted"]}
     assert keys == {"pgid:930"}
+
+
+def test_census_builder_identity_shares_host_admissions(store, monkeypatch):
+    """gr829137: a ``<host>-<user>`` builder identity's census reads the
+    whole machine's admission ledger — the deploy identity's holds and
+    running jobs are this machine's own admissions, not unadmitted load.
+    The cohort reaches the deploy identity through the machine's own
+    ``gethostname()``."""
+    host = "maple"
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    _mint_hold(store, host, 2048, f"{host}:930")
+    _mint_running_job(store, host, handle={"pid": 940, "pgid": 940})
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(930, 930, 7, rss_mb=900.0, comm="deploy-worker"),
+            _row(940, 940, 7, rss_mb=900.0, comm="job-proc"),
+            _row(950, 950, 7, rss_mb=900.0, comm="rogue"),
+        ],
+    )
+    meta = hb._admission_census(store, f"{host}-coder")
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:950"}
+    assert meta["admitted_mem_mb"] == 2048
+
+
+def test_census_deploy_identity_shares_builder_admissions(store, monkeypatch):
+    """gr829137, the reverse direction: the deploy identity's census
+    reads its ``<host>-<user>`` branch too — a sibling builder's holds
+    and running slice build are admitted work."""
+    host = "maple"
+    builder = f"{host}-coder"
+    _mint_hold(store, builder, 2048, f"{builder}:960")
+    _mint_running_job(store, builder, handle={"pid": 970, "pgid": 970})
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(960, 960, 7, rss_mb=900.0, comm="builder-worker"),
+            _row(970, 970, 7, rss_mb=900.0, comm="slice-build"),
+            _row(980, 980, 7, rss_mb=900.0, comm="rogue"),
+        ],
+    )
+    meta = hb._admission_census(store, host)
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:980"}
+    assert meta["admitted_mem_mb"] == 2048
+
+
+def test_census_remote_sibling_name_stays_remote(store, monkeypatch):
+    """A ``<host>-<x>`` name is assumed a same-machine builder — the one
+    accepted ambiguity of the naming convention — but a name outside the
+    cohort entirely stays remote even on a cohort slot row."""
+    host = "maple"
+    _mint_hold(store, host, 2048, "otherhost:931")
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(931, 931, 7, rss_mb=900.0, comm="rogue")],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["admitted_mem_mb"] == 2048
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:931"}
+
+
+def test_census_resident_covers_sibling_identities(store, monkeypatch):
+    """gr829137: a resident declared once under the deploy identity
+    covers the whole machine — the builder identity's census must not
+    re-flag it (``census.resident.maple:…`` covering
+    ``maple-coder``'s beat)."""
+    host = "maple"
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    vm = "com.apple.Virtualization.VirtualMachine"
+    store.set_setting(hb.census_resident_key(host, "reto", vm), "{}")
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(990, 990, 7, rss_mb=900.0, comm=vm, owner="reto")],
+    )
+    assert hb._admission_census(store, f"{host}-coder")["unadmitted"] == []
+
+
+def test_census_builder_resident_covers_the_deploy_census(store, monkeypatch):
+    """… and a resident declared under the builder identity covers the
+    deploy identity's census (``maple-coder``'s key covering
+    ``maple``'s beat through the ``<host>-%`` branch)."""
+    host = "maple"
+    vm = "com.apple.Virtualization.VirtualMachine"
+    store.set_setting(hb.census_resident_key(f"{host}-coder", "*", vm), "{}")
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(991, 991, 7, rss_mb=900.0, comm=vm, owner="reto")],
+    )
+    assert hb._admission_census(store, host)["unadmitted"] == []
+
+
+def test_census_fqdn_hostname_reaches_short_identity(store, monkeypatch):
+    """``gethostname()`` may answer an FQDN or ``.local`` name —
+    ``maple.example.local`` still reaches the ``maple`` deploy
+    identity's holds from a ``maple-coder`` census (gr829137 review)."""
+    host = "maple"
+    monkeypatch.setattr(socket, "gethostname", lambda: f"{host}.example.local")
+    _mint_hold(store, host, 2048, f"{host}:930")
+    _stub_census_io(
+        monkeypatch,
+        rows=[
+            _row(930, 930, 7, rss_mb=900.0, comm="deploy-worker"),
+            _row(950, 950, 7, rss_mb=900.0, comm="rogue"),
+        ],
+    )
+    meta = hb._admission_census(store, f"{host}-coder")
+    assert {e["key"] for e in meta["unadmitted"]} == {"pgid:950"}
+    assert meta["admitted_mem_mb"] == 2048
+
+
+def test_census_service_holder_name_keeps_inner_colons(store, monkeypatch):
+    """A ``<host>:worker-service:<name>:<pid>`` holder parses its service
+    name by dropping the trailing pid field, so a ``:`` inside the name
+    survives the split (gr829137 review)."""
+    host = "maple"
+    _mint_hold(store, host, 2048, f"{host}:worker-service:we:ird:931")
+    _stub_census_io(
+        monkeypatch,
+        rows=[_row(931, 931, 7, rss_mb=900.0, comm="svc")],
+    )
+    meta = hb._admission_census(store, host)
+    assert meta["unadmitted"] == []
+    assert [s["name"] for s in meta["worker_services"]] == ["we:ird"]
 
 
 def test_census_matches_job_container_and_flags_strays(store, monkeypatch):
