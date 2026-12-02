@@ -1265,6 +1265,7 @@ def _gap_cut_index(rows: list[_SkillSearchRow]) -> int:
 
     ``rows`` is the score-sorted page head (search passes the top 10);
     comparisons use ``_norm_score`` so a regime's own scale decides.
+    Demoted ``title`` rows normalise on the lexical scale.
     Returns the keep-count for the rendered menu: ``len(rows)`` when
     nothing clearly dominates — an equal-score tie cluster can't satisfy
     the ratio, and a non-positive top score has no dominance to measure
