@@ -111,12 +111,18 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-# gr495146: the OpenMP runtime reads OMP_STACKSIZE once, when tblite is first
-# imported. relax._xtb_calculator floors it too, but a test's
-# ``importorskip("tblite")`` (or an earlier test in the same xdist worker)
-# imports tblite first, so on macOS (512 KB default worker stack) the floor
-# came too late and tblite segfaulted in its error callback. Set it before
-# third-party and project imports can load native libraries.
+# gr495146: an OpenMP runtime reads OMP_STACKSIZE once, when the first
+# OMP carrier in its process initialises — on macOS (512 KB default
+# worker stack) a floor set after that init is too late, and tblite
+# segfaulted in its error callback. Tests no longer dlopen tblite
+# (tests/_tblite.py probes it with find_spec), but the floor must still
+# precede third-party and project imports because conftest is the
+# earliest code an xdist worker runs: whichever process ends up loading
+# tblite reads the value its environ held at init — a Linux worker's
+# in-process calculator reads this worker's environ, and the spawned
+# IsolatedTBLite child on a torch-bearing darwin leg is a fresh
+# interpreter that inherits this os.environ at spawn.
+# relax._xtb_calculator keeps its own setdefault for non-pytest callers.
 os.environ.setdefault("OMP_STACKSIZE", "1G")
 # gr829798: concurrent native threads may put the hosted macOS runners
 # under memory pressure. The xdist crash alone cannot establish the cause.

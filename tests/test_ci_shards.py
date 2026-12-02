@@ -12,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pytest
 import yaml
@@ -739,3 +740,47 @@ def test_no_single_file_eats_a_shard() -> None:
         f"files over one shard's fair share ({mean:.0f}s); split the module "
         f"per case or speed it up: {over}"
     )
+
+
+def test_ignore_collect_filters_off_shard_test_files() -> None:
+    """gr829790: ``--shard K/N`` ignores the other shards' test files at
+    COLLECTION (the macOS legs' bare ``--shard`` runs were importing every
+    test module in every worker). The hook is firstresult, so on-shard
+    files must answer ``None``, never ``False`` — a non-None verdict
+    would short-circuit pytest's own ``--ignore``/``--ignore-glob``
+    hookimpls. Named file args bypass the hook (pytest's initpath
+    exemption) and still get the item-level deselect, so the partition is
+    identical either way."""
+    from tests.conftest import pytest_ignore_collect
+
+    class Cfg:
+        def __init__(self, spec: str | None) -> None:
+            self._spec = spec
+            self.rootpath = REPO
+
+        def getoption(self, name: str) -> str | None:
+            assert name == "--shard"
+            return self._spec
+
+        def getini(self, name: str) -> list[str]:
+            assert name == "python_files"
+            return ["test_*.py"]
+
+    conftest = REPO / "tests" / "conftest.py"
+    a_test_file = REPO / "tests" / "test_ci_shards.py"
+
+    def cfg(spec: str | None) -> pytest.Config:
+        return cast(pytest.Config, Cfg(spec))
+
+    assert pytest_ignore_collect(a_test_file, cfg(None)) is None
+    assert pytest_ignore_collect(conftest, cfg("1/2")) is None
+    # Each file's shard comes from shard_index itself — shard_weights.json
+    # regenerates and its pins must not break this test (gr829790 F2).
+    for rel in (
+        "tests/precis_web/test_account.py",
+        "tests/test_install_watchdog.py",
+    ):
+        own = shard_index(rel, 2) + 1  # 0-based index → 1-based --shard K
+        other = 2 if own == 1 else 1
+        assert pytest_ignore_collect(REPO / rel, cfg(f"{own}/2")) is None
+        assert pytest_ignore_collect(REPO / rel, cfg(f"{other}/2")) is True

@@ -31,6 +31,7 @@ from precis.structure.scene import Atom as StructAtom
 from precis.structure.scene import Scene as StructScene
 from precis_se.atomic.generate import generated_cell
 from precis_se.handler import SeHandler
+from tests import _tblite
 
 #: The pillar.hx neck — (6,0) tube fused k=0 onto the C60 − hexagon ball,
 #: open rim H-terminated (the 2026-10-11 reference recipe's neck case at
@@ -46,16 +47,9 @@ _NECK_SPEC = (
 
 
 def _skip_unless_tblite() -> None:
-    """Skip without *loading* tblite: ``importorskip("tblite")`` dlopens a
-    wheel that bundles its own OpenMP runtimes, which cannot share a macOS
-    process with another OMP carrier an earlier test on the same xdist
-    worker may have loaded (gr495146) — that dlopen is the recurring
-    "worker 'gwN' crashed while running" signature on the hosted macOS
-    legs (gr778235). The real backend runs in ``IsolatedTBLite``'s spawned
-    child on darwin anyway, so the worker only needs to know the package
-    is resolvable."""
-    if importlib.util.find_spec("tblite") is None:
-        pytest.skip("tblite is not installed")
+    """Skip without *loading* tblite (gr778235) — ``tests/_tblite`` carries
+    the why."""
+    _tblite.skip_unless_tblite()
 
 
 def _neck() -> tuple[StructScene, list[str], np.ndarray, np.ndarray]:

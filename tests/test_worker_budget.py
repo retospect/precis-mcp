@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -80,8 +81,57 @@ def test_rss_mb_reads_past_patched_open_and_sysconf(
     monkeypatch.setattr(wb.os, "sysconf", _fake_sysconf)
     after = wb.rss_mb()
     # Linux: the statm read dodges both fakes and still returns a real
-    # number; elsewhere there is no /proc and both calls are None.
+    # number; elsewhere the getrusage peak dodges them too, so both calls
+    # either read or both degrade — never a raise.
     assert (after is not None) == (before is not None)
+
+
+def test_rss_falls_back_to_rusage_only_off_linux(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr829790: an absent statm is a platform fact off Linux — read the
+    getrusage peak so the macOS legs' alarm can fire — but on Linux it
+    can only be a monkeypatch, and a faked probe means "no reading",
+    never a peak nobody asked for."""
+    monkeypatch.setattr(wb, "_PROC_STATM", Path("/nonexistent-precis-statm"))
+    monkeypatch.setattr(wb.sys, "platform", "linux")
+    assert wb.rss_mb() is None
+    monkeypatch.setattr(wb.sys, "platform", "darwin")
+    assert wb.rss_mb() is not None
+
+
+def test_darwin_fallback_units_and_alarm_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr829790: pin the fallback's numbers, not just that it returns one —
+    ``ru_maxrss`` is BYTES on darwin (KiB on the other BSDs) and the
+    unset-env default line is ``DARWIN_RSS_ALARM_MB``, so a units slip or
+    a moved cutoff fails here instead of passing as any numeric reading.
+    """
+    monkeypatch.setattr(wb, "_PROC_STATM", Path("/nonexistent-precis-statm"))
+    monkeypatch.delenv(wb.RSS_ALARM_ENV, raising=False)
+    monkeypatch.setattr(wb.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        wb.resource,
+        "getrusage",
+        lambda _who: SimpleNamespace(ru_maxrss=1600 * 1024**2),
+    )
+    assert wb.rss_mb() == 1600.0
+    assert wb.rss_alarm(None) == 1600.0
+    monkeypatch.setattr(
+        wb.resource,
+        "getrusage",
+        lambda _who: SimpleNamespace(ru_maxrss=1400 * 1024**2),
+    )
+    assert wb.rss_alarm(None) is None
+    # Off darwin and off linux the peak is KiB, not bytes.
+    monkeypatch.setattr(wb.sys, "platform", "freebsd")
+    monkeypatch.setattr(
+        wb.resource,
+        "getrusage",
+        lambda _who: SimpleNamespace(ru_maxrss=900 * 1024),
+    )
+    assert wb.rss_mb() == 900.0
 
 
 def test_rss_reads_none_when_pagesize_raises(

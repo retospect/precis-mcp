@@ -50,6 +50,7 @@ from precis_geom import steps, trace
 from precis_geom.mol import collapse
 from precis_se.handler import SeHandler
 from precis_se.workspace_import import import_workspace_run
+from tests import _tblite
 from tests.workspaces._script import load_script
 
 pytestmark = pytest.mark.filterwarnings("ignore:steps:UserWarning")
@@ -166,7 +167,7 @@ def test_capped_prism_checks_ok_under_uff_in_under_ten_seconds(prism: Any) -> No
 
 def test_finite_hexfold_uff_and_gfn2_agree_on_the_capped_tube() -> None:
     """gr543629: pin the bond-graph comparison behind the finite auto rung."""
-    pytest.importorskip("tblite")
+    _tblite.skip_unless_tblite()
     from hexfold.build import build
 
     net = build(

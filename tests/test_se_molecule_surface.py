@@ -31,6 +31,7 @@ from precis_se.properties.surface import (
     paint_surface,
     vdw_radii,
 )
+from tests import _tblite
 
 #: Water (O, H, H), Å, H–O–H 104.5°.
 _WATER = np.array([[0.0, 0.0, 0.0], [0.757, 0.586, 0.0], [-0.757, 0.586, 0.0]])
@@ -255,7 +256,7 @@ def test_surface_view_real_gfn2_water_and_no(store: Any) -> None:
     """Real GFN2: water's O carries acceptor points with negative mean ESP
     and the H donor points a positive one; NO reads as a doublet with no
     spin population returned."""
-    pytest.importorskip("tblite")
+    _tblite.skip_unless_tblite()
     se = _design(store, "water-real", ["O", "H", "H"], _WATER)
     water = json.loads(
         se.get(

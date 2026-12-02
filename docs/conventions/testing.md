@@ -118,9 +118,15 @@ carries a 24 GiB `mem_limit` (`docker/dev/compose.yaml`), so a runaway
 OOMs alone and the kill is reported as OOM rather than a silent death.
 `tests/conftest.py` also caps xdist at `limit / 5 GiB` workers (4 in the
 24 GiB gate; `PRECIS_GATE_WORKER_MB` overrides) whatever `-n` asks for, and
-a worker at 3 GiB RSS (`PRECIS_TEST_RSS_ALARM_MB`, 0 disables) records its
-worker ID, RSS, and test node ID in `.test-hang-stacks/rss-<worker>-<pid>.log`
-under the test checkout (gr788515). The file survives a worker kill. In a
+a worker past its RSS alarm line — 3 GiB on Linux, 1536 MiB on macOS,
+where the ~7 GB hosted runners share three workers and 3 GiB would never
+fire before jetsam does (`PRECIS_TEST_RSS_ALARM_MB` overrides either, 0
+disables) — records its worker ID, RSS, and test node ID in
+`.test-hang-stacks/rss-<worker>-<pid>.log`
+under the test checkout (gr788515). On Linux the reading is live RSS; on
+macOS it is the process peak (`ru_maxrss`), which never falls, so the
+logged node is the first test whose teardown observed the crossing — not
+necessarily the test that allocated. The file survives a worker kill. In a
 warm ship gate, retrieve it from `/app/.test-hang-stacks/` before the next
 ship sync replaces `/app`. After the first report, each subsequent report
 requires another 1 GiB of RSS growth.

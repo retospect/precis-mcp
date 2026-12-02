@@ -27,6 +27,7 @@ from precis.structure.cell import Cell
 from precis.structure.scene import Atom as StructAtom
 from precis.structure.scene import Scene as StructScene
 from precis_se.handler import SeHandler
+from tests import _tblite
 from tests.test_se_pocket_from_molecule import _run_migration
 
 _NH = 1.012
@@ -335,7 +336,7 @@ def test_bang_is_reserved_in_block_names(store: Store) -> None:
 def test_real_gfn2_strain_of_nh2_frozen_at_nh3_is_positive(
     store: Store, taxonomy: Store
 ) -> None:
-    pytest.importorskip("tblite")
+    _tblite.skip_unless_tblite()
     from precis_se.properties.pocket_spec import held_shape
 
     se = _design(store, "real", _wall_ring())
