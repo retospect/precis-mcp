@@ -1685,9 +1685,12 @@ def test_load_spike_socket_probe_clears_an_inherited_docker_context(
     attempts clear the context (review td764933)."""
     home = tmp_path / "home"
     (home / ".colima").mkdir(parents=True)
+    # Bind at a short path and link in: pytest tmp dirs can exceed the
+    # AF_UNIX limit (macOS tmp roots alone eat most of its 104 bytes).
+    sock_dir = Path(tempfile.mkdtemp(prefix="ds-", dir="/tmp"))
     listener = socket.socket(socket.AF_UNIX)
-    listener.bind(str(tmp_path / "d.sock"))
-    (home / ".colima" / "docker.sock").symlink_to(tmp_path / "d.sock")
+    listener.bind(str(sock_dir / "d.sock"))
+    (home / ".colima" / "docker.sock").symlink_to(sock_dir / "d.sock")
     count_file = tmp_path / "docker-calls"
     context_row = "cccccc000003 5.0% 30MiB / 1GiB 0B / 0B 0B / 0B 5"
     colima_row = "bbbbbb000002 1.0% 20MiB / 1GiB 0B / 0B 0B / 0B 4"
@@ -1715,6 +1718,7 @@ def test_load_spike_socket_probe_clears_an_inherited_docker_context(
         )
     finally:
         listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
     # With the context cleared the socket probe answers the colima row;
     # a probe that re-queried the context would attribute its row to
     # colima instead.
