@@ -15,7 +15,6 @@ fixes ``TestIsolation`` pins.
 
 from __future__ import annotations
 
-import resource
 import subprocess
 import sys
 import threading
@@ -65,36 +64,6 @@ def _footprint(store: Store, ref_id: int) -> dict:
 
 #: A child that burns real CPU (~1s of utime on a typical host).
 _BURN_CHILD = "s = 0\nfor i in range(30_000_000):\n    s += i\n"
-
-#: The largest fat child the isolation test will spawn (MiB): above it the
-#: gate container's memory limit, not the code under test, decides the run.
-_FAT_CHILD_MAX_MB = 1536
-
-
-def _fat_child_above_parent_peak() -> str:
-    """A child whose peak RSS dwarfs a trivial ``python -c`` (>=400 MiB
-    payload), sized past this process's own RSS high-water.
-
-    Linux ``exec`` folds the *parent's* mm high-water into the child's
-    ``ru_maxrss`` (the child shares the parent's mm until exec under
-    ``vfork``), so a trivial child spawned from a heavy pytest worker
-    reads as big as the worker. The isolation under test is "B does not
-    inherit A's peak", which only shows when A's payload clears that
-    parent floor by more than the 200 MiB the assertion demands.
-    """
-    parent_mb = job_footprint.ru_maxrss_mb(
-        float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    )
-    payload_mb = max(400, int(parent_mb) + 300)
-    if payload_mb > _FAT_CHILD_MAX_MB:
-        # Late in a full gate the xdist worker's high-water is GBs, so the
-        # payload would be too: the gate container OOM-kills the child
-        # (rc -9) and the test measures the container, not the isolation.
-        pytest.skip(
-            f"parent RSS high-water {int(parent_mb)} MiB needs a {payload_mb} MiB"
-            f" child (> {_FAT_CHILD_MAX_MB}); run alone to measure isolation"
-        )
-    return f"import time\nb = bytearray({payload_mb} << 20)\ntime.sleep(0.3)\n"
 
 
 def _measured_child(code: str = "pass") -> None:
@@ -244,24 +213,39 @@ class TestIsolation:
         assert results[2]["cpu_s"] < results[1]["cpu_s"]
 
     def test_small_job_does_not_inherit_an_earlier_peak(self) -> None:
-        """B's RSS is B's own child's peak, not the max ever reaped —
-        the lifetime-ru_maxrss read this replaced reported A's peak
-        for B."""
-        job_footprint.begin(1)
-        job_footprint.bind(1)
-        _measured_child(_fat_child_above_parent_peak())
-        a = job_footprint.take(1)
-        job_footprint.unbind()
+        # On Linux a nested child's exec sees its immediate parent's RSS
+        # high-water. A fresh interpreter keeps pytest's peak out of the
+        # measured children and lets the large child use a fixed payload.
+        probe = """
+import subprocess
+import sys
 
-        job_footprint.begin(2)
-        job_footprint.bind(2)
-        _measured_child("pass")
-        b = job_footprint.take(2)
-        job_footprint.unbind()
+from precis.utils import job_footprint
 
-        assert a["ru_maxrss_mb"] is not None and a["ru_maxrss_mb"] > 300
-        assert b["ru_maxrss_mb"] is not None
-        assert b["ru_maxrss_mb"] < a["ru_maxrss_mb"] - 200
+peaks = []
+for job_id, code in enumerate(sys.argv[1:], start=1):
+    job_footprint.begin(job_id)
+    job_footprint.bind(job_id)
+    child = job_footprint.MeasuredPopen([sys.executable, "-c", code])
+    assert child.wait(timeout=60) == 0
+    peaks.append(job_footprint.take(job_id)["ru_maxrss_mb"])
+    job_footprint.unbind()
+
+large, small = peaks
+assert large is not None and large > 300, peaks
+assert small is not None and small < large - 200, peaks
+"""
+        fat_child = (
+            "b = bytearray(384 << 20)\nfor i in range(0, len(b), 4096): b[i] = 1"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe, fat_child, "pass"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=125,
+        )
+        assert result.returncode == 0, result.stderr
 
     def test_foreign_thread_fold_contributes_nothing(self) -> None:
         """A segment closed on a thread other than the one it baselined

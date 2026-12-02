@@ -4508,7 +4508,7 @@ class _Resp:
         return None
 
 
-def _write_mcp_json(tmp_path: Path) -> Path:
+def _write_mcp_json(tmp_path: Path, url: str = "http://127.0.0.1:8765/mcp") -> Path:
     """Plant the checkout's ``.mcp.json`` in the clone the submit will cut;
     returns the clone's path."""
     _plant(
@@ -4517,7 +4517,7 @@ def _write_mcp_json(tmp_path: Path) -> Path:
             {
                 "mcpServers": {
                     "precis": {
-                        "url": "http://127.0.0.1:8765/mcp",
+                        "url": url,
                         "bearerTokenEnvVar": "PRECIS_MCP_TOKEN",
                     }
                 }
@@ -4545,7 +4545,8 @@ def test_submit_preflights_the_mcp_with_the_session_bearer(
     registry = tmp_path / "slice-tokens"
     registry.mkdir()
     monkeypatch.setenv("PRECIS_MCP_SLICE_TOKEN_DIR", str(registry))
-    _write_mcp_json(tmp_path)
+    monkeypatch.setenv("PRECIS_MCP_HTTP_PORT", "9911")
+    _write_mcp_json(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT:-8765}/mcp")
     seen: list[Any] = []
 
     def fake_open(req: Any, timeout: float) -> _Resp:
@@ -4559,7 +4560,8 @@ def test_submit_preflights_the_mcp_with_the_session_bearer(
     assert handle is not None
     [(_argv, kw)] = seams["launch"]
     [req] = seen
-    assert req.full_url == "http://127.0.0.1:8765/mcp"
+    assert kw["env"]["PRECIS_MCP_HTTP_PORT"] == "9911"
+    assert req.full_url == "http://127.0.0.1:9911/mcp"
     assert req.get_header("Authorization") == f"Bearer {kw['env']['PRECIS_MCP_TOKEN']}"
     assert b'"initialize"' in req.data
 
@@ -4651,17 +4653,18 @@ def test_mcp_url_expands_the_default_when_the_var_is_unset(
     """gr829310: ``${VAR:-default}`` resolves like Claude Code does."""
     monkeypatch.delenv("PRECIS_MCP_HTTP_PORT", raising=False)
     _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT:-8765}/mcp")
-    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:8765/mcp"
+    assert run_slice._mcp_url(tmp_path, {}) == "http://127.0.0.1:8765/mcp"
 
 
-def test_mcp_url_uses_the_env_value_when_set(
+def test_mcp_url_uses_the_launch_env_value_when_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PRECIS_MCP_HTTP_PORT", "9911")
+    monkeypatch.setenv("PRECIS_MCP_HTTP_PORT", "9999")
+    env = {"PRECIS_MCP_HTTP_PORT": "9911"}
     _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT:-8765}/mcp")
-    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:9911/mcp"
+    assert run_slice._mcp_url(tmp_path, env) == "http://127.0.0.1:9911/mcp"
     _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT}/mcp")
-    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:9911/mcp"
+    assert run_slice._mcp_url(tmp_path, env) == "http://127.0.0.1:9911/mcp"
 
 
 def test_mcp_url_is_none_for_an_unset_var_without_a_default(
@@ -4669,19 +4672,19 @@ def test_mcp_url_is_none_for_an_unset_var_without_a_default(
 ) -> None:
     monkeypatch.delenv("PRECIS_MCP_HTTP_PORT", raising=False)
     _plant_mcp_url(tmp_path, "http://127.0.0.1:${PRECIS_MCP_HTTP_PORT}/mcp")
-    assert run_slice._mcp_url(tmp_path) is None
+    assert run_slice._mcp_url(tmp_path, {}) is None
 
 
 def test_mcp_url_leaves_a_plain_url_unchanged(tmp_path: Path) -> None:
     _plant_mcp_url(tmp_path, "http://127.0.0.1:8765/mcp")
-    assert run_slice._mcp_url(tmp_path) == "http://127.0.0.1:8765/mcp"
+    assert run_slice._mcp_url(tmp_path, {}) == "http://127.0.0.1:8765/mcp"
 
 
 def test_mcp_url_is_none_for_a_non_string_url(tmp_path: Path) -> None:
     (tmp_path / ".mcp.json").write_text(
         json.dumps({"mcpServers": {"precis": {"url": 8765}}}), encoding="utf-8"
     )
-    assert run_slice._mcp_url(tmp_path) is None
+    assert run_slice._mcp_url(tmp_path, {}) is None
 
 
 def test_submit_skips_the_preflight_without_a_precis_server(
@@ -14177,10 +14180,7 @@ def test_validation_preflight_skips_the_gate_without_a_token(
     """The preflight itself: no token returns before the prod head or the
     served revision is read; a token whose served sha is behind prod
     still waits."""
-    (tmp_path / ".mcp.json").write_text(
-        json.dumps({"mcpServers": {"precis": {"url": "http://127.0.0.1:8765/mcp"}}}),
-        encoding="utf-8",
-    )
+    url = "http://127.0.0.1:8765/mcp"
     consulted: list[str] = []
     prod_sha, served_sha = "a" * 40, "b" * 40
 
@@ -14196,10 +14196,10 @@ def test_validation_preflight_skips_the_gate_without_a_token(
     monkeypatch.setattr(run_slice, "_validation_mcp_sha", probe)
     monkeypatch.setattr(run_slice, "_git", lambda args, cwd: _proc(rc=1))
     for token in (None, ""):
-        run_slice._preflight_validation_mcp(object(), tmp_path, token)
+        run_slice._preflight_validation_mcp(object(), tmp_path, url, token)
     assert consulted == []
     with pytest.raises(run_slice._ValidationMcpWait, match=served_sha):
-        run_slice._preflight_validation_mcp(object(), tmp_path, "td42.tok")
+        run_slice._preflight_validation_mcp(object(), tmp_path, url, "td42.tok")
     assert consulted == ["prod head", "served sha"]
 
 

@@ -15,18 +15,16 @@ from failure-driven part shoves; the counters and translation distances
 describe attempted work, candidates discarded by keep-best included.
 Corridor retries inside a route call have their own progress events.
 
-The runtime registry below imports each built-in type into a
-:class:`JobTypeSpec`; third-party packages register job_types via the
-``precis.job_types`` entry-point group — failure isolation mirrors
-:func:`precis.dispatch._load_plugins`, one broken plugin must not
-brick the worker.
+Built-ins become :class:`JobTypeSpec` entries. Third-party ``precis.job_types``
+entry points use the failure isolation of :func:`precis.dispatch._load_plugins`.
 
-``reap_worktrees`` uses the host's reaper for eligibility and the grace
-re-check; its before/after inventories are reporting only.
+``reap_worktrees`` delegates eligibility and grace checks to the host reaper.
+Its before/after inventories are reporting only.
 
-Slice cleanup: :mod:`.run_slice`. Git-writable retry routing: :mod:`.plan_dispatch`.
-Cancellation resets use a separate job floor to preserve attempt budgets
-and land evidence.
+:mod:`.run_slice` owns cleanup and expands the MCP URL from the launch env.
+:mod:`.plan_dispatch` routes Git-writable retries. Cancellation floors preserve
+attempt budgets and land evidence. Side-effecting cancellations need a retry
+or rewrite answer on the rescue ask for that job.
 
 ``land_slice`` records failures before cleanup and replays checked targets
 before map changes can widen the deselect gate.
