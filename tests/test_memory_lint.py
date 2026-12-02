@@ -878,12 +878,15 @@ def test_graph_mode_stale_reads_the_manifest_date_not_the_export_mtime(
     # Give BSD date a reference clock one second later than the age scan.
     # A date-only format would inherit that second and round 40d down to 39d.
     epoch = int(now.timestamp())
+    # /usr/bin/date exists on GNU but not macOS (BSD lives at /bin/date);
+    # resolve the real binary before PATH gains the stub's directory.
+    real_date = shutil.which("date") or "/bin/date"
     date = tmp_path / "date"
     date.write_text(
         "#!/bin/sh\n"
         f'if [ "$*" = +%s ]; then printf "%s\\n" {epoch}; exit; fi\n'
-        f'if [ "$1 $2" = "-u -j" ]; then exec /usr/bin/date -r {epoch + 1} "$@"; fi\n'
-        'exec /usr/bin/date "$@"\n',
+        f'if [ "$1 $2" = "-u -j" ]; then exec {real_date} -r {epoch + 1} "$@"; fi\n'
+        f'exec {real_date} "$@"\n',
         encoding="utf-8",
     )
     date.chmod(0o755)
