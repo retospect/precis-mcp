@@ -64,7 +64,7 @@ def test_try_move_commit_matches_full_recompute_1000_moves() -> None:
     reason="31 s at run 42354225792 (me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
 )
 @pytest.mark.no_cov(
-    reason="the assert IS the wall clock: coverage-db traced the flow lane at 81/s under the 100/s floor (gr701510, run 43879167068) — tracer overhead plus -n4 contention, not a proxy regression; the trace-free nightly legs still run it and enforce both floors"
+    reason="the assert is thread CPU and the tracer burns it inside the measured loop: coverage-db traced the flow lane at 81/s under the 100/s floor (gr701510, run 43879167068) — tracer overhead, not a proxy regression; thread-CPU pricing (gr829662) drops sibling-worker contention, not the tracer's own per-call cost, so the trace-free nightly legs still run it and enforce both floors"
 )
 def test_proxy_throughput_floor_and_printed_rate() -> None:
     """Proxy evals/s on the 100-part synthetic, printed every run —
@@ -81,7 +81,14 @@ def test_proxy_throughput_floor_and_printed_rate() -> None:
     axis is what keeps refdes labels on their parts), ~220/s on
     instrumented Linux CI shards (coverage + typeguard), and a loaded
     shared CI runner measured 144/s in r141 — so 100 trips only on a
-    genuine ~2× regression, not on runner noise."""
+    genuine ~2× regression, not on runner noise.
+    The asserted rate is priced in thread CPU time, not wall time
+    (gr829662): check.yml fans every shard across ``-n auto`` workers, so
+    a contended macos-latest leg measured 94/s wall — under the floor —
+    on unchanged code. A preempted loop's thread clock does not accrue
+    while it sleeps, so sibling workers can't trip the assert; the wall
+    rate is still printed for the runner-load picture. A real slowdown
+    burns its own CPU and trips either clock."""
     from precis.pcb.topoplace.design import PRESETS
 
     d, _inst, _nets = synth_design(seed=0)
@@ -94,6 +101,7 @@ def test_proxy_throughput_floor_and_printed_rate() -> None:
         proxy = ProxyState(d, d.pose0, shares)
         rng = np.random.default_rng(1)  # identical move sequence per lane
         t0 = time.perf_counter()
+        c0 = time.thread_time()
         for _ in range(n_evals):
             p = int(movable[rng.integers(len(movable))])
             row = proxy.pose[p].copy()
@@ -103,8 +111,12 @@ def test_proxy_throughput_floor_and_printed_rate() -> None:
                 proxy.commit()
             else:
                 proxy.revert()
-        rate = n_evals / (time.perf_counter() - t0)
-        print(f"\nproxy throughput ({label}): {rate:.0f} evals/s (floor {floor:.0f})")
+        wall_rate = n_evals / (time.perf_counter() - t0)
+        rate = n_evals / (time.thread_time() - c0)
+        print(
+            f"\nproxy throughput ({label}): {rate:.0f} evals/s cpu"
+            f" ({wall_rate:.0f} wall, floor {floor:.0f})"
+        )
         assert rate >= floor
 
 
