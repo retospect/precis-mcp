@@ -1397,6 +1397,9 @@ timeout_method = "thread"
 # arrives via `git archive` — so it can't compute the diff). Relative paths
 # (src/precis/…) make one coverage.xml valid in both places.
 relative_files = true
+# core: pin the tracer. coverage's default can change with a coverage or
+# Python upgrade (sysmon omits hits under --cov-context=test, gr831476).
+core = "ctrace"
 
 [tool.coverage.report]
 # Defensive-only lines a diff-coverage gate must not force tests for.

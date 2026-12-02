@@ -247,8 +247,9 @@ workers at the observed peak of about 5.4 GB RSS each leave no headroom
 for PostgreSQL and the OS on the 16 GB runner. The job logs memory
 snapshots and test names to diagnose runner losses.
 
-The job uses coverage's default tracing core for `--cov-context=test`.
-Coverage 7.15.2's sysmon core can omit hits when a later test executes a
+The job pins coverage's `ctrace` tracing core (`core` in
+`[tool.coverage.run]`) for `--cov-context=test`, so an upgrade of coverage
+or Python cannot change it (gr831476). Coverage 7.15.2's sysmon core can omit hits when a later test executes a
 site already measured on the same worker. The job deselects `nightly` and
 `no_cov`. A timeout in the traced nightly cluster ends the coverage run
 because worker restart is off. The job measures eligible `slow` tests
