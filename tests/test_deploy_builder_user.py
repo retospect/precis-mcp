@@ -17,9 +17,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -1642,10 +1644,12 @@ def test_load_spike_docker_rows_stay_with_their_endpoint(tmp_path: Path) -> None
     home = tmp_path / "home"
     (home / ".colima").mkdir(parents=True)
     # A real socket for the `-S` check; bound at a short path and linked
-    # in because pytest tmp dirs can exceed the AF_UNIX limit.
+    # in because pytest tmp dirs can exceed the AF_UNIX limit (macOS
+    # tmp roots alone eat most of its 104 bytes).
+    sock_dir = Path(tempfile.mkdtemp(prefix="ds-", dir="/tmp"))
     listener = socket.socket(socket.AF_UNIX)
-    listener.bind(str(tmp_path / "d.sock"))
-    (home / ".colima" / "docker.sock").symlink_to(tmp_path / "d.sock")
+    listener.bind(str(sock_dir / "d.sock"))
+    (home / ".colima" / "docker.sock").symlink_to(sock_dir / "d.sock")
     preset_row = "aaaaaa000001 9.9% 10MiB / 1GiB 0B / 0B 0B / 0B 3"
     colima_row = "bbbbbb000002 1.0% 20MiB / 1GiB 0B / 0B 0B / 0B 4"
     docker = (
@@ -1658,6 +1662,7 @@ def test_load_spike_docker_rows_stay_with_their_endpoint(tmp_path: Path) -> None
         bundle = _spike_run(tmp_path, colima="exit 1", docker=docker)
     finally:
         listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
     # The preset attempt's row survives no misattribution to colima.
     assert (bundle / "docker_stats.txt").read_text(
         encoding="utf-8"
