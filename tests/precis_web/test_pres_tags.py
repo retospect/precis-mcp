@@ -186,7 +186,8 @@ def test_pres_tags_reject_closed_tags_without_changes(
     handler.tag(id=ref.id, add=["STATUS:done", "read-later"])
     before = store.tags_for(ref.id)
     app = create_app(
-        runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
 
     with TestClient(app) as real_client:
@@ -213,7 +214,8 @@ def test_pres_tags_add_and_remove_round_trip(
     other = store.get_ref(kind="pres", id=str(ref.id))
     assert other is not None
     app = create_app(
-        runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
 
     with TestClient(app) as real_client:

@@ -6,15 +6,9 @@ knobs: bind address, the corpus root for PDF streaming, the caller
 ``source`` stamped onto handler writes, and whether the HTTP Basic gate
 (:mod:`precis_web.auth`) is installed.
 
-**``auth_required`` has two different defaults on purpose.**
-:meth:`WebConfig.from_env` — the only path a served process takes —
-defaults it **True**: production is closed unless someone explicitly
-sets ``PRECIS_WEB_AUTH=off``. The bare dataclass default is **False**,
-because the ~20 in-process ``create_app(...)`` call sites in the test
-suite construct ``WebConfig()`` directly and are exercising routes, not
-the gate. ``tests/precis_web/test_auth.py`` pins
-``WebConfig.from_env().auth_required is True`` so the served default
-can't regress to open by accident.
+HTTP Basic auth defaults to enabled for both direct construction and
+:meth:`WebConfig.from_env`. An explicit opt-out is required for local
+development or tests that need to exercise routes without the gate.
 """
 
 from __future__ import annotations
@@ -74,9 +68,8 @@ class WebConfig:
     #: nobody claimed. See `me690624`.
     owner: str = "reto"
     #: Install the HTTP Basic gate (:mod:`precis_web.auth`) in front of
-    #: every route and mount. See the module docstring for why this is
-    #: False here and True out of :meth:`from_env`.
-    auth_required: bool = False
+    #: every route and mount by default.
+    auth_required: bool = True
     #: Directory holding published podcast episodes (audio + JSON sidecars).
     #: ``None`` → the ``/podcast`` feed is empty/disabled. Set via
     #: ``PRECIS_PODCAST_DIR``. See :mod:`precis_web.podcast`.

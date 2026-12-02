@@ -33,7 +33,10 @@ def real_client(runtime_with_store) -> TestClient:
     FakeStore ``client`` fixture) — needed to seed a real
     ``meta.assembled_context`` and prove the panel's SQL finds it."""
     return TestClient(
-        create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+        create_app(
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=None),
+        )
     )
 
 

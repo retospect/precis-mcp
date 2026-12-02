@@ -65,7 +65,7 @@ def client(tmp_path: Path) -> TestClient:
     return TestClient(
         create_app(
             runtime=FakeRuntime(SmartDraftFakeStore()),
-            web_config=WebConfig(corpus_dir=tmp_path),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

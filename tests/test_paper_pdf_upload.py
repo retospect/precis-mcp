@@ -571,7 +571,10 @@ def test_replace_pdf_web_to_corpus_end_to_end(
 
     # ── leg 1: the web upload ──────────────────────────────────────────
     client = TestClient(
-        create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=corpus))
+        create_app(
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=corpus),
+        )
     )
     resp = client.post(
         f"/papers/{ref_id}/replace-pdf",
@@ -802,7 +805,7 @@ def test_replace_pdf_reupload_after_failed_pull_not_deduped(
     client = TestClient(
         create_app(
             runtime=runtime_with_store,
-            web_config=WebConfig(corpus_dir=tmp_path / "corpus"),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path / "corpus"),
         )
     )
     files = {"file": ("paper.pdf", _PDF, "application/pdf")}

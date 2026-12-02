@@ -366,7 +366,9 @@ def test_structure_detail_route_renders_paper_provenance(store):
     )
 
     rt = FakeRuntime(store)
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=None)
+    )
     client = TestClient(app)
     resp = client.get("/structure/sqlprov_web_pd")
     assert resp.status_code == 200
@@ -383,7 +385,9 @@ def test_structure_refs_detail_route_redirects_to_viewer(store):
     ref = resolve_live_slug_ref(store, kind="structure", id="sql_redir_pd")
 
     rt = FakeRuntime(store)
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=None)
+    )
     client = TestClient(app)
     resp = client.get(f"/refs/structure/{ref.id}", follow_redirects=False)
     assert resp.status_code == 303

@@ -118,7 +118,9 @@ def runtime(repo: Path) -> PrecisRuntime:
 
 @pytest.fixture
 def client(runtime: PrecisRuntime) -> TestClient:
-    app = create_app(runtime=runtime, web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=runtime, web_config=WebConfig(auth_required=False, corpus_dir=None)
+    )
     return TestClient(app)
 
 

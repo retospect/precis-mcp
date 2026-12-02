@@ -83,7 +83,8 @@ class MetaFakeStore(SmartDraftFakeStore):
 @pytest.fixture
 def meta_client(tmp_path) -> TestClient:
     app = create_app(
-        runtime=FakeRuntime(MetaFakeStore()), web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=FakeRuntime(MetaFakeStore()),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -134,7 +135,7 @@ def test_a_long_relation_reaches_the_html_in_full(tmp_path) -> None:
     client = TestClient(
         create_app(
             runtime=FakeRuntime(ManyConnStore()),
-            web_config=WebConfig(corpus_dir=tmp_path),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     html = client.get("/smartdraft/sdt").text
@@ -178,7 +179,7 @@ def test_a_draft_with_no_meta_still_renders(tmp_path) -> None:
     client = TestClient(
         create_app(
             runtime=FakeRuntime(SmartDraftFakeStore()),
-            web_config=WebConfig(corpus_dir=tmp_path),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     resp = client.get("/smartdraft/sdt")
@@ -190,7 +191,9 @@ def test_a_draft_with_no_meta_still_renders(tmp_path) -> None:
 def test_rename_writes_through_and_answers_json(tmp_path) -> None:
     rt = FakeRuntime(MetaFakeStore())
     client = TestClient(
-        create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+        create_app(
+            runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+        )
     )
     resp = client.post("/drafts/sdt/title", data={"title": "  A new name  "})
     assert resp.status_code == 200
@@ -219,7 +222,8 @@ def test_rename_is_rejected_blank(tmp_path) -> None:
     store.set_draft_title = fake_set  # type: ignore[method-assign]
     client = TestClient(
         create_app(
-            runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=FakeRuntime(store),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     resp = client.post("/drafts/sdt/title", data={"title": "   "})
@@ -243,7 +247,9 @@ def test_a_draft_deleted_mid_rename_is_404_not_500(tmp_path) -> None:
 
     store.get_ref = vanishing_get_ref  # type: ignore[method-assign]
     client = TestClient(
-        create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+        create_app(
+            runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+        )
     )
     resp = client.post("/drafts/sdt/title", data={"title": "Renamed"})
     assert resp.status_code == 404
@@ -263,7 +269,8 @@ def test_rename_drops_the_node_cache(monkeypatch, tmp_path) -> None:
     store.set_draft_title = lambda ref_id, title, *, source=None: ("old", True)  # type: ignore[method-assign]
     client = TestClient(
         create_app(
-            runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=FakeRuntime(store),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     client.post("/drafts/sdt/title", data={"title": "Renamed"})

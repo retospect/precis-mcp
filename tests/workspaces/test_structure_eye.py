@@ -216,7 +216,10 @@ def test_route_focus_handle_reaches_dispatch(
     from precis_web.config import WebConfig
 
     client = TestClient(
-        create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+        create_app(
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=None),
+        )
     )
     page = client.get(f"/eye/{SLUG}~p%23aC12", params={"extent": "fisheye"})
     assert page.status_code == 200, page.text[:400]

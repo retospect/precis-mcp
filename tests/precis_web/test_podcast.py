@@ -12,7 +12,9 @@ from precis_web.config import WebConfig
 
 
 def _client(runtime, podcast_dir, base_url="https://host.tailnet.ts.net"):
-    cfg = WebConfig(podcast_dir=podcast_dir, podcast_base_url=base_url)
+    cfg = WebConfig(
+        auth_required=False, podcast_dir=podcast_dir, podcast_base_url=base_url
+    )
     return TestClient(create_app(runtime=runtime, web_config=cfg))
 
 
@@ -59,7 +61,7 @@ def test_unknown_episode_404(runtime, tmp_path):
 
 
 def test_no_podcast_dir_empty_feed(runtime, tmp_path):
-    cfg = WebConfig(podcast_dir=None)
+    cfg = WebConfig(auth_required=False, podcast_dir=None)
     client = TestClient(create_app(runtime=runtime, web_config=cfg))
     r = client.get("/podcast/feed.xml")
     assert r.status_code == 200

@@ -354,7 +354,7 @@ def test_unknown_sort_refused_on_both_surfaces(
     client = TestClient(
         create_app(
             runtime=runtime_with_store,
-            web_config=WebConfig(corpus_dir=tmp_path),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     for url in ("/gripes?sort=bogus", "/gripes/rows?status=open&sort=bogus"):

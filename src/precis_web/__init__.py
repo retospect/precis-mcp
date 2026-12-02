@@ -65,7 +65,9 @@ Presented 401s log login + peer; ``FailureTracker`` locks a (login, address)
 pair after 10 failures in 15 min, an address after 50, a login after 100
 (429 + ``Retry-After``, before scrypt); success clears the pair. Outermost ``security_headers.py``
 allows same-origin framing: the UI embeds its own PDF.js viewer;
-``PRECIS_WEB_AUTH=off`` is local-dev only. ``/account`` handles password,
+Auth defaults to on for environment and explicit app configurations.
+An opt-out such as ``PRECIS_WEB_AUTH=off`` is local-dev only and logs a startup
+warning. ``/account`` handles password,
 profile (ORCID attributed by local nanopubs), sign-out and podcast URL. The
 row stores only the podcast token digest, so the vault is the other source.
 Sign-out sends a fresh 401 (evicting cached Basic credentials) and

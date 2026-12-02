@@ -35,7 +35,10 @@ def test_tag_suggest_treats_percent_literally(store) -> None:
     store.add_tag(ref.id, Tag.open("pct%tag"), pos=0)
     store.add_tag(ref.id, Tag.open("tXt-plain"), pos=0)
 
-    app = create_app(runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=FakeRuntime(store),
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     client = TestClient(app)
 
     resp = client.get(f"/smartdraft/{ref.id}/tag-suggest", params={"q": "t%t"})
@@ -60,7 +63,10 @@ def test_sd_state_render_version_moves_on_edit(store) -> None:
     ref, head = store.drafts.create_draft(
         name="sql-sdv", title="v draft", project_ref_id=proj
     )
-    app = create_app(runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=FakeRuntime(store),
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     client = TestClient(app)
 
     v1 = _sd_state(client.get("/smartdraft/sql-sdv").text)["v"]

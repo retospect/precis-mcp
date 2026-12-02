@@ -56,7 +56,10 @@ def paper_pdf(runtime: FakeRuntime, tmp_path):
 
 def _client(runtime: FakeRuntime, tmp_path) -> TestClient:
     return TestClient(
-        create_app(runtime=runtime, web_config=WebConfig(corpus_dir=tmp_path))
+        create_app(
+            runtime=runtime,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
+        )
     )
 
 

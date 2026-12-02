@@ -35,7 +35,8 @@ _MIXED = "(111):H+O:1,1"
 def scan_client(runtime_with_store, tmp_path) -> TestClient:
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

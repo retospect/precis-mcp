@@ -143,9 +143,6 @@ def create_app(
     # anything added later. Added AFTER gzip so it is the OUTERMOST layer
     # (Starlette applies middleware in reverse): an unauthenticated
     # request is rejected before any handler or compressor touches it.
-    # Off only when PRECIS_WEB_AUTH explicitly says so; see
-    # WebConfig.auth_required for why the dataclass default differs from
-    # the from_env default.
     if cfg.auth_required:
         from precis_web.auth import BasicAuthMiddleware, SessionTokens
 

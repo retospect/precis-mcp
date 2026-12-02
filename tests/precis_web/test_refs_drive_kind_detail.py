@@ -30,7 +30,8 @@ from precis_web.routes.refs import _CONSOLIDATED_KINDS
 def kind_client(runtime_with_store, tmp_path) -> TestClient:
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

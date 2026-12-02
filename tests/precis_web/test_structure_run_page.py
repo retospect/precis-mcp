@@ -75,7 +75,10 @@ def _seed(store, slug: str, **kw):
 
 
 def _client(store) -> TestClient:
-    app = create_app(runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=FakeRuntime(store),
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     return TestClient(app)
 
 

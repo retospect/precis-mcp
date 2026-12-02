@@ -81,7 +81,8 @@ def test_pres_delete_and_undelete_round_trip(
         "drive-numeric": f"/drive/item/pres/{ref.id}/delete",
     }
     app = create_app(
-        runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     with TestClient(app) as client:
         deleted = client.post(paths[entry], follow_redirects=False)

@@ -358,7 +358,10 @@ def draft_runtime() -> FakeRuntime:
 
 @pytest.fixture
 def draft_client(draft_runtime: FakeRuntime, tmp_path) -> TestClient:
-    app = create_app(runtime=draft_runtime, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=draft_runtime,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
+    )
     return TestClient(app)
 
 
@@ -748,7 +751,10 @@ def list_runtime() -> FakeRuntime:
 
 @pytest.fixture
 def list_client(list_runtime: FakeRuntime, tmp_path) -> TestClient:
-    app = create_app(runtime=list_runtime, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=list_runtime,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
+    )
     return TestClient(app)
 
 
@@ -999,7 +1005,9 @@ def test_export_pdf_falls_back_to_draft_ref_when_no_project(tmp_path) -> None:
     """A project-less draft must still export — the job anchors on the draft
     ref (a valid JOB_PARENT_KINDS member), not hard-400."""
     runtime = FakeRuntime(_NoProjectStore())
-    app = create_app(runtime=runtime, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=runtime, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     r = TestClient(app).post("/drafts/nt/export.pdf", follow_redirects=False)
     assert r.status_code == 303
     verb, args = runtime.calls[-1]
@@ -1928,7 +1936,9 @@ def test_remarkable_send_falls_back_to_draft_ref_when_no_project(
     draft-ref fallback as export. (Signed in + paired so the gate opens.)"""
     _arm_paired_device(monkeypatch)
     runtime = FakeRuntime(_NoProjectStore())
-    app = create_app(runtime=runtime, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=runtime, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     r = TestClient(app).post("/drafts/nt/remarkable", follow_redirects=False)
     assert r.status_code == 303
     verb, args = runtime.calls[-1]
@@ -2117,7 +2127,9 @@ class WsFakeStore(DraftFakeStore):
 
 def _ws_client(tmp_path):
     rt = FakeRuntime(WsFakeStore())
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     return rt, TestClient(app)
 
 
@@ -2469,7 +2481,9 @@ def test_request_ws_concurrent_identical_posts_mint_once(
     second returns its result as a dedup (a direct call to the route —
     the ``_REQUEST_INFLIGHT`` slot is the thing under test)."""
     rt = FakeRuntime(WsFakeStore())
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     dispatched = 0
 
     async def slow_dispatch(request, verb, args, **_kw):
@@ -2531,7 +2545,8 @@ def test_request_ws_mints_one_anchored_todo_under_project(
         name="reqws-mint", title="mint draft", project_ref_id=proj
     )
     app = create_app(
-        runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     client = TestClient(app)
 
@@ -2563,7 +2578,8 @@ def test_request_ws_second_identical_post_returns_the_same_todo(
         name="reqws-dup", title="dup draft", project_ref_id=proj
     )
     app = create_app(
-        runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     client = TestClient(app)
     payload = {"text": "where is the tether", "anchor": head.dc}
@@ -2595,7 +2611,9 @@ class AroundFakeStore(WsFakeStore):
 
 def _around_client(tmp_path):
     rt = FakeRuntime(AroundFakeStore())
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     return rt, TestClient(app)
 
 
@@ -2710,7 +2728,9 @@ class ReviewFakeStore(WsFakeStore):
 
 def _review_client(tmp_path):
     rt = FakeRuntime(ReviewFakeStore())
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     return rt, TestClient(app)
 
 
@@ -2925,7 +2945,9 @@ def test_human_review_post_stale_matches_get(tmp_path) -> None:
 
     store = ChurnFakeStore(0.5)
     rt = FakeRuntime(store)
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     client = TestClient(app)
     store.record_review(2, "human")  # dirty 'old' row already in place
     store.record_review(1, "human")  # the dc1 heading, same dirty row
@@ -2990,7 +3012,9 @@ class RollupFakeStore(ReviewFakeStore):
 
 def _rollup_client(tmp_path):
     rt = FakeRuntime(RollupFakeStore())
-    app = create_app(runtime=rt, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=rt, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     return rt, TestClient(app)
 
 
@@ -3743,7 +3767,8 @@ def test_review_route_missing_draft_404(tmp_path) -> None:
 def convert_client(runtime_with_store, tmp_path) -> TestClient:
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

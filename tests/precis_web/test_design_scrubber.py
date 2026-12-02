@@ -106,7 +106,10 @@ def _seed_structure(store: Any, slug: str = "pd_scrub") -> int:
 
 
 def _structure_client(store: Any) -> TestClient:
-    app = create_app(runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=FakeRuntime(store),
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     return TestClient(app)
 
 
@@ -237,7 +240,8 @@ _CAP_OPS: list[dict[str, Any]] = [
 def se_client(store, runtime_with_store, tmp_path) -> TestClient:
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

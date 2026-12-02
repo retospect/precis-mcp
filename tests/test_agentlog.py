@@ -488,7 +488,7 @@ def test_web_list_and_detail_render(draft: DraftHandler, hub: Hub) -> None:
 
     app = create_app(
         runtime=types.SimpleNamespace(store=hub.live_store),
-        web_config=WebConfig(corpus_dir=None),
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
     )
     with TestClient(app) as client:
         r1 = client.get("/agentlogs")

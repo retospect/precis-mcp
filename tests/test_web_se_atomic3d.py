@@ -43,7 +43,8 @@ def atomic3d_client(store, runtime_with_store, tmp_path) -> TestClient:
     _apply_migrations(store, _SE_MIGRATIONS)
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

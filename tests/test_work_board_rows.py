@@ -32,7 +32,8 @@ def handler(hub: Hub) -> TodoHandler:
 @pytest.fixture
 def client(runtime_with_store: Any, tmp_path: Path) -> TestClient:
     app = create_app(
-        runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 

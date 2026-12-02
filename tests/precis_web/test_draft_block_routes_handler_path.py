@@ -24,7 +24,10 @@ from precis_web.config import WebConfig
 
 
 def _client(runtime_with_store: Any) -> TestClient:
-    app = create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     return TestClient(app, raise_server_exceptions=False)
 
 

@@ -71,7 +71,10 @@ def test_merge_prev_route_stale_base_sha_returns_409(
 
     monkeypatch.setattr(DraftStore, "reading_order", _racing_reading_order)
 
-    app = create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     client = TestClient(app)
     resp = client.post(f"/drafts/mp1/block/{p2}/merge-prev", data={"text": "world"})
 
@@ -87,7 +90,10 @@ def test_merge_prev_route_stale_base_sha_returns_409(
 def test_merge_prev_route_happy_path(runtime_with_store, store) -> None:
     _, p1, p2 = _seed(store, "mp2")
 
-    app = create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+    app = create_app(
+        runtime=runtime_with_store,
+        web_config=WebConfig(auth_required=False, corpus_dir=None),
+    )
     client = TestClient(app)
     resp = client.post(f"/drafts/mp2/block/{p2}/merge-prev", data={"text": "world"})
 

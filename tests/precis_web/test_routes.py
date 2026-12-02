@@ -3054,7 +3054,9 @@ def test_paper_edit_slug_rename_timeout_surfaces_error(
 
     monkeypatch.setattr(papers_routes, "_resolve_pdf", wedged_probe)
     monkeypatch.setattr(papers_routes, "_RENAME_SLUG_TIMEOUT_S", 0.05)
-    app = create_app(runtime=runtime, web_config=WebConfig(corpus_dir=tmp_path))
+    app = create_app(
+        runtime=runtime, web_config=WebConfig(auth_required=False, corpus_dir=tmp_path)
+    )
     with TestClient(app) as client:
         resp = client.post(
             "/papers/10/edit",
@@ -3507,7 +3509,7 @@ def test_pdf_resolves_from_second_corpus_root(runtime, tmp_path) -> None:
     pdf = good / "s" / "smith2024.pdf"
     pdf.parent.mkdir(parents=True)
     pdf.write_bytes(b"%PDF-1.4 fake")
-    cfg = WebConfig(corpus_dir=bad, extra_corpus_dirs=(good,))
+    cfg = WebConfig(auth_required=False, corpus_dir=bad, extra_corpus_dirs=(good,))
     c = TestClient(create_app(runtime=runtime, web_config=cfg))
     resp = c.get("/papers/10/pdf")
     assert resp.status_code == 200
@@ -3522,7 +3524,7 @@ def test_paper_detail_lists_all_searched_roots(runtime, tmp_path) -> None:
 
     bad1 = tmp_path / "shared"
     bad2 = tmp_path / "nas"
-    cfg = WebConfig(corpus_dir=bad1, extra_corpus_dirs=(bad2,))
+    cfg = WebConfig(auth_required=False, corpus_dir=bad1, extra_corpus_dirs=(bad2,))
     c = TestClient(create_app(runtime=runtime, web_config=cfg))
     resp = c.get("/papers/10")
     assert resp.status_code == 200
@@ -4316,7 +4318,9 @@ def test_todo_pdf_route_serves_and_rejects(runtime, tmp_path) -> None:
     ws = tmp_path / "projects" / "demo"
     ws.mkdir(parents=True)
     (ws / "main.pdf").write_bytes(b"%PDF-1.4 demo")
-    app = create_app(runtime=runtime, web_config=WebConfig(precis_root=tmp_path))
+    app = create_app(
+        runtime=runtime, web_config=WebConfig(auth_required=False, precis_root=tmp_path)
+    )
     client = TestClient(app)
 
     served = client.get("/todo/1/pdf")

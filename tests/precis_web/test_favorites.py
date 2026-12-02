@@ -54,7 +54,7 @@ class _AsUser:
 
 
 def _client_as(runtime: FakeRuntime, login: str, tmp_path) -> TestClient:
-    cfg = WebConfig(corpus_dir=tmp_path)
+    cfg = WebConfig(auth_required=False, corpus_dir=tmp_path)
     app = _AsUser(create_app(runtime=runtime, web_config=cfg), _user(login))
     return TestClient(app)
 

@@ -1648,6 +1648,6 @@ def runtime() -> FakeRuntime:
 
 @pytest.fixture
 def client(runtime: FakeRuntime, tmp_path) -> TestClient:
-    cfg = WebConfig(corpus_dir=tmp_path)
+    cfg = WebConfig(auth_required=False, corpus_dir=tmp_path)
     app = create_app(runtime=runtime, web_config=cfg)
     return TestClient(app)

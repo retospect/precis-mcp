@@ -53,7 +53,8 @@ def test_pcb_svg_routes_404(client: TestClient) -> None:
 def pcb_client(runtime_with_store, tmp_path) -> TestClient:
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

@@ -229,7 +229,7 @@ def test_retired_gripe_refuses_web_mutations(
     real_client = TestClient(
         create_app(
             runtime=runtime_with_store,
-            web_config=WebConfig(corpus_dir=tmp_path),
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     attempts = [

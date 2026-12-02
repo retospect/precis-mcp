@@ -85,7 +85,8 @@ def _sweep() -> dict[str, Any]:
 def pb_client(runtime_with_store, tmp_path) -> TestClient:
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 
@@ -1470,7 +1471,8 @@ def test_pourbaix_quest_page_cold_render_bound(
     qid, _ = _many_surface_quest(runtime_with_store, 239)
     client = TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     import time

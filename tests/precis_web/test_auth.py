@@ -13,6 +13,7 @@ test lands on reads for the signed-in account's key-memory pointer.
 from __future__ import annotations
 
 import base64
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -126,13 +127,10 @@ def _no_ambient_pepper(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 # ── the served default ───────────────────────────────────────────────
 
 
-def test_from_env_defaults_to_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one that matters: a served process with no auth env var is
-    authenticated. The bare-dataclass default is False for the test
-    suite's benefit and must never become the served default."""
+def test_web_config_defaults_to_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PRECIS_WEB_AUTH", raising=False)
     assert WebConfig.from_env().auth_required is True
-    assert WebConfig().auth_required is False
+    assert WebConfig().auth_required is True
 
 
 @pytest.mark.parametrize("value", ["off", "0", "no", "false", "OFF"])
@@ -151,7 +149,12 @@ def test_typo_leaves_the_door_locked(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_no_credentials_challenges() -> None:
     rec = hash_password("pw")
-    client = _client(FakeUserStore(user=_user(), record=rec))
+    client = TestClient(
+        create_app(
+            runtime=SimpleNamespace(store=FakeUserStore(user=_user(), record=rec)),
+            web_config=WebConfig(),
+        )
+    )
     resp = client.get("/drive", follow_redirects=False)
     assert resp.status_code == 401
     assert resp.headers["www-authenticate"].startswith("Basic realm=")
@@ -323,10 +326,18 @@ def test_a_cli_disable_locks_out_the_cached_credential() -> None:
     )
 
 
-def test_auth_off_serves_open() -> None:
+def test_auth_off_serves_open_and_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("PRECIS_WEB_AUTH", "off")
     app = create_app(
         runtime=SimpleNamespace(store=FakeUserStore()),
-        web_config=WebConfig(corpus_dir=None, auth_required=False),
+    )
+    assert any(
+        record.name == "precis_web.app"
+        and record.levelno == logging.WARNING
+        and "HTTP auth DISABLED" in record.message
+        for record in caplog.records
     )
     assert TestClient(app).get("/", follow_redirects=False).status_code in (
         302,

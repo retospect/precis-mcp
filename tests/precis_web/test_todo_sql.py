@@ -104,7 +104,8 @@ def test_focus_page_renders_the_todo_body(
 
     client = TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
     todo = store.insert_ref(kind="todo", slug=None, title="decide the picks", meta={})
@@ -138,7 +139,8 @@ def _todo_app(store: Any, runtime_with_store: Any, tmp_path: Any) -> Any:
 
     return TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     )
 

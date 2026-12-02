@@ -733,7 +733,10 @@ def test_viewer_ray_pointer(store: Store, runtime_with_store: Any) -> None:
         ops=[{"op": "ray", "name": "up", "direction": [0, 0, 1], "length": 8}],
     )
     client = TestClient(
-        create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+        create_app(
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=None),
+        )
     )
     page = client.get("/structure/bz-view2r", params={"ray": "up"})
     assert page.status_code == 200, page.text[:400]

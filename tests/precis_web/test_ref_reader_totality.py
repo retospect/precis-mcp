@@ -57,7 +57,10 @@ def test_registered_and_drive_kinds_have_readers(store, tmp_path):
     hub = boot(store=store, precis_root=tmp_path)
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
     with TestClient(
-        create_app(runtime=runtime, web_config=WebConfig(corpus_dir=tmp_path))
+        create_app(
+            runtime=runtime,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
+        )
     ) as client:
         inventory = KindInputs()
         inventory.feed(client.get("/drive").text)
@@ -239,7 +242,8 @@ def test_orcid_includes_inverse_authorship_and_omits_retired_papers(
     store.retire_ref(retired.id)
     with TestClient(
         create_app(
-            runtime=runtime_with_store, web_config=WebConfig(corpus_dir=tmp_path)
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
         )
     ) as client:
         response = client.get(f"/refs/orcid/{author.id}")

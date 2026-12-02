@@ -231,7 +231,10 @@ def test_categorizers_progress_fragment_renders(client: TestClient) -> None:
 @pytest.fixture
 def real_client(runtime_with_store) -> TestClient:
     return TestClient(
-        create_app(runtime=runtime_with_store, web_config=WebConfig(corpus_dir=None))
+        create_app(
+            runtime=runtime_with_store,
+            web_config=WebConfig(auth_required=False, corpus_dir=None),
+        )
     )
 
 

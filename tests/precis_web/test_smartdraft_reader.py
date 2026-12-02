@@ -302,7 +302,8 @@ def smartdraft_runtime() -> FakeRuntime:
 @pytest.fixture
 def smartdraft_client(smartdraft_runtime: FakeRuntime, tmp_path) -> TestClient:
     app = create_app(
-        runtime=smartdraft_runtime, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=smartdraft_runtime,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -372,7 +373,8 @@ def review_matrix_runtime() -> FakeRuntime:
 @pytest.fixture
 def review_matrix_client(review_matrix_runtime: FakeRuntime, tmp_path) -> TestClient:
     app = create_app(
-        runtime=review_matrix_runtime, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=review_matrix_runtime,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -402,7 +404,7 @@ class BigDraftFakeStore(SmartDraftFakeStore):
 def big_draft_client(tmp_path) -> TestClient:
     app = create_app(
         runtime=FakeRuntime(BigDraftFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -435,7 +437,7 @@ class BigFigDraftFakeStore(BigDraftFakeStore):
 def big_fig_client(tmp_path) -> TestClient:
     app = create_app(
         runtime=FakeRuntime(BigFigDraftFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -504,7 +506,8 @@ def test_smartdraft_full_doc_review_payload_skips_skel_placeholders(
 
     monkeypatch.setattr(smartdraft_mod, "cite_integrity_ok", counting)
     app = create_app(
-        runtime=FakeRuntime(store), web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=FakeRuntime(store),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     client = TestClient(app)
     r = client.get("/smartdraft/sdt?relevance=0&focus=dc1")
@@ -799,7 +802,8 @@ def authoring_on_runtime() -> FakeRuntime:
 @pytest.fixture
 def authoring_on_client(authoring_on_runtime: FakeRuntime, tmp_path) -> TestClient:
     app = create_app(
-        runtime=authoring_on_runtime, web_config=WebConfig(corpus_dir=tmp_path)
+        runtime=authoring_on_runtime,
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -1077,7 +1081,7 @@ class ClaimTrustFakeStore(SmartDraftFakeStore):
 def claim_trust_client(tmp_path) -> TestClient:
     app = create_app(
         runtime=FakeRuntime(ClaimTrustFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -1211,7 +1215,7 @@ class AllHumanReviewedFakeStore(SmartDraftFakeStore):
 def test_smartdraft_toolbar_badge_reads_review_complete(tmp_path) -> None:
     app = create_app(
         runtime=FakeRuntime(AllHumanReviewedFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     client = TestClient(app)
     r = client.get("/smartdraft/sdt")
@@ -2385,7 +2389,7 @@ class AuthoredFakeStore(SmartDraftFakeStore):
 def authored_client(tmp_path) -> TestClient:
     app = create_app(
         runtime=FakeRuntime(AuthoredFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -2554,7 +2558,7 @@ class ListDraftFakeStore(SmartDraftFakeStore):
 def list_draft_client(tmp_path) -> TestClient:
     app = create_app(
         runtime=FakeRuntime(ListDraftFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 
@@ -2667,7 +2671,7 @@ class ListSkelDraftFakeStore(SmartDraftFakeStore):
 def list_skel_client(tmp_path) -> TestClient:
     app = create_app(
         runtime=FakeRuntime(ListSkelDraftFakeStore()),
-        web_config=WebConfig(corpus_dir=tmp_path),
+        web_config=WebConfig(auth_required=False, corpus_dir=tmp_path),
     )
     return TestClient(app)
 

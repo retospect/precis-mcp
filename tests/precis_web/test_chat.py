@@ -446,7 +446,9 @@ _HX = {"HX-Request": "true"}
 
 
 def _ask_client(runtime: Mock | FakeRuntime, abbrev: str = "owner") -> TestClient:
-    app = create_app(runtime=runtime, web_config=WebConfig(owner="owner"))
+    app = create_app(
+        runtime=runtime, web_config=WebConfig(auth_required=False, owner="owner")
+    )
 
     async def with_user(scope: Scope, receive: Receive, send: Send) -> None:
         scope.setdefault("state", {})["web_user"] = WebUser(
