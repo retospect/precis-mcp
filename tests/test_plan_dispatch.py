@@ -18644,11 +18644,15 @@ def test_followup_verdict_still_rejects_stray_tail_prose() -> None:
 
 
 @pytest.mark.parametrize("quote", ["", "`"])
-def test_preland_approval_passes_followups_to_land(store: Store, quote: str) -> None:
+@pytest.mark.parametrize("sha_length", [7, 40], ids=["short", "full"])
+def test_preland_approval_passes_followups_to_land(
+    store: Store, quote: str, sha_length: int
+) -> None:
     head = "a1" * 20
     mint = _reviewed_pending(
         store,
-        f"handoff: review: LAND WITH FOLLOW-UPS — verified head {quote}{head}{quote} "
+        "handoff: review: LAND WITH FOLLOW-UPS — "
+        f"verified head {quote}{head[:sha_length]}{quote} "
         "(read-only, tests not run)\n"
         "follow-up F1: Handle empty rows\nfollow-up F2: Cover concurrent inserts",
         head=head,
@@ -18664,6 +18668,25 @@ def test_preland_approval_passes_followups_to_land(store: Store, quote: str) -> 
         "Handle empty rows": "",
         "Cover concurrent inserts": "",
     }
+
+
+@pytest.mark.parametrize(
+    "sha",
+    [
+        pytest.param("`a1a1a1a", id="opening-backtick-only"),
+        pytest.param("a1a1a1a`", id="closing-backtick-only"),
+        pytest.param("**a1a1a1a**", id="bold"),
+        pytest.param('"a1a1a1a"', id="quoted"),
+    ],
+)
+def test_preland_approval_rejects_malformed_head(sha: str) -> None:
+    assert (
+        pd.parse_verdict(
+            f"review: LAND WITH FOLLOW-UPS — verified head {sha}\n"
+            "follow-up F1: Handle empty rows"
+        )
+        is None
+    )
 
 
 def test_fix_hands_back_all_findings_and_accepts_only_followup_declines(
