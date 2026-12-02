@@ -2313,7 +2313,6 @@ class LinksMixin:
         src_pos: int | None = None,
         dst_pos: int | None = None,
         conn: Connection | None = None,
-        generated_mention_only: bool = False,
     ) -> int:
         """Remove links matching ``(src, dst, [chunk pair, [relation]])``.
 
@@ -2352,8 +2351,6 @@ class LinksMixin:
             if relation is not None:
                 clauses.append("relation = %s")
                 params.append(relation)
-            if generated_mention_only:
-                clauses.append("meta->>'auto' = 'mention'")
             # RETURNING feeds the ``considered`` withdrawal stamp: an
             # explicit door delete marks the pair's judgments withdrawn
             # (review td662210) — unlike a chunk-cascade edge loss, which
