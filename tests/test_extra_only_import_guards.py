@@ -226,11 +226,10 @@ def test_test_modules_guard_their_extra_only_imports() -> None:
     )
 
 
-#: AST parses one run of both walks may cost (gr839069). The prefilter cut
-#: the walks from 5,030 parses (every src/ and tests/ file) to 232 when the
-#: budget was set; the cap leaves headroom for tree growth, while any
-#: prefilter bypass jumps straight past 5,000.
-_PARSE_BUDGET = 500
+#: At introduction the prefilter parsed 232 of 5,030 files (under 5%).
+#: Allow 10% of the current walk to give normal growth room while still
+#: requiring the prefilter to skip most files (gr839069, gr840900).
+_PARSE_BUDGET_DIVISOR = 10
 
 
 def test_the_walk_stays_within_its_parse_budget(
@@ -238,6 +237,10 @@ def test_the_walk_stays_within_its_parse_budget(
 ) -> None:
     """Pin the prefilter's AST-work cut so a regression reds here, not as a
     flaky worker kill on the slowest CI runner."""
+    file_count = sum(1 for _ in _SRC.rglob("*.py")) + sum(
+        1 for path in _TESTS.rglob("test_*.py") if path.name not in _EXEMPT
+    )
+    budget = file_count // _PARSE_BUDGET_DIVISOR
     parses = 0
     real_parse = ast.parse
 
@@ -248,8 +251,8 @@ def test_the_walk_stays_within_its_parse_budget(
 
     monkeypatch.setattr(ast, "parse", counting_parse)
     _unguarded_extra_only_imports()
-    assert parses <= _PARSE_BUDGET, (
-        f"the extra-only walks parsed {parses} files (budget {_PARSE_BUDGET})"
+    assert parses <= budget, (
+        f"the extra-only walks parsed {parses} of {file_count} files (budget {budget})"
         " — the prefilter is bypassed or the mention set exploded; every"
         " parsed file is AST work on the slowest CI runner"
     )
