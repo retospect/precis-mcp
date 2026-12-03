@@ -76,10 +76,99 @@ def test_apply_creates_all_tables(fresh_db: str) -> None:
 
 
 def test_identifier_alias_ddl_can_be_reapplied(fresh_db: str) -> None:
+    # gr836218: the reapply must leave the identifier-alias schema fully
+    # present and enforced, not merely not-error — the tables, the
+    # refs.code column, both indexes, and the CHECK/unique/FK constraints
+    # all still bite after the second run.
     Migrator(fresh_db, MIGRATIONS_DIR).apply_all()
     migration = MIGRATIONS_DIR / "0384_identifier_aliases.sql"
     with psycopg.connect(fresh_db, autocommit=True) as conn:
         conn.execute(migration.read_text(encoding="utf-8"))
+
+    tables = {
+        r["tablename"]
+        for r in _fetch(
+            fresh_db,
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+            "AND tablename IN ('identifier_schemes', 'ref_aliases')",
+        )
+    }
+    assert tables == {"identifier_schemes", "ref_aliases"}
+    code_column = _fetch(
+        fresh_db,
+        "SELECT data_type FROM information_schema.columns "
+        "WHERE table_name = 'refs' AND column_name = 'code'",
+    )
+    assert code_column == [{"data_type": "text"}]
+    indexes = {
+        r["name"]: r
+        for r in _fetch(
+            fresh_db,
+            "SELECT c.relname AS name, i.indisunique, i.indisvalid, "
+            "i.indpred IS NOT NULL AS partial FROM pg_index i "
+            "JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE c.relname IN ('ref_aliases_ref_id_idx', 'refs_code_uidx')",
+        )
+    }
+    assert set(indexes) == {"ref_aliases_ref_id_idx", "refs_code_uidx"}
+    assert all(r["indisvalid"] for r in indexes.values())
+    assert not indexes["ref_aliases_ref_id_idx"]["indisunique"]
+    assert indexes["refs_code_uidx"]["indisunique"]
+    # The partial predicate is what lets NULL codes coexist below.
+    assert indexes["refs_code_uidx"]["partial"]
+
+    with psycopg.connect(fresh_db, autocommit=True) as conn:
+        conn.execute("INSERT INTO identifier_schemes (scheme) VALUES ('doi')")
+        row = conn.execute(
+            "INSERT INTO refs (kind, title, code) "
+            "VALUES ('paper', 'A', 'pa1') RETURNING ref_id"
+        ).fetchone()
+        assert row is not None
+        ref_a = row[0]
+        # Multiple NULL codes coexist under the partial unique index.
+        row = conn.execute(
+            "INSERT INTO refs (kind, title) VALUES ('paper', 'B') RETURNING ref_id"
+        ).fetchone()
+        assert row is not None
+        ref_b = row[0]
+        conn.execute("INSERT INTO refs (kind, title) VALUES ('paper', 'C')")
+        conn.execute(
+            "INSERT INTO ref_aliases (scheme, value, ref_id) "
+            "VALUES ('doi', '10.1/a', %s)",
+            (ref_a,),
+        )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                "INSERT INTO ref_aliases (scheme, value, ref_id) "
+                "VALUES ('doi', '10.1/a', %s)",
+                (ref_b,),
+            )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                "INSERT INTO refs (kind, title, code) VALUES ('paper', 'D', 'pa1')"
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "INSERT INTO ref_aliases (scheme, value, ref_id) "
+                "VALUES ('doi', '', %s)",
+                (ref_b,),
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "INSERT INTO ref_aliases (scheme, value, ref_id) "
+                "VALUES ('doi', '10.1/padded ', %s)",
+                (ref_b,),
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "INSERT INTO refs (kind, title, code) VALUES ('paper', 'E', ' pa1')"
+            )
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            conn.execute(
+                "INSERT INTO ref_aliases (scheme, value, ref_id) "
+                "VALUES ('unregistered', '10.1/x', %s)",
+                (ref_b,),
+            )
 
 
 def test_llm_call_log_hash_indexes_and_foreign_keys_kept(fresh_db: str) -> None:
