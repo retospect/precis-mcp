@@ -51,11 +51,12 @@ _EXEMPT: set[str] = set()
 
 
 def _module_scope_imports(tree: ast.AST) -> set[str]:
-    """Top-level (not function/class-nested) imported root module names."""
+    """Top-level imported module names, including their package roots."""
     names: set[str] = set()
     for node in getattr(tree, "body", []):
         if isinstance(node, ast.Import):
             for a in node.names:
+                names.add(a.name)
                 names.add(a.name.split(".")[0])
         elif isinstance(node, ast.ImportFrom):
             if node.level:  # relative import — resolved by caller
@@ -72,13 +73,15 @@ def _module_scope_imports(tree: ast.AST) -> set[str]:
     return names
 
 
-def _candidate_source(path: Path, roots: set[str]) -> str | None:
+def _candidate_source(path: Path, module_parts: set[tuple[str, ...]]) -> str | None:
     """Skip AST construction when none of the relevant names can appear."""
     source = path.read_text(encoding="utf-8")
     # Python normalizes identifiers to NFKC before storing them in the AST.
     # Search that spelling, then parse the original text to preserve syntax.
     normalized = unicodedata.normalize("NFKC", source)
-    if any(root in normalized for root in roots):
+    # Every component of a dotted path must be present. Loose matching keeps
+    # split from-import lists and whitespace around dots eligible for parsing.
+    if any(all(part in normalized for part in parts) for parts in module_parts):
         return source
     return None
 
@@ -86,12 +89,12 @@ def _candidate_source(path: Path, roots: set[str]) -> str | None:
 def _infected_src_modules(src_root: Path = _SRC) -> set[str]:
     """`src/` modules importing an extra-only module at module scope.
 
-    Returned as importable dotted paths (``precis_pathway.runner``) plus the
-    bare ``from X import Y`` spelling a test would use.
+    Returned as importable dotted paths (``precis_pathway.runner``).
     """
     infected: set[str] = set()
+    extra_parts: set[tuple[str, ...]] = {(name,) for name in _EXTRA_ONLY}
     for path in src_root.rglob("*.py"):
-        source = _candidate_source(path, _EXTRA_ONLY)
+        source = _candidate_source(path, extra_parts)
         if source is None:
             continue
         try:
@@ -158,15 +161,33 @@ def test_the_detector_is_not_vacuous(tmp_path: Path) -> None:
     )
 
 
+def test_dotted_import_prefilter(tmp_path: Path) -> None:
+    path = tmp_path / "test_imports.py"
+    module = "precis.feature.optional_engine"
+    module_parts = {tuple(module.split("."))}
+
+    path.write_text("from precis.feature import store\n", encoding="utf-8")
+    assert _candidate_source(path, module_parts) is None
+
+    for source in (
+        "import precis.feature.optional_engine as engine\n",
+        "import precis . feature . optional_engine\n",
+        "from precis.feature import (store,\n    optional_engine as engine,\n)\n",
+        "from precis.feature import ｏｐｔｉｏｎａｌ_engine\n",
+    ):
+        path.write_text(source, encoding="utf-8")
+        assert _candidate_source(path, module_parts) == source
+        assert module in _module_scope_imports(ast.parse(source))
+
+
 def test_test_modules_guard_their_extra_only_imports() -> None:
     infected = _infected_src_modules()
-    # A dotted module can also enter through `from package import module`.
-    roots = _EXTRA_ONLY | {name.split(".")[0] for name in infected}
+    module_parts = {tuple(name.split(".")) for name in _EXTRA_ONLY | infected}
     bad: list[str] = []
     for path in sorted(_TESTS.rglob("test_*.py")):
         if path.name in _EXEMPT:
             continue
-        source = _candidate_source(path, roots)
+        source = _candidate_source(path, module_parts)
         if source is None:
             continue
         try:
