@@ -105,7 +105,7 @@ def test_darwin_fallback_units_and_alarm_cutoff(
 ) -> None:
     """gr829790: pin the fallback's numbers, not just that it returns one —
     ``ru_maxrss`` is BYTES on darwin (KiB on the other BSDs) and the
-    unset-env default line is ``DARWIN_RSS_ALARM_MB``, so a units slip or
+    unset-env default line is 1536 MiB, so a units slip or
     a moved cutoff fails here instead of passing as any numeric reading.
     """
     monkeypatch.setattr(wb, "_PROC_STATM", Path("/nonexistent-precis-statm"))
@@ -114,16 +114,16 @@ def test_darwin_fallback_units_and_alarm_cutoff(
     monkeypatch.setattr(
         wb.resource,
         "getrusage",
-        lambda _who: SimpleNamespace(ru_maxrss=1600 * 1024**2),
+        lambda _who: SimpleNamespace(ru_maxrss=1536 * 1024**2 - 1),
     )
-    assert wb.rss_mb() == 1600.0
-    assert wb.rss_alarm(None) == 1600.0
+    assert wb.rss_alarm(None) is None
     monkeypatch.setattr(
         wb.resource,
         "getrusage",
-        lambda _who: SimpleNamespace(ru_maxrss=1400 * 1024**2),
+        lambda _who: SimpleNamespace(ru_maxrss=1536 * 1024**2),
     )
-    assert wb.rss_alarm(None) is None
+    assert wb.rss_mb() == 1536.0
+    assert wb.rss_alarm(None) == 1536.0
     # Off darwin and off linux the peak is KiB, not bytes.
     monkeypatch.setattr(wb.sys, "platform", "freebsd")
     monkeypatch.setattr(

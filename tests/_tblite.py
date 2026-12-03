@@ -10,10 +10,10 @@ td778401). On those CI runners torch is installed, so
 ``_xtb_needs_isolation`` routes the real backend into
 ``IsolatedTBLite``'s spawned child and the worker never needs the
 import at all — a test only needs to know the package is resolvable,
-which ``find_spec`` answers without loading it. A torch-free darwin
-host takes the native in-process path instead; safe only because it
-has no second OMP carrier to clash with, and a worker that already
-carries one still must not dlopen the wheel.
+which ``find_spec`` answers without loading it. On Darwin without torch,
+``_xtb_needs_isolation`` selects the native in-process path. Loading the
+wheel in a worker still requires that no conflicting OpenMP runtime
+be loaded there, including from scikit-learn.
 """
 
 from __future__ import annotations

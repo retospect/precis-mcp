@@ -6,12 +6,12 @@ container's cgroup and xdist reports ``worker 'gwN' crashed`` on unrelated
 tests. :func:`max_workers` turns the cgroup limit into a worker ceiling that
 ``tests/conftest.py`` applies through xdist's ``--maxprocesses``;
 :func:`rss_mb` and :func:`rss_alarm` name the test whose teardown first
-sees a worker over the line so the hog can be hunted down — the
-allocating test under Linux's live-RSS statm read; off Linux the reading
-is a peak (``ru_maxrss``), so the name is the first observer past the
-line, which can differ from the test that allocated (gr829790).
-
-Known wording and coverage follow-ups for this module are tracked in gr835526.
+observes the worker at or above the line. Linux samples live RSS, which
+can include memory retained from collection, earlier tests, or background
+work. Other platforms read peak RSS (``ru_maxrss``), which can also reflect
+memory already released. On either path the named test identifies the
+first observation and may differ from the source of the allocation
+(gr829790, gr835526).
 """
 
 from __future__ import annotations
@@ -28,9 +28,8 @@ log = logging.getLogger(__name__)
 #: the largest observed worker (~5.4 GB); ``PRECIS_GATE_WORKER_MB`` overrides.
 WORKER_BUDGET_ENV = "PRECIS_GATE_WORKER_MB"
 DEFAULT_WORKER_MB = 5120
-#: Report line (MiB): a worker whose RSS passes it is logged at the
-#: teardown that first observes the crossing — the allocating test under
-#: Linux's live-RSS read, the first past-the-line observer off it.
+#: Report line (MiB). The first teardown to observe RSS at or above it
+#: logs the reading.
 #: ``PRECIS_TEST_RSS_ALARM_MB`` overrides, 0 disables.
 RSS_ALARM_ENV = "PRECIS_TEST_RSS_ALARM_MB"
 DEFAULT_RSS_ALARM_MB = 3072
@@ -95,11 +94,9 @@ def rss_mb() -> float | None:
     and a faked probe degrades to None rather than a peak that was never
     asked for. Off Linux there is no ``/proc`` at all, so the alarm reads
     ``ru_maxrss`` — the resident high-water mark: bytes on darwin, KiB on
-    the other BSDs — a peak, not a snapshot, so an alarm crossing there
-    names the first test found past the line rather than the exact one
-    that allocated. Without that fallback the alarm could never fire on
+    the other BSDs. Without that fallback the alarm could never fire on
     the hosted macOS legs — the very place jetsam kills the workers it
-    is meant to attribute (gr829790). ``getpagesize`` is still probed
+    is meant to help diagnose (gr829790). ``getpagesize`` is still probed
     first on the fallback path too: ``getrusage`` lives in the same
     ``resource`` module, so a faked probe distrusts every reading from
     it.
