@@ -5662,6 +5662,96 @@ def test_legacy_ask_for_one_cancellation_rearms_on_a_parenthetical_answer(
     assert _jobs_under(store, task)[-1][1]["job_type"] == "run_slice"
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "rewrite the brief.",
+        "retry\nReto S61 a, relayed by COORDINATOR, applied by SEAT",
+        # Same-line provenance after the option — td775496's shape.
+        "rewrite the brief (Reto S61 a, relayed by COORDINATOR, applied by SEAT 03:31Z) ...",
+        "rewrite the brief — Reto S61 a",
+        "retry, per SEAT",
+    ],
+)
+def test_cancel_answer_reads_the_leading_option(store: Store, answer: str) -> None:
+    """gr833816: the first line's leading option is the ruling; a full stop
+    or provenance after it — same line or later — is no refusal."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _slice_job(store, task, "land_slice", "cancelled")
+    _legacy_cancel_ask(store, mint.root_id, task, answer)
+    assert pd.run_pass(store).dispatched == 1
+    assert not any(
+        t.startswith("answer not recognised") for t in _comment_texts(store, task)
+    )
+
+
+def test_an_unrecognised_cancel_answer_is_noted_on_the_todo_once(
+    store: Store,
+) -> None:
+    """gr833816: a bound answer that selects no option holds the todo, and
+    says so on it instead of silently."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _slice_job(store, task, "land_slice", "cancelled")
+    store.add_tag(task, Tag.open("rescue:cancelled"), set_by="system")
+    ask = _legacy_cancel_ask(store, mint.root_id, task, "retrying would be unsafe")
+    assert pd.run_pass(store).dispatched == 0
+    assert pd.run_pass(store).dispatched == 0
+    notes = [
+        t for t in _comment_texts(store, task) if t.startswith("answer not recognised")
+    ]
+    assert notes == [f"answer not recognised: retrying would be unsafe (ask td{ask})"]
+
+
+@pytest.mark.parametrize("answer", ["won't do", None])
+def test_a_refusal_or_missing_cancel_answer_is_not_noted(
+    store: Store, answer: str | None
+) -> None:
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    land = _slice_job(store, task, "land_slice", "cancelled")
+    ask = _ask_child(store, mint.root_id, f"td{task}")
+    store.add_link(src_ref_id=task, dst_ref_id=ask, relation="blocked-by")
+    store.stamp_ref_meta(ask, {"rescue_cls": "cancelled", "rescue_job": land})
+    if answer is not None:
+        _answer_ask(store, ask, answer)
+    store.add_tag(
+        ask, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+    assert pd.run_pass(store).dispatched == 0
+    assert not any(
+        t.startswith("answer not recognised") for t in _comment_texts(store, task)
+    )
+
+
+def test_a_start_over_answer_on_a_cancel_ask_is_a_ruling_not_a_miss(
+    store: Store,
+) -> None:
+    """gr833816: ``start over`` arms the parked-work drop whatever the ask's
+    class, so the cancel path must not note it as unrecognised — and it is
+    no retry: only retry/rewrite authorize the cancelled job."""
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    land = _slice_job(store, task, "land_slice", "cancelled")
+    ask = _ask_child(store, mint.root_id, f"td{task}")
+    store.add_link(src_ref_id=task, dst_ref_id=ask, relation="blocked-by")
+    store.stamp_ref_meta(ask, {"rescue_cls": "cancelled", "rescue_job": land})
+    _answer_ask(store, ask, "start over")
+    store.add_tag(
+        ask, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
+    )
+    assert pd.run_pass(store).dispatched == 0
+    assert _meta(store, task)["start_over"] == ask
+    assert not any(
+        t.startswith("answer not recognised") for t in _comment_texts(store, task)
+    )
+
+
 def test_unbound_cancel_ask_older_than_the_land_never_rearms_it(store: Store) -> None:
     mint = _one_task_plan(store)
     task = mint.ids["task"]

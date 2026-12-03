@@ -264,7 +264,18 @@ def test_a_retried_build_is_not_parked_so_nothing_is_stamped(store: Store) -> No
     assert "parked" not in _meta(store, task)
 
 
-@pytest.mark.parametrize("answer", ["start over", "Start Over (discard parked work)"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "start over",
+        "Start Over (discard parked work)",
+        "start over.",
+        "start over\nrelayed by COORDINATOR (gr833816)",
+        # Same-line provenance after the option (gr833816).
+        "start over — Reto S61 a, relayed by COORDINATOR",
+        "start over, per SEAT",
+    ],
+)
 def test_answering_start_over_arms_the_drop_and_keeps_the_pin_record(
     store: Store, answer: str
 ) -> None:
@@ -295,6 +306,8 @@ def test_answering_start_over_arms_the_drop_and_keeps_the_pin_record(
         "answer: resume, don't start over",
         "answer: start over?",
         "answer: start over please",
+        # A word continues the option into another sentence (gr833816).
+        "answer: start overtime",
     ],
 )
 def test_only_an_explicit_start_over_answer_drops_the_work(

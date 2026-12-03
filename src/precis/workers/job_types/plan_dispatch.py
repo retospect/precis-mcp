@@ -6246,11 +6246,24 @@ def _step_reopen(plan: _Plan, w: _Writer, res: PassResult) -> None:
         )
 
 
+#: What may follow the chosen option on the answer's first line: nothing, or
+#: an aside opener — a full stop, comma, semicolon, colon, exclamation mark,
+#: dash or opening parenthesis, then anything ("retry, per SEAT", "rewrite
+#: the brief — Reto S61 a", "start over."). A word character or ``?``
+#: continues the sentence, so "retrying", "start overtime", "start over
+#: please" and "start over?" select nothing (td835841).
+_ANSWER_ASIDE = r"[ \t]*[.,;:!(\u2013\u2014-]"
+
+
 def _answer_selects(answer: str | None, options: Iterable[str]) -> bool:
-    """Match the selected option, allowing a trailing parenthetical note."""
-    text = (answer or "").strip().casefold()
+    """The answer's first line selects one of ``options`` (any case) when the
+    option leads it, followed by the line's end or an aside
+    (:data:`_ANSWER_ASIDE`). Provenance after the option — on the same line
+    or a later one — is not read (gr833816)."""
+    lines = (answer or "").strip().casefold().splitlines()
+    text = lines[0].strip() if lines else ""
     return any(
-        re.fullmatch(rf"{re.escape(option.casefold())}(?:[ \t]+\([^()\n]+\))?", text)
+        re.fullmatch(rf"{re.escape(option.casefold())}(?:{_ANSWER_ASIDE}.*)?", text)
         for option in options
     )
 
@@ -6263,10 +6276,12 @@ def _answers_start_over(store: Any, ask_id: int) -> bool:
     return _answer_selects(_release._newest_answer(store, ask_id), ("start over",))
 
 
-def _answers_cancelled_job(
-    plan: _Plan, store: Any, n: _Node, blocker: _Blocker, job: _Node
-) -> bool:
-    """Only an explicit retry or rewrite on this job's rescue ask authorizes it.
+#: Answers on a cancelled job's rescue ask that authorize the job again.
+_CANCEL_RETRY_OPTIONS = (*_ASK_OPTIONS[:2], "retry", "rewrite")
+
+
+def _cancel_ask_binds(plan: _Plan, n: _Node, blocker: _Blocker, job: _Node) -> bool:
+    """``blocker`` is the answered rescue ask for cancelled ``job``.
 
     The ask binds the job by ``meta.rescue_job``; one naming another job
     never does. A legacy ask can bind only to a single plausible cancellation
@@ -6296,10 +6311,36 @@ def _answers_cancelled_job(
                     return False
     elif bound != job.id:
         return False
-    return _answer_selects(
-        _release._newest_answer(store, ask.id),
-        (*_ASK_OPTIONS[:2], "retry", "rewrite"),
+    return True
+
+
+def _answers_cancelled_job(
+    plan: _Plan, store: Any, n: _Node, blocker: _Blocker, job: _Node
+) -> bool:
+    """Only an explicit retry or rewrite on this job's rescue ask authorizes it."""
+    return _cancel_ask_binds(plan, n, blocker, job) and _answer_selects(
+        _release._newest_answer(store, blocker.id), _CANCEL_RETRY_OPTIONS
     )
+
+
+def _note_unrecognised_cancel_answer(
+    plan: _Plan, w: _Writer, n: _Node, ask: _Blocker, job: _Node
+) -> None:
+    """A bound rescue answer that selects no option holds the todo; say so on
+    it once instead of silently (gr833816). ``won't do`` and ``start over``
+    are rulings, not misses — ``start over`` arms the parked-work drop
+    whatever the ask's class — and an ask closed without an answer has
+    nothing to quote."""
+    if not _cancel_ask_binds(plan, n, ask, job):
+        return
+    answer = _release._newest_answer(w.store, ask.id)
+    if answer is None or _answer_selects(
+        answer, (*_CANCEL_RETRY_OPTIONS, _ASK_OPTIONS[2], "start over")
+    ):
+        return
+    note = f"answer not recognised: {answer or '(empty)'} (ask td{ask.id})"
+    if not any(str(c.text) == note for c in _comments(w.store, n.id)):
+        w.comment(n, note)
 
 
 def _rearmed_past_cancel(plan: _Plan, store: Any, n: _Node, cancelled: _Node) -> bool:
@@ -6427,6 +6468,9 @@ def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
                         if previous.get(key):
                             answer[key] = previous[key]
                 stamp["rescue_answered"] = answer
+        jobs = plan.jobs(n)
+        if jobs and jobs[-1].meta.get("job_type") not in _REQUEUE_ON_CANCEL:
+            _note_unrecognised_cancel_answer(plan, w, n, newest_ask, jobs[-1])
         w.stamp_meta(n, stamp)
         if n.status == "paused":
             # Resume lifts ``STATUS:paused`` (Reto 2026-11-16); a
