@@ -540,6 +540,10 @@ def test_scan_covers_extensionless_python() -> None:
         "extensionless python script(s) skipped by the scan (undecodable "
         f"or unparseable): {sorted(missing)}"
     )
+    # The extensionless scan must add to the ``*.py`` scan, not replace it.
+    suffixed = {str(p.relative_to(ROOT)) for p in _files("scripts") if p.suffix}
+    assert suffixed, "no *.py file found under scripts/"
+    assert suffixed & _scans("scripts").paths, "scripts/*.py files were not scanned"
 
 
 def test_risk_classification() -> None:
