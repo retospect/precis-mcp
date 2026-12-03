@@ -13939,11 +13939,8 @@ class TestDuplicateProposalFeedback:
         prompt = build_tick_prompt(store, store.get_ref(kind="quest", id=qid))
         assert f"st{sid}: relax queued" in prompt
 
-    def test_tick_explains_succeeded_relax_while_awaiting_energy(
-        self, store: Any
-    ) -> None:
-        from precis.quest.tick import build_tick_prompt
-
+    @pytest.fixture
+    def succeeded_relax(self, store: Any) -> tuple[int, int, int]:
         qid = _mk_quest(store, "A striving")
         sid = compute_mod.ensure_candidate(
             store, qid, {"name": "Fe", "structure": _SPEC}
@@ -13957,53 +13954,100 @@ class TestDuplicateProposalFeedback:
             meta={"job_type": "struct_relax"},
         )
         store.add_tag(job.id, Tag.closed("STATUS", "succeeded"), set_by="system")
-        quest = store.get_ref(kind="quest", id=qid)
-        store.update_ref(job.id, meta_patch={"finished_at": None})
-        prompt = build_tick_prompt(store, quest, dry_run=True)
-        assert f"st{sid}: relax succeeded" in prompt
-        assert f"st{sid}: jo{job.id} succeeded (success status recorded" in prompt
-        assert "finish time unavailable" in prompt
-        assert "job recorded no result run ID" in prompt
+        return qid, sid, job.id
 
-        elapsed_stamp = "2026-01-01T01:00:00+01:00"
-        store.update_ref(
-            job.id, meta_patch={"finished_at": elapsed_stamp, "struct_run_id": -1}
-        )
-        prompt = build_tick_prompt(store, quest, dry_run=True)
-        assert "2026-01-01 00:00:00Z" in prompt
-        assert "result run #-1 is unavailable on this candidate" in prompt
-        assert "There is no one-tick reconciliation deadline." in prompt
-
-        run_id = store.structure_record_run(
+    @staticmethod
+    def _record_relax_run(store: Any, sid: int, *, converged: bool) -> int:
+        run_id: int = store.structure_record_run(
             sid,
             fidelity="ml",
             on_version=1,
-            converged=False,
+            converged=converged,
             n_steps=42,
-            max_disp=0.01,
-            energy=-12.5,
-            max_force=0.02,
-        )
-        store.update_ref(job.id, meta_patch={"struct_run_id": run_id})
-        prompt = build_tick_prompt(store, quest, dry_run=True)
-        assert f"result run #{run_id} did not converge" in prompt
-        assert "awaiting a sim (1)" in prompt
-
-        store.structure_record_run(
-            sid,
-            fidelity="ml",
-            on_version=1,
-            converged=True,
-            n_steps=43,
             max_disp=0.01,
             energy=-12.6,
             max_force=0.01,
         )
-        prompt = build_tick_prompt(store, quest, dry_run=True)
+        return run_id
+
+    def test_tick_explains_succeeded_relax_without_result(
+        self, store: Any, succeeded_relax: tuple[int, int, int]
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+
+        qid, sid, job_id = succeeded_relax
+        store.update_ref(job_id, meta_patch={"finished_at": None})
+        prompt = build_tick_prompt(
+            store, store.get_ref(kind="quest", id=qid), dry_run=True
+        )
+        assert f"st{sid}: relax succeeded" in prompt
+        assert f"st{sid}: jo{job_id} succeeded (success status recorded" in prompt
+        assert "finish time unavailable" in prompt
+        assert "job recorded no result run ID" in prompt
+
+    def test_tick_explains_succeeded_relax_with_unavailable_result(
+        self, store: Any, succeeded_relax: tuple[int, int, int]
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+
+        qid, _, job_id = succeeded_relax
+        store.update_ref(
+            job_id,
+            meta_patch={
+                "finished_at": "2026-01-01T01:00:00+01:00",
+                "struct_run_id": -1,
+            },
+        )
+        prompt = build_tick_prompt(
+            store, store.get_ref(kind="quest", id=qid), dry_run=True
+        )
+        assert "2026-01-01 00:00:00Z" in prompt
+        assert "result run #-1 is unavailable on this candidate" in prompt
+        assert "There is no one-tick reconciliation deadline." in prompt
+
+    def test_tick_explains_succeeded_relax_with_unconverged_result(
+        self, store: Any, succeeded_relax: tuple[int, int, int]
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+
+        qid, sid, job_id = succeeded_relax
+        run_id = self._record_relax_run(store, sid, converged=False)
+        store.update_ref(job_id, meta_patch={"struct_run_id": run_id})
+        prompt = build_tick_prompt(
+            store, store.get_ref(kind="quest", id=qid), dry_run=True
+        )
+        assert f"result run #{run_id} did not converge" in prompt
+        assert "awaiting a sim (1)" in prompt
+
+    @pytest.fixture
+    def relax_with_newer_converged_run(
+        self, store: Any, succeeded_relax: tuple[int, int, int]
+    ) -> tuple[int, int]:
+        qid, sid, job_id = succeeded_relax
+        run_id = self._record_relax_run(store, sid, converged=False)
+        store.update_ref(job_id, meta_patch={"struct_run_id": run_id})
+        self._record_relax_run(store, sid, converged=True)
+        return qid, sid
+
+    def test_tick_shows_relaxed_candidate_on_frontier(
+        self, store: Any, relax_with_newer_converged_run: tuple[int, int]
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+
+        qid, sid = relax_with_newer_converged_run
+        prompt = build_tick_prompt(
+            store, store.get_ref(kind="quest", id=qid), dry_run=True
+        )
         assert f"FRONTIER st{sid}" in prompt
         assert "energy=-12.6" in prompt
         assert "Relax results and frontier visibility" not in prompt
 
+    def test_tick_explains_relaxed_candidate_missing_objective_measurement(
+        self, store: Any, relax_with_newer_converged_run: tuple[int, int]
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+
+        qid, _ = relax_with_newer_converged_run
         quest = store.update_ref(
             qid, meta_patch={"rubric_objectives": [{"key": "barrier", "sense": "min"}]}
         )
@@ -14011,6 +14055,35 @@ class TestDuplicateProposalFeedback:
         assert "awaiting a sim (1)" in prompt
         assert "converged energy=-12.6 eV is available" in prompt
         assert "still needs a measurement on the quest objectives" in prompt
+
+    def test_tick_explains_succeeded_relax_with_stale_frontier_snapshot(
+        self,
+        store: Any,
+        succeeded_relax: tuple[int, int, int],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from precis.quest import frontier as frontier_mod
+        from precis.quest.tick import build_tick_prompt
+
+        qid, sid, job_id = succeeded_relax
+        snapshot = quest_frontier(store, qid, dry_run=True)
+        assert [candidate.ref_id for candidate in snapshot.unevaluated] == [sid]
+        run_id = self._record_relax_run(store, sid, converged=True)
+        store.update_ref(job_id, meta_patch={"struct_run_id": run_id})
+        monkeypatch.setattr(
+            frontier_mod, "quest_frontier", lambda *args, **kwargs: snapshot
+        )
+
+        prompt = build_tick_prompt(
+            store, store.get_ref(kind="quest", id=qid), dry_run=True
+        )
+
+        assert "awaiting a sim (1)" in prompt
+        assert f"st{sid}: jo{job_id} succeeded" in prompt
+        assert (
+            f"converged result run #{run_id} has energy. Recheck the frontier snapshot."
+            in prompt
+        )
 
     def test_tick_explains_retry_policy_without_historical_skip_note(
         self, store: Any
