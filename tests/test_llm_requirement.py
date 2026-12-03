@@ -100,7 +100,7 @@ def test_judge_operation_chain_local_then_cloud(
         router, "_drop_unavailable_rungs", lambda ladder, model: (ladder, [])
     )
     monkeypatch.setattr(
-        router, "_skip_unserved_local_rung", lambda ladder, model: ladder
+        router, "_skip_unserved_local_rung", lambda ladder, model, **kw: ladder
     )
     monkeypatch.setattr(live_config, "cloud_enabled", lambda: True)
     monkeypatch.setattr(local_serving, "acquire", lambda model: None)
@@ -219,7 +219,7 @@ def test_judge_metered_profile_rung_passes_the_guard(
         router, "_drop_unavailable_rungs", lambda ladder, model: (ladder, [])
     )
     monkeypatch.setattr(
-        router, "_skip_unserved_local_rung", lambda ladder, model: ladder
+        router, "_skip_unserved_local_rung", lambda ladder, model, **kw: ladder
     )
     monkeypatch.setattr(live_config, "cloud_enabled", lambda: True)
     monkeypatch.setattr(local_serving, "acquire", lambda model: None)

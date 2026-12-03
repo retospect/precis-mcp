@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from email.message import Message
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -70,7 +70,7 @@ def test_decision_shadow_preserves_route_and_hash(
     monkeypatch.setattr(router, "resolve_chain", lambda *a, **kw: [rung])
     monkeypatch.setattr(router, "_provider_for_ladder", lambda ladder: provider)
     monkeypatch.setattr(
-        router, "_skip_unserved_local_rung", lambda ladder, model: ladder
+        router, "_skip_unserved_local_rung", lambda ladder, model, **kw: ladder
     )
     monkeypatch.setattr(
         router, "_drop_unavailable_rungs", lambda ladder, model: (ladder, [])
@@ -348,7 +348,7 @@ def _on_harness(
     monkeypatch.setattr(recipes, "lookup", lambda source: None)
     monkeypatch.setattr(router, "_apply_cloud_throttle", lambda ladder: ladder)
     monkeypatch.setattr(
-        router, "_skip_unserved_local_rung", lambda ladder, model: ladder
+        router, "_skip_unserved_local_rung", lambda ladder, model, **kw: ladder
     )
     monkeypatch.setattr(
         router, "_drop_unavailable_rungs", lambda ladder, model: (ladder, [])
@@ -4099,7 +4099,10 @@ def test_default_summarizer_endpoint_cools_down_after_refusal(
     complete.assert_called_once()
 
     chain = [Rung(Transport.LOCAL), Rung(Transport.OPENAI_COMPAT, model="hosted")]
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", lambda: True)
     assert router._skip_unserved_local_rung(chain, "summarizer") == chain
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", lambda: False)
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain[1:]
 
 
 def test_dispatch_served_by_slot_is_never_remapped(
@@ -5162,15 +5165,15 @@ def test_skip_unserved_local_rung_drops_unserved_local_rung_0(
     assert out == chain[1:]
 
 
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
-def test_skip_unserved_local_rung_keeps_default_summarizer(
+def test_skip_unserved_local_rung_keeps_default_summarizer_when_probe_live(
     monkeypatch: pytest.MonkeyPatch,
-    platform: str,
 ) -> None:
-    monkeypatch.setattr(router.sys, "platform", platform)
+    """td834797's route: the built-in llama-swap loopback answers the probe,
+    so the summarizer rung stays even with no ``served_by`` slot."""
     monkeypatch.setattr(
         "precis.utils.llm.local_serving.served_locally", lambda model: False
     )
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", lambda: True)
     monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
     chain = [
         Rung(Transport.LOCAL, model="summarizer", label="primary"),
@@ -5178,6 +5181,77 @@ def test_skip_unserved_local_rung_keeps_default_summarizer(
     ]
 
     assert router._skip_unserved_local_rung(chain, "summarizer") == chain
+
+
+def test_skip_unserved_local_rung_drops_summarizer_when_probe_dead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr836962: no llama-swap listener on the built-in port → skip to the
+    fallback instead of dialing a refused loopback on the first call and
+    after every endpoint-down cooldown."""
+    monkeypatch.setattr(
+        "precis.utils.llm.local_serving.served_locally", lambda model: False
+    )
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", lambda: False)
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    chain = [
+        Rung(Transport.LOCAL, model="summarizer", label="primary"),
+        Rung(Transport.CLAUDE_P, label="claude-fallback"),
+    ]
+
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain[1:]
+
+
+@pytest.mark.parametrize(("platform", "port"), [("darwin", 11445), ("linux", 11444)])
+def test_summarizer_endpoint_live_probes_llama_swap_port(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    port: int,
+) -> None:
+    seen: dict[str, object] = {}
+
+    class _Conn:
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_connect(addr: tuple[str, int], timeout: float) -> _Conn:
+        seen["addr"] = addr
+        seen["timeout"] = timeout
+        return _Conn()
+
+    monkeypatch.setattr(router.sys, "platform", platform)
+    monkeypatch.setattr(router.socket, "create_connection", fake_connect)
+    monkeypatch.setattr(router, "_summarizer_probe_cache", {})
+
+    assert router._summarizer_endpoint_live() is True
+    assert seen["addr"] == ("127.0.0.1", port)
+
+
+def test_summarizer_endpoint_live_reprobes_after_cached_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Mock(return_value=100.0)
+    connect = Mock(side_effect=[ConnectionRefusedError(), MagicMock()])
+    monkeypatch.setattr(router, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(router.socket, "create_connection", connect)
+    monkeypatch.setattr(router, "_summarizer_probe_cache", {})
+    monkeypatch.setattr(
+        "precis.utils.llm.local_serving.served_locally", lambda model: False
+    )
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    chain = [Rung(Transport.LOCAL), Rung(Transport.CLAUDE_P)]
+
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain[1:]
+    clock.return_value += router._SUMMARIZER_PROBE_TTL_S - 1
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain[1:]
+    assert connect.call_count == 1
+
+    clock.return_value += 1
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain
+    assert connect.call_count == 2
 
 
 def test_skip_unserved_local_rung_kept_when_served_locally(
@@ -6585,7 +6659,7 @@ def _stub_fenced_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Dark-out every post-filter gate so the fenced-transport tests
     observe only the require_transport pin."""
     monkeypatch.setattr(
-        router, "_skip_unserved_local_rung", lambda ladder, model: ladder
+        router, "_skip_unserved_local_rung", lambda ladder, model, **kw: ladder
     )
     monkeypatch.setattr(
         router, "_drop_unavailable_rungs", lambda ladder, model: (ladder, [])
@@ -7340,6 +7414,26 @@ def test_op_chain_unserved_host_prunes_local_rung(
     assert local.calls == []
     assert cloud.calls == [("z-ai/glm-4.7-flash", None)]
     assert [(r.placement, r.placement_routed) for r in recorded] == [("cloud", "local")]
+
+
+def test_op_chain_keeps_request_pinned_summarizer_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chain = [{**_OP_LOCAL_CHAIN[0], "model": "summarizer"}, _OP_LOCAL_CHAIN[1]]
+    local, cloud, _tier = _op_chain_setup(
+        monkeypatch, {"llm_summarize": {"chain": chain}}
+    )
+    _serving(monkeypatch, served=False)
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", probe)
+    endpoint = "http://localhost:8000/v1"
+
+    out = route(_summ(local_url=endpoint))
+
+    assert out.text == "local"
+    assert local.calls == [("summarizer", endpoint)]
+    assert cloud.calls == []
+    probe.assert_not_called()
 
 
 def test_op_chain_lan_served_host_keeps_local_rung(

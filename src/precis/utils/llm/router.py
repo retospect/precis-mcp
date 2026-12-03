@@ -62,6 +62,7 @@ import math
 import os
 import random
 import re
+import socket
 import sys
 import threading
 import time
@@ -3195,7 +3196,66 @@ def _apply_cloud_throttle(chain: list[Rung]) -> list[Rung]:
     return [rung for rung in chain if not _rung_is_cloud(rung)]
 
 
-def _skip_unserved_local_rung(chain: list[Rung], model: str) -> list[Rung]:
+def _summarizer_llama_swap_url() -> str:
+    """The built-in llama-swap loopback endpoint for the ``summarizer``
+    alias — the listeners ``deploy/playbooks/04-llamacpp.yml`` opens — used
+    when neither a ``served_by`` slot endpoint nor a
+    ``PRECIS_SUMMARIZE_LLM_URL`` override pins one (:func:`_dispatch_local`).
+    """
+    port = 11445 if sys.platform == "darwin" else 11444
+    return f"http://127.0.0.1:{port}/v1"
+
+
+#: TTL for the :func:`_summarizer_endpoint_live` verdict cache — long enough
+#: to keep the probe off the per-call hot path, short enough that a llama-swap
+#: (re)start is noticed within one window. Matches the served-endpoint health
+#: mark's cooldown (``local_serving._ENDPOINT_DOWN_TTL_S``).
+_SUMMARIZER_PROBE_TTL_S = 30.0
+
+#: Connect timeout for the probe. A loopback refusal answers immediately; the
+#: cap only bounds a pathological listener (full backlog, packet filter).
+_SUMMARIZER_PROBE_TIMEOUT_S = 0.5
+
+#: {url: (monotonic expiry, live)} — the probe's verdict cache.
+_summarizer_probe_cache: dict[str, tuple[float, bool]] = {}
+_summarizer_probe_lock = threading.Lock()
+
+
+def _summarizer_endpoint_live() -> bool:
+    """Whether the built-in llama-swap loopback answers a TCP connect.
+
+    The ``summarizer`` exemption in :func:`_skip_unserved_local_rung` gates on
+    this (gr836962): the built-in route assumes the playbook's llama-swap
+    listens on this host, and on a host without one the kept rung dialed a
+    refused loopback on the first call and again after every endpoint-down
+    cooldown instead of skipping straight to the fallback. A loopback refusal
+    is instant; the verdict is cached for :data:`_SUMMARIZER_PROBE_TTL_S`.
+    """
+    url = _summarizer_llama_swap_url()
+    with _summarizer_probe_lock:
+        cached = _summarizer_probe_cache.get(url)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+        parsed = urlparse(url)
+        live = False
+        try:
+            with socket.create_connection(
+                (parsed.hostname or "127.0.0.1", parsed.port or 0),
+                timeout=_SUMMARIZER_PROBE_TIMEOUT_S,
+            ):
+                live = True
+        except OSError:
+            pass
+        _summarizer_probe_cache[url] = (
+            time.monotonic() + _SUMMARIZER_PROBE_TTL_S,
+            live,
+        )
+        return live
+
+
+def _skip_unserved_local_rung(
+    chain: list[Rung], model: str, *, local_url: str | None = None
+) -> list[Rung]:
     """Drop a leading loopback ``LOCAL`` rung with no live endpoint on this
     host, returning the tail so :func:`route` advances straight to the
     fallback instead of dispatching a guaranteed ``ECONNREFUSED``.
@@ -3212,28 +3272,36 @@ def _skip_unserved_local_rung(chain: list[Rung], model: str) -> list[Rung]:
         (a strict ``placement='local'`` pin down to one local rung must not
         silently escape to cloud);
       * rung 0 isn't ``Transport.LOCAL``;
+      * the request pins a ``local_url`` endpoint;
       * ``PRECIS_SUMMARIZE_LLM_URL`` is set (points the loopback at a real
         endpoint);
-      * the ``summarizer`` alias has a built-in llama-swap endpoint;
       * the model *is* served on this host (its reserved slot pins a live
-        endpoint, so the rung works).
+        endpoint, so the rung works);
+      * the ``summarizer`` alias's built-in llama-swap loopback answers a
+        connect probe (:func:`_summarizer_endpoint_live`) — the route
+        td834797 built for the playbook hosts. An unprobed exemption kept
+        the rung on llama-swap-less hosts, which then dialed a refused
+        loopback on the first call and after every cooldown (gr836962).
     """
     if len(chain) < 2:
         return chain
     rung0 = chain[0]
     if rung0.transport is not Transport.LOCAL:
         return chain
-    if os.environ.get("PRECIS_SUMMARIZE_LLM_URL"):
+    if local_url is not None or os.environ.get("PRECIS_SUMMARIZE_LLM_URL"):
         return chain
     from precis.utils.llm import local_serving as _local
 
     served_model = rung0.model or model
-    if served_model == "summarizer" or _local.served_locally(served_model):
+    if _local.served_locally(served_model):
+        return chain
+    if served_model == "summarizer" and _summarizer_endpoint_live():
         return chain
     log.debug(
         "llm-failover: skipping unserved local rung 0 (model=%s) — not served on "
-        "this host and no PRECIS_SUMMARIZE_LLM_URL override, advancing to the "
-        "fallback rung instead of dispatching into the dead loopback wire",
+        "this host, no PRECIS_SUMMARIZE_LLM_URL override and no live built-in "
+        "llama-swap endpoint, advancing to the fallback rung instead of "
+        "dispatching into the dead loopback wire",
         served_model,
     )
     return chain[1:]
@@ -4216,7 +4284,7 @@ def _keyword_plan(
     if not ladder:
         return "cloud is disabled and its chain has no local rung"
     kw_model = model or ladder[0].model or default_model or resolve_model(tier)
-    ladder = _skip_unserved_local_rung(ladder, kw_model)
+    ladder = _skip_unserved_local_rung(ladder, kw_model, local_url=req.local_url)
     ladder, dropped = _drop_unavailable_rungs(ladder, kw_model)
     if not ladder:
         return "no usable rung on this host: " + "; ".join(
@@ -5022,7 +5090,7 @@ def _route_inner(req: LlmRequest) -> LlmResult:
     # fallback. A served host keeps its rung 0 (`acquire` pins a live
     # endpoint later); a real URL override or a rung-0-only chain is left
     # alone.
-    ladder = _skip_unserved_local_rung(ladder, model)
+    ladder = _skip_unserved_local_rung(ladder, model, local_url=req.local_url)
     # Host-availability prune (gr500371): a rung whose transport's binary,
     # credential or endpoint is absent on THIS host can never succeed — drop
     # it up front (before the breaker/transport gates, so they see the rung
@@ -6507,9 +6575,7 @@ def _dispatch_local(req: LlmRequest, model: str) -> LlmResult:
         and model == "summarizer"
         and not os.environ.get("PRECIS_SUMMARIZE_LLM_URL")
     ):
-        # Match the loopback listeners in deploy/playbooks/04-llamacpp.yml.
-        port = 11445 if sys.platform == "darwin" else 11444
-        endpoint = f"http://127.0.0.1:{port}/v1"
+        endpoint = _summarizer_llama_swap_url()
         model = "glm-4.7-flash"
     if endpoint:
         cfg = replace(cfg, url=endpoint, model=model)

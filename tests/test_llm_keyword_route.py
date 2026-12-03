@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import logging
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -241,42 +243,42 @@ def test_route_keyword_no_match_unchanged(
     assert calls["model"] == "claude-haiku-5-5"
 
 
+@pytest.mark.parametrize("endpoint", [None, "http://localhost:8000/v1"])
 def test_route_keyword_chain_target(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, kw_rules
+    monkeypatch: pytest.MonkeyPatch,
+    kw_rules: Callable[[list[KeywordRule]], None],
+    endpoint: str | None,
 ) -> None:
-    """A chain target rides its own rungs — here a single local rung."""
-    kw_rules(
-        [
-            _rule(
-                "9",
-                "localize",
-                {
-                    "chain": [
-                        {
-                            "model": "qwen-local",
-                            "transport": "local",
-                            "placement": "local",
-                        }
-                    ]
-                },
-            )
-        ]
+    """A keyword chain preserves a request-pinned endpoint with a fallback."""
+    chain = [{"model": "summarizer", "transport": "local", "placement": "local"}]
+    if endpoint is not None:
+        chain.append({"model": "claude-haiku-5-5", "transport": "claude_p"})
+    kw_rules([_rule("9", "localize", {"chain": chain})])
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    monkeypatch.setattr(
+        "precis.utils.llm.local_serving.served_locally", lambda model: False
     )
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", probe)
+    urls: list[str] = []
 
     class _FakeClient:
-        def __init__(self, config: object) -> None:
-            self.model = getattr(config, "model", None)
+        def __init__(self, config: Any) -> None:
+            urls.append(config.url)
 
         def complete(self, messages: list[dict[str, str]]) -> Any:
             return SimpleNamespace(text="local answered", total_tokens=3)
 
     monkeypatch.setattr("precis.workers.llm_summarize.LlmClient", _FakeClient)
 
-    out = route(LlmRequest(tier=Tier.BIG, prompt="localize this"))
+    out = route(LlmRequest(tier=Tier.BIG, prompt="localize this", local_url=endpoint))
 
     assert out.error is None
     assert out.text == "local answered"
     assert out.placement == "local"
+    if endpoint is not None:
+        assert urls == [endpoint]
+    probe.assert_not_called()
 
 
 def test_route_keyword_unavailable_target_falls_back(

@@ -46,25 +46,24 @@ Resolution, per dispatch (in order)
    (``LLM_OPERATIONS``: ``reading_brief`` / ``meditation`` / ``briefing`` /
    ``plan_tick`` / …) has its tier + model owned by the registry default + a
    live ``llm.op.<source>`` override.
-   ``chase:verify`` uses the BIG capability tier; its per-operation chain
-   selects the local-serving node's gpt-oss rung, with the endpoint resolved from the
-   model card rather than embedded in code.
-   An op override may carry a ``chain`` using ``llm.chain.<tier>`` grammar.
-   A valid live chain takes precedence over the registry's chain and the tier
-   chain. The taproot mint judges default to Claude first, with a model-card
-   serving fallback so session hosts without Claude credentials can judge.
-   Malformed overrides are logged and ignored. ``resolve_chain`` consumers
-   (the ``/status`` models panel, ``planner_rung0_model``) show the tier chain.
+   ``chase:verify`` selects BIG and uses the model card's local gpt-oss
+   endpoint. A valid live ``chain`` uses ``llm.chain.<tier>`` grammar and
+   overrides registry and tier chains. Taproot mint judges prefer Claude,
+   falling back to model-card serving on hosts without Claude credentials.
+   Malformed overrides log and are ignored. ``/status`` and
+   ``planner_rung0_model`` show the tier chain from ``resolve_chain``.
    A saturated local op rung 0 advances to the next rung. Exclusions: functional pins
    (``classify_topics``→``summarizer``, ``classify:escalate``→its Tier-2
    re-judge model) and the dedicated Claude build harnesses.
 2. **Model** — for a registered operation, its model pin or the resolved tier
    model. Other calls use the request pin or :func:`resolve_model`, which
-   reads the process override, then ``llm.model.<tier>``, then the tier’s
-   environment default and compiled fallback. The model and tool requirement
-   select the default transport together so each tier can switch providers
-   independently. Native Claude IDs and CLI aliases use the Claude wire.
-   The ``summarizer`` alias defaults to llama-swap GLM with endpoint cooldown.
+   reads the process override, ``llm.model.<tier>``, the tier environment
+   default, then the compiled fallback. Model and tool requirements select
+   the transport. Native Claude IDs and CLI aliases use the Claude wire.
+   The ``summarizer`` alias defaults to loopback llama-swap GLM with endpoint
+   cooldown. A leading LOCAL rung with fallbacks uses a 30-second cached TCP
+   probe to skip absent listeners and detect recovery. Request URLs, configured
+   endpoints, and local serving slots bypass the probe.
    Advertised models can use local completion. Other models use OpenAI adapters.
 3. **Chain** — ``router.resolve_chain``: an operator ``llm.chain.<tier>``
    override is read *regardless of* ``PRECIS_LLM_FAILOVER``; with none, a
