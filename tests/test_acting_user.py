@@ -12,12 +12,19 @@ import dataclasses
 import re
 import sys
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
-from precis.acting_user import ENV_VAR, actor_for, install_from_env
+from precis.acting_user import (
+    BRIDGE_READ_KINDS_ENV,
+    ENV_VAR,
+    actor_for,
+    install_from_env,
+)
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.revision_context import (
@@ -190,6 +197,36 @@ def test_server_main_passes_its_transport(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(server.mcp, "run", lambda transport: None)
     server.main(transport="stdio")
     assert seen == [(rt.store, "stdio")]
+
+
+@_NEEDS_SIGHUP
+def test_bridge_main_refuses_disabled_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    import precis.install_watchdog as watchdog
+    import precis.server as server
+    import precis.workers.heartbeat as heartbeat
+
+    account = SimpleNamespace(abbrev="rs", disabled_at=datetime(2026, 1, 1, tzinfo=UTC))
+    store = Mock(spec=Store)
+    store.get_web_user_by_abbrev.return_value = account
+    monkeypatch.setenv(ENV_VAR, "rs")
+    monkeypatch.setenv(BRIDGE_READ_KINDS_ENV, "paper,skill")
+    monkeypatch.setattr(server, "_init_runtime", lambda: SimpleNamespace(store=store))
+    monkeypatch.setattr(server, "_restrict_to_read_verbs", lambda mcp: None)
+    monkeypatch.setattr(watchdog, "start_install_watchdog", lambda: None)
+    monkeypatch.setattr(watchdog, "start_checkout_watchdog", lambda: None)
+    monkeypatch.setattr(
+        heartbeat,
+        "start_nas_attest_thread",
+        lambda *args, **kwargs: pytest.fail("disabled account passed startup checks"),
+    )
+
+    with pytest.raises(
+        ValueError, match=r"^Bridge MCP requires an enabled precis account\.$"
+    ):
+        server.main(transport="stdio", read_only=True)
+
+    store.get_web_user_by_abbrev.assert_called_once_with("rs")
+    assert process_actor() is None
 
 
 # ── asa hands the speaker to the turn ───────────────────────────────────────
