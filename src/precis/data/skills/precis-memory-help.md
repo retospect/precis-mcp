@@ -327,8 +327,12 @@ header and one-line index text in any mode — no `find=`/`text=` needed.
 Retitling preserves the displayed body. Replacing the complete displayed
 body with `find=` writes the replacement exactly, including when paired
 with `args={'title': ...}`; a hidden legacy title line is not retained.
-The generated `referenced entities` footer is not editable body text.
-Use `get(kind='memory', id='me42~body')` for body-only anchors.
+Before building `find=`, `before=` or `after=`, read the current body with
+`get(kind='memory', id='me42~body')`. Copy the entire anchor verbatim from
+the body, including punctuation and line breaks. Leave out generated
+headers, tags, the referenced-entities footer and truncation markers.
+If the edit reports `anchor not found`, read the body again and rebuild
+the anchor from that read before retrying.
 When the complete literal anchor yields no candidates, memory edits retry
 `find`, `before` and `after` with folded whitespace and typography, including
 curly quotes, dashes and ligatures. The same match policy applies and the
