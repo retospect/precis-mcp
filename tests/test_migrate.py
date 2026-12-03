@@ -111,7 +111,7 @@ def test_identifier_alias_ddl_can_be_reapplied(fresh_db: str) -> None:
         for r in _fetch(
             fresh_db,
             "SELECT c.relname AS name, i.indisunique, i.indisvalid, "
-            "i.indpred IS NOT NULL AS partial FROM pg_index i "
+            "pg_get_expr(i.indpred, i.indrelid) AS predicate FROM pg_index i "
             "JOIN pg_class c ON c.oid = i.indexrelid "
             "WHERE c.relname IN ('ref_aliases_ref_id_idx', 'refs_code_uidx')",
         )
@@ -120,8 +120,14 @@ def test_identifier_alias_ddl_can_be_reapplied(fresh_db: str) -> None:
     assert all(r["indisvalid"] for r in indexes.values())
     assert not indexes["ref_aliases_ref_id_idx"]["indisunique"]
     assert indexes["refs_code_uidx"]["indisunique"]
-    # The partial predicate is what lets NULL codes coexist below.
-    assert indexes["refs_code_uidx"]["partial"]
+    # The partial predicate is what lets NULL codes coexist below. Pin it
+    # exactly: `code IS NOT NULL` puts every non-NULL code under the unique
+    # index, which the single `pa1` duplicate check below cannot establish
+    # (a narrower predicate would still reject that one duplicate).
+    assert indexes["refs_code_uidx"]["predicate"] in (
+        "(code IS NOT NULL)",
+        "code IS NOT NULL",
+    )
 
     with psycopg.connect(fresh_db, autocommit=True) as conn:
         conn.execute("INSERT INTO identifier_schemes (scheme) VALUES ('doi')")
