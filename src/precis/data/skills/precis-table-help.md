@@ -140,10 +140,11 @@ edit — passing two selectors refuses. Each reply carries the new grid
 
 Pass the default read's `table-hash:` or the `view='toon'` read's `hash:` as
 `base=<hash>`. The default read's `sha:` is the chunk-text hash for
-`base_sha=`. A stored grid with columns and no row IDs still shows
-`hash:` in `view='toon'` and `view='table'` for whole-grid replacement. Patching
-requires stored row IDs. Use the plain read for a recovered LaTeX table
-without a stored grid. Setting `caption=` replaces the caption and converts
+`base_sha=`. A legacy stored grid with columns but no row IDs still shows
+`hash:` in `view='toon'` and `view='table'` for whole-grid replacement, but
+both structured views omit the stored rows. Read the row data from the plain
+read before building the replacement. Patching requires stored row IDs. Use
+the plain read for a recovered LaTeX table without a stored grid. Setting `caption=` replaces the caption and converts
 recovered LaTeX to Markdown, dropping layout such as multicolumn spans.
 The default read's record header identifies the parent draft, and the
 `dc` line identifies the selected table.
