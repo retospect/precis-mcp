@@ -26,6 +26,13 @@ deadline and a 512 MiB address-space cap.
 Each conversion pays the cost of constructing a Pint registry because
 the registry lives only for the lifetime of the worker.
 
+The serve image installs precis and its dependencies into the virtual
+environment. The handler launches its absolute interpreter path, so it
+needs no PATH lookup. Python's isolated mode still loads the environment's
+site-packages, where the wheel installs the worker alongside this handler.
+SymPy evaluates in process, and Pint loads bundled unit definitions with
+disk caching disabled. Neither evaluation path needs HOME or PYTHONPATH.
+
 The evaluation half (`_calculate` and its helpers) lives in
 :mod:`precis.handlers._calc_engine` so the one-shot worker imports a light
 module: this module's ``precis.dispatch`` / ``precis.protocol`` handler
