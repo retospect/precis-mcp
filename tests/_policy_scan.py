@@ -9,9 +9,11 @@ the same line a real tailnet address produces. A session read it as a leak and
 told a peer so. Worse, a walker that swallows ``OSError`` and ``continue``\\s
 reaches ``assert not hits`` with a partial list and passes.
 
-Every tree-walking gate therefore goes through these two helpers. An
-``OSError`` anywhere in the walk or a read becomes :class:`ScanIncomplete`,
-whose message names the errno and says it is not a finding about the diff.
+Policy gates use ``walk_files`` and ``read_text`` for traversal and text
+reads. The blind-except ratchet prunes directories in its own traversal
+and reads shebangs in binary mode. It uses the same :class:`ScanIncomplete`
+error for failed traversal, stat and read operations, with the errno and
+an explanation that the abort is not a finding about the diff.
 It deliberately does not subclass ``OSError`` or ``AssertionError``: a stray
 ``except OSError`` must not swallow it, and the summary line must not read
 as a violation.

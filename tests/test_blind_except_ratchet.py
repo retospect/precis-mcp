@@ -68,12 +68,14 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import stat
 import subprocess
 import sys
 import warnings
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
 from types import MappingProxyType
@@ -82,13 +84,15 @@ from types import MappingProxyType
 # on sys.path, not the repo root — re-root so the sibling import works
 # both standalone and under pytest.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from tests._policy_scan import read_text, walk_files
+from tests._policy_scan import NOT_A_VERDICT, ScanIncomplete, read_text
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).resolve().parent / "data" / "blind_except_baseline.json"
 
 _TREES = ("src", "scripts", "tests", "deploy", "docker", "bench")
 _SKIP = {".claude", ".venv", "node_modules", "build", ".git", "__pycache__"}
+# Leave room for diagnostics before pytest-timeout's 300s worker deadline.
+_SCAN_TIMEOUT = 120
 
 _BLIND = {"Exception", "BaseException"}
 #: ``ruff ... is_logger_method_name`` — the logging methods that exempt a
@@ -359,17 +363,61 @@ def _is_python_script(p: Path) -> bool:
     try:
         with p.open("rb") as fh:
             head = fh.readline(200)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise ScanIncomplete(exc, f"opening {p}") from exc
     return head.startswith(b"#!") and b"python" in head
 
 
 def _files(tree: str) -> list[Path]:
-    py = walk_files(ROOT / tree, "*.py", skip_dirs=_SKIP)
-    bare = [
-        p for p in walk_files(ROOT / tree, "*", skip_dirs=_SKIP) if _is_python_script(p)
-    ]
-    return sorted(py + bare)
+    """Python sources under ``tree`` in one walk that prunes ``_SKIP`` dirs.
+
+    Prune skipped directories before opening them. Use explicit stat calls
+    for candidate files so an unreadable path cannot disappear from the scan.
+    """
+    root = ROOT / tree
+    try:
+        if not stat.S_ISDIR(root.stat().st_mode):
+            return []
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ScanIncomplete(exc, f"probing {root}") from exc
+
+    for attempt in (1, 2):
+        out: list[Path] = []
+        try:
+            pending = [root]
+            while pending:
+                directory = pending.pop()
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.name in _SKIP:
+                            continue
+                        p = directory / entry.name
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(p)
+                            continue
+                        python_name = entry.name.endswith(".py")
+                        if not python_name and p.suffix:
+                            continue
+                        try:
+                            mode = entry.stat().st_mode
+                        except FileNotFoundError:
+                            # A removed file or dangling symlink has no source.
+                            continue
+                        if stat.S_ISREG(mode) and (python_name or _is_python_script(p)):
+                            out.append(p)
+        except FileNotFoundError as exc:
+            # a sibling test's scratch dir vanished mid-walk: retry once
+            if attempt == 2:
+                raise ScanIncomplete(exc, f"walking {root}") from exc
+        except OSError as exc:
+            raise ScanIncomplete(exc, f"walking {root}") from exc
+        else:
+            return sorted(out)
+    raise AssertionError("unreachable")
 
 
 @dataclass(frozen=True)
@@ -379,48 +427,77 @@ class _TreeScan:
     counts: Mapping[str, int]
 
 
-@cache
-def _scans(tree: str) -> _TreeScan:
-    """Cache parsed paths, sites and counts once per tree per process.
-
-    A nightly worker crashed during the extensionless coverage test, which
-    ran a full repository scan (gr829792). Scanning per tree lets it check scripts
-    alone and share that work with the full ratchet. The cached collections
-    are read-only to callers.
-    """
+def _scan_trees(trees: tuple[str, ...]) -> _TreeScan:
     parsed: set[str] = set()
     sites: list[Site] = []
     counts: Counter[str] = Counter()
-    for p in _files(tree):
-        rel = str(p.relative_to(ROOT))
-        try:
-            source = read_text(p)
-        except UnicodeDecodeError:
-            continue
-        if not source:
-            continue
-        try:
-            result = scan_source(rel, source)
-        except SyntaxError:
-            continue
-        parsed.add(rel)
-        sites.extend(result.sites)
-        counts.update(result.bad)
+    for tree in trees:
+        print(f"walking {tree}/", file=sys.stderr, flush=True)
+        for p in _files(tree):
+            rel = str(p.relative_to(ROOT))
+            print(f"scanning {rel}", file=sys.stderr, flush=True)
+            try:
+                source = read_text(p)
+            except UnicodeDecodeError:
+                continue
+            if not source:
+                continue
+            try:
+                result = scan_source(rel, source)
+            except SyntaxError:
+                continue
+            parsed.add(rel)
+            sites.extend(result.sites)
+            counts.update(result.bad)
     return _TreeScan(frozenset(parsed), tuple(sites), MappingProxyType(counts))
+
+
+@cache
+def _scans(*trees: str) -> _TreeScan:
+    """Keep full scans outside the pytest worker (gr829792).
+
+    A fatal parser exit or a stalled scan becomes an ordinary test error
+    with the child status and recent paths. Cache successful results only.
+    """
+    command = [sys.executable, "-X", "faulthandler", __file__, "--scan-trees", *trees]
+    try:
+        child = subprocess.run(
+            command, capture_output=True, timeout=_SCAN_TIMEOUT, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        progress = (exc.stderr or b"")[-4000:].decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"blind-except scan exceeded {_SCAN_TIMEOUT}s; {NOT_A_VERDICT}\n{progress}"
+        ) from exc
+    except OSError as exc:
+        raise ScanIncomplete(exc, "starting the blind-except scanner") from exc
+    if child.returncode:
+        status = (
+            f"killed by signal {-child.returncode}"
+            if child.returncode < 0
+            else f"exited with status {child.returncode}"
+        )
+        progress = child.stderr[-4000:].decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"blind-except scanner {status}; {NOT_A_VERDICT}\n{progress}"
+        )
+    payload = json.loads(child.stdout)
+    return _TreeScan(
+        frozenset(payload["paths"]),
+        tuple(Site(**site) for site in payload["sites"]),
+        MappingProxyType(payload["counts"]),
+    )
 
 
 def inventory() -> list[Site]:
     """Every blind-catch site, ordered highest risk first then file:line."""
-    out = [site for tree in _TREES for site in _scans(tree).sites]
-    out.sort(key=lambda s: (RISKS.index(s.risk), s.file, s.line))
-    return out
+    return sorted(
+        _scans(*_TREES).sites, key=lambda s: (RISKS.index(s.risk), s.file, s.line)
+    )
 
 
 def scan() -> dict[str, int]:
-    out: Counter[str] = Counter()
-    for tree in _TREES:
-        out.update(_scans(tree).counts)
-    return dict(sorted(out.items()))
+    return dict(sorted(_scans(*_TREES).counts.items()))
 
 
 def _prior_baseline() -> dict[str, int] | None:
@@ -532,7 +609,8 @@ def test_inventory_warns_by_risk() -> None:
 
 def test_scan_covers_extensionless_python() -> None:
     assert "scripts" in _TREES, "ratchet scan must include scripts/"
-    bare = {str(p.relative_to(ROOT)) for p in _files("scripts") if not p.suffix}
+    files = _files("scripts")
+    bare = {str(p.relative_to(ROOT)) for p in files if not p.name.endswith(".py")}
     assert bare, "no extensionless python script found under scripts/"
     # Coverage, not offenders: every extensionless python script must reach
     # the parser. Asserting a scan KEY instead would go permanently red the
@@ -543,7 +621,7 @@ def test_scan_covers_extensionless_python() -> None:
         f"or unparseable): {sorted(missing)}"
     )
     # The extensionless scan must add to the ``*.py`` scan, not replace it.
-    suffixed = {str(p.relative_to(ROOT)) for p in _files("scripts") if p.suffix}
+    suffixed = {str(p.relative_to(ROOT)) for p in files if p.name.endswith(".py")}
     assert suffixed, "no *.py file found under scripts/"
     assert suffixed & _scans("scripts").paths, "scripts/*.py files were not scanned"
 
@@ -587,7 +665,18 @@ def test_baseline_only_goes_down() -> None:
 
 
 if __name__ == "__main__":
-    if "--write" in sys.argv:
+    if sys.argv[1:2] == ["--scan-trees"]:
+        result = _scan_trees(tuple(sys.argv[2:]))
+        print(
+            json.dumps(
+                {
+                    "paths": sorted(result.paths),
+                    "sites": [asdict(site) for site in result.sites],
+                    "counts": dict(result.counts),
+                }
+            )
+        )
+    elif "--write" in sys.argv:
         now = scan()
         if BASELINE.is_file():
             baseline = _baseline()
