@@ -3733,10 +3733,12 @@ class TodoHandler(NumericRefHandler):
         ``note=`` is an alias for ``reason=``, the kwarg spelling of
         ``meta={'reason': …}``
         (:func:`merge_link_reason`, gr626896; gr657045 — the verb-level
-        ``link`` signature advertises it on every kind). Edge meta can
-        ride only a *stored* edge: the virtual ``rel='parent'`` move has
-        no ``links`` row to hold it, and a fan-in ``id=[...]`` fans one
-        edge shape across many ids — both refuse rather than drop it.
+        ``link`` signature advertises it on every kind). ``note=`` must
+        agree with ``reason=`` and ``meta['reason']`` when supplied together.
+        Edge meta can ride only a *stored* edge: the virtual
+        ``rel='parent'`` move has no ``links`` row to hold it, and a
+        fan-in ``id=[...]`` fans one edge shape across many ids — both
+        refuse rather than drop it.
         """
         from precis.utils.link_tag_ops import merge_link_reason
 
