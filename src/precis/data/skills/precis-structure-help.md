@@ -289,6 +289,13 @@ get(
 #    strain, twisted π bond, 3-/4-ring, hybridization conflict, an
 #    out-of-typical-range metal coordination number, an unmodeled charge
 #    state — never block anything)
+#    The overlap error's floor is 0.6 × (r_a + r_b) Å, per pair, from these
+#    single-bond covalent radii (Å; Cordero 2008): H 0.31, He 0.28, B 0.84,
+#    C 0.76, N 0.71, O 0.66, F 0.57, Si 1.11, P 1.07, S 1.05, Cl 1.02,
+#    Br 1.20, I 1.39, Ni 1.24, Cu 1.32, Pd 1.39, Pt 1.36, Au 1.36.
+#    Any other element uses 1.50 Å. The finding reports the floor as
+#    `expected` (rounded to three decimals). The largest floor for two
+#    listed elements is 1.668 Å (e.g. Pd–Pd). Two fallback radii give 1.80 Å.
 ```
 
 ### Spatial — the CAD ray / plane, retargeted to atoms

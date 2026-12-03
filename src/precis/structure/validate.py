@@ -65,6 +65,14 @@ BOND_LENGTH_FACTOR = 1.3
 VALENCE_BUDGET_EPSILON = 1e-5
 
 
+def overlap_floor(a: str, b: str) -> float:
+    """Hard-sphere floor (Å) for an element pair: ``OVERLAP_FRACTION`` times
+    the covalent-radii sum. Unknown elements use ``elements.DEFAULT_RADIUS``."""
+    return OVERLAP_FRACTION * (
+        elements.covalent_radius(a) + elements.covalent_radius(b)
+    )
+
+
 @dataclass
 class ValidationIssue:
     """One validator finding."""
@@ -116,7 +124,7 @@ def validate(scene: Scene) -> list[ValidationIssue]:
         radii_sum = elements.covalent_radius(a.element) + elements.covalent_radius(
             b.element
         )
-        floor = radii_sum * OVERLAP_FRACTION
+        floor = overlap_floor(a.element, b.element)
         if dist < GROSS_OVERLAP_FRACTION * radii_sum:
             # Gross band (gr524426): closer than half the covalent-radii sum,
             # this is a guessed position, not a strained bond — point at the
