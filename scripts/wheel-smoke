@@ -67,10 +67,13 @@ uv pip install --python "$VENV_PY" "${WHEEL}[web,pcb,estimate]"
 # cwd is the scratch dir, not the repo, so this repo's src/ is NOT on
 # sys.path — an import that only worked because a worktree run happens to
 # have src/ on sys.path (the exact gr451360 shape) fails here instead of
-# silently passing.
+# silently passing. Plain -c, not -I (gr841533): -I would also drop PYTHON*
+# and the cwd entry from sys.path, tightening this check beyond what
+# gr840692 asked; the calc exercise below gets its isolated interpreter
+# from _run_calculation itself.
 (
     cd "$TMPDIR_SMOKE"
-    "$VENV_PY" -I -c "
+    "$VENV_PY" -c "
 import sys
 
 import precis_web.app, precis_se, precis.dispatch
