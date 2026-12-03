@@ -33,16 +33,13 @@ goes through ``tests._autocatpath.needs_engine`` (gr514397) — a bare
     from precis_pathway import runner
 
 The walk's own cost is budgeted (gr839069): ``_candidate_source``
-prefilters files by name mention before any AST is built, and
-``test_the_walk_stays_within_its_parse_budget`` pins that cut. The
-prefilter landed as the fix for a nightly macOS xdist worker kill inside
-this walk (gr838115) that was never reproduced — measured, the full
-un-prefiltered walk costs seconds and ~10 MB of peak RSS, nowhere near
-the 300 s pytest-timeout worker kill, so the kill's cause stays open
-(xdist/runner territory, not parse volume). What the prefilter
-verifiably delivers is the parse cut; the budget makes every CI run,
-nightly included, confirm it instead of trusting the landing builder's
-one-off measure.
+prefilters files by name mention before any AST is built.
+``test_the_walk_stays_within_its_parse_budget`` checks the reduced parse
+count on each CI run. The td839788 builder measured the full walk without
+the prefilter at 8.3 s and a 10 MB increase in peak RSS. The cause of the
+unreproduced macOS xdist worker crash (gr838115) remains open. Check the
+next macOS ``check.yml`` nightly for recurrence. A green result records
+that the crash did not recur on that run.
 """
 
 from __future__ import annotations

@@ -224,7 +224,8 @@ counts `lint`, `test-linux`, `gate-fast`; `round`/`release` also count
 
 ## Parked
 
-- (none)
+- **gr838115** — see the [walk measurement](../../../tests/test_extra_only_import_guards.py)
+  and check for recurrence on the next [macOS nightly](../../../.github/workflows/check.yml).
 
 ## No action needed
 
