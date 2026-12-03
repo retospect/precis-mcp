@@ -266,8 +266,8 @@ def test_pass_dead_follows_scheduler_outcomes_across_hosts(
 
 @pytest.mark.parametrize(
     ("handler", "suppressed"),
-    [("run_quality", True), ("idea_feed", False)],
-    ids=["model-free", "spending"],
+    [("run_quality", True), ("transcript_audit", True), ("idea_feed", False)],
+    ids=["model-free", "transcript-audit", "spending"],
 )
 def test_pass_dead_follows_lease_clock_when_outcome_row_missing(
     store: Store, monkeypatch: pytest.MonkeyPatch, handler: str, suppressed: bool
