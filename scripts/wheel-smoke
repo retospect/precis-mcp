@@ -70,9 +70,19 @@ uv pip install --python "$VENV_PY" "${WHEEL}[web,pcb,estimate]"
 # silently passing.
 (
     cd "$TMPDIR_SMOKE"
-    "$VENV_PY" -c "
+    "$VENV_PY" -I -c "
+import sys
+
 import precis_web.app, precis_se, precis.dispatch
+
 precis_web.app.create_app()
+# Exercise Pint through the worker's stripped environment on Linux, where
+# the worker can enforce its address-space limit.
+if sys.platform == 'linux':
+    from precis.handlers.calc import _run_calculation
+
+    result = _run_calculation('3 ft to m')
+    assert '0.9144' in result.body, result.body
 print('wheel-smoke ok')
 "
 )

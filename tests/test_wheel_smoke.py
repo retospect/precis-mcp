@@ -11,6 +11,10 @@ wheel, installs it into a scratch venv, and imports ``precis_web.app`` (plus
 and the one that let the 2026-09-26 outage (missing ``src/precis_surface``)
 through every test while it was still on main.
 
+On Linux, the installed wheel also runs a Pint conversion through the
+calculator's isolated worker with its production subprocess environment
+(gr840692).
+
 Slow (a real ``uv build`` + a real ``uv pip install`` against PyPI — 10s+),
 so it is excluded from ``--fast``/``--impacted`` and from the default ship
 gate; it runs pre-deploy (scripts/deploy) and whenever the full local suite
