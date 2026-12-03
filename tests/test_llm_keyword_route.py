@@ -281,6 +281,59 @@ def test_route_keyword_chain_target(
     probe.assert_not_called()
 
 
+def test_route_keyword_chain_skips_dead_summarizer_rung(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kw_rules: Callable[[list[KeywordRule]], None],
+) -> None:
+    """A multi-rung keyword chain whose leading ``summarizer`` rung has no
+    live endpoint — not served, no request pin or env override, and the
+    loopback probe answers False — is pruned inside ``_keyword_plan``: the
+    call dispatches the claude fallback and never dials the refused
+    loopback (gr836962's skip, on the keyword-routing side)."""
+    _stub_claude_host(tmp_path, monkeypatch)
+    rule = _rule(
+        "9",
+        "localize",
+        {
+            "chain": [
+                {
+                    "model": "summarizer",
+                    "transport": "local",
+                    "placement": "local",
+                },
+                {"model": "claude-haiku-5-5", "transport": "claude_p"},
+            ]
+        },
+    )
+    kw_rules([rule])
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    monkeypatch.setattr(
+        "precis.utils.llm.local_serving.served_locally", lambda model: False
+    )
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(router, "_summarizer_endpoint_live", probe)
+    local_client = Mock()
+    monkeypatch.setattr("precis.workers.llm_summarize.LlmClient", local_client)
+    calls: dict[str, Any] = {}
+    monkeypatch.setattr(router, "call_claude_p", _fake_p(calls))
+
+    # The plan itself must already hold the fallback-only ladder: route()
+    # prunes the same rungs later, so only this direct call pins the skip.
+    plan = router._keyword_plan(rule, LlmRequest(tier=Tier.BIG, prompt="localize this"))
+    assert not isinstance(plan, str), plan
+    plan_ladder, _, _ = plan
+    assert [r.model for r in plan_ladder] == ["claude-haiku-5-5"]
+    probe.assert_called_once_with()
+    probe.reset_mock()
+
+    out = route(LlmRequest(tier=Tier.BIG, prompt="localize this"))
+
+    assert out.error is None
+    assert calls["model"] == "claude-haiku-5-5"
+    local_client.assert_not_called()
+
+
 def test_route_keyword_unavailable_target_falls_back(
     tmp_path, monkeypatch: pytest.MonkeyPatch, kw_rules, caplog
 ) -> None:
