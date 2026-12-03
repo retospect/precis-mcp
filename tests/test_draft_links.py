@@ -1209,5 +1209,5 @@ def test_kept_mention_notice_checks_rewritten_chunks_first(
         {1: "early live", 2: rewritten},
     )
     assert notice == ""
-    assert rewritten in scanned
+    assert scanned.count(rewritten) == 1
     assert "early live" not in scanned
