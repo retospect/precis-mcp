@@ -50,12 +50,28 @@ asa_slack_expected_bot_user_id: "U0123456"   # the app's own bot user id
 
 ## 4. Channel allowlist (optional)
 
-Empty (default) responds in every channel the app is invited into. To
+Empty (default) permits mapped authors in every channel the app is invited into. To
 restrict:
 
 ```yaml
 asa_slack_allowed_channels: ["C0123456", "C0654321"]
 ```
+
+## 5. Map Slack authors to precis accounts
+
+Create `slack-users.yaml` alongside the daemon's `slack.yaml`. The
+deployment role leaves this mapping file in place. Its keys pair the
+workspace and user IDs, and its values are enabled precis account
+abbreviations.
+
+```yaml
+"T0123456:U0654321": "ada"
+```
+
+Restart the bridge after changing the file. The bridge captures
+observed messages regardless of the mapping. Only mapped human authors
+receive agent replies, and an unknown or disabled precis account cannot
+start the turn's MCP server.
 
 ## Prerequisite
 

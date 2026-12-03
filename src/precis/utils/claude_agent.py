@@ -222,6 +222,7 @@ def call_claude_agent(
     cwd: str | Path | None = None,
     env_base: Mapping[str, str] | None = None,
     require_container: bool = False,
+    allow_container: bool = True,
     mounts: tuple[Mount, ...] = (),
     workdir: str | None = None,
     require_mcp: tuple[str, ...] = (),
@@ -401,7 +402,7 @@ def call_claude_agent(
     # ``require_container`` flips that fallback into a hard refusal for a
     # caller that can't tolerate running unsandboxed.
     containerized = False
-    container_enabled = _container.container_agent_enabled()
+    container_enabled = allow_container and _container.container_agent_enabled()
     # Fenced runs never take the container path — skip the capability
     # probe entirely so no ``_rebase_mcp_config``/DSN-injection branch
     # can run for them.

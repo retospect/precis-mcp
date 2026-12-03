@@ -131,6 +131,19 @@ def kind_refusal(verb: str, kind: Any) -> str | None:
     """
     if verb not in ("get", "search"):
         return None
+    from precis.acting_user import BRIDGE_READ_KINDS_ENV
+
+    bridge_kinds = os.environ.get(BRIDGE_READ_KINDS_ENV)
+    if bridge_kinds is not None:
+        allowed = frozenset(bridge_kinds.split(",")) - {""}
+        names = [name.strip() for name in str(kind or "").split(",")]
+        if all(name in allowed for name in names):
+            return None
+        return (
+            f"[error:BadInput] {verb}(kind={kind!r}) is outside the bridge's "
+            f"read scope\n  options: {', '.join(sorted(allowed))}\n"
+            f"  next: {verb}(kind=<one of the options>, ...)"
+        )
     names = [k.strip() for k in str(kind or "").split(",") if k.strip()]
     if names and all(n in READ_KIND_ALLOWLIST for n in names):
         return None

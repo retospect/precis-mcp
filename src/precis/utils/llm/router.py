@@ -1586,6 +1586,9 @@ class LlmRequest:
     #: only ``raw_text``'s shape).
     output_format: str = "stream-json"
     disallowed_tools: tuple[str, ...] = field(default_factory=tuple)
+    permission_mode: str | None = None
+    #: Keep per-turn host MCP configs from being replaced by the container's.
+    allow_agent_container: bool = True
     #: Optional verb allowlist for the in-process OPENAI_TOOLS transport.
     openai_tool_allowlist: frozenset[str] | None = None
     #: ``(store, ref_id, source)`` for a ``ref_events`` audit row on success
@@ -1730,6 +1733,8 @@ class ClaudeAgentProvider:
                 max_usd=req.max_usd,
                 output_format=req.output_format,
                 disallowed_tools=req.disallowed_tools,
+                permission_mode=req.permission_mode or "bypassPermissions",
+                allow_container=req.allow_agent_container,
                 extra_args=req.extra_args,
                 settings_extra=req.settings_extra,
                 log_event=req.log_event,
@@ -5531,6 +5536,7 @@ async def _dispatch_claude_agent_async(
             max_usd=req.max_usd,
             output_format=req.output_format,
             disallowed_tools=req.disallowed_tools,
+            permission_mode=req.permission_mode or "bypassPermissions",
             extra_args=req.extra_args,
             settings_extra=req.settings_extra,
             log_event=req.log_event,

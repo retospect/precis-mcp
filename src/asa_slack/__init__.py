@@ -1,12 +1,11 @@
 """asa-slack — Slack bridge to Asa, routed through the LLM router.
 
-Socket Mode daemon; each turn is one blocking
-``router.route()`` at ``Tier.BIG`` (asa_bot's Discord bridge, by
-contrast, streams via ``dispatch_async`` at ``FRONTIER``). Slack is a
-semi-trusted multi-user surface, so turns carry a hard kind-allowlist
-(:mod:`asa_slack.kind_policy`, baked in via ``LlmRequest.env_overlay``'s
-``PRECIS_KINDS_DISABLED``): research lookups + memory only —
-job/quest/cron/todo are *unreachable*, not just prompt-discouraged.
+Socket Mode daemon. A workspace and sender ID map to an enabled precis
+account before the turn's MCP server can start. The bridge pins Claude
+Agent to read-only stdio with no built-in tools and a research kind
+allowlist. It writes the policy into the child config because Claude's
+MCP launcher passes the configured env block to the server. Transcript
+capture uses the bridge's separate connection.
 Replies are thread-only (never a channel root) and addressed-only by
 default (``slack.respond_only_when_addressed``): a real ``<@asa>`` hail
 or a DM — everything else is listened to, not answered, including the

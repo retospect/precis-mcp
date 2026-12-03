@@ -1,19 +1,15 @@
 """Kind-allowlist policy for Slack-originated agent turns.
 
 Slack users may ask asa for research info (papers, patents, citations,
-some Perplexity) and keep light notes on the people they talk to; they
+some Perplexity) and look up light notes on the people they talk to. They
 must not be able to kick off compute (jobs, quests, cron) or touch
-internal-ops surfaces — enforced with the existing boot-time kind gate
-(``PRECIS_KINDS_DISABLED``, see ``precis.kind_gate`` + the skill
-``precis-kinds-disabled-help``), not just prompt language. The env var is
-threaded onto the spawned agent subprocess via ``LlmRequest.env_overlay``.
+internal-ops surfaces. The bridge passes :data:`ALLOWED_KINDS` directly
+to the read-only stdio server. The disabled-kind complement also feeds
+the existing boot-time kind gate and masks graph neighbours
+(``precis.kind_gate``).
 
-**Fail-closed allowlist.** :data:`ALLOWED_KINDS` is the *only* source of
-truth — a kind is enabled for Slack iff it's in that set. There is no
-parallel "every known kind" roster to hand-maintain: ``PRECIS_KINDS_DISABLED``
-only understands a disabled *list*, not a positive allowlist, so
-:func:`slack_kinds_disabled` computes the complement by *discovering* the
-live kind registry at call time — every built-in handler under
+``PRECIS_KINDS_DISABLED`` takes a list of disabled kinds.
+:func:`slack_kinds_disabled` builds that list from the live kind registry — every built-in handler under
 ``precis.handlers`` plus every third-party kind advertised via the
 ``precis.handlers`` entry-point group (see ``precis.dispatch._load_plugins``)
 — rather than subtracting from a constant that can silently fall out of

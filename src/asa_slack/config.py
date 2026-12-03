@@ -54,6 +54,9 @@ class SlackConfig:
     #: pre-2026-09 behavior (reply to everything).
     respond_only_when_addressed: bool = True
     max_message_chars: int = 3500
+    #: Operator-managed Slack workspace:user ID -> precis account abbreviation.
+    #: Without a mapping, messages are captured but cannot launch agent turns.
+    user_accounts: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -103,6 +106,21 @@ class Config:
             p = Path(c)
             if p.exists():
                 data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+                # The deployment renderer replaces the main YAML on refresh.
+                # Keep the operator's account mappings in a sibling file.
+                accounts_path = p.with_name("slack-users.yaml")
+                if accounts_path.is_file():
+                    accounts = yaml.safe_load(accounts_path.read_text(encoding="utf-8"))
+                    if accounts is None:
+                        accounts = {}
+                    if not isinstance(accounts, dict) or not all(
+                        isinstance(key, str) and isinstance(value, str)
+                        for key, value in accounts.items()
+                    ):
+                        raise ValueError(
+                            "slack-users.yaml must map Slack IDs to account abbreviations."
+                        )
+                    data.setdefault("slack", {})["user_accounts"] = accounts
                 break
 
         # config.yaml's DSN wins over an inherited PRECIS_DATABASE_URL: a stale

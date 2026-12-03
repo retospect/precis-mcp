@@ -423,8 +423,9 @@ colours are light/dark CSS variables in `src/precis_web/static/tailwind.src.css`
 behind semantic Tailwind classes, dark following the browser), the
 **Discord bridge** (`src/asa_bot/`, `[asa]` extra, stdio to the server), and
 the **Slack bridge** (`src/asa_slack/`, `[asa-slack]` extra) — a sibling that
-routes chat turns through the ADR-0046 `dispatch()` seam (forced `Tier.BIG` +
-a hard per-turn kind-allowlist). The router infers its default transport
+routes mapped authors' turns through the ADR-0046 router seam at `Tier.BIG`.
+Slack pins Claude Agent to a per-turn read-only stdio server with a research
+kind allowlist and disables Claude's built-in tools. The router infers its default transport
 from the resolved model and the call’s tool requirement. Explicit operation
 and tier chains carry their own transports. Both bridges route through
 the router seam: Discord's `claude_invoke.invoke()` has two lanes picked by
@@ -432,8 +433,8 @@ the effective `--model` — the `local` sentinel (deployed default) walks the
 BIG placement chain via sync `dispatch()` in a worker thread (no event
 stream, reply off the aggregated `LlmResult`), while a concrete claude id
 (`/model opus`) streams via `dispatch_async` (`Tier.FRONTIER`, `on_event`
-driving the live Discord progress indicator). Slack's is one blocking
-`dispatch()` call.
+driving the live Discord progress indicator). Slack uses one blocking
+`route()` call per addressed message from a mapped author.
 
 Personal Drive lists attributed ref creations and recent opens for the
 signed-in account. Web reader routes record browser opens. Runtime reads

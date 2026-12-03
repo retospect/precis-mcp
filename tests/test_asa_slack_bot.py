@@ -7,6 +7,10 @@ process and every turn falls back to the default (claude) chain.
 
 from __future__ import annotations
 
+import dataclasses
+import json
+from pathlib import Path
+
 import pytest
 
 bot = pytest.importorskip("asa_slack.bot")
@@ -94,11 +98,24 @@ class _FakeClient:
         return {"ok": True}
 
 
-def _make_bot(monkeypatch):
+def _make_bot(monkeypatch, tmp_path):
     from asa_slack.config import Config
 
     cfg = Config.load(path="/nonexistent-asa-slack-config.yaml")
+    base = tmp_path / "mcp.json"
+    base.write_text(
+        json.dumps(
+            {"mcpServers": {"precis": {"command": "precis", "args": ["serve"]}}}
+        ),
+        encoding="utf-8",
+    )
+    cfg = dataclasses.replace(
+        cfg,
+        mcp_config_path=str(base),
+        slack=dataclasses.replace(cfg.slack, user_accounts={"T1:U1ROCKY": "rk"}),
+    )
     instance = bot.AsaSlack(cfg=cfg, precis=object(), app=_FakeApp())
+    instance._team_id = "T1"
     instance._own_user_id = "U0ASA"
     captures: list[dict] = []
 
@@ -124,20 +141,20 @@ def _event(text, **extra):
     return ev
 
 
-def test_gate_unaddressed_captures_but_stays_quiet(monkeypatch):
+def test_gate_unaddressed_captures_but_stays_quiet(monkeypatch, tmp_path):
     import asyncio
 
-    instance, captures = _make_bot(monkeypatch)
+    instance, captures = _make_bot(monkeypatch, tmp_path)
     client = _FakeClient()
     asyncio.run(instance._handle_message(_event("morning everyone"), client))
     assert len(captures) == 1  # observed turn still lands in the transcript
     assert client.posted == []  # no placeholder, no reply
 
 
-def test_gate_hail_replies_once_and_follow_ups_need_a_fresh_hail(monkeypatch):
+def test_gate_hail_replies_once_and_follow_ups_need_a_fresh_hail(monkeypatch, tmp_path):
     import asyncio
 
-    instance, captures = _make_bot(monkeypatch)
+    instance, captures = _make_bot(monkeypatch, tmp_path)
     client = _FakeClient()
     asyncio.run(instance._handle_message(_event("<@U0ASA> what do you think?"), client))
     assert len(client.posted) == 1  # placeholder
@@ -168,19 +185,19 @@ def test_gate_hail_replies_once_and_follow_ups_need_a_fresh_hail(monkeypatch):
     assert len(client.posted) == 2
 
 
-def test_gate_dm_always_replies(monkeypatch):
+def test_gate_dm_always_replies(monkeypatch, tmp_path):
     import asyncio
 
     # A D-prefixed channel id alone marks a DM (no channel_type in the
     # event), and an im channel_type alone does too — each signal must
     # suffice by itself.
-    instance, _captures = _make_bot(monkeypatch)
+    instance, _captures = _make_bot(monkeypatch, tmp_path)
     client = _FakeClient()
     asyncio.run(
         instance._handle_message(_event("anything at all", channel="D0DMCHAN"), client)
     )
     assert len(client.posted) == 1
-    instance2, _captures2 = _make_bot(monkeypatch)
+    instance2, _captures2 = _make_bot(monkeypatch, tmp_path)
     client2 = _FakeClient()
     asyncio.run(
         instance2._handle_message(_event("anything at all", channel_type="im"), client2)
@@ -188,13 +205,13 @@ def test_gate_dm_always_replies(monkeypatch):
     assert len(client2.posted) == 1
 
 
-def test_self_mention_renders_as_asa_for_the_model(monkeypatch):
+def test_self_mention_renders_as_asa_for_the_model(monkeypatch, tmp_path):
     """gr518352: the wire ``<@U0ASA>`` form is an opaque id — asa read its
     own mention as third-party chatter about "Asa" and declined. The
     model-facing text (and the captured turn) must carry ``@asa``."""
     import asyncio
 
-    instance, captures = _make_bot(monkeypatch)
+    instance, captures = _make_bot(monkeypatch, tmp_path)
     client = _FakeClient()
     asyncio.run(
         instance._handle_message(_event("<@U0ASA> can you look at this?"), client)
@@ -202,12 +219,12 @@ def test_self_mention_renders_as_asa_for_the_model(monkeypatch):
     assert captures[0]["text"] == "@asa can you look at this?"
 
 
-def test_rewrite_self_mention_only_touches_asas_own(monkeypatch):
+def test_rewrite_self_mention_only_touches_asas_own(monkeypatch, tmp_path):
     """gr518352 review: only asa's own ``<@U…>`` becomes ``@asa`` — every
     other user's wire form stays verbatim, so a reply quoting it still
     produces a real Slack mention and a person named "asa" can't read as
     Asa."""
-    instance, _captures = _make_bot(monkeypatch)
+    instance, _captures = _make_bot(monkeypatch, tmp_path)
     out = instance._rewrite_self_mention("hi <@U0ASA> and <@U1ROCKY>")
     assert out == "hi @asa and <@U1ROCKY>"
     # Legacy ``<@U…|name>`` form: self still rewrites; another user's
@@ -219,11 +236,10 @@ def test_rewrite_self_mention_only_touches_asas_own(monkeypatch):
     assert instance._rewrite_self_mention("no mention") == "no mention"
 
 
-def test_gate_off_restores_reply_to_everything(monkeypatch):
+def test_gate_off_restores_reply_to_everything(monkeypatch, tmp_path):
     import asyncio
-    import dataclasses
 
-    instance, _captures = _make_bot(monkeypatch)
+    instance, _captures = _make_bot(monkeypatch, tmp_path)
     slack_cfg = dataclasses.replace(
         instance._cfg.slack, respond_only_when_addressed=False
     )
@@ -233,7 +249,9 @@ def test_gate_off_restores_reply_to_everything(monkeypatch):
     assert len(client.posted) == 1
 
 
-def test_error_result_posts_neutral_status_and_logs_detail(monkeypatch, caplog):
+def test_error_result_posts_neutral_status_and_logs_detail(
+    monkeypatch, caplog, tmp_path
+):
     """gr552866 review: same rule as Discord — the transport's error
     string can carry raw stream-json (tool_use inputs, tool_result
     payloads) from a failed run. Chat gets a neutral status; the detail
@@ -241,7 +259,7 @@ def test_error_result_posts_neutral_status_and_logs_detail(monkeypatch, caplog):
     import asyncio
     import logging
 
-    instance, _captures = _make_bot(monkeypatch)
+    instance, _captures = _make_bot(monkeypatch, tmp_path)
     raw = (
         'claude -p exited 1: {"type":"assistant","message":{"content":'
         '[{"type":"tool_use","name":"Agent",'
@@ -271,3 +289,56 @@ def test_error_result_posts_neutral_status_and_logs_detail(monkeypatch, caplog):
     # The detail still lands server-side.
     assert "INTERNAL-DISPATCH" in caplog.text
     assert "turn failed" in caplog.text
+
+
+@pytest.mark.parametrize("event_fields", [{"user": "UUNKNOWN"}, {"bot_id": "BOTHER"}])
+def test_unmapped_and_bot_senders_cannot_start_a_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, event_fields: dict[str, str]
+) -> None:
+    import asyncio
+
+    instance, captures = _make_bot(monkeypatch, tmp_path)
+    client = _FakeClient()
+    asyncio.run(
+        instance._handle_message(_event("<@U0ASA> hello", **event_fields), client)
+    )
+    assert len(captures) == 1
+    assert client.posted == []
+
+
+def test_turn_passes_policy_in_the_child_mcp_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+
+    from precis.utils.llm.router import LlmRequest, LlmResult
+
+    instance, captures = _make_bot(monkeypatch, tmp_path)
+
+    def scoped_dispatch(req: LlmRequest) -> LlmResult:
+        assert req.permission_mode == "dontAsk"
+        assert req.require_transport is bot.Transport.CLAUDE_AGENT
+        assert not req.allow_agent_container
+        assert req.extra_args[req.extra_args.index("--tools") + 1] == ""
+        assert req.extra_args[req.extra_args.index("--allowedTools") + 1] == (
+            "mcp__precis__get,mcp__precis__search"
+        )
+        assert isinstance(req.mcp_config, Path)
+        configured = json.loads(req.mcp_config.read_text(encoding="utf-8"))[
+            "mcpServers"
+        ]
+        assert set(configured) == {"precis"}
+        server = configured["precis"]
+        assert server["args"] == ["serve", "--transport", "stdio", "--read-only"]
+        assert server["env"]["PRECIS_ACTING_USER"] == "rk"
+        assert server["env"]["PRECIS_CONV_READ_SCOPE"] == captures[0]["slug"]
+        assert "paper" in server["env"]["PRECIS_BRIDGE_READ_KINDS"].split(",")
+        assert "job:" in server["env"]["PRECIS_KINDS_DISABLED"]
+        return bot.LlmResult(
+            text="hi!", cost_usd=None, turns_used=None, model="test", tier=bot.Tier.BIG
+        )
+
+    monkeypatch.setattr(bot, "_dispatch_warm", scoped_dispatch)
+    client = _FakeClient()
+    asyncio.run(instance._handle_message(_event("<@U0ASA> hello"), client))
+    assert client.updated[0]["text"] == "hi!"

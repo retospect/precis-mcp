@@ -3492,6 +3492,11 @@ def main(
     (:func:`_restrict_to_read_verbs`), applied before the runtime starts.
     """
     from precis import mcp_supervisor
+    from precis.acting_user import BRIDGE_READ_KINDS_ENV, install_from_env
+
+    bridge_turn = BRIDGE_READ_KINDS_ENV in os.environ
+    if bridge_turn and (transport != "stdio" or not read_only):
+        raise ValueError("Bridge MCP requires read-only stdio.")
 
     if mcp_supervisor.wants_self_supervision(
         transport=transport,
@@ -3543,9 +3548,9 @@ def main(
     runtime = _init_runtime()
     # A stdio server run for one asa speaker writes as that account; a
     # network transport always stays ``agent`` (precis.acting_user).
-    from precis.acting_user import install_from_env
-
-    install_from_env(runtime.store, transport=transport)
+    actor = install_from_env(runtime.store, transport=transport)
+    if bridge_turn and actor is None:
+        raise ValueError("Bridge MCP requires an enabled precis account.")
     from precis.workers.heartbeat import start_nas_attest_thread
 
     start_nas_attest_thread(runtime.store, default_process="precis-serve")

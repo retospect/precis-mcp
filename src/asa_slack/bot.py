@@ -10,10 +10,9 @@ Unlike the Discord bridge (whose default ``local`` lane also walks the BIG
 chain, but whose ``/model opus`` escape streams via ``dispatch_async``),
 asa-slack makes one blocking
 ``precis.utils.llm.router.route()`` call per turn, forced to
-``Tier.BIG`` (the operator's placement chain — OSS-first) with a hard kind-allowlist
-(``asa_slack.kind_policy``) baked in via ``env_overlay`` — Slack is a
-semi-trusted, multi-user surface, and this is the router's governance
-(budget breaker, route-log, per-turn cost/turn caps) for free.
+``Tier.BIG`` with the Claude Agent transport pinned so the turn uses a
+dedicated, read-only stdio server with its own kind allowlist. Only mapped
+Slack authors can start turns.
 
 Flow per inbound message (human or bot, any channel the app is in):
 
@@ -49,6 +48,7 @@ import contextlib
 import dataclasses
 import logging
 import re
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -57,14 +57,14 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.app.async_app import AsyncApp
 from slack_sdk.errors import SlackApiError
 
-from asa_bot import preamble
+from asa_bot import bridge_policy, preamble
 from asa_bot.llm_runtime import warm_runtime
 from asa_bot.precis_client import PrecisClient, health_loop
 from asa_slack import identity as identity_check
 from asa_slack.config import Config, load_slack_tokens, pin_process_dsn
 from asa_slack.conv_slug import compute_slug
-from asa_slack.kind_policy import slack_kinds_disabled
-from precis.utils.llm.router import LlmRequest, LlmResult, Tier, route
+from asa_slack.kind_policy import ALLOWED_KINDS, slack_kinds_disabled
+from precis.utils.llm.router import LlmRequest, LlmResult, Tier, Transport, route
 from precis.utils.msgsplit import split_message
 
 log = logging.getLogger(__name__)
@@ -205,10 +205,14 @@ class AsaSlack:
         )
 
         is_dm = event.get("channel_type") == "im" or channel_id.startswith("D")
-        respond = not self._cfg.slack.respond_only_when_addressed or _is_addressed(
-            text=text,
-            own_user_id=self._own_user_id,
-            is_dm=is_dm,
+        sender_team = event.get("team") or self._team_id
+        respond = (
+            bool(user_id)
+            and sender_team == self._team_id
+            and (
+                not self._cfg.slack.respond_only_when_addressed
+                or _is_addressed(text=text, own_user_id=self._own_user_id, is_dm=is_dm)
+            )
         )
 
         # The gate reads the wire form; the model sees @asa for self.
@@ -234,16 +238,19 @@ class AsaSlack:
         key = user_id or bot_id or "unknown"
         cached = self._identity_cache.get(key)
         if cached is not None:
-            return cached
+            return dataclasses.replace(cached, is_bot=True) if bot_id else cached
         real_name = key
-        is_bot = bool(bot_id) and not user_id
+        is_bot = bool(bot_id)
         if user_id:
             try:
                 info = (await client.users_info(user=user_id))["user"]
                 real_name = info.get("real_name") or info.get("name") or user_id
-                is_bot = bool(info.get("is_bot"))
+                is_bot = (
+                    is_bot or bool(info.get("is_bot")) or bool(info.get("is_app_user"))
+                )
             except SlackApiError:
                 log.warning("asa-slack: users_info failed for %s", user_id)
+                return Identity(slack_id=key, real_name=key, is_bot=True)
         elif bot_id:
             try:
                 info = (await client.bots_info(bot=bot_id))["bot"]
@@ -324,6 +331,16 @@ class AsaSlack:
             log.info("asa-slack: listening only, not addressed (slug=%s)", slug)
             return
 
+        account = bridge_policy.mapped_author(
+            self._cfg.slack.user_accounts,
+            team_id=self._team_id,
+            user_id=who.slack_id,
+            is_bot=who.is_bot,
+        )
+        if account is None:
+            log.info("asa-slack: no account mapping for sender %s", who.slack_id)
+            return
+
         # 2. Placeholder — always in-thread, never the channel root.
         try:
             placeholder = await client.chat_postMessage(
@@ -341,25 +358,35 @@ class AsaSlack:
 
         # 4. Router dispatch, off the event loop thread — a single blocking
         # call (no streaming progress ticker; see the plan doc trade-off).
-        req = LlmRequest(
-            tier=Tier.BIG,
-            tools_needed=True,
-            prompt=text,
-            system_prompt=system_prompt,
-            mcp_config=self._cfg.mcp_config_path,
-            max_turns=self._cfg.router.max_turns,
-            max_usd=self._cfg.router.max_usd,
-            timeout_s=self._cfg.router.timeout_s,
-            env_overlay={
-                "PRECIS_KINDS_DISABLED": slack_kinds_disabled(),
-                # Read-scope conv to this thread: the agent may read its
-                # own conversation back but nothing else, and may not
-                # write conv at all (gr555998).
-                "PRECIS_CONV_READ_SCOPE": slug,
-            },
-            source="asa-slack",
-        )
-        result = await asyncio.to_thread(_dispatch_warm, req)
+        with tempfile.TemporaryDirectory(prefix="asa-slack-") as workdir:
+            mcp_config = Path(workdir) / "mcp.json"
+            bridge_policy.write_read_config(
+                Path(self._cfg.mcp_config_path),
+                mcp_config,
+                acting_user=account,
+                allowed_kinds=ALLOWED_KINDS,
+                disabled_kinds=slack_kinds_disabled(),
+                conv_slug=slug,
+                call_source="asa-slack",
+            )
+            req = LlmRequest(
+                tier=Tier.BIG,
+                tools_needed=True,
+                prompt=text,
+                system_prompt=system_prompt,
+                mcp_config=mcp_config,
+                max_turns=self._cfg.router.max_turns,
+                max_usd=self._cfg.router.max_usd,
+                timeout_s=self._cfg.router.timeout_s,
+                require_transport=Transport.CLAUDE_AGENT,
+                permission_mode=bridge_policy.PERMISSION_MODE,
+                allow_agent_container=False,
+                extra_args=bridge_policy.CLI_ARGS,
+                settings_extra=bridge_policy.SETTINGS,
+                cwd=workdir,
+                source="asa-slack",
+            )
+            result = await asyncio.to_thread(_dispatch_warm, req)
 
         # 5. Reply.
         body = (result.text or "").strip()

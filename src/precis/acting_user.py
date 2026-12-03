@@ -39,6 +39,9 @@ log = logging.getLogger(__name__)
 #: Env var carrying the speaker's account ``abbrev`` into a stdio ``serve``.
 ENV_VAR = "PRECIS_ACTING_USER"
 
+# An explicit (possibly empty) kind allowlist for a bridge's read-only stdio.
+BRIDGE_READ_KINDS_ENV = "PRECIS_BRIDGE_READ_KINDS"
+
 #: Prefix that marks a human account in ``revisions.actor``, mirroring asa's
 #: ``user:<handle>`` memory tag. Keeps an abbrev from reading as a worker slug.
 ACTOR_PREFIX = "user:"
@@ -65,8 +68,8 @@ def resolve_from_env(
     except Exception:
         log.warning("%s=%r ignored: account lookup failed", ENV_VAR, raw, exc_info=True)
         return None
-    if user is None:
-        log.warning("%s=%r ignored: no account with that abbrev", ENV_VAR, raw)
+    if user is None or (BRIDGE_READ_KINDS_ENV in env and user.disabled_at is not None):
+        log.warning("%s=%r ignored: no eligible account with that abbrev", ENV_VAR, raw)
         return None
     return actor_for(user.abbrev)
 

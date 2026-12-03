@@ -4,10 +4,11 @@ asa_bot.config.load_discord_token."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
-from asa_slack.config import SlackConfig, load_slack_tokens, pin_process_dsn
+from asa_slack.config import Config, SlackConfig, load_slack_tokens, pin_process_dsn
 
 
 def test_env_wins(monkeypatch):
@@ -113,3 +114,10 @@ def test_pin_process_dsn_noops_when_config_names_none(monkeypatch):
     pin_process_dsn("")
     pin_process_dsn(None)
     assert os.environ["PRECIS_DATABASE_URL"] == _STALE_ENV_DSN
+
+
+def test_loads_operator_account_mapping(tmp_path: Path) -> None:
+    config = tmp_path / "slack.yaml"
+    config.write_text("slack: {}\n", encoding="utf-8")
+    (tmp_path / "slack-users.yaml").write_text('"T1:U1": "rk"\n', encoding="utf-8")
+    assert Config.load(str(config)).slack.user_accounts == {"T1:U1": "rk"}
