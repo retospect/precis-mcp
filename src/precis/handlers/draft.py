@@ -5514,7 +5514,15 @@ class DraftHandler(Handler):
                 candidates.setdefault(source_id, []).append(link)
         if not candidates:
             return ""
-        replacement_names = named_each(current_text.values())
+        replacement_cache: list[set[tuple[int, int | None]]] = []
+
+        def replacement_names() -> set[tuple[int, int | None]]:
+            # Deferred: only a chunk-grounded edge whose source chunk was
+            # replaced needs the replacement-span fallback.
+            if not replacement_cache:
+                replacement_cache.append(named_each(current_text.values()))
+            return replacement_cache[0]
+
         dropped: list[tuple[int | None, Link]] = []
         for source_id, links in candidates.items():
             if source_id is None:
@@ -5536,7 +5544,7 @@ class DraftHandler(Handler):
                 lost = named(previous_text[source_id]) - (
                     named(current_text[source_id])
                     if source_id in current_text
-                    else replacement_names
+                    else replacement_names()
                 )
             dropped.extend(
                 (source_id, link)
