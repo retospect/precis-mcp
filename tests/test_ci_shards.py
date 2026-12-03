@@ -305,10 +305,12 @@ def _run_scratch_pytest(
 ) -> subprocess.CompletedProcess[str]:
     """Run pytest over a scratch tree, hermetic against the outer run:
     clean env (above), the scratch config, and rootdir/confcutdir pinned
-    at the scratch root so only its own conftests are ever collected."""
+    at the scratch root so only its own conftests are ever collected.
+    Python's -s also disables user-site startup hooks."""
     return subprocess.run(
         [
             sys.executable,
+            "-s",
             "-m",
             "pytest",
             "-c",
