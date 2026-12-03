@@ -4,11 +4,88 @@ from __future__ import annotations
 
 import pytest
 
-from precis.cli.mention_backfill import backfill_mentions
-from precis.store import Store
-from precis.store._secret_scope import ADMIN_ENV, viewing_as_authenticated_user
+from precis.cli import _build_parser
+from precis.cli.mention_backfill import backfill_mentions, run
+from precis.store import Store, Tag
+from precis.store._secret_scope import (
+    ADMIN_ENV,
+    viewing_as_authenticated_user,
+    viewing_public_refs,
+)
 from precis.store.types import ChunkInsert
 from precis.utils.handle_registry import format_handle
+
+
+def test_mention_backfill_cli_unknown_kind_scans_nothing(
+    store: Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = store.insert_ref(kind="paper", slug="evidence", title="Evidence")
+    source = store.insert_ref(
+        kind="memory", slug=None, title=f"Read {format_handle('paper', target.id)}"
+    )
+    store.checklist_create(name="historic-checklist")
+    dsn = store.pool.conninfo
+    assert isinstance(dsn, str)
+    args = _build_parser(("backfill-mention-links",)).parse_args(
+        [
+            "backfill-mention-links",
+            "--kind",
+            "unknown-source-kind",
+            "--apply",
+            "--database-url",
+            dsn,
+        ]
+    )
+
+    run(args)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "kind\tscanned\tmissing\twritten\tskipped",
+        "total\t0\t0\t0\t0",
+    ]
+    assert store.links_for(source.id, direction="out") == []
+
+
+def test_mention_backfill_skips_secret_fenced_source(store: Store) -> None:
+    target = store.insert_ref(kind="paper", slug="evidence", title="Evidence")
+    title = f"Read {format_handle('paper', target.id)}"
+    public = store.insert_ref(kind="memory", slug=None, title=title)
+    private = store.insert_ref(kind="memory", slug=None, title=f"Private: {title}")
+    store.add_tag(private.id, Tag.open("user_secret:alice"))
+
+    with viewing_public_refs():
+        result = backfill_mentions(store, kind="memory", apply=True)
+
+    assert result.scanned == {"memory": 1}
+    assert result.missing == result.written == {"memory": 1}
+    (edge,) = store.links_for(public.id, direction="out")
+    assert edge.dst_ref_id == target.id
+    with viewing_as_authenticated_user("alice"):
+        assert store.links_for(private.id, direction="out") == []
+        assert backfill_mentions(store, kind="memory").missing == {"memory": 1}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_mention_backfill_counts_stale_destination_ordinal_as_skipped(
+    store: Store, apply: bool
+) -> None:
+    target = store.insert_ref(kind="paper", slug="stale-evidence", title="Evidence")
+    (chunk,) = store.chunks.insert_chunks(
+        target.id, [ChunkInsert(ord=0, text="Evidence")]
+    )
+    source = store.insert_ref(
+        kind="memory",
+        slug=None,
+        title="Read paper:stale-evidence~0 and paper:stale-evidence~9.",
+    )
+
+    result = backfill_mentions(store, kind="memory", apply=apply)
+
+    assert result.scanned == result.missing == result.skipped == {"memory": 1}
+    assert result.written == ({"memory": 1} if apply else {})
+    assert [
+        edge.dst_chunk_id for edge in store.links_for(source.id, direction="out")
+    ] == ([chunk.id] if apply else [])
 
 
 def test_mention_backfill_audits_admin_source_reads_once(
