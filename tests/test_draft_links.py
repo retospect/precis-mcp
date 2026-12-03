@@ -960,6 +960,7 @@ def test_text_edit_hints_at_several_removed_ref_level_mentions(
     a, b, _p1, p2 = _two_para_draft(draft, hub)
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
+    draft.edit(id=_p1, text="Plain.")  # no other chunk names a
     draft.edit(id=p2, text=f"memory:{a} and memory:{b}")
     _ref_level_edge(hub, ref.id, a)
     _ref_level_edge(hub, ref.id, b)
@@ -981,9 +982,10 @@ def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
     # ref-level edge on top of its chunk-grounded one. Each source gets its
     # own sentence: the ref-level sentence names a alone, p2's sentence
     # names both of its removed targets.
-    a, b, _p1, p2 = _two_para_draft(draft, hub)
+    a, b, p1, p2 = _two_para_draft(draft, hub)
     ref = hub.live_store.get_ref(kind="draft", id="nt")
     assert ref is not None
+    draft.edit(id=p1, text="Plain.")  # no other chunk names a
     draft.edit(id=p2, text=f"memory:{a} and memory:{b}")
     _ref_level_edge(hub, ref.id, a)
     draft_id = handle_registry.format_handle("draft", ref.id)
@@ -1005,26 +1007,44 @@ def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
     assert f"link(kind='draft', id={p2!r}, target='<handle>'" in chunk_part
 
 
-def test_text_edit_hints_at_ref_level_mention_kept_in_another_chunk(
+def test_ref_level_hint_quiet_while_unedited_chunk_names_target(
     draft: DraftHandler, hub: Hub
 ) -> None:
-    # p1 still names ``a`` after p2 drops it. The ref-level edge has no
-    # source chunk, so it is judged against the edited span alone and the
-    # hint fires; the edge itself survives either way.
-    a, _b, _p1, p2 = _two_para_draft(draft, hub)
-    ref = hub.live_store.get_ref(kind="draft", id="nt")
+    """gr830804: a ref-level edge is draft-grounded — while an unedited
+    chunk still names its target the "mention you just removed" hint is
+    misleading, so it does not fire. The chunk-grounded edge on the
+    edited chunk still hints."""
+    a, b, p1, p2 = _two_para_draft(draft, hub)
+    store = hub.live_store
+    ref = store.get_ref(kind="draft", id="nt")
     assert ref is not None
-    draft.edit(id=p2, text=f"memory:{a} again")
-    _ref_level_edge(hub, ref.id, a)
+    # The unedited paragraph names b too: editing b out of p2 leaves the
+    # draft still naming it.
+    draft.edit(id=p1, text=f"see memory:{a} and memory:{b}")
+    store.add_link(
+        src_ref_id=ref.id,
+        dst_ref_id=b,
+        relation="related-to",
+        meta={"auto": "mention"},
+    )
     draft_id = handle_registry.format_handle("draft", ref.id)
-    a_id = handle_registry.format_handle("memory", a)
+    me_b = handle_registry.format_handle("memory", b)
 
-    receipt = draft.edit(id=p2, text="Nothing cited.").body
+    receipt = draft.edit(id=p2, text="the b mention is gone here").body
+
+    # The chunk-grounded edge still hints at the mention p2 lost…
     assert (
-        f"this link came from a mention you just removed: {a_id}. "
-        f"Keep it (default) or drop it: link(kind='draft', id={draft_id!r},"
+        f"this link came from a mention you just removed: {me_b}. "
+        "Keep it (default) or drop it: "
+        f"link(kind='draft', id={p2!r}, target='<handle>', "
+        "rel='related-to', mode='remove')"
     ) in receipt
-    assert (a, None) in _auto_links(hub, "nt")
+    # …but the ref-level edge stays silent: p1 still names b.
+    assert f"id={draft_id!r}" not in receipt
+    assert any(
+        link.dst_ref_id == b and link.src_chunk_id is None
+        for link in store.links_for(ref.id, direction="out", relation="related-to")
+    )
 
 
 def test_put_resolves_only_the_new_chunk(
@@ -1089,3 +1109,27 @@ def test_put_resolves_only_the_new_chunk(
     after = cites_srcs()
     assert before < after  # the 20 carried, plus the new chunk's own edge
     assert len(after) == 21
+
+
+def test_ref_level_hint_ignores_markdown_spanning_chunks(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    """A ``[`` ending one chunk and ``b](url)`` opening the next must not
+    fuse into a display link that hides the surviving bare mention."""
+    a, b, p1, p2 = _two_para_draft(draft, hub)
+    ref = hub.live_store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    me_b = handle_registry.format_handle("memory", b)
+    draft.edit(id=p2, text=f"memory:{b}")
+    hub.live_store.add_link(
+        src_ref_id=ref.id,
+        dst_ref_id=b,
+        relation="related-to",
+        meta={"auto": "mention"},
+    )
+    draft.edit(id=p1, text="Plain.")
+    draft.put(id="nt", chunk_kind="paragraph", text=f"{me_b}](https://example.com)")
+    draft_id = handle_registry.format_handle("draft", ref.id)
+    receipt = draft.edit(id=p2, text="no mention [").body
+    # the surviving bare mention in the later chunk keeps the edge's reason
+    assert f"link(kind='draft', id={draft_id!r}," not in receipt

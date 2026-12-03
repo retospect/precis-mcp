@@ -5336,6 +5336,7 @@ class DraftHandler(Handler):
                                 or c.chunk_id in restamp_chunk_ids
                             )
                         },
+                        {c.chunk_id: c.text for c in chunks if c.chunk_kind != "code"},
                     )
                 except Exception:
                     # The hint is a courtesy; its failure must not cost the
@@ -5465,6 +5466,7 @@ class DraftHandler(Handler):
         kept: list[Link],
         previous_text: dict[int, str],
         current_text: dict[int, str],
+        live_text: dict[int, str],
     ) -> str:
         """The keep-hint for related-to edges whose mention this edit removed.
 
@@ -5472,10 +5474,13 @@ class DraftHandler(Handler):
         when the pre-edit chunk named its target and the rewrite drops it.
         A replaced body chunk compares against the new span because the
         replacement may carry forward the mention under a new chunk id.
-        Legacy ref-level edges compare the whole edited span because they
-        have no source chunk. The removal call uses the edge's source
-        handle, a draft handle for ref-level edges or a chunk handle for
-        chunk-grounded edges.
+        Legacy ref-level edges have no source chunk, so they compare the
+        edited span's old names against the draft's whole surviving text
+        (``live_text``, every live non-code chunk) — while an unedited
+        chunk still names the target the mention was not removed, only
+        moved out of the edited span (gr830804). The removal call uses
+        the edge's source handle, a draft handle for ref-level edges or a
+        chunk handle for chunk-grounded edges.
         """
         from precis.handlers._memory_link_receipt import mention_edge_handle
         from precis.utils import draft_markup
@@ -5499,9 +5504,15 @@ class DraftHandler(Handler):
         dropped: list[tuple[int | None, Link]] = []
         for source_id, links in candidates.items():
             if source_id is None:
-                lost = named("\n\n".join(previous_text.values())) - named(
-                    replacement_text
-                )
+                # Old span first, so an unrelated edit costs no draft-wide
+                # lookups; then per chunk, since Markdown syntax must not
+                # span a chunk boundary.
+                wanted = {(link.dst_ref_id, link.dst_ord) for link in links}
+                lost = named("\n\n".join(previous_text.values())) & wanted
+                for text in live_text.values():
+                    if not lost:
+                        break
+                    lost -= named(text)
             else:
                 lost = named(previous_text[source_id]) - named(
                     current_text.get(source_id, replacement_text)
