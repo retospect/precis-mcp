@@ -2,13 +2,15 @@
 id: precis-notation-canon
 family: drafting
 title: precis — notation canon for authored claim sentences and memory text
-summary: unit/exponent/dash/approximation spelling rules for a taproot claim sentence, nanopub title, or memory title/body — in a claim notation is hashed into pub_id, so drift mints a duplicate hub
+summary: unit, exponent, dash and approximation spelling for claim sentences, nanopub titles and memory text, plus ISO date formats and source lines for authored prose — claim notation is hashed into pub_id
 answers:
   - how should I spell a unit, exponent, or dash in a taproot claim sentence?
   - why did my claim get blocked at approve for notation?
   - do I have to type the canonical symbols when searching?
   - how do I spell units and exponents in a memory title or body?
   - may a memory keep TeX math?
+  - what date format do I use in memory, todo or gripe prose?
+  - how do I format a source line?
 applies-to: put/edit(kind='finding') claim-hub title text; put/edit(kind='memory') title and body (non-blocking AUDIT:notation warning); taproot/notation.py::lint_notation; nanopub mint-gate title checks; search(kind='finding') query wording — see precis-search-help "Notation"
 status: active
 tags: [drafting, troubleshooting]
