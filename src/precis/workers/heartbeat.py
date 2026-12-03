@@ -588,7 +588,7 @@ def _census_identity_names(host: str) -> frozenset[str]:
     names = {host}
     try:
         hostname = socket.gethostname()
-    except Exception:
+    except OSError:
         hostname = ""
     names.add(hostname)
     # An FQDN or ``.local`` hostname still reaches the short-named

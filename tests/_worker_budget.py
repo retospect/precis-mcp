@@ -16,10 +16,13 @@ Known wording and coverage follow-ups for this module are tracked in gr835526.
 
 from __future__ import annotations
 
+import logging
 import os
 import resource
 import sys
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 #: Per-worker budget the ceiling divides the cgroup limit by (MiB). Sized for
 #: the largest observed worker (~5.4 GB); ``PRECIS_GATE_WORKER_MB`` overrides.
@@ -111,6 +114,9 @@ def rss_mb() -> float | None:
         resource.getpagesize()
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     except Exception:
+        # A faked probe raises whatever its fake raises; logged at debug so
+        # the catch-all stays visible without adding a blind except.
+        log.debug("rss_mb: getrusage fallback unreadable", exc_info=True)
         return None
     if sys.platform == "darwin":
         return peak / (1024 * 1024)
