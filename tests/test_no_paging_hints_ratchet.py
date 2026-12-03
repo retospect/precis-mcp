@@ -9,6 +9,7 @@ rather than a hardcoded ``paper``.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -18,11 +19,24 @@ from tests.test_mcp_slim_schema import _call
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "precis"
 _BANNED = ("page=N", "more(cursor")
+_MARKER_PREFIXES = "|".join(
+    re.escape(marker[:end]) for marker in _BANNED for end in range(1, len(marker))
+)
+# A marker absent from the source can come from an escape or span adjacent
+# literals. The latter leaves a marker prefix immediately before a closing
+# quote, followed by another literal (possibly across a comment).
+_INDIRECT_MARKER = re.compile(
+    r"\\[0-7NuUx\r\n]"
+    rf"|(?:{_MARKER_PREFIXES})"
+    r"""(?:'{1,3}|"{1,3})(?:\s|#[^\r\n]*[\r\n])*(?i:[rubft]{0,2})['"]""",
+)
 
 
 def _paging_hint_lines(source: str) -> list[int]:
-    # Keep one file's tree live at a time and identify docstrings as their
-    # enclosing scopes come up in ast.walk, before visiting their constants.
+    if not any(marker in source for marker in _BANNED) and not _INDIRECT_MARKER.search(
+        source
+    ):
+        return []
     docstrings: set[ast.Constant] = set()
     lines: list[int] = []
     for node in ast.walk(ast.parse(source)):
@@ -60,6 +74,24 @@ class Example:
         return "Use more(cursor)."
 '''
     assert sorted(_paging_hint_lines(source)) == [6, 10]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        r'"page\x3dN"',
+        r'"\160age=N"',
+        r'"page\N{EQUALS SIGN}N"',
+        '"page=\\\nN"',
+        '"page=" "N"',
+        '"""more("""  # continued below\nR"cursor"',
+        'f"page=" f"N{value}"',
+    ],
+)
+def test_paging_hint_lines_checks_decoded_literals(expression: str) -> None:
+    source = f"hint = ({expression})"
+    assert not any(marker in source for marker in _BANNED)
+    assert _paging_hint_lines(source) == [1]
 
 
 def test_no_paging_strings_in_emitted_python() -> None:
