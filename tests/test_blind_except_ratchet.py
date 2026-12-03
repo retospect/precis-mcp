@@ -72,9 +72,11 @@ import subprocess
 import sys
 import warnings
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from types import MappingProxyType
 
 # ``python tests/test_blind_except_ratchet.py --write`` puts ``tests/``
 # on sys.path, not the repo root — re-root so the sibling import works
@@ -372,9 +374,9 @@ def _files(tree: str) -> list[Path]:
 
 @dataclass(frozen=True)
 class _TreeScan:
-    paths: set[str]
-    sites: list[Site]
-    counts: Counter[str]
+    paths: frozenset[str]
+    sites: tuple[Site, ...]
+    counts: Mapping[str, int]
 
 
 @cache
@@ -404,7 +406,7 @@ def _scans(tree: str) -> _TreeScan:
         parsed.add(rel)
         sites.extend(result.sites)
         counts.update(result.bad)
-    return _TreeScan(parsed, sites, counts)
+    return _TreeScan(frozenset(parsed), tuple(sites), MappingProxyType(counts))
 
 
 def inventory() -> list[Site]:
