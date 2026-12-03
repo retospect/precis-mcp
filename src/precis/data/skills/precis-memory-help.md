@@ -411,7 +411,10 @@ search(kind="memory", tags=["project:precis-v2", "confidence-strong"])
 
 `q=` runs over memory text (mechanics: `precis-search-help`). `tags=`
 narrows to refs carrying every listed tag (AND). Omit `q=` to browse a
-tag slice. A memory's title and `meta.hook` are searchable too:
+tag slice. To search repo-dev by text, pass `tags=['SPACE:repo-dev']`
+with `q=`. The `space`, `min_chars` and `min_reads` arguments require
+`view='reads'`, which rejects text queries.
+A memory's title and `meta.hook` are searchable too:
 `scope='title'` matches only those, `scope='body'` only the body prose,
 omitted matches both (`search(kind="memory", q="quokka", scope="title")`).
 To search a memory subtree, use `under='me<id>'`; `scope='me<id>'`
