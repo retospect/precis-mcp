@@ -319,6 +319,9 @@ _ARGS_ONLY: frozenset[tuple[str, str, str]] = frozenset(
         # -- edit: memory D3-shortcut argument-graph kwargs ---------------
         ("memory", "edit", "rule"),
         ("memory", "edit", "warrant"),
+        # args={'replace_all': True} by design (td831997): an alias for the
+        # verb-level match='all', so it adds no verb parameter.
+        ("memory", "edit", "replace_all"),
         # -- edit: in-process planner state --------------------------------
         ("plan", "edit", "belief"),
         ("plan", "edit", "cursor"),
