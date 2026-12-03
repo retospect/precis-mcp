@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from subprocess import CompletedProcess
@@ -548,3 +549,25 @@ def test_calc_engine_import_stays_light() -> None:
         "assert not heavy, f'heavy modules in the worker import closure: {heavy}'\n"
     )
     subprocess.run([sys.executable, "-I", "-c", code], check=True)
+
+
+def test_calc_worker_startup_stays_light() -> None:
+    """gr840067: running the worker must keep the MCP handler stack unloaded."""
+    code = (
+        "import runpy, sys\n"
+        "runpy.run_module('precis.handlers._calc_worker', run_name='__main__')\n"
+        "handler_stack = {'precis.handlers.calc', 'precis.dispatch', 'psycopg'}\n"
+        "loaded = handler_stack.intersection(sys.modules)\n"
+        "assert not loaded, f'handler modules loaded by calc worker: {sorted(loaded)}'\n"
+    )
+    worker = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        input=json.dumps("2+2"),
+        capture_output=True,
+        encoding="utf-8",
+        env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+        timeout=30,
+        check=False,
+    )
+    assert worker.returncode == 0, worker.stderr
+    assert json.loads(worker.stdout)["body"].endswith(" = 4")
