@@ -1586,7 +1586,7 @@ def test_load_spike_linux_iostat_omits_hostname(
 ) -> None:
     bundle = _spike_run(
         tmp_path,
-        colima="exit 1",
+        colima="cat >/dev/null; exit 1",
         docker="exit 1",
         extra_probes={
             "uname": "echo Linux",
@@ -1616,7 +1616,7 @@ def test_load_spike_linux_iostat_omits_hostname(
 def test_load_spike_probes_txt_records_a_failed_probe(tmp_path: Path) -> None:
     """A probe that fails shows its non-zero exit in probes.txt; the
     others stay at 0. No verdict line is written."""
-    bundle = _spike_run(tmp_path, colima="exit 1", docker="exit 1")
+    bundle = _spike_run(tmp_path, colima="cat >/dev/null; exit 1", docker="exit 1")
     probes_txt = (bundle / "probes.txt").read_text(encoding="utf-8")
     assert "probe vm_pressure: exit 1" in probes_txt
     assert "probe docker_stats: exit 1" in probes_txt
@@ -1632,7 +1632,12 @@ def test_load_spike_probes_txt_reports_unreadable_pressure_file(
 ) -> None:
     """The in-VM read exits 0 but every /proc/pressure file is absent:
     probes.txt says the pressure-stall read was not readable."""
+    # The fake drains stdin like a real `colima ssh -- /bin/sh -s`: a
+    # consumer that exits before the producer's printf writes makes the
+    # probe's pipefail report SIGPIPE (141) instead of the fake's exit —
+    # a flake the gate host hit on a loaded run (td773640 checked land).
     colima = (
+        "cat >/dev/null; "
         "echo 'sampled_at:2026-11-24T00:00:00Z'; "
         "echo '== /proc/loadavg'; "
         "echo '10.38 13.81 12.80 2/1234 5678'; "
@@ -1670,7 +1675,9 @@ def test_load_spike_docker_rows_stay_with_their_endpoint(tmp_path: Path) -> None
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(sock_dir / "d.sock"))
             (home / ".colima" / "docker.sock").symlink_to(sock_dir / "d.sock")
-            bundle = _spike_run(tmp_path, colima="exit 1", docker=docker)
+            bundle = _spike_run(
+                tmp_path, colima="cat >/dev/null; exit 1", docker=docker
+            )
     finally:
         shutil.rmtree(sock_dir, ignore_errors=True)
     # The preset attempt's row survives no misattribution to colima.
@@ -1722,7 +1729,7 @@ def test_load_spike_socket_probe_clears_an_inherited_docker_context(
             (home / ".colima" / "docker.sock").symlink_to(sock_dir / "d.sock")
             bundle = _spike_run(
                 tmp_path,
-                colima="exit 1",
+                colima="cat >/dev/null; exit 1",
                 docker=docker,
                 extra_env={"DOCKER_CONTEXT": "some-context"},
             )
