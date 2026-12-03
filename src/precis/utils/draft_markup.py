@@ -207,6 +207,10 @@ def _resolve_reference(
     return None
 
 
+#: Kinds whose chunks are citable literature: a reference to one is a
+#: ``cites`` edge (the bibliography / "who cites this?" graph), not a
+#: ``related-to`` provenance edge. Citations are to the literature;
+#: links (a memory, another draft) are to our own notes.
 CITABLE_KINDS = frozenset({"paper", "patent", "finding"})
 
 

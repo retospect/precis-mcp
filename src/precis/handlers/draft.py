@@ -5085,10 +5085,6 @@ class DraftHandler(Handler):
         dcs = [c.dc for c in self.store.drafts.reading_order(int(ref.id))[:10]]
         return dcs or None
 
-    #: Kinds whose chunks are citable literature: a reference to one is a
-    #: ``cites`` edge (the bibliography / "who cites this?" graph), not a
-    #: ``related-to`` provenance edge. Citations are to the literature;
-    #: links (a memory, another draft) are to our own notes.
     def sync_draft_links(
         self,
         ref_id: int,
