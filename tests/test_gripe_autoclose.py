@@ -538,7 +538,7 @@ def test_read_check_refuses_own_id(store: Store) -> None:
 def test_refused_close_files_no_refile(store: Store, monkeypatch: Any) -> None:
     """Close-first on a confirmed failure: a refused close files nothing,
     so a refusing gripe never piles up hourly duplicates."""
-    from precis.cli import gripe as gripe_cli
+    from precis.utils import gripe_ops
 
     _enable(store)
     _record(store)
@@ -548,7 +548,7 @@ def test_refused_close_files_no_refile(store: Store, monkeypatch: Any) -> None:
         probe=_probe(store),
         failed_at=OLD_FAIL,
     )
-    monkeypatch.setattr(gripe_cli, "resolve_gripe", lambda *a, **k: False)
+    monkeypatch.setattr(gripe_ops, "resolve_gripe", lambda *a, **k: False)
     r1 = run_gripe_autoclose_pass(store)
     r2 = run_gripe_autoclose_pass(store)
     assert r1["skipped"] == 1 and r2["skipped"] == 1

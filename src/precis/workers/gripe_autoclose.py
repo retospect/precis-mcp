@@ -873,7 +873,7 @@ def _comment(store: Store, ref_id: int, text: str) -> None:
     the close is durable, the pointer is for the audit trail. Starts
     ``resolved:`` so the newest-comment close guard still sees the
     resolved shape."""
-    from precis.cli.gripe import comment_gripe
+    from precis.utils.gripe_ops import comment_gripe
 
     if not comment_gripe(store, ref_id, text):
         log.debug("gripe_autoclose: pointer comment refused for gr%d", ref_id)
@@ -892,7 +892,7 @@ def _refile(
     """File the failure back to triage, linked ``derived-from`` the closed
     gripe; returns the new gripe's ref id (``None`` when the filing
     refused)."""
-    from precis.cli.gripe import file_gripe
+    from precis.utils.gripe_ops import file_gripe
 
     first = f"fix at {sha} (gr{old_id}) failed its prod check: {check_line}"
     if held:
@@ -931,8 +931,8 @@ def run_gripe_autoclose_pass(
     clock (defaults to wall UTC); ``repo`` is the checkout ancestry runs
     in (defaults to the ``PRECIS_THREADS_DIR``/package-root resolution).
     """
-    from precis.cli.gripe import resolve_gripe
     from precis.plans.gates import read_prod_head, sha_deployed
+    from precis.utils.gripe_ops import resolve_gripe
 
     if enabled is None:
         enabled = gripe_autoclose_enabled(store)

@@ -254,7 +254,7 @@ def _eval(
 
 def run_gripe_parked_pass(store: Any, *, llm: Any = None) -> UnparkResult:
     """One wake pass: flip every parked gripe whose condition is met."""
-    from precis.cli.gripe import unpark_gripe
+    from precis.utils.gripe_ops import unpark_gripe
 
     res = UnparkResult()
     ids = parked_list(store)

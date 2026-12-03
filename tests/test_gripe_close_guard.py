@@ -384,7 +384,7 @@ def test_close_gate_skips_legacy_unpark_notice(hub: Hub) -> None:
 def test_unpark_gripe_comment_is_meta_marked(hub: Hub) -> None:
     """The parked wake pass's note lands through ``unpark_gripe`` with
     ``unpark_notice`` chunk meta, so it never gates its own gripe."""
-    from precis.cli.gripe import unpark_gripe
+    from precis.utils.gripe_ops import unpark_gripe
 
     h, gid = _gripe(hub)
     h.put(id=gid, text="resolved: wontfix — by design")

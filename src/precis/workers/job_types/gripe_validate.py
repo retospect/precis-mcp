@@ -251,7 +251,7 @@ def _held_noted(
 
 def _verify_failed(store: Any, ids: list[int], row: dict[str, Any], head: str) -> str:
     """Send verify-failed gripes back to triaged with the gate-red note."""
-    from precis.cli.gripe import verify_back
+    from precis.utils.gripe_ops import verify_back
 
     run = f" (run {row['run_id']})" if row.get("run_id") else ""
     return verify_back(store, _FAILED_TEXT.format(head=head[:9], run=run), ids)

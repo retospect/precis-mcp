@@ -250,7 +250,7 @@ _MERGE_FILING_META = "merge_filing"
 #: ``resolved:`` gate skips it, so the note may sit on a referrer's
 #: ``resolved:`` without breaking that referrer's own close.
 _CLOSE_NOTICE_META = "close_notice"
-#: Chunk-meta marker on a parked-shelf wake note — ``cli.gripe``'s
+#: Chunk-meta marker on a parked-shelf wake note — ``utils.gripe_ops``'s
 #: ``unpark_gripe`` stamps it through ``_PUT_COMMENT_META`` so the gate
 #: reads the notice as system text however the wording drifts.
 _UNPARK_NOTICE_META = "unpark_notice"

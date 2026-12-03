@@ -11,8 +11,6 @@ src/precis/graph/garden/consumer.py
 src/precis/handlers/memory.py
 src/precis/skill_audit.py
 src/precis/taproot/slice_refine_eval.py
-src/precis/workers/gripe_autoclose.py
-src/precis/workers/gripe_parked.py
 src/precis/workers/job_types/gripe_validate.py
 src/precis/workers/memory_recall.py
 src/precis/workers/memory_recall_harvest.py
