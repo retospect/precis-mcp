@@ -28,6 +28,10 @@ Per-scheme reliability (see migration header for full doc):
   paperId. We adopt S2's clustering wholesale; conflicts surface in
   ``ref_identifier_conflicts`` for operator review.
 
+``identifier_schemes`` registers namespaces for ``ref_aliases``, whose
+scheme/value pairs map uniquely to refs. Nullable ``refs.code`` lets
+existing refs await assignment while enforcing uniqueness for assigned codes.
+
 Canonical case rule (gr514198): ``id_value`` is stored LOWERCASE for
 every scheme — an OpenAlex id is ``w…`` here, not the ``W…`` casing
 ``meta.openalex.id`` / ``meta.openalex.referenced_works`` / the OpenAlex
