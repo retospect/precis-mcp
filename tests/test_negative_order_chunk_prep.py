@@ -83,15 +83,28 @@ def test_backfill_preserves_notes_and_generated_cards_without_removing_sources(
         conn.execute(
             "UPDATE refs SET title = 'Edited glossary' WHERE handle = 'negative-order-505'"
         )
+        conn.execute(
+            "UPDATE refs SET title = 'Revised public paper' WHERE ref_id = 101"
+        )
         assert conn.execute(statement).fetchall() == []
         assert conn.execute(
             "SELECT handle, title FROM refs WHERE kind IN ('note', 'derived') ORDER BY handle"
         ).fetchall() == [
             ("negative-order-501", "Paper note"),
-            ("negative-order-504", "Public paper"),
+            ("negative-order-504", "Revised public paper"),
             ("negative-order-505", "Edited glossary"),
             ("negative-order-506", "Public paper"),
         ]
+        repaired = conn.execute(
+            "SELECT title, ctid::text FROM refs WHERE handle = 'negative-order-504'"
+        ).fetchone()
+        assert conn.execute(statement).fetchall() == []
+        assert (
+            conn.execute(
+                "SELECT title, ctid::text FROM refs WHERE handle = 'negative-order-504'"
+            ).fetchone()
+            == repaired
+        )
         rows = conn.execute(
             """
             SELECT r.kind, r.meta->>'text' AS body,
@@ -135,3 +148,31 @@ def test_backfill_preserves_notes_and_generated_cards_without_removing_sources(
         ]
         assert result.nextset()
         assert result.fetchall() == [("paper_note", 1)]
+
+
+def test_backfill_skips_update_when_placeholder_is_the_source_title(
+    store: Store,
+) -> None:
+    statement = (_SCRIPTS / "backfill-negative-order-chunks.sql").read_text(
+        encoding="utf-8"
+    )
+    with store.atomic() as conn:
+        conn.execute(
+            "INSERT INTO refs (ref_id, kind, title) VALUES (101, 'paper', 'card description')"
+        )
+        conn.execute(
+            """
+            INSERT INTO chunks (chunk_id, ref_id, ord, chunk_kind, text, set_by)
+            VALUES (506, 101, -1001, 'card_description', 'Description', 'system')
+            """
+        )
+        assert len(conn.execute(statement).fetchall()) == 1
+        # A same-value UPDATE still creates a new Postgres tuple.
+        select_version = (
+            "SELECT title, ctid::text FROM refs WHERE handle = 'negative-order-506'"
+        )
+        staged = conn.execute(select_version).fetchone()
+        assert staged is not None
+        assert staged[0] == "card description"
+        assert conn.execute(statement).fetchall() == []
+        assert conn.execute(select_version).fetchone() == staged
