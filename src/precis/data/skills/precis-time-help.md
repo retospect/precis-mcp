@@ -68,7 +68,7 @@ These phrases resolve deterministically, with no model or free-form parser:
 | `about a month ago`, `around a month ago` | 90 days ago to 30 days ago | yes |
 | `a few months ago` | 180 days ago to 60 days ago | yes |
 | `last year` | previous calendar year | no |
-| `2026-10-01..2026-10-15` | October 1 midnight to October 15 midnight | no |
+| `2026-10-01..2026-10-15` | 2026-10-01 midnight to 2026-10-15 midnight | no |
 
 Bounds are **since-inclusive, until-exclusive**, rendered in UTC. Calendar
 boundaries and range dates use `args={'from': ...}` when supplied, otherwise

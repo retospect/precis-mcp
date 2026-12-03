@@ -73,7 +73,7 @@ sync after. Don't start a drill copy from the database host inside that window. 
 says nothing about the offsite one. **The B2 copy does not exist right now**
 (gr460347, prio 1): `b2_sync.sh` line 16 has logged `b2: command not found`
 102 times and the log has no success line, so the offsite copy has been absent
-since mid-July 2026. Until that gripe closes, "restore the B2 copy instead"
+since 2026-07. Until that gripe closes, "restore the B2 copy instead"
 is not an option — confirm from the log, don't assume a fix landed.
 
 Prod facts to compare against, measured 2026-10-01 20:4x UTC: server PG 17.9;
