@@ -130,7 +130,7 @@ Invariants (details in each module):
   ``pourbaix_map`` folds a structure's ``surface_coverage_scan`` sweeps into
   the resting-state validity map (``view='pourbaix'`` on quest + structure,
   ``/pourbaix/<handle>``): one map per footing, never blended; the bulk
-  verdict is a labelled uncertain overlay, never merged (slice-2 rulings).
+  verdict is a labelled uncertain overlay, never merged.
   It lives in core, not ``precis_pathway``: core handlers serve
   the view and the plugin-import boundary forbids the import
   (``tests/test_plugin_import_boundary.py``).
@@ -138,24 +138,25 @@ Invariants (details in each module):
   ``window_objectives`` (SPSO slice 6) turns the resting map + staircase
   routes into measures (window area/fraction, Shapley Σφ²/IPR, ridge
   churn, the HER margin) on every candidate carrying a coverage scan
-  (the paid measurement). Declaring a key in
+ . Declaring a key in
   ``rubric_objectives`` promotes it to a Pareto axis and the logbook;
-  unflagged quests stay as before. ``precis_pathway``
+  unflagged quests are unchanged. ``precis_pathway``
   loads lazily via ``importlib``: a
   missing plugin degrades to notes,
   never a crash. Anchor-scan placement is **propose-only**: ranked
   proposals go on the logbook; the dispatcher mints.
-- **Proposal lineage is advisory.** Log each candidate's skipped links.
+- **Proposal lineage is advisory.** Log skipped links per candidate.
   Resubmission can repair lineage and queue compute. Parent results do neither.
-- **Tick job status includes seeds and relax completion.**
+- **Tick job status** names pre-aggregate barrier seeds; its "Relax
+  results and frontier visibility" section reports relax completion.
 - **Explicit fresh attempts.** A proposal's ``fresh_attempt`` key gives a
   corrected spec its own candidate and dispatch identity when dedup would
-  reuse stale work. Slug lookup keeps replays of the same spec and key
-  idempotent. Geometry hashes still record equivalence for the frontier.
+  reuse stale work. Slug lookup keeps replays of one spec and key
+  idempotent. Geometry hashes record equivalence for the frontier.
 - **Engine deploys re-score.** The autocatpath content key folds an
-  engine-version token, so new results never dedupe onto stale jobs;
+  engine-version token, so results never dedupe onto stale jobs;
   ``compute.redispatch_candidates``/``reset_compute`` are the CLIs.
-  Evidence minted on an older token demotes to a *named* blocker,
+  Evidence from an older token demotes to a *named* blocker,
   ``engine:stale``/``engine:unknown`` (an unstamped trusted edge) in
   ``barrier_seed_blocker``/``barrier_blocked_by``, never a silent flip,
   and self-heals: the harvest re-queues a stale-trusted
@@ -165,7 +166,7 @@ Invariants (details in each module):
   for opted-in frontier and top provisional candidates.
   ``fidelity_restale_cap=0`` holds automatic restale, promotion, repair,
   wrongful-kill reconciliation and tick reruns (gr543908). Operators can
-  still use ``request_rerun`` and ``redispatch_candidates``. Mechanical
+  use ``request_rerun`` and ``redispatch_candidates``. Mechanical
   stamps and classified infra/timeout failures retry on the pinned
   engine with either hold setting (gr593138), subject to a cooldown,
   ``fidelity_mechanical_retry_cap``, and
