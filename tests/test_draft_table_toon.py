@@ -1169,3 +1169,66 @@ def test_journal_caps_cells_to_coarse_marker() -> None:
             cur, base, {"cells": [], "rows": [], "cols": [f"-{ca}"]}, dc="dc1"
         )
     check_table_base(cur, base, {"cells": [], "rows": [], "cols": [f"-{cc}"]}, dc="dc1")
+
+
+def test_default_get_shows_table_hash_and_chunk_sha_base_is_explained(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    tc = _seed(draft, hub)
+    rows, _ = _ids(hub, tc)
+    head = next(ln for ln in draft.get(id=tc.dc).body.splitlines() if "  sha:" in ln)
+    assert f"table-hash:{_hash(draft, tc.dc)}" in head
+    chunk_sha = head.split("  sha:")[1].split()[0]
+    patch = f"{{#\tqty}}\n{rows[1]}\t7\n"
+    with pytest.raises(BadInput, match="retained change journal") as refusal:
+        draft.edit(id=tc.dc, patch=patch, base=chunk_sha)
+    assert "Copy the table-hash:" in str(refusal.value)
+    base = head.split("table-hash:")[1].split()[0]
+    draft.edit(id=tc.dc, patch=patch, base=base)
+    assert _meta(hub, tc)["rows"][1][2] == 7
+
+
+def test_legacy_table_hash_requires_stored_row_ids(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    tc = _seed(draft, hub)
+    table = _meta(hub, tc)
+    del table["rowmeta"]
+    hub.live_store.drafts.patch_chunk_meta(tc.handle, {"table": table})
+
+    head = next(ln for ln in draft.get(id=tc.dc).body.splitlines() if "  sha:" in ln)
+    assert " (base_sha=)" in head
+    assert "patch base= unavailable until stable row/column IDs are saved" in head
+    assert "table-hash:" not in head
+    base = table_content_hash(table)
+    for view in ("toon", "table"):
+        body = draft.get(id=tc.dc, view=view).body
+        assert "qty" in body
+        assert body.endswith(f"hash: {base}")
+    assert "rowmeta" not in _meta(hub, tc)
+
+    draft.edit(id=tc.dc, table=table, base=base)
+    base = _hash(draft, tc.dc)
+    assert f"table-hash:{base}" in draft.get(id=tc.dc).body
+    rows, _ = _ids(hub, tc)
+    draft.edit(id=tc.dc, patch=f"{{#\tqty}}\n{rows[1]}\t7\n", base=base)
+    assert _meta(hub, tc)["rows"][1][2] == 7
+
+
+def test_default_table_reads_distinguish_tables_in_one_draft(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    first = _seed(draft, hub)
+    draft.put(
+        id="d",
+        chunk_kind="table",
+        table={"header": ["value"], "rows": [[1]]},
+        at={"last": True},
+    )
+    second = hub.live_store.drafts.reading_order(first.ref_id)[-1]
+    assert first.dc != second.dc
+    for selected, other in ((first, second), (second, first)):
+        lines = draft.get(id=selected.dc).body.splitlines()
+        assert "Record header identifies the parent draft." in lines
+        assert any(line.startswith(f"{selected.dc}  [table]") for line in lines)
+        assert not any(line.startswith(f"{other.dc}  [table]") for line in lines)

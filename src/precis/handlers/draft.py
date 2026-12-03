@@ -237,6 +237,11 @@ def _chunk_display_text(chunk: Any) -> str:
     return f"{text}\n{tail}" if text else tail
 
 
+def _table_has_stable_ids(table: Any) -> bool:
+    """Subset edits mint missing IDs, so their bases require a stored schema."""
+    return isinstance(table, dict) and bool(table.get("columns")) and "rowmeta" in table
+
+
 def _table_read_hint(dc: str) -> str:
     return (
         f"get(kind='draft', id={dc!r}, view='table', args={{'limit': 10}}); "
@@ -5905,7 +5910,7 @@ class DraftHandler(Handler):
             table is None
             and toon is None
             and isinstance(cur_table, dict)
-            and (not cur_table.get("columns") or "rowmeta" not in cur_table)
+            and not _table_has_stable_ids(cur_table)
         ):
             cur_table = normalize_table(cur_table)
             minted_legacy = True
@@ -8724,9 +8729,10 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"{dc} has no stable row/column ids (a pre-schema table "
                 "or a recovered LaTeX grid)",
-                next="any table edit mints them — e.g. "
-                f"edit(kind='draft', id={dc!r}, caption='…'); "
-                f"then {nxt}",
+                next=f"get(kind='draft', id={dc!r}) for the plain read. "
+                "A structured edit can mint IDs. Setting caption= replaces "
+                "the caption and converts recovered LaTeX to Markdown, "
+                "dropping layout such as multicolumn spans.",
             )
         # Same ``ids:`` trailer the plain chunk read appends — the full
         # pool, so a row/cell select still shows the column ids a
@@ -8818,7 +8824,8 @@ class DraftHandler(Handler):
         ``offset``/``limit`` over the selected rows, and a page that
         doesn't fit the result budget shrinks to whole rows with a
         ``next:`` continuation (gr794781). Every read ends in the
-        ``hash:`` line ``base=`` guards a ``patch=`` with."""
+        ``hash:`` line can guard a whole-grid replacement. Patches also
+        need stored row IDs."""
         a = dict(args or {})
         chunk = self.store.drafts.get_draft_chunk(handle)
         if chunk is None or chunk.retired:
@@ -8839,9 +8846,9 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"{chunk.dc} has no stable row/column ids (a pre-schema "
                 "table or a recovered LaTeX grid)",
-                next="any table edit mints them — e.g. "
-                f"edit(kind='draft', id={chunk.dc!r}, caption='…'); "
-                "then re-read",
+                next=f"get(kind='draft', id={chunk.dc!r}) for the plain read. "
+                "Setting caption= replaces the caption and converts recovered "
+                "LaTeX to Markdown, dropping layout such as multicolumn spans.",
             )
         cols, rows, where = a.get("cols"), a.get("rows"), a.get("where")
         h = table_content_hash(tbl)
@@ -9041,6 +9048,16 @@ class DraftHandler(Handler):
             f"{'  ⚠ RETIRED' if c.retired else ''}"
             f"  sha:{content_sha(c.text)[:12]}"
             + (
+                " (base_sha=)"
+                + (
+                    f"  table-hash:{table_content_hash((c.meta or {})['table'])}"
+                    if _table_has_stable_ids((c.meta or {}).get("table"))
+                    else "  patch base= unavailable until stable row/column IDs are saved"
+                )
+                if c.chunk_kind == "table" and not c.retired
+                else ""
+            )
+            + (
                 f"  span-sha:{own_content_sha(c2.text or '' for c2 in span)[:12]}"
                 if c.chunk_kind == "heading"
                 and not c.retired
@@ -9073,6 +9090,8 @@ class DraftHandler(Handler):
             out += _draft_lint.tombstone_chunk_hint(self.store, sub_text)
             return out
 
+        if window[0].chunk_kind == "table":
+            blocks[0] = "Record header identifies the parent draft.\n" + blocks[0]
         body = "\n\n".join(blocks) + notices(window)
         if len(window) == 1:
             if not window[0].retired:

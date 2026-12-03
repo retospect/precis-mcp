@@ -138,7 +138,17 @@ edit — passing two selectors refuses. Each reply carries the new grid
 
 ## base= — don't clobber a concurrent write
 
-Pass `base=<hash>` from the read. If the table changed since and the
+Pass the default read's `table-hash:` or the `view='toon'` read's `hash:` as
+`base=<hash>`. The default read's `sha:` is the chunk-text hash for
+`base_sha=`. A stored grid with columns and no row IDs still shows
+`hash:` in `view='toon'` and `view='table'` for whole-grid replacement. Patching
+requires stored row IDs. Use the plain read for a recovered LaTeX table
+without a stored grid. Setting `caption=` replaces the caption and converts
+recovered LaTeX to Markdown, dropping layout such as multicolumn spans.
+The default read's record header identifies the parent draft, and the
+`dc` line identifies the selected table.
+
+If the table changed since the base and the
 change overlaps this edit's touched cells, the write refuses — re-read
 (`view='toon'`) and redo. A bounded `meta.table.recent` journal makes
 the overlap check work; a base older than the journal refuses

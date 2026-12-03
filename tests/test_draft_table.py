@@ -1121,6 +1121,21 @@ def test_edit_table_cell_edit_persists_label_through_conversion(
     assert meta.get("label") == "tab:x"
 
 
+def test_latex_table_structured_read_points_to_plain_read(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    tc = _flagged_latex_chunk(draft, hub, _POC_ROLES_LATEX)
+    for view in ("toon", "table"):
+        with pytest.raises(BadInput, match="no stable row/column ids") as exc:
+            draft.get(id=tc.dc, view=view)
+        assert f"get(kind='draft', id={tc.dc!r})" in str(exc.value.next)
+        assert "converts recovered LaTeX to Markdown" in str(exc.value.next)
+        assert "edit(" not in str(exc.value.next)
+    chunk = hub.live_store.drafts.get_draft_chunk(tc.dc)
+    assert chunk is not None
+    assert chunk.text == _POC_ROLES_LATEX
+
+
 def test_edit_table_caption_only_edit_on_latex_source_persists_label(
     draft: DraftHandler, hub: Hub
 ) -> None:
@@ -2025,15 +2040,15 @@ def test_table_select_reads_row_col_cell_and_range(
         draft.get(id=f"{tc.dc}~{rows[0]}.zzzz")
 
 
-def test_table_select_on_preschema_names_a_minting_edit(
+def test_table_select_on_preschema_points_to_plain_read(
     draft: DraftHandler, hub: Hub
 ) -> None:
-    """``~sel`` on a table with no ids points at an edit that mints —
-    and minting actually makes the same read work."""
+    """The fallback is read-only. Adding IDs makes the selector usable."""
     tc = _preschema_table_chunk(draft, hub, "d")
     with pytest.raises(BadInput, match="no stable row/column ids") as exc:
         draft.get(id=f"{tc.dc}~r2k7")
-    assert "mints" in str(exc.value.next)
+    assert f"get(kind='draft', id={tc.dc!r})" in str(exc.value.next)
+    assert "edit(" not in str(exc.value.next)
     draft.edit(id=tc.dc, caption="mints me")
     rows, _ = _table_ids(hub, tc)
     assert rows[0] in draft.get(id=f"{tc.dc}~{rows[0]}").body

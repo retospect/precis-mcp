@@ -603,9 +603,10 @@ def check_table_base(
             break
     if since is None:
         raise BadInput(
-            f"table changed since base {base!r} (now {curh}) — its change "
-            "journal no longer reaches back that far; re-read before "
-            "editing so you don't clobber a newer write",
+            f"base {base!r} matches neither the current table hash ({curh}) "
+            "nor a hash in its retained change journal. Copy the table-hash: "
+            "value from the default read or the hash: value from view='toon' "
+            "into base=. The chunk sha: value is for base_sha=.",
             next=nxt,
         )
     if full:
