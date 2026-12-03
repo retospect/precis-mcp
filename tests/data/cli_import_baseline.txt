@@ -1,0 +1,20 @@
+# Files outside src/precis/cli/ that import from precis.cli, under src/.
+# Shrink-only ratchet: tests/test_cli_import_ratchet.py. A new file fails;
+# a file that stopped importing precis.cli fails until it is removed here.
+# Format: <path>. Regenerate (lowers only):
+#   uv run python -m tests.test_cli_import_ratchet --write
+# paper-text-gate: allow — generated list of code paths, not paper text
+src/precis/__main__.py
+src/precis/doctor.py
+src/precis/draftimport/build.py
+src/precis/graph/garden/consumer.py
+src/precis/handlers/memory.py
+src/precis/skill_audit.py
+src/precis/taproot/slice_refine_eval.py
+src/precis/workers/gripe_autoclose.py
+src/precis/workers/gripe_parked.py
+src/precis/workers/job_types/gripe_validate.py
+src/precis/workers/memory_recall.py
+src/precis/workers/memory_recall_harvest.py
+src/precis_pathway/cli.py
+src/precis_web/routes/settings.py

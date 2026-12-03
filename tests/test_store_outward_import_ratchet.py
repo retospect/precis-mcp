@@ -1,0 +1,126 @@
+"""The store importing domain packages may only shrink.
+
+``precis.store`` is the bottom layer. The import-linter contract "store is
+the bottom layer of precis" in ``pyproject.toml`` already forbids, with no
+exceptions, its imports of the layers above it (workers, handlers, tools,
+jobs, ingest, cli, server), and "core is surface-free" covers the web and
+chat packages. What no contract covers is the store reaching sideways into
+a domain package: ``store/_pcb_ops.py`` importing ``precis.pcb``,
+``store/_measures_ops.py`` importing ``precis.taxonomy``. After the module
+split each of those is the shared substrate depending on one module. This
+pins the pairs that exist today; it does not replace the contract.
+
+The scan is ``ast`` over ``src/precis/store/**/*.py``: every first-party
+import (module-scope, function-local or under ``TYPE_CHECKING``; relative
+forms resolved), reduced to its package directly under ``precis`` (another
+root package under ``src/`` counts by its root name). ``BASE`` names what
+the store may import freely: itself, ``precis.errors`` and the mixed
+``precis.utils``; a papers-owned helper in ``precis.utils`` is therefore
+not seen. The baseline is ``tests/data/store_outward_import_baseline.txt``,
+one ``file -> package`` pair per line:
+
+* a new pair fails: pass the value or a callable in from the caller, or
+  move the store function to the module that owns the logic;
+* a listed pair that is gone fails until the baseline is lowered:
+  ``uv run python -m tests.test_store_outward_import_ratchet --write``
+  (it refuses to add an entry).
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from tests import _shrink_only
+from tests._policy_scan import walk_files
+
+ROOT = Path(__file__).resolve().parent.parent
+BASELINE = (
+    Path(__file__).resolve().parent / "data" / "store_outward_import_baseline.txt"
+)
+STORE_DIR = "src/precis/store"
+#: Packages the store may import without a baseline entry.
+BASE = frozenset({"precis.store", "precis.errors", "precis.utils"})
+
+HEADER = """\
+First-party packages each file under src/precis/store/ imports, other than
+precis.store, precis.errors and precis.utils (the store reaching into a
+domain package).
+Shrink-only ratchet: tests/test_store_outward_import_ratchet.py. A new pair
+fails; a pair that is gone fails until it is removed here.
+Format: <path> -> <package>. Regenerate (lowers only):
+  uv run python -m tests.test_store_outward_import_ratchet --write
+paper-text-gate: allow — generated list of code paths, not paper text
+"""
+
+
+def _package(name: str, roots: frozenset[str]) -> str | None:
+    """The first-party package ``name`` lives in, or ``None``."""
+    parts = name.split(".")
+    if parts[0] not in roots:
+        return None
+    if parts[0] != "precis":
+        return parts[0]
+    return ".".join(parts[:2]) if len(parts) > 1 else None
+
+
+def scan(root: Path = ROOT) -> dict[str, int]:
+    """``{"<store file> -> <package>": 1}`` for imports outside ``BASE``."""
+    src = root / "src"
+    roots = frozenset(
+        p.stem
+        for p in src.iterdir()
+        if (p.is_dir() and p.name.isidentifier()) or p.suffix == ".py"
+    )
+    out: dict[str, int] = {}
+    for path in walk_files(root / STORE_DIR, "*.py"):
+        rel = path.relative_to(root).as_posix()
+        for name in _shrink_only.imported_modules(path, src):
+            package = _package(name, roots)
+            if package is not None and package not in BASE:
+                out[f"{rel} -> {package}"] = 1
+    return out
+
+
+def test_scan_reduces_imports_to_packages(tmp_path: Path) -> None:
+    pkg = tmp_path / "src" / "precis"
+    (pkg / "store").mkdir(parents=True)
+    (pkg / "pcb").mkdir()
+    (tmp_path / "src" / "precis_web").mkdir()
+    (pkg / "store" / "_pcb_ops.py").write_text(
+        "import json\n"
+        "from precis.errors import BadInput\n"
+        "from precis.utils.units import mm\n"
+        "from . import core\n"
+        "from .types import Ref\n"
+        "from precis.pcb import rows\n"
+        "from precis.pcb.rows import Row\n"
+        "from .. import hints\n"
+        "def f():\n    import precis_web.app\n",
+        encoding="utf-8",
+    )
+    (pkg / "pcb" / "rows.py").write_text(
+        "from precis.taproot import hub\n", encoding="utf-8"
+    )
+    assert sorted(scan(tmp_path)) == [
+        "src/precis/store/_pcb_ops.py -> precis.hints",
+        "src/precis/store/_pcb_ops.py -> precis.pcb",
+        "src/precis/store/_pcb_ops.py -> precis_web",
+    ]
+
+
+def test_store_imports_of_domain_packages_only_shrink() -> None:
+    assert (ROOT / STORE_DIR).is_dir(), f"{STORE_DIR} moved: repoint this test"
+    _shrink_only.assert_shrink_only(
+        scan(),
+        _shrink_only.load(BASELINE),
+        what="Store imports of domain packages",
+        fix="Pass the value in from the caller or move the function to its owner.",
+        test_file=Path(__file__).name,
+    )
+
+
+if __name__ == "__main__":
+    _shrink_only.main(
+        sys.argv, scan=scan, baseline=BASELINE, header=HEADER, counts=False
+    )

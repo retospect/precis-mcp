@@ -1,0 +1,47 @@
+# First-party packages each file under src/precis/store/ imports, other than
+# precis.store, precis.errors and precis.utils (the store reaching into a
+# domain package).
+# Shrink-only ratchet: tests/test_store_outward_import_ratchet.py. A new pair
+# fails; a pair that is gone fails until it is removed here.
+# Format: <path> -> <package>. Regenerate (lowers only):
+#   uv run python -m tests.test_store_outward_import_ratchet --write
+# paper-text-gate: allow — generated list of code paths, not paper text
+src/precis/store/_cache_ops.py -> precis.budget
+src/precis/store/_cad_ops.py -> precis.cad
+src/precis/store/_checklist_ops.py -> precis.checklist
+src/precis/store/_chunks_ops.py -> precis.bench
+src/precis/store/_component_ops.py -> precis.supply
+src/precis/store/_dependants.py -> precis.profiles
+src/precis/store/_draft_ops.py -> precis.draft
+src/precis/store/_draft_ops.py -> precis.figure
+src/precis/store/_drive_state_ops.py -> precis.acting_user
+src/precis/store/_drive_state_ops.py -> precis.user_context
+src/precis/store/_grounding_ops.py -> precis.acting_user
+src/precis/store/_grounding_ops.py -> precis.config
+src/precis/store/_grounding_ops.py -> precis.taproot
+src/precis/store/_identifiers_ops.py -> precis.identity
+src/precis/store/_links_ops.py -> precis.graph
+src/precis/store/_links_ops.py -> precis.nanopub
+src/precis/store/_links_ops.py -> precis.profiles
+src/precis/store/_links_ops.py -> precis.taproot
+src/precis/store/_mappers.py -> precis.bench
+src/precis/store/_measures_ops.py -> precis.extract
+src/precis/store/_measures_ops.py -> precis.taxonomy
+src/precis/store/_nanopub_ops.py -> precis.nanopub
+src/precis/store/_pcb_ops.py -> precis.pcb
+src/precis/store/_refs_ops.py -> precis.filing_origin
+src/precis/store/_refs_ops.py -> precis.hints
+src/precis/store/_refs_ops.py -> precis.identity
+src/precis/store/_refs_ops.py -> precis.profiles
+src/precis/store/_secret_scope.py -> precis.acting_user
+src/precis/store/_structure_completion.py -> precis.structure
+src/precis/store/_structure_ops.py -> precis.structure
+src/precis/store/_structure_ops.py -> precis.taxonomy
+src/precis/store/_tags_ops.py -> precis.principal
+src/precis/store/_users_ops.py -> precis.users
+src/precis/store/core.py -> precis.hints
+src/precis/store/migrate.py -> precis.settings
+src/precis/store/paper_rekey.py -> precis.corpus_layout
+src/precis/store/paper_rekey.py -> precis.identity
+src/precis/store/si_links.py -> precis.settings
+src/precis/store/store.py -> precis.hints

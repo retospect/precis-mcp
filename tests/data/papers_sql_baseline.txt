@@ -1,0 +1,29 @@
+# Files outside the papers code with SQL on a papers table: textual FROM or
+# JOIN (not DELETE FROM) on a table in PAPERS_TABLES, per file under src/.
+# Papers code is every path under tests/data/papers_owned_paths.txt.
+# Shrink-only ratchet: tests/test_papers_sql_ratchet.py. A new file or a
+# higher count fails; a lower count fails until this list is lowered.
+# Format: <path> <count>. Regenerate (lowers only):
+#   uv run python -m tests.test_papers_sql_ratchet --write
+# paper-text-gate: allow — generated list of code paths, not paper text
+src/precis/cli/paper.py 2
+src/precis/graph/garden/apply.py 3
+src/precis/handlers/job.py 1
+src/precis/health_checks.py 1
+src/precis/store/_chunks_ops.py 2
+src/precis/store/_consideration_ops.py 10
+src/precis/store/_corrections_ops.py 1
+src/precis/store/_draft_ops.py 6
+src/precis/store/_draft_review_ops.py 2
+src/precis/store/_links_ops.py 3
+src/precis/store/_measures_ops.py 1
+src/precis/store/_nanopub_mirror_ops.py 7
+src/precis/store/_nanopub_ops.py 34
+src/precis/store/_pdf_ops.py 9
+src/precis/store/_refs_ops.py 3
+src/precis/store/_retraction_ops.py 3
+src/precis/store/_venue_ops.py 2
+src/precis/workers/clusterize.py 5
+src/precis/workers/health_digest.py 1
+src/precis_web/routes/clusters.py 6
+src/precis_web/routes/drafts.py 1

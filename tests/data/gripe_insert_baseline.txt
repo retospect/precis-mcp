@@ -1,0 +1,20 @@
+# Files that insert gripe rows themselves: `insert_ref(kind="gripe", ...)`
+# calls outside src/precis/handlers/gripe.py, per file under src/.
+# Shrink-only ratchet: tests/test_gripe_insert_ratchet.py. A new file or a
+# higher count fails; a lower count fails until this list is lowered.
+# Format: <path> <count>. Regenerate (lowers only):
+#   uv run python -m tests.test_gripe_insert_ratchet --write
+# paper-text-gate: allow — generated list of code paths, not paper text
+src/precis/plans/red_waiver.py 1
+src/precis/quest/needs.py 1
+src/precis/workers/bounded_heal.py 1
+src/precis/workers/call_errors.py 1
+src/precis/workers/call_patterns.py 1
+src/precis/workers/factory_rescue.py 1
+src/precis/workers/health_digest.py 1
+src/precis/workers/job_types/ci_watch.py 1
+src/precis/workers/job_types/land_slice.py 1
+src/precis/workers/job_types/memory_triage.py 1
+src/precis/workers/recipe_gap.py 1
+src/precis/workers/release_fix_handoff.py 1
+src/precis/workers/skill_audit.py 1
