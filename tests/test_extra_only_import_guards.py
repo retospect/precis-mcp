@@ -36,6 +36,7 @@ goes through ``tests._autocatpath.needs_engine`` (gr514397) — a bare
 from __future__ import annotations
 
 import ast
+import unicodedata
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +72,17 @@ def _module_scope_imports(tree: ast.AST) -> set[str]:
     return names
 
 
+def _candidate_source(path: Path, roots: set[str]) -> str | None:
+    """Skip AST construction when none of the relevant names can appear."""
+    source = path.read_text(encoding="utf-8")
+    # Python normalizes identifiers to NFKC before storing them in the AST.
+    # Search that spelling, then parse the original text to preserve syntax.
+    normalized = unicodedata.normalize("NFKC", source)
+    if any(root in normalized for root in roots):
+        return source
+    return None
+
+
 def _infected_src_modules(src_root: Path = _SRC) -> set[str]:
     """`src/` modules importing an extra-only module at module scope.
 
@@ -79,8 +91,11 @@ def _infected_src_modules(src_root: Path = _SRC) -> set[str]:
     """
     infected: set[str] = set()
     for path in src_root.rglob("*.py"):
+        source = _candidate_source(path, _EXTRA_ONLY)
+        if source is None:
+            continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover - would fail elsewhere first
             continue
         roots = {n.split(".")[0] for n in _module_scope_imports(tree)}
@@ -124,6 +139,10 @@ def test_the_detector_is_not_vacuous(tmp_path: Path) -> None:
     (pkg / "mod.py").write_text(
         "from autocatpath.pipeline import run\n", encoding="utf-8"
     )
+    (pkg / "normalized.py").write_text(
+        "import ａｕｔｏｃａｔｐａｔｈ\n", encoding="utf-8"
+    )
+    (pkg / "unrelated.py").write_text("import pathlib\n", encoding="utf-8")
     (pkg / "clean.py").write_text(
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
@@ -133,7 +152,7 @@ def test_the_detector_is_not_vacuous(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     infected = _infected_src_modules(tmp_path)
-    assert infected == {"pkg", "pkg.mod"}, (
+    assert infected == {"pkg", "pkg.mod", "pkg.normalized"}, (
         f"the derivation missed the synthetic infected modules "
         f"(found: {sorted(infected)})"
     )
@@ -141,11 +160,15 @@ def test_the_detector_is_not_vacuous(tmp_path: Path) -> None:
 
 def test_test_modules_guard_their_extra_only_imports() -> None:
     infected = _infected_src_modules()
+    # A dotted module can also enter through `from package import module`.
+    roots = _EXTRA_ONLY | {name.split(".")[0] for name in infected}
     bad: list[str] = []
     for path in sorted(_TESTS.rglob("test_*.py")):
         if path.name in _EXEMPT:
             continue
-        source = path.read_text(encoding="utf-8")
+        source = _candidate_source(path, roots)
+        if source is None:
+            continue
         try:
             tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover
