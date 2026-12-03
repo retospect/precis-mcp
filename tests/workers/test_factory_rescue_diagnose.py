@@ -2201,3 +2201,274 @@ def test_rearm_on_a_rewritten_gate_spec_is_not_rearmed(store: Store) -> None:
     assert _status(store, diag) != "done"
     assert not any(c.startswith("brief:") for c in _comments(store, gate))
     assert any("spec changed" in note for note in res.notes)
+
+
+# ── a superseded review episode writes nothing (gr837208) ────────────
+#
+# The rescue pass reads ``tag_at`` — the ``rescue:review`` row's
+# ``ref_tags.created_at`` — in ``_rescued_nodes``, then judges the node.
+# The lane failover (``plan_dispatch``'s disabled-lane re-arm) takes the
+# rescue pass's own advisory lock and removes that row mid-judgment.
+# Every guarded write — ``_mint_diagnose``, ``_rearm_node``, ``_ask_node``,
+# ``_rearm_answered``, ``_close_wont_do``, ``_close_fixed`` — rechecks
+# ``_review_episode_ended`` under the lock and must write nothing for the
+# dead episode. The supersede shape below removes the row AND tags the
+# node anew: the re-added tag defeats each function's older same-tag
+# recheck, so only the episode guard can stop the write.
+
+
+def _rescue_tag_at(store: Store, task: int, cls: str = "review") -> Any:
+    """The ``ref_tags.created_at`` of the node's open ``rescue:<cls>``
+    tag — the ``tag_at`` ``_rescued_nodes`` hands the rescue pass."""
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT rt.created_at FROM ref_tags rt JOIN tags t USING (tag_id) "
+            "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value = %s",
+            (task, f"rescue:{cls}"),
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _supersede_review_episode(store: Store, task: int, tag_at: Any) -> None:
+    """The failover's interleave: the ``rescue:review`` row the pass read
+    is removed — the episode the stale ``tag_at`` dates is over — and a
+    fresh row goes on for the new episode, its ``created_at`` bumped so
+    the two episodes are distinguishable."""
+    store.remove_tag(task, Tag.open("rescue:review"))
+    store.add_tag(task, Tag.open("rescue:review"), set_by="system")
+    with store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE ref_tags rt SET created_at = %s FROM tags t "
+            "WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s "
+            "AND t.namespace = 'OPEN' AND t.value = 'rescue:review'",
+            (tag_at + timedelta(seconds=1), task),
+        )
+
+
+def test_superseded_review_episode_mints_no_diagnose_task(store: Store) -> None:
+    """The mint's guard: no diagnose task, no ``blocked-by`` link, and
+    the new episode's tag untouched."""
+    root = _root(store)
+    task = _rescued(store, root, cls="review")
+    tag_at = _rescue_tag_at(store, task)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    _supersede_review_episode(store, task, tag_at)
+
+    res = fr.RescuePassResult(dry_run=False)
+    fr._mint_diagnose(store, res, n, "review", tag_at, plan)
+
+    assert res.diagnosing == []
+    assert _diagnose_tasks(store) == []
+    assert _blocked_by(store, task) == []
+    assert _rescue_tags(store, task) == ["rescue:review"]
+
+
+def test_superseded_review_episode_is_not_rearmed(store: Store) -> None:
+    """A REARM verdict read for the dead episode must not land: no tag
+    removal on the new episode, no STATUS flip, no brief, no meta stamp,
+    and the diagnose task stays open."""
+    root = _root(store)
+    task = _rescued(store, root, cls="review", status="doing")
+    diag = _minted_diagnose(store, task, root)
+    tag_at = _rescue_tag_at(store, task)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    _supersede_review_episode(store, task, tag_at)
+
+    res = fr.RescuePassResult(dry_run=False)
+    fr._rearm_node(
+        store,
+        NOW,
+        res,
+        plan,
+        n,
+        "review",
+        tag_at,
+        diag,
+        "rebuild on the corrected brief",
+        pd,
+    )
+
+    assert res.rearmed == []
+    assert _rescue_tags(store, task) == ["rescue:review"]
+    assert _status(store, task) == "doing"
+    assert _status(store, diag) == "open"
+    assert not any(c.startswith("brief:") for c in _comments(store, task))
+    assert "rescue" not in _meta(store, task)
+    assert "rearmed_after_job" not in _meta(store, task)
+
+
+def test_superseded_review_episode_is_not_asked(store: Store) -> None:
+    """The ask reports ``"refused"`` for the dead episode: no ruling ask
+    is filed and the node keeps no ``meta.rescue`` stamp."""
+    root = _root(store)
+    task = _rescued(store, root, cls="review")
+    diag = _minted_diagnose(store, task, root)
+    tag_at = _rescue_tag_at(store, task)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    _supersede_review_episode(store, task, tag_at)
+
+    res = fr.RescuePassResult(dry_run=False)
+    out = fr._ask_node(
+        store,
+        NOW,
+        res,
+        plan,
+        n,
+        "review",
+        tag_at,
+        "NOFIX — the denied path means a human must do it",
+        diagnose=f"td{diag}",
+        reply=None,
+        pd=pd,
+    )
+
+    assert out == "refused"
+    assert res.asked == []
+    assert _ask_refs(store) == []
+    assert _blocked_by(store, task) == [diag]
+    assert "rescue" not in _meta(store, task)
+    assert _rescue_tags(store, task) == ["rescue:review"]
+
+
+def test_superseded_review_episode_is_not_rearmed_from_the_answered_ask(
+    store: Store,
+) -> None:
+    """The answered-ask re-arm reads its ``tag_at`` off the pass's plan
+    snapshot — the failover removed the row after the snapshot, so the
+    node is left alone: still doing, the claim kept, the episode
+    unspent, the new episode's tag in place."""
+    root = _root(store)
+    task = _rescued(store, root, cls="review", status="doing")
+    job = _newest_job(store, task)
+    ask = _rescue_ask(store, root, task, "review", status="done")
+    store.stamp_ref_meta(
+        task, {"rescue_answered": {"cls": "review", "ask": ask, "job": job}}
+    )
+    store.add_tag(task, Tag.open("claimed-by:lane-devin"), set_by="system")
+    tag_at = _rescue_tag_at(store, task)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    _supersede_review_episode(store, task, tag_at)
+
+    res = fr.RescuePassResult(dry_run=False)
+    fr._rearm_answered(store, NOW, res, n, "review", n.meta["rescue_answered"])
+
+    assert res.rearmed == []
+    assert _status(store, task) == "doing"
+    assert "claimed-by:lane-devin" in _open_tags(store, task)
+    assert _rescue_tags(store, task) == ["rescue:review"]
+    assert "rearmed" not in _meta(store, task)["rescue_answered"]
+    assert not any("the answer stands" in c for c in _comments(store, task))
+
+
+def test_superseded_review_episode_is_not_closed_wont_do(store: Store) -> None:
+    """The orphan/stale close reports ``"refused"`` on the dead episode:
+    the node stays open, no watchdog comment, no ``meta.rescue`` close
+    stamp."""
+    root = _root(store, status="done")
+    task = _rescued(store, root, cls="review")
+    tag_at = _rescue_tag_at(store, task)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    _supersede_review_episode(store, task, tag_at)
+
+    res = fr.RescuePassResult(dry_run=False)
+    out = fr._close_wont_do(
+        store,
+        NOW,
+        res,
+        n,
+        "review",
+        f"root td{root} is done; closed by the watchdog",
+    )
+
+    assert out == "refused"
+    assert res.closed == []
+    assert _status(store, task) == "open"
+    assert _rescue_tags(store, task) == ["rescue:review"]
+    assert not any("closed by the watchdog" in c for c in _comments(store, task))
+    assert "rescue" not in _meta(store, task)
+
+
+def test_superseded_review_episode_is_not_closed_as_fixed(
+    store: Store, git_calls: _GitCalls
+) -> None:
+    """The already-fixed close still reports handled (``True``) — the
+    caller files no ask on the dead episode — but writes nothing: node,
+    diagnose task and plan gripe all stay open."""
+    root = _root(store)
+    gid = int(insert_gripe(store, "the defect").id)
+    store.add_link(src_ref_id=root, dst_ref_id=gid, relation="related-to")
+    task = _rescued(store, root, cls="review")
+    diag = _minted_diagnose(store, task, root)
+    tag_at = _rescue_tag_at(store, task)
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    _supersede_review_episode(store, task, tag_at)
+
+    res = fr.RescuePassResult(dry_run=False)
+    out = fr._close_fixed(
+        store, NOW, res, plan, n, "review", tag_at, diag, SHA, "already fixed"
+    )
+
+    assert out is True
+    assert res.closed == []
+    assert ["merge-base", "--is-ancestor", SHA, "origin/main"] in git_calls
+    assert _status(store, task) == "open"
+    assert _status(store, diag) == "open"
+    assert _status(store, gid) == "open" and _gripe_comments(store, gid) == []
+    assert _rescue_tags(store, task) == ["rescue:review"]
+    assert "rescue" not in _meta(store, task)
+
+
+def test_the_pass_judging_through_a_failover_writes_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: ``run_rescue_pass`` read ``tag_at`` in
+    ``_rescued_nodes``; the failover removes the row while the node is
+    judged (here inside the ``_rescued_hold`` read, the last stop before
+    the write paths) — the pass finishes with no diagnose, no ask, no
+    close, and the new episode's tag untouched."""
+    root = _root(store)
+    task = _rescued(store, root, cls="review")
+    tag_at = _rescue_tag_at(store, task)
+    check_hold = fr._rescued_hold
+
+    def failover_after_read(store_: Store, node: Any) -> str | None:
+        hold = check_hold(store_, node)
+        if node.id == task:
+            assert hold is None
+            _supersede_review_episode(store_, task, tag_at)
+        return hold
+
+    monkeypatch.setattr(fr, "_rescued_hold", failover_after_read)
+    res = fr.run_rescue_pass(store, NOW)
+
+    assert res.diagnosing == [] and res.asked == [] and res.closed == []
+    assert _diagnose_tasks(store) == [] and _ask_refs(store) == []
+    assert _status(store, task) == "open"
+    assert _rescue_tags(store, task) == ["rescue:review"]
+    assert len(_comments(store, task)) == 1  # just the enter_rescue evidence
+
+
+def test_the_superseded_episode_guard_is_review_only(store: Store) -> None:
+    """Control: the guard keys on the ``review`` class — a builder
+    episode whose tag row is gone mid-judgment is not this guard's case
+    (the non-review paths own their own rechecks), so the diagnose mint
+    still lands."""
+    root = _root(store)
+    task = _rescued(store, root, cls="builder")
+    tag_at = _rescue_tag_at(store, task, "builder")
+    plan = fr._subtree_plan(store, task)
+    n = plan.nodes[task]
+    store.remove_tag(task, Tag.open("rescue:builder"))
+
+    res = fr.RescuePassResult(dry_run=False)
+    fr._mint_diagnose(store, res, n, "builder", tag_at, plan)
+
+    assert res.diagnosing == [task]
+    assert len(_diagnose_tasks(store)) == 1
