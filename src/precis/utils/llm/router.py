@@ -3219,10 +3219,12 @@ _SUMMARIZER_PROBE_TIMEOUT_S = 0.5
 #: {url: (monotonic expiry, live)} — the probe's verdict cache.
 _summarizer_probe_cache: dict[str, tuple[float, bool]] = {}
 _summarizer_probe_lock = threading.Lock()
+#: URLs with a probe in flight, guarded by the same lock as the cache.
+_summarizer_probe_inflight: set[str] = set()
 
 
 def _summarizer_endpoint_live() -> bool:
-    """Whether the built-in llama-swap loopback answers a TCP connect.
+    """Whether the built-in llama-swap loopback remains eligible for routing.
 
     The ``summarizer`` exemption in :func:`_skip_unserved_local_rung` gates on
     this (gr836962): the built-in route assumes the playbook's llama-swap
@@ -3230,14 +3232,22 @@ def _summarizer_endpoint_live() -> bool:
     refused loopback on the first call and again after every endpoint-down
     cooldown instead of skipping straight to the fallback. A loopback refusal
     is instant; the verdict is cached for :data:`_SUMMARIZER_PROBE_TTL_S`.
+
+    The connect runs outside :data:`_summarizer_probe_lock`. While it is
+    pending, overlapping callers keep the local rung eligible immediately.
+    Pruning requires a current negative verdict.
     """
     url = _summarizer_llama_swap_url()
     with _summarizer_probe_lock:
         cached = _summarizer_probe_cache.get(url)
         if cached is not None and cached[0] > time.monotonic():
             return cached[1]
+        if url in _summarizer_probe_inflight:
+            return True
+        _summarizer_probe_inflight.add(url)
+    live = None
+    try:
         parsed = urlparse(url)
-        live = False
         try:
             with socket.create_connection(
                 (parsed.hostname or "127.0.0.1", parsed.port or 0),
@@ -3245,12 +3255,16 @@ def _summarizer_endpoint_live() -> bool:
             ):
                 live = True
         except OSError:
-            pass
-        _summarizer_probe_cache[url] = (
-            time.monotonic() + _SUMMARIZER_PROBE_TTL_S,
-            live,
-        )
+            live = False
         return live
+    finally:
+        with _summarizer_probe_lock:
+            _summarizer_probe_inflight.remove(url)
+            if live is not None:
+                _summarizer_probe_cache[url] = (
+                    time.monotonic() + _SUMMARIZER_PROBE_TTL_S,
+                    live,
+                )
 
 
 def _skip_unserved_local_rung(
@@ -3278,7 +3292,8 @@ def _skip_unserved_local_rung(
       * the model *is* served on this host (its reserved slot pins a live
         endpoint, so the rung works);
       * the ``summarizer`` alias's built-in llama-swap loopback answers a
-        connect probe (:func:`_summarizer_endpoint_live`) — the route
+        connect probe or has one pending (:func:`_summarizer_endpoint_live`) —
+        the route
         td834797 built for the playbook hosts. An unprobed exemption kept
         the rung on llama-swap-less hosts, which then dialed a refused
         loopback on the first call and after every cooldown (gr836962).

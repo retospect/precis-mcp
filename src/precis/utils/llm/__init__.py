@@ -66,7 +66,8 @@ Resolution, per dispatch (in order)
    independently. Native Claude IDs and CLI aliases use the Claude wire.
    ``summarizer`` defaults to loopback llama-swap GLM with endpoint cooldown.
    With fallbacks, ``router._skip_unserved_local_rung`` uses a 30-second cached
-   TCP probe for that built-in endpoint.
+   TCP probe outside the cache lock. Overlapping callers keep the local rung
+   eligible while the probe is pending because pruning requires a fresh refusal.
    Advertised models can use local completion. Other models use OpenAI adapters.
 3. **Chain** — ``router.resolve_chain``: an operator ``llm.chain.<tier>``
    override is read *regardless of* ``PRECIS_LLM_FAILOVER``; with none, a
@@ -99,15 +100,13 @@ Resolution, per dispatch (in order)
    caps it daily).
 
 Local serving reserves a ``resource_slots`` row on the ``served_by`` host
-and routes to its declared endpoint. LAN-routable endpoints share that
-host's capacity across the fleet. A live but full slot can wait for
-capacity. Connection failures, HTTP 5xx and timeouts that produced no
-output open a process-local cooldown, so acquisition skips the endpoint
-while its advertisement survives a restart — a timeout that already
-streamed partial output is slowness, not an outage. One call probes
-after expiry and a dead-wire failure renews the cooldown. Saturation or outage can trigger hosted fallback,
-logged as ``cloud``. Local-pinned calls pause, using the endpoint cooldown
-as the transport retry horizon during an outage.
+and routes to its endpoint. LAN-routable endpoints share capacity across
+the fleet. Full slots can wait. Connection failures, HTTP 5xx and timeouts
+without output open a process-local cooldown while the advertisement
+survives restarts. One call probes after expiry and renews the cooldown on
+connection failure. Saturation or outage can trigger hosted fallback,
+logged as ``cloud``. During outages, local-pinned calls pause until the
+endpoint cooldown expires.
 
 The router records ``meta.model_actual`` before OSS tool execution so
 revision stamps capture the dispatch model.

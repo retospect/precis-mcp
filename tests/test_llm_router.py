@@ -11504,3 +11504,71 @@ def test_openai_tool_allowlist_restricts_advertising_and_execution(
     )
     assert result.text == "ok"
     assert dispatched == ["get"]
+
+
+@pytest.mark.parametrize("cached_live", [None, False, True])
+@pytest.mark.parametrize("probe_live", [False, True])
+def test_summarizer_endpoint_live_does_not_block_behind_inflight_probe(
+    monkeypatch: pytest.MonkeyPatch, cached_live: bool | None, probe_live: bool
+) -> None:
+    import threading
+
+    url = router._summarizer_llama_swap_url()
+    cache = {} if cached_live is None else {url: (0.0, cached_live)}
+    monkeypatch.setattr(router, "_summarizer_probe_cache", cache)
+    monkeypatch.setattr(router, "_summarizer_probe_inflight", set())
+    monkeypatch.setattr(router, "_SUMMARIZER_PROBE_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(
+        "precis.utils.llm.local_serving.served_locally", lambda model: False
+    )
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    chain = [Rung(Transport.LOCAL, model="summarizer"), Rung(Transport.CLAUDE_P)]
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _Conn:
+        def __enter__(self) -> _Conn:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            return None
+
+    def slow_connect(*a: object, **k: object) -> _Conn:
+        entered.set()
+        assert release.wait(10)
+        if not probe_live:
+            raise ConnectionRefusedError
+        return _Conn()
+
+    connect = Mock(side_effect=slow_connect)
+    monkeypatch.setattr(router.socket, "create_connection", connect)
+    owner: list[bool] = []
+    probe = threading.Thread(
+        target=lambda: owner.append(router._summarizer_endpoint_live())
+    )
+    overlap_done = threading.Event()
+    overlapping_result: list[list[Rung]] = []
+
+    def route_while_probe_is_pending() -> None:
+        overlapping_result.append(router._skip_unserved_local_rung(chain, "summarizer"))
+        overlap_done.set()
+
+    overlap = threading.Thread(target=route_while_probe_is_pending)
+    probe.start()
+    try:
+        assert entered.wait(5)
+        assert router._summarizer_probe_lock.acquire(blocking=False)
+        router._summarizer_probe_lock.release()
+        overlap.start()
+        assert overlap_done.wait(5)
+        assert overlapping_result == [chain]
+    finally:
+        release.set()
+        probe.join(5)
+        if overlap.ident is not None:
+            overlap.join(5)
+    assert owner == [probe_live]
+    assert router._skip_unserved_local_rung(chain, "summarizer") == (
+        chain if probe_live else chain[1:]
+    )
+    connect.assert_called_once()
