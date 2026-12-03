@@ -5162,6 +5162,24 @@ def test_skip_unserved_local_rung_drops_unserved_local_rung_0(
     assert out == chain[1:]
 
 
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_skip_unserved_local_rung_keeps_default_summarizer(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+) -> None:
+    monkeypatch.setattr(router.sys, "platform", platform)
+    monkeypatch.setattr(
+        "precis.utils.llm.local_serving.served_locally", lambda model: False
+    )
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    chain = [
+        Rung(Transport.LOCAL, model="summarizer", label="primary"),
+        Rung(Transport.CLAUDE_P, label="claude-fallback"),
+    ]
+
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain
+
+
 def test_skip_unserved_local_rung_kept_when_served_locally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
