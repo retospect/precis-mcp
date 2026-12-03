@@ -83,7 +83,7 @@ def test_crossing_cuts_are_an_error_with_a_recut_that_composes() -> None:
 @pytest.mark.parametrize("kind, ring", [("pentagon", 5), ("heptagon", 7)])
 @pytest.mark.parametrize("d2", range(6))
 @pytest.mark.nightly(
-    reason="36 s at run 42354225792 (me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
+    reason="36 s over the whole 72-case function (~0.5 s per single-build case since td838176 parametrized the loop; measured on the 6 loop items at run 42354225792, me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
 )
 def test_no_pair_is_silently_wrong(d1: int, kind: str, ring: int, d2: int) -> None:
     """Every pair either builds exactly its rings or carries an ERROR."""
