@@ -195,9 +195,11 @@ def test_link_note_refusal_names_takers_without_invalid_workaround(
         {"kind": "cad", "id": "example", "target": "fi1", "note": "reviewed"},
     )
     assert "does not accept ['note']" in out
-    assert "kinds accepting note=:" in out
-    assert "finding" in out
-    assert "folder" not in out.split("kinds accepting note=:")[1].split("\n")[0]
+    assert "kinds accepting note=: " in out
+    takers = out.split("kinds accepting note=: ", 1)[1].partition(";")[0].split(", ")
+    assert "finding" in takers
+    assert "todo" in takers
+    assert "folder" not in takers
     assert "meta={'note':" not in out
 
 
