@@ -1136,13 +1136,11 @@ class FindingHandler(AuditedRetirementHandler):
         ``meta.{model,prompt_version,run_id,why}``) reaches the gate at
         ``store.add_link`` (gr504789). ``reason=`` is the kwarg spelling
         of ``meta={'reason': …}`` (:func:`merge_link_reason`, gr626896).
-        ``note=`` is the same annotation under the name callers reach
-        for first (gr680236): a ``kind='finding'``-only alias for
-        ``reason=`` that must agree with ``reason=``/``meta['reason']``
-        when several spellings arrive together, and is refused on
-        ``mode='remove'``. Other kinds still refuse ``note=`` at the
-        signature gate — ``structure``'s own ``note=`` is a different
-        thing (a provenance ``meta.note``, not this door).
+        ``note=`` is an alias for ``reason=`` on finding and todo links
+        (gr680236, gr831692). It must agree with ``reason=`` and
+        ``meta['reason']`` when supplied together, and is refused on
+        ``mode='remove'``. Structure uses ``note=`` for provenance
+        (``meta.note``).
 
         Anything else — a non-hub finding, a non-Taproot relation, or
         ``mode='remove'`` — falls through to the generic numeric-ref link.
@@ -1167,8 +1165,7 @@ class FindingHandler(AuditedRetirementHandler):
         if note is not None and reason is not None and note != reason:
             raise BadInput(
                 "note= and reason= disagree — the edge carries one reason",
-                next="pass one spelling: note='…' or reason='…' "
-                "(note= is a kind='finding' alias for reason=)",
+                next="pass one spelling: note='…' or reason='…'",
             )
         meta = merge_link_reason(meta, note if note is not None else reason, mode=mode)
         if mode == "add" and rel in (hub.HUB_ROLES | hub.CLAIM_LINK_RELATIONS):

@@ -307,13 +307,13 @@ def test_link_note_refusal_on_memory_omits_reason_hint_when_unusable(
     assert "is reason=" not in out
 
 
-@pytest.mark.parametrize("kind", ["gripe", "todo", "paper", "checklist"])
+@pytest.mark.parametrize("kind", ["gripe", "paper", "checklist"])
 def test_link_note_refusal_on_reason_kind_points_to_reason(
     runtime_with_store: PrecisRuntime, kind: str
 ) -> None:
     """The hint follows the kinds whose link applies ``reason=`` —
     ``link_meta`` kinds via the shared base link (gripe, quest) and
-    overrides that merge it themselves (todo, paper, taxon, checklist,
+    overrides that merge it themselves (paper, taxon, checklist,
     memory)."""
     out = runtime_with_store.dispatch(
         "link",
@@ -357,7 +357,7 @@ def test_link_note_refusal_on_todo_parent_edge_omits_reason_hint(
             "note": "why",
         },
     )
-    assert "does not accept ['note']" in out
+    assert "edge is virtual" in out
     assert "is reason=" not in out
 
 

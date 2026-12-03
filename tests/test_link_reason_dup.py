@@ -413,7 +413,8 @@ def test_todo_meta_kwarg_lands_on_the_edge(hub: Hub) -> None:
     assert store.links_for(todo, direction="out")[0].meta["why"] == "siblings"
 
 
-def test_todo_reason_kwarg_is_add_only(hub: Hub) -> None:
+@pytest.mark.parametrize("field", ["reason", "note"])
+def test_todo_reason_kwarg_is_add_only(hub: Hub, field: str) -> None:
     from precis.handlers.todo import TodoHandler
 
     store = hub.live_store
@@ -421,7 +422,11 @@ def test_todo_reason_kwarg_is_add_only(hub: Hub) -> None:
     other = _todo(store, "a neighbour")
     with pytest.raises(BadInput, match="only applies when adding"):
         TodoHandler(hub=hub).link(
-            id=todo, target=f"todo:{other}", mode="remove", reason="."
+            id=todo,
+            target=f"todo:{other}",
+            mode="remove",
+            reason="." if field == "reason" else None,
+            note="." if field == "note" else None,
         )
 
 
@@ -445,7 +450,8 @@ def test_todo_reason_refused_on_virtual_parent_edge(hub: Hub) -> None:
     assert ref is not None and ref.parent_id == parent
 
 
-def test_todo_reason_refused_on_fan_in(hub: Hub) -> None:
+@pytest.mark.parametrize("field", ["reason", "note"])
+def test_todo_reason_refused_on_fan_in(hub: Hub, field: str) -> None:
     """``id=[...]`` fans one edge shape across ids; edge meta is per-edge."""
     from precis.handlers.todo import TodoHandler
 
@@ -455,15 +461,36 @@ def test_todo_reason_refused_on_fan_in(hub: Hub) -> None:
     tgt = _todo(store, "shared target")
     with pytest.raises(BadInput, match="single todo id"):
         TodoHandler(hub=hub).link(
-            id=[a, b], target=f"todo:{tgt}", rel="related-to", reason="."
+            id=[a, b],
+            target=f"todo:{tgt}",
+            rel="related-to",
+            reason="." if field == "reason" else None,
+            note="." if field == "note" else None,
         )
 
 
+def test_todo_note_refuses_conflicting_reason(hub: Hub) -> None:
+    from precis.handlers.todo import TodoHandler
+
+    store = hub.live_store
+    src = _todo(store)
+    dst = _todo(store, "a neighbour")
+    handler = TodoHandler(hub=hub)
+    with pytest.raises(BadInput, match="disagree"):
+        handler.link(id=src, target=f"td{dst}", note="one reason", reason="another")
+    with pytest.raises(BadInput, match="disagree"):
+        handler.link(
+            id=src, target=f"td{dst}", note="one reason", meta={"reason": "another"}
+        )
+    assert store.links_for(src, direction="out") == []
+
+
+@pytest.mark.parametrize("field", ["reason", "note"])
 def test_todo_link_reason_through_dispatch(
-    hub: Hub, runtime_with_store: PrecisRuntime
+    hub: Hub, runtime_with_store: PrecisRuntime, field: str
 ) -> None:
     """The reported call end to end: the strictness gate passes
-    ``reason=`` through to the handler instead of refusing it."""
+    either spelling through to the handler."""
     store = hub.live_store
     todo = _todo(store, "waits")
     other = _todo(store, "the blocker")
@@ -474,7 +501,7 @@ def test_todo_link_reason_through_dispatch(
             "id": todo,
             "target": f"todo:{other}",
             "rel": "blocked-by",
-            "reason": "the blocker names what this waits on",
+            field: "the blocker names what this waits on",
         },
     )
     assert "linked" in out
@@ -640,8 +667,7 @@ def test_gripe_links_view_renders_reason(hub: Hub) -> None:
 # ---------------------------------------------------------------------------
 # gr680236 — link(kind='finding') takes note= as an alias for reason=:
 # the call-error cluster showed agents reaching for the annotation
-# spelling and dying at the signature gate. The alias is finding-only —
-# other kinds still refuse note=.
+# spelling and dying at the signature gate.
 # ---------------------------------------------------------------------------
 
 
@@ -759,8 +785,7 @@ def test_finding_link_note_through_dispatch(
 def test_note_refused_on_kinds_without_the_alias(
     hub: Hub, runtime_with_store: PrecisRuntime
 ) -> None:
-    """``note=`` is finding-only: the extras gate still refuses it on a
-    kind whose ``link`` signature does not declare it."""
+    """The extras gate still refuses ``note=`` on memory links."""
     store = hub.live_store
     src = _mem(store, "a note")
     dst = _mem(store, "another note")

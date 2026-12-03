@@ -13,6 +13,9 @@ leased. Pinned by ``tests/test_todo_job_boundary.py``.
 strategic roots drives 7-day picks. Reparenting goes through the reserved
 ``parent`` link relation, not a raw column write.
 
+Stored links accept ``note=`` as an alias for the edge reason, matching
+finding links. Virtual parent moves have no row to annotate.
+
 **auto_check leaves.** ``meta.auto_check`` wait-for-condition evaluators
 live under ``workers/auto_check_evaluators/``: ``paper_ingested``,
 ``discord_reply_received``, ``time_past``, ``tag_present``, ``ref_done``,
@@ -3701,6 +3704,7 @@ class TodoHandler(NumericRefHandler):
         rel: str | None = None,
         meta: dict[str, Any] | None = None,
         reason: str | None = None,
+        note: str | None = None,
         **_kw: Any,
     ) -> Response:
         """Intercept the reserved ``rel='parent'`` relation as a move.
@@ -3726,7 +3730,8 @@ class TodoHandler(NumericRefHandler):
         key off the column; a mirrored links row would duplicate
         state and need a sync trigger.
 
-        ``reason=`` is the kwarg spelling of ``meta={'reason': …}``
+        ``note=`` is an alias for ``reason=``, the kwarg spelling of
+        ``meta={'reason': …}``
         (:func:`merge_link_reason`, gr626896; gr657045 — the verb-level
         ``link`` signature advertises it on every kind). Edge meta can
         ride only a *stored* edge: the virtual ``rel='parent'`` move has
@@ -3736,11 +3741,11 @@ class TodoHandler(NumericRefHandler):
         from precis.utils.link_tag_ops import merge_link_reason
 
         if rel == _RESERVED_PARENT_REL:
-            if meta is not None or reason is not None:
+            if meta is not None or reason is not None or note is not None:
                 raise BadInput(
-                    "meta=/reason= can't ride rel='parent' — the parent "
+                    "meta=/reason=/note= can't ride rel='parent' — the parent "
                     "edge is virtual (refs.parent_id, no links row to hold it)",
-                    next="drop meta=/reason=, or record the why on a stored "
+                    next="drop meta=/reason=/note=, or record the why on a stored "
                     "edge (e.g. rel='blocked-by')",
                 )
             if isinstance(id, list):
@@ -3753,7 +3758,12 @@ class TodoHandler(NumericRefHandler):
                     "rel='parent')",
                 )
             return self._reparent(id=id, target=target, mode=mode)
-        meta = merge_link_reason(meta, reason, mode=mode)
+        if note is not None and reason is not None and note != reason:
+            raise BadInput(
+                "note= and reason= disagree — the edge carries one reason",
+                next="pass one spelling: note='…' or reason='…'",
+            )
+        meta = merge_link_reason(meta, note if note is not None else reason, mode=mode)
         if isinstance(id, list):
             if meta is not None:
                 raise BadInput(

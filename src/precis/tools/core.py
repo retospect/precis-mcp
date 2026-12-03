@@ -3162,8 +3162,8 @@ def link(
     # suggests it (_check_reason_contribution's next=) names a call that
     # works. Kinds whose link() doesn't declare it refuse it like meta=.
     reason: str | None = None,
-    # structure (td658272): the edge note StructureHandler.link()
-    # already writes. Declared at the verb level like reason= so
+    # Structure provenance note, or a reason= alias on finding and todo.
+    # Declared at the verb level like reason= so
     # strict-schema clients keep it; kinds without a note-taking
     # link() refuse it like meta=.
     note: str | None = None,
@@ -3182,8 +3182,9 @@ def link(
     `mode='remove'` with `rel=` removes one (target, rel) pair,
     without `rel=` removes every link to the target. `rel=` defaults
     to `related-to` on add.
-    `note=` (edge note) is taken by finding and structure only; on
-    memory/paper/taxon/todo/gripe use `reason=` for the edge's why.
+    `note=` aliases `reason=` on finding and todo links. Structure
+    links use `note=` for provenance. Use `reason=` for the edge's why
+    on memory, paper, taxon, and gripe links.
 
     Full reference: get(kind='skill', id='precis-link-help'), or
     search(kind='skill', q='typed links between refs') for a topical lookup.
@@ -3325,8 +3326,9 @@ _LINK_HELP: dict[str, str] = {
     "mode": "'add' (default) | 'remove'.",
     "rel": "Relation slug. Defaults to 'related-to' on add.",
     "reason": "Edge why (meta.reason). '.' = reviewed-obvious. "
-    "memory/finding/paper/taxon/todo/gripe only.",
-    "note": "Edge note. finding/structure only; other kinds use reason=.",
+    "memory/finding/paper/taxon/todo/gripe only. "
+    "note= is an alias on finding and todo.",
+    "note": "Edge reason on finding and todo, or provenance note on structure.",
 }
 
 CLI_HELP: dict[str, dict[str, str]] = {
