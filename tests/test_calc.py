@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import sys
 from subprocess import CompletedProcess
 
+import pint
 import pytest
 
 from precis.dispatch import Hub
@@ -357,11 +359,15 @@ class TestUnitNearMissNudge:
 # calc routes a query with a `to`/`in`/`->` clause to pint before sympy.
 # The selling point over sympy.physics.units is the curated, DISAMBIGUATING
 # registry — so the disambiguation cases (ton/gallon/oz) are the load-
-# bearing tests, not the happy-path length conversion. pint is an optional
-# [calc] dep; skip the whole module when it's absent so the suite stays
-# green on a torch-free / minimal install.
+# bearing tests for the registry's unit definitions.
 
-pint = pytest.importorskip("pint")
+
+def test_pint_registry_defaults_to_no_disk_cache() -> None:
+    """The stripped worker relies on Pint's default requiring no cache path."""
+    cache_folder = inspect.signature(pint.UnitRegistry.__init__).parameters[
+        "cache_folder"
+    ]
+    assert cache_folder.default is None
 
 
 class TestUnitConversion:
@@ -553,8 +559,12 @@ def test_calc_engine_import_stays_light() -> None:
     subprocess.run([sys.executable, "-I", "-c", code], check=True)
 
 
-def test_calc_worker_startup_stays_light() -> None:
-    """gr840067: running the worker must keep the MCP handler stack unloaded."""
+@pytest.mark.skipif(sys.platform == "win32", reason="calc worker requires POSIX limits")
+@pytest.mark.parametrize(
+    ("expression", "result"), [("2+2", "4"), ("3 ft to m", "0.9144 m")]
+)
+def test_calc_worker_startup_stays_light(expression: str, result: str) -> None:
+    """Exercise both engines with the worker's stripped environment."""
     code = (
         "import runpy, sys\n"
         "runpy.run_module('precis.handlers._calc_worker', run_name='__main__')\n"
@@ -564,7 +574,7 @@ def test_calc_worker_startup_stays_light() -> None:
     )
     worker = subprocess.run(
         [sys.executable, "-I", "-c", code],
-        input=json.dumps("2+2"),
+        input=json.dumps(expression),
         capture_output=True,
         encoding="utf-8",
         env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
@@ -572,4 +582,4 @@ def test_calc_worker_startup_stays_light() -> None:
         check=False,
     )
     assert worker.returncode == 0, worker.stderr
-    assert json.loads(worker.stdout)["body"].endswith(" = 4")
+    assert json.loads(worker.stdout)["body"].endswith(f" = {result}")
