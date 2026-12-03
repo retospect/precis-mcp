@@ -13,6 +13,25 @@ pytestmark = pytest.mark.db
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
+def test_backfill_uses_chunk_kind_for_empty_paper_title(store: Store) -> None:
+    statement = (_SCRIPTS / "backfill-negative-order-chunks.sql").read_text(
+        encoding="utf-8"
+    )
+    with store.atomic() as conn:
+        conn.execute("INSERT INTO refs (ref_id, kind, title) VALUES (101, 'paper', '')")
+        conn.execute(
+            """
+            INSERT INTO chunks (chunk_id, ref_id, ord, chunk_kind, text)
+            VALUES (504, 101, -11, 'card_gen_abstract', 'Generated abstract')
+            """
+        )
+        assert len(conn.execute(statement).fetchall()) == 1
+        assert conn.execute(statement).fetchall() == []
+        assert conn.execute(
+            "SELECT title FROM refs WHERE handle = 'negative-order-504'"
+        ).fetchone() == ("card gen abstract",)
+
+
 def test_backfill_preserves_notes_and_generated_cards_without_removing_sources(
     store: Store,
 ) -> None:

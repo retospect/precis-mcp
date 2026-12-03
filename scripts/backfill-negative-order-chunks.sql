@@ -30,12 +30,13 @@ WITH candidates AS (
       AND derived.meta->'source_chunk_id' = to_jsonb(c.chunk_id)
       AND derived.meta->'source_ref_id' = to_jsonb(c.ref_id)
       AND derived.title = replace(c.chunk_kind, '_', ' ')
-      AND derived.title <> c.source_title
+      AND derived.title <> nullif(c.source_title, '')
 ), staged AS (
     INSERT INTO refs (kind, handle, title, set_by, created_at, retired_at, owner_login, meta)
     SELECT destination_kind, 'negative-order-' || chunk_id,
            CASE WHEN destination_kind = 'note' THEN 'Paper note'
-                ELSE source_title END,
+                ELSE coalesce(nullif(source_title, ''), replace(chunk_kind, '_', ' '))
+           END,
            set_by, created_at, retired_at, owner_login,
            jsonb_build_object(
                'source_ref_id', ref_id, 'source_chunk_id', chunk_id,
