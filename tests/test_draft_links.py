@@ -11,6 +11,8 @@ intra-draft ``dc`` refs are a within-document concern, not edges.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from precis.dispatch import Hub
@@ -1164,3 +1166,45 @@ def test_kept_mention_notice_parses_old_chunks_individually(
         {1: "a dangling [ bracket", 2: "nothing here"},
     )
     assert f"came from a mention you just removed: {me_b}" in notice
+
+
+def test_kept_mention_notice_checks_rewritten_chunks_first(
+    draft: DraftHandler, hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr837619: a rewording that retains the target in the edited chunk
+    settles the legacy edge without re-resolving the preceding chunks."""
+    from precis.utils import draft_markup
+
+    a, b, p1, p2 = _two_para_draft(draft, hub)
+    store = hub.live_store
+    ref = store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    store.add_link(
+        src_ref_id=ref.id,
+        dst_ref_id=b,
+        relation="related-to",
+        meta={"auto": "mention"},
+    )
+    kept = [
+        link
+        for link in store.links_for(ref.id, direction="out", relation="related-to")
+        if link.dst_ref_id == b and link.src_chunk_id is None
+    ]
+    me_b = handle_registry.format_handle("memory", b)
+    scanned: list[str] = []
+    real = draft_markup.resolve_draft_link_targets
+
+    def spy(store_: Any, text: str, **kw: Any) -> Any:
+        scanned.append(text)
+        return real(store_, text, **kw)
+
+    monkeypatch.setattr(draft_markup, "resolve_draft_link_targets", spy)
+    notice = draft._kept_mention_notice(
+        ref.id,
+        kept,
+        {1: "early old", 2: f"see {me_b} here"},
+        {2: f"reworded {me_b} here"},
+        {1: "early live", 2: f"reworded {me_b} here"},
+    )
+    assert notice == ""
+    assert "early live" not in scanned

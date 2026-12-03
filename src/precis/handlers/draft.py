@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import itertools
 import json
 import logging
 import re
@@ -5522,7 +5523,12 @@ class DraftHandler(Handler):
                 # span a chunk boundary.
                 wanted = {(link.dst_ref_id, link.dst_ord) for link in links}
                 lost = named_each(previous_text.values()) & wanted
-                for text in live_text.values():
+                # Rewritten chunks first: a rewording that keeps the target
+                # settles the common case without scanning the preceding
+                # chunks in reading order.
+                rewritten = (live_text[cid] for cid in current_text if cid in live_text)
+                others = (t for cid, t in live_text.items() if cid not in current_text)
+                for text in itertools.chain(rewritten, others):
                     if not lost:
                         break
                     lost -= named(text)
