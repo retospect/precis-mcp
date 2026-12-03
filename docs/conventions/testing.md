@@ -741,7 +741,9 @@ misses some. Before shipping run
 4. A new `json`/`jsonb` column goes in
    `tests/test_schema_design.py::JSONB_COLUMNS` with a justification.
 5. A migration-seeded registry table needs `tests/conftest.py`
-   `_PRESERVE_TABLES` membership and an `_ensure_<kind>_seed` helper next to
+   `_PRESERVE_TABLES` membership (a table outside `public` is listed as
+   `schema.table`; the reset covers every user schema except `vault`) and
+   an `_ensure_<kind>_seed` helper next to
    `_ensure_material_seed`. Missing the first is a silent false-green: the
    per-test TRUNCATE wipes the seed and writes mint "proposed" rows instead
    of resolving `core`. Pin it with a test that a known seeded row is still

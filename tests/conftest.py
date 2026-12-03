@@ -149,6 +149,7 @@ from precis.dispatch import Hub, boot
 from precis.hints import HintBus
 from precis.runtime import PrecisRuntime
 from precis.store import Migrator, Store
+from precis.store.schema_dump import USER_SCHEMA_PREDICATE
 from tests import _testmon_shim, _worker_budget
 from tests._network import _no_outbound_network  # noqa: F401 (autouse fixture)
 from tests._node import require_node  # noqa: F401  (fixture for needs_node)
@@ -2116,6 +2117,51 @@ _PRESERVE_TABLES: frozenset[str] = frozenset(
     }
 )
 
+#: Schemas neither reset helper touches. Both helpers cover every user
+#: schema the catalog lists (``schema_dump.USER_SCHEMA_PREDICATE``: not
+#: PostgreSQL's own, not an extension's), so a module that keeps its tables
+#: in its own schema is reset with no registration here. ``vault`` (0059) is
+#: the one exception, and only because that is what the helpers did while
+#: they named ``public`` literally: the vault tests clear ``vault.secrets``
+#: and provision ``vault._key`` themselves, and the baseline tests drop the
+#: schema by hand (``test_schema_baseline._drop_schema``).
+_PRESERVE_SCHEMAS: frozenset[str] = frozenset({"vault"})
+
+#: One catalog round trip per reset, as before: every base / partitioned
+#: table (``pg_tables``' own relkind filter) of every user schema.
+_RESET_TABLES_SQL = (
+    "SELECT n.nspname, c.relname FROM pg_class c "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    f"WHERE c.relkind IN ('r', 'p') AND {USER_SCHEMA_PREDICATE} "
+    "AND n.nspname <> ALL(%s)"
+)
+
+#: The user schemas the drop helper works through, each with whether an
+#: extension is installed into it (such a schema is emptied, never dropped).
+_RESET_SCHEMAS_SQL = (
+    "SELECT n.nspname, EXISTS ("
+    "SELECT 1 FROM pg_extension e WHERE e.extnamespace = n.oid) "
+    f"FROM pg_namespace n WHERE {USER_SCHEMA_PREDICATE} "
+    "AND n.nspname <> ALL(%s) ORDER BY n.nspname"
+)
+
+
+def _is_preserved_table(schema: str, table: str) -> bool:
+    """A bare :data:`_PRESERVE_TABLES` entry names a ``public`` table; a
+    table in any other schema is preserved as ``schema.table``."""
+    name = table if schema == "public" else f"{schema}.{table}"
+    return name in _PRESERVE_TABLES
+
+
+def _quoted(identifier: str) -> str:
+    """``identifier`` as a double-quoted SQL identifier."""
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _qualified(schema: str, name: str) -> str:
+    """``"schema"."name"`` with both identifiers quoted."""
+    return f"{_quoted(schema)}.{_quoted(name)}"
+
 
 def _run_with_lock_retry(conn: psycopg.Connection, stmt: str) -> None:
     """Run a lock-taking statement (TRUNCATE / DROP), retrying on deadlock
@@ -2140,16 +2186,23 @@ def _run_with_lock_retry(conn: psycopg.Connection, stmt: str) -> None:
 
 
 def _truncate_data_tables(dsn: str) -> None:
-    """TRUNCATE every public data table — all of them except the seeded
-    vocabulary / ledger in :data:`_PRESERVE_TABLES`. Idempotent."""
+    """TRUNCATE every data table of every user schema — all of them except
+    the seeded vocabulary / ledger in :data:`_PRESERVE_TABLES` and the
+    schemas in :data:`_PRESERVE_SCHEMAS`. Idempotent.
+
+    The schemas come from the catalog, not a literal ``public``: a table a
+    module keeps in its own schema would otherwise carry rows from one test
+    into the next without any test failing.
+    """
     with psycopg.connect(dsn, autocommit=True) as conn:
-        present = {
-            row[0]
-            for row in conn.execute(
-                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-            ).fetchall()
-        }
-        targets = sorted(present - _PRESERVE_TABLES)
+        present = conn.execute(
+            _RESET_TABLES_SQL, (sorted(_PRESERVE_SCHEMAS),)
+        ).fetchall()
+        targets = [
+            _qualified(schema, table)
+            for schema, table in sorted(present)
+            if not _is_preserved_table(schema, table)
+        ]
         if not targets:
             return
         # `measures` refuses TRUNCATE (append-only, migration 0187) unless the
@@ -2164,11 +2217,21 @@ def _truncate_data_tables(dsn: str) -> None:
 
 
 def _drop_all_public_objects(dsn: str) -> None:
-    """Drop every table / view / sequence in the public schema.
+    """Take every user schema back to what a fresh database holds.
 
-    Preserves extensions (vector, btree_gist) since those need
-    superuser to recreate and the test role doesn't have it. The
-    next ``Migrator.apply_all`` rebuilds the schema from scratch.
+    The name is historical: the schemas come from the catalog
+    (:data:`_RESET_SCHEMAS_SQL`), not a literal ``public``.
+
+    - ``public`` is emptied — every table / view / sequence and every
+      function no extension owns — and kept: a fresh database has it, and
+      the extensions (vector, btree_gist) live in it. Those need superuser
+      to recreate and the test role doesn't have it.
+    - Any other user schema is dropped whole, since a fresh database has no
+      such schema and the migration that owns it creates it again. A schema
+      an extension is installed into is emptied like ``public`` instead.
+    - :data:`_PRESERVE_SCHEMAS` (``vault``) is left as it is.
+
+    The next ``Migrator.apply_all`` rebuilds the schema from scratch.
     """
     with psycopg.connect(dsn, autocommit=True) as conn:
         # The whole body below is destructive — assert the same
@@ -2177,44 +2240,62 @@ def _drop_all_public_objects(dsn: str) -> None:
         from precis.store.migrate import assert_disposable_database
 
         assert_disposable_database(conn)
-        # Drop views first (they may depend on tables we're about
-        # to drop); then tables CASCADE; then orphan sequences.
-        for kind, drop_kw in (
-            ("VIEW", "CASCADE"),
-            ("TABLE", "CASCADE"),
-            ("SEQUENCE", "CASCADE"),
-        ):
-            rows = conn.execute(
-                "SELECT relname FROM pg_class c "
-                "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'public' "
-                "  AND c.relkind = %s",
-                ({"VIEW": "v", "TABLE": "r", "SEQUENCE": "S"}[kind],),
-            ).fetchall()
-            for (name,) in rows:
-                _run_with_lock_retry(conn, f'DROP {kind} IF EXISTS "{name}" {drop_kw}')
-        # Drop leftover functions written by our migrations (e.g. the
-        # future WORM trigger). EXCLUDE functions owned by extensions
-        # — pgvector et al. install ``vector_in``, ``btree_gist_ops``,
-        # etc. in public, and dropping those nukes the extension's
-        # operators. The pg_depend EXISTS predicate filters them out.
-        funcs = conn.execute(
-            "SELECT format('%I.%I(%s)', n.nspname, p.proname, "
-            "pg_get_function_identity_arguments(p.oid)) "
-            "FROM pg_proc p "
-            "JOIN pg_namespace n ON n.oid = p.pronamespace "
-            "WHERE n.nspname = 'public' AND p.prokind = 'f' "
-            "  AND NOT EXISTS ("
-            "    SELECT 1 FROM pg_depend d "
-            "     WHERE d.objid = p.oid AND d.deptype = 'e'"
-            "  )"
+        schemas = conn.execute(
+            _RESET_SCHEMAS_SQL, (sorted(_PRESERVE_SCHEMAS),)
         ).fetchall()
-        for (sig,) in funcs:
-            # Drop by schema-qualified identity signature, not bare
-            # name: 0244 overloads file_gripe_readonly ((text) and
-            # (text, text)), and a name-only DROP raises
-            # AmbiguousFunction on the pair.
-            _run_with_lock_retry(conn, f"DROP FUNCTION IF EXISTS {sig} CASCADE")
+        for schema, hosts_extension in schemas:
+            if schema == "public" or hosts_extension:
+                _drop_schema_objects(conn, schema)
+            else:
+                _run_with_lock_retry(
+                    conn, f"DROP SCHEMA IF EXISTS {_quoted(schema)} CASCADE"
+                )
+
+
+def _drop_schema_objects(conn: psycopg.Connection, schema: str) -> None:
+    """Drop every table / view / sequence and non-extension function in
+    ``schema``, keeping the schema and whatever an extension put in it."""
+    # Drop views first (they may depend on tables we're about
+    # to drop); then tables CASCADE; then orphan sequences.
+    for kind, drop_kw in (
+        ("VIEW", "CASCADE"),
+        ("TABLE", "CASCADE"),
+        ("SEQUENCE", "CASCADE"),
+    ):
+        rows = conn.execute(
+            "SELECT relname FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = %s "
+            "  AND c.relkind = %s",
+            (schema, {"VIEW": "v", "TABLE": "r", "SEQUENCE": "S"}[kind]),
+        ).fetchall()
+        for (name,) in rows:
+            _run_with_lock_retry(
+                conn, f"DROP {kind} IF EXISTS {_qualified(schema, name)} {drop_kw}"
+            )
+    # Drop leftover functions written by our migrations (e.g. the
+    # future WORM trigger). EXCLUDE functions owned by extensions
+    # — pgvector et al. install ``vector_in``, ``btree_gist_ops``,
+    # etc. in public, and dropping those nukes the extension's
+    # operators. The pg_depend EXISTS predicate filters them out.
+    funcs = conn.execute(
+        "SELECT format('%%I.%%I(%%s)', n.nspname, p.proname, "
+        "pg_get_function_identity_arguments(p.oid)) "
+        "FROM pg_proc p "
+        "JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = %s AND p.prokind = 'f' "
+        "  AND NOT EXISTS ("
+        "    SELECT 1 FROM pg_depend d "
+        "     WHERE d.objid = p.oid AND d.deptype = 'e'"
+        "  )",
+        (schema,),
+    ).fetchall()
+    for (sig,) in funcs:
+        # Drop by schema-qualified identity signature, not bare
+        # name: 0244 overloads file_gripe_readonly ((text) and
+        # (text, text)), and a name-only DROP raises
+        # AmbiguousFunction on the pair.
+        _run_with_lock_retry(conn, f"DROP FUNCTION IF EXISTS {sig} CASCADE")
 
 
 def _ensure_vocab_seeds(dsn: str) -> None:

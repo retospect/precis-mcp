@@ -28,7 +28,7 @@ from unittest.mock import patch
 import psycopg
 import pytest
 
-from precis.store import Migrator
+from precis.store import Migrator, Store
 from precis.store.migrate import (
     PRECIS_PLUGIN_NAME,
     MigrationSource,
@@ -38,12 +38,15 @@ from precis.store.schema_dump import (
     SEED_TABLES,
     UnsupportedDumpRolesError,
     _render_ledger_copy,
+    _run_pg_dump,
+    _schema_dump_args,
     baseline_at_head_errors,
     baseline_integrity_errors,
     baseline_lag,
     baseline_path,
     generate_baseline_sql,
     parse_baseline_ledger,
+    user_schemas,
     write_baseline,
 )
 
@@ -273,11 +276,11 @@ def _drop_schema(dsn: str, name: str) -> None:
     """Drop a whole non-``public`` schema (e.g. ``vault``, ADR 0055).
 
     ``drop_public_objects`` (see ``tests/conftest._drop_all_public_objects``)
-    is deliberately scoped to ``public`` — every other db-tagged test relies
-    on that narrow contract. This test alone needs a byte-for-byte fresh
-    slate between Path A and Path B for every schema the migration chain
-    creates, so it tears down ``vault`` itself rather than widening the
-    shared fixture.
+    deliberately leaves ``vault`` alone (``conftest._PRESERVE_SCHEMAS``) —
+    every other db-tagged test relies on that contract. This test alone
+    needs a byte-for-byte fresh slate between Path A and Path B for every
+    schema the migration chain creates, so it tears down ``vault`` itself
+    rather than widening the shared fixture.
     """
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
@@ -422,6 +425,53 @@ def test_baseline_preserves_privileges(
         "privileges diverge between replay and snapshot:\n"
         + "\n".join(f"  {line}" for line in set(privs_a) ^ set(privs_b))
     )
+
+
+@pytest.mark.db
+def test_schema_dump_covers_every_user_schema(store: Store) -> None:
+    """The snapshot's schema list comes from the catalog, not a literal.
+
+    A schema no migration names today — standing in for a module that keeps
+    its own tables — is listed next to ``public`` and ``vault`` and lands in
+    the schema-only dump; PostgreSQL's own schemas never do.
+    """
+    pg_dump_bin = _pg_dump_bin()
+    if pg_dump_bin is None:
+        pytest.skip("pg_dump not available")
+    from tests.conftest import _active_dsn
+
+    dsn = _active_dsn()
+    extra = "prep_dump_schema"
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(f"DROP SCHEMA IF EXISTS {extra} CASCADE")
+        conn.execute(f"CREATE SCHEMA {extra}")
+        conn.execute(f"CREATE TABLE {extra}.items (id integer PRIMARY KEY, v text)")
+        conn.execute(f"INSERT INTO {extra}.items VALUES (1, 'row')")
+        try:
+            schemas = user_schemas(conn)
+            assert {extra, "public", "vault"} <= set(schemas)
+            assert schemas == sorted(schemas)
+            assert not [
+                s for s in schemas if s.startswith("pg_") or s == "information_schema"
+            ]
+            ddl = _run_pg_dump(pg_dump_bin, dsn, _schema_dump_args(schemas))
+        finally:
+            conn.execute(f"DROP SCHEMA IF EXISTS {extra} CASCADE")
+    assert f"CREATE SCHEMA {extra};" in ddl
+    assert f"CREATE TABLE {extra}.items (" in ddl
+    assert "CREATE SCHEMA vault;" in ddl
+    assert "CREATE TABLE public.refs (" in ddl
+
+
+def test_schema_dump_args_quote_each_schema() -> None:
+    """``--schema`` takes a pattern: every name is quoted, so a mixed-case
+    or dotted schema name selects itself and nothing else."""
+    assert _schema_dump_args(["public", "vault"]) == [
+        '--schema="public"',
+        '--schema="vault"',
+        "--schema-only",
+    ]
+    assert _schema_dump_args(['Odd"name']) == ['--schema="Odd""name"', "--schema-only"]
 
 
 def test_baseline_at_head_when_present() -> None:

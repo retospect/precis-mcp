@@ -140,6 +140,23 @@ SEED_TABLES: tuple[str, ...] = (
 #: truly-empty database can load the baseline in one shot.
 EXTENSIONS: tuple[str, ...] = ("vector", "pg_trgm", "btree_gist", "pgcrypto")
 
+#: Catalog predicate over ``pg_namespace n`` for the schemas the migration
+#: chain owns — today ``public`` and ``vault``, tomorrow one per module that
+#: keeps its own tables. Everything is a user schema except PostgreSQL's own
+#: (``pg_*``: catalog, toast and the per-session temp schemas; and
+#: ``information_schema``) and a schema an extension created (a member of
+#: that extension: ``CREATE EXTENSION`` rebuilds it, a dump must not). One
+#: definition, shared with the test harness's between-test reset
+#: (``tests/conftest.py``), so the snapshot and the reset cannot disagree
+#: about which schemas exist.
+USER_SCHEMA_PREDICATE = (
+    "n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
+    "AND NOT EXISTS ("
+    "SELECT 1 FROM pg_depend d "
+    "WHERE d.classid = 'pg_catalog.pg_namespace'::regclass "
+    "AND d.objid = n.oid AND d.deptype = 'e')"
+)
+
 #: Where the snapshot lives, relative to the migrations dir. A
 #: subdirectory keeps it out of ``glob("*.sql")`` discovery (same trick
 #: the ``archive/`` dir uses) so the runner never mistakes it for a
@@ -337,6 +354,32 @@ def _drop_app_roles(conn: psycopg.Connection, made: list[str]) -> None:
                 raise
 
 
+def user_schemas(conn: psycopg.Connection) -> list[str]:
+    """Every user schema in ``conn``'s database, in byte order of name.
+
+    See :data:`USER_SCHEMA_PREDICATE` for what counts. ``nspname`` is a
+    ``name`` column (C collation), so the order does not depend on the
+    database's locale.
+    """
+    rows = conn.execute(
+        "SELECT n.nspname FROM pg_namespace n "
+        f"WHERE {USER_SCHEMA_PREDICATE} ORDER BY n.nspname"
+    ).fetchall()
+    return [str(name) for (name,) in rows]
+
+
+def _schema_dump_args(schemas: list[str]) -> list[str]:
+    """``pg_dump`` selectors for a schema-only dump of exactly ``schemas``.
+
+    ``--schema`` takes a psql pattern, so each name is double-quoted: an
+    unquoted name is case-folded and ``*``/``?``/``.`` are wildcards.
+    """
+    return [
+        *("--schema=" + '"' + name.replace('"', '""') + '"' for name in schemas),
+        "--schema-only",
+    ]
+
+
 def _run_pg_dump(pg_dump_bin: str, scratch_dsn: str, extra: list[str]) -> str:
     """Invoke ``pg_dump`` against ``scratch_dsn``; return its stdout.
 
@@ -500,12 +543,15 @@ def generate_baseline_sql(
             applied = Migrator(scratch_dsn, migrations_dir).apply_all()
             head = applied[-1][1] if applied else "(empty)"
 
+            # Every schema the replay created, read from the catalog: a
+            # literal list would silently leave a new module schema out of
+            # the snapshot. Closed before the dump and the DROP DATABASE.
+            with psycopg.connect(
+                with_tcp_keepalive(scratch_dsn), autocommit=True, connect_timeout=30
+            ) as scratch_conn:
+                schemas = user_schemas(scratch_conn)
             schema_ddl = _clean_dump(
-                _run_pg_dump(
-                    pg_dump_bin,
-                    scratch_dsn,
-                    ["--schema=public", "--schema=vault", "--schema-only"],
-                )
+                _run_pg_dump(pg_dump_bin, scratch_dsn, _schema_dump_args(schemas))
             )
             seed_extra = ["--data-only"]
             for t in SEED_TABLES:
@@ -655,6 +701,7 @@ __all__ = [
     "BASELINE_SUBDIR",
     "EXTENSIONS",
     "SEED_TABLES",
+    "USER_SCHEMA_PREDICATE",
     "assert_baseline_at_head",
     "baseline_at_head_errors",
     "baseline_integrity_errors",
@@ -663,5 +710,6 @@ __all__ = [
     "builtin_migrations_dir",
     "generate_baseline_sql",
     "parse_baseline_ledger",
+    "user_schemas",
     "write_baseline",
 ]
