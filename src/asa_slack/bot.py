@@ -29,7 +29,8 @@ Flow per inbound message (human or bot, any channel the app is in):
      text — the wire form is an opaque id the model can't map to itself
      (gr518352). Every other user's ``<@U…>`` stays verbatim, so a reply
      quoting it still produces a real Slack mention
-  3. post an in-thread "thinking..." placeholder
+  3. tell unmapped humans their account is unlinked, or post an in-thread
+     "thinking..." placeholder for mapped humans
   4. build the system prompt (SOUL + Slack hints + who's talking, via
      ``asa_bot.preamble.build`` — its per-user ``memory`` note mechanism
      works unchanged, keyed on the identity's author_handle)
@@ -339,6 +340,17 @@ class AsaSlack:
         )
         if account is None:
             log.info("asa-slack: no account mapping for sender %s", who.slack_id)
+            if not who.is_bot:
+                try:
+                    await client.chat_postMessage(
+                        channel=channel_id,
+                        thread_ts=thread_ts,
+                        text="Your Slack account is not linked to a precis account.",
+                    )
+                except SlackApiError:
+                    log.exception(
+                        "asa-slack: account notice post failed (slug=%s)", slug
+                    )
             return
 
         # 2. Placeholder — always in-thread, never the channel root.

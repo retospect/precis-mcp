@@ -73,6 +73,10 @@ observed messages regardless of the mapping. Only mapped human authors
 receive agent replies, and an unknown or disabled precis account cannot
 start the turn's MCP server.
 
+If `slack-users.yaml` is missing or empty, every human sender is unmapped.
+When an unmapped sender hails Asa or sends a DM, Asa replies in the thread
+that their Slack account is not linked to a precis account.
+
 ## Prerequisite
 
 Run `31-asa-bot.yml` on this host first (or alongside) — asa_slack reuses

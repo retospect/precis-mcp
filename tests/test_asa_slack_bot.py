@@ -291,9 +291,19 @@ def test_error_result_posts_neutral_status_and_logs_detail(
     assert "turn failed" in caplog.text
 
 
-@pytest.mark.parametrize("event_fields", [{"user": "UUNKNOWN"}, {"bot_id": "BOTHER"}])
+@pytest.mark.parametrize(
+    ("event_fields", "thread_ts"),
+    [
+        ({"user": "UUNKNOWN"}, "1.0"),
+        ({"user": "UUNKNOWN", "thread_ts": "0.5"}, "0.5"),
+        ({"bot_id": "BOTHER"}, None),
+    ],
+)
 def test_unmapped_and_bot_senders_cannot_start_a_turn(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, event_fields: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    event_fields: dict[str, str],
+    thread_ts: str | None,
 ) -> None:
     import asyncio
 
@@ -303,7 +313,18 @@ def test_unmapped_and_bot_senders_cannot_start_a_turn(
         instance._handle_message(_event("<@U0ASA> hello", **event_fields), client)
     )
     assert len(captures) == 1
-    assert client.posted == []
+    assert client.updated == []
+    assert client.posted == (
+        [
+            {
+                "channel": "C123",
+                "thread_ts": thread_ts,
+                "text": "Your Slack account is not linked to a precis account.",
+            }
+        ]
+        if thread_ts is not None
+        else []
+    )
 
 
 def test_turn_passes_policy_in_the_child_mcp_config(
