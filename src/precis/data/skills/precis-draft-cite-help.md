@@ -8,6 +8,7 @@ answers:
   - which handles count as citations in a draft and which are only links?
   - why was my put/edit refused with an unresolved handle?
   - can I type a DOI or arXiv id into draft prose?
+  - why is get(kind='todo') on the job id minted under my todo NotFound?
 applies-to: put/edit (kind='draft'), get (kind='finding'|'paper')
 status: active
 tags: [drafting]
@@ -57,8 +58,10 @@ cites to `[fi<id>]` claim-hub cites on the cluster worker. The put acks
 `created todo td<todo-id>` — the `jo<job-id>` job arrives later, minted under the
 todo on the minter's next pass (`job-minted` event;
 `get(kind='todo', id='td<todo-id>', view='tree')` shows it with a `⚙` marker).
-Poll that child with `get(kind='job', id='jo<job-id>')`. Copy each handle
-with its prefix intact. See `precis-taproot-backfill-help`.
+Poll that child with `get(kind='job', id='jo<job-id>')` — the job's number
+is a job id, not a todo id: `get(kind='todo', id=<job-id>)` is NotFound.
+Copy each handle with its prefix intact. See
+`precis-taproot-backfill-help`.
 
 **A retitled hub drifts every cite of it.** A `[fi<id>]` cite pins the
 hub's wording at write time; a later hub reword marks each citing chunk
