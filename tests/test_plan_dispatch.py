@@ -12927,6 +12927,55 @@ def test_preland_review_gets_a_fresh_budget_when_its_lane_goes_away(
 
 
 @pytest.mark.parametrize(
+    ("verdict", "overrides", "rearms"),
+    [
+        pytest.param(None, {}, True, id="verdictless"),
+        pytest.param("FIX", {}, False, id="verdict"),
+        pytest.param(
+            None, {"op": {"params": {"lane": "codex"}}}, False, id="pinned-lane"
+        ),
+        pytest.param(
+            None, {"op": {"params": {"model": "swe-2-high"}}}, False, id="pinned-model"
+        ),
+        pytest.param(None, {"dispatch_hold": {"refused": True}}, False, id="refused"),
+        pytest.param(None, {"needs_mcp": True}, False, id="todo-needs-mcp"),
+        pytest.param(
+            None, {"op": {"params": {"needs_mcp": True}}}, False, id="op-needs-mcp"
+        ),
+    ],
+)
+def test_preland_review_lane_failover_skips_ineligible_reviews(
+    store: Store,
+    verdict: str | None,
+    overrides: dict[str, Any],
+    rearms: bool,
+) -> None:
+    mint = _reviewed_pending(store, "")
+    review = mint.ids["review"]
+    ((last, _),) = _jobs_under(store, review)
+    store.stamp_ref_meta(last, {"lane": "devin"})
+    store.stamp_ref_meta(
+        review, {"review": {"job": last, "verdict": verdict}, **overrides}
+    )
+    store.add_tag(review, Tag.open("rescue:review"), set_by="system")
+
+    # Exercise failover after verdict handling has stamped the last attempt.
+    # Codex can review, but its adapter cannot satisfy needs_mcp.
+    plan = pd._load(store)
+    pd._step_review_lane_failover(
+        plan,
+        pd._Writer(store, False),
+        pd.PassResult(dry_run=False),
+        (seed_lane("codex"),),
+        datetime.now(UTC),
+    )
+
+    assert _meta(store, review).get("rearmed_after_job") == (last if rearms else None)
+    assert ("rescue:review" in _open_tags(store, review)) is (not rearms)
+    assert _status(store, review) == ("open" if rearms else "doing")
+
+
+@pytest.mark.parametrize(
     ("pinned", "quoted", "expected_lane"),
     [(False, False, "codex"), (True, False, "devin"), (False, True, "devin")],
 )
