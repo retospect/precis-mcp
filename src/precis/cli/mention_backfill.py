@@ -136,6 +136,8 @@ def backfill_mentions(
 ) -> BackfillResult:
     """Scan live sources in bounded pages and reconcile one source per transaction."""
     result = BackfillResult()
+    # Building the fence emits the admin bypass audit warning.
+    ref_fence = secret_fence("refs", path="get")
     if kind != "checklist":
         after = 0
         while True:
@@ -144,7 +146,7 @@ def backfill_mentions(
                     "SELECT ref_id FROM refs WHERE ref_id > %s "
                     "AND retired_at IS NULL AND kind <> ALL(%s) "
                     "AND (%s::text IS NULL OR kind = %s) "
-                    f"AND {secret_fence('refs', path='get')} "
+                    f"AND {ref_fence} "
                     "ORDER BY ref_id LIMIT 500",
                     (
                         after,
@@ -160,8 +162,7 @@ def backfill_mentions(
                     row = conn.execute(
                         "SELECT kind, title, meta->>'hook', meta->>'definition' "
                         "FROM refs WHERE ref_id = %s AND retired_at IS NULL "
-                        f"AND {secret_fence('refs', path='get')}"
-                        + (" FOR NO KEY UPDATE" if apply else ""),
+                        f"AND {ref_fence}" + (" FOR NO KEY UPDATE" if apply else ""),
                         (after,),
                     ).fetchone()
                     if row is None:
@@ -208,7 +209,7 @@ def backfill_mentions(
                         ref_id is not None
                         and not conn.execute(
                             "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL "
-                            f"AND {secret_fence('refs', path='get')}",
+                            f"AND {ref_fence}",
                             (ref_id,),
                         ).fetchone()
                     ):

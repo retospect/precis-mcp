@@ -2,10 +2,31 @@
 
 from __future__ import annotations
 
+import pytest
+
 from precis.cli.mention_backfill import backfill_mentions
 from precis.store import Store
+from precis.store._secret_scope import ADMIN_ENV, viewing_as_authenticated_user
 from precis.store.types import ChunkInsert
 from precis.utils.handle_registry import format_handle
+
+
+def test_mention_backfill_audits_admin_source_reads_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.insert_ref(kind="memory", slug=None, title="First source")
+    store.insert_ref(kind="memory", slug=None, title="Second source")
+    monkeypatch.setenv(ADMIN_ENV, "backfill-admin")
+
+    with viewing_as_authenticated_user("backfill-admin"):
+        result = backfill_mentions(store, kind="memory")
+
+    assert result.scanned["memory"] == 2
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "precis.secret_scope"
+    ] == ["user_secret admin read past the gate: backfill-admin via get"]
 
 
 def test_mention_backfill_counts_only_missing_endpoints(store: Store) -> None:
