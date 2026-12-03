@@ -915,9 +915,14 @@ def rebase_start(
     missing, git cannot say, or the work holds a merge commit (a worker's
     ``wip: snapshot`` that kept other tips has extra parents, and a plain
     rebase would replay the commits only those parents reach into the
-    branch; a note says so). A rebase that goes through moves the branch (:attr:`Rebase.sha`): the
-    rebased commits are this attempt's work like any the session adds, and
-    :func:`finalize` pushes them. One that stops is aborted and the clone
+    branch; a note says so). A successful rebase moves the branch
+    (:attr:`Rebase.sha`). For a completed build, :func:`finalize` counts
+    rebased commits as work to push. For an interrupted build, the worker
+    passes the rebased head as the starting point for finalize. A clean
+    clone still at that head yields an empty push, and the next builder
+    can replay the rebase from the recorded hub attempt.
+
+    A rebase that stops is aborted and the clone
     is back at its start commit (:attr:`Rebase.conflicts` names the paths;
     empty when git stopped for another reason). Raises
     :class:`WorkspaceError` when the clone could not be put back: the

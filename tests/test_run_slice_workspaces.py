@@ -331,10 +331,12 @@ def test_a_continuing_attempt_starts_at_the_pushed_commit_and_the_brief_says_so(
     assert "git reset --soft" not in brief
 
 
-def _pushed_then_main_moved(rig: _Rig, text: str) -> str:
+def _pushed_then_main_moved(
+    rig: _Rig, text: str, *, lander_handoff: bool = True
+) -> str:
     """Job 900 pushes ``widget.py`` and fails its gates; GitHub's main then
     gains its own ``widget.py`` holding ``text`` (the same file when ``text``
-    is set, else another file); the lander's handoff asks for a session."""
+    is set, else another file). Optionally add a lander handoff."""
     ctx, handle = rig.submit()
     tree = rig.tree()
     head = _commit(tree, "widget.py", "VALUE = 1\n")
@@ -343,9 +345,10 @@ def _pushed_then_main_moved(rig: _Rig, text: str) -> str:
     assert rig.poll(ctx, handle, result="done, no marker").status == "failed"
     _commit(rig.root, "widget.py" if text else "other.py", text or "OTHER = 1\n")
     _g(rig.root, "push", "-q", "origin", "main")
-    run_slice._append_comment(
-        rig.store, 42, "handoff: lander: land FAILED: ruff check . is red"
-    )
+    if lander_handoff:
+        run_slice._append_comment(
+            rig.store, 42, "handoff: lander: land FAILED: ruff check . is red"
+        )
     return head
 
 
@@ -397,26 +400,62 @@ def test_a_rebased_attempt_that_added_nothing_is_pushed_and_landed_as_rebased(
     assert not tree2.exists()
 
 
-def test_a_rebased_attempt_that_was_killed_leaves_the_rebased_commit_in_the_hub(
+@pytest.mark.parametrize("lander_handoff", [True, False], ids=["handoff", "no-handoff"])
+def test_a_rebased_attempt_that_was_killed_stays_pending_for_a_builder_retry(
     rig: _Rig,
+    lander_handoff: bool,
 ) -> None:
-    """A kill after the worker's rebase must not lose it or fall back to the
-    old attempt: the hub holds the rebased commit under this job's ref."""
-    old = _pushed_then_main_moved(rig, "")
+    """A kill after the worker's rebase is an interrupted build (gr834920):
+    the run's push is EMPTY — the rebase is the cut's, not the dead
+    session's work — so nothing routes onward, the task's ``build_ref``
+    stays on the attempt the clone continued, and the folder goes. The
+    next dispatch launches a builder whose cut re-derives the rebase from
+    that recorded attempt, so nothing the hub lacks is lost (gr841344)."""
+    old = _pushed_then_main_moved(rig, "", lander_handoff=lander_handoff)
+    if not lander_handoff:
+        # Model a pending build with no comment that would steer it to a builder.
+        rig.store.stamp_ref_meta(42, {"interrupted_build": True})
     ctx2, handle2 = rig.submit(job=902)
     assert handle2 is not None and ctx2.failure is None, ctx2.failure
+    # Require the kill to record the interruption that drives the next retry.
+    rig.store.stamp_ref_meta(42, {"interrupted_build": None})
     tree2 = rig.tree(902)
     rebased = _g(tree2, "rev-parse", "HEAD")
     assert rebased != old and _g(tree2, "status", "--porcelain") == ""
     rig.seams["land_kw"].clear()
+    comments = rig.store.comments(42)
     pctx = rig.poll(ctx2, handle2, code=137, result="", is_error=True)
     assert pctx.status == "failed"
+    push = pctx.meta_set["push"]
+    assert (push["state"], push["ref"], push["head"]) == (
+        "empty",
+        "refs/factory/build/42/902",
+        rebased,
+    )
     rec = rig.store.refs[42].meta["build_ref"]
-    assert rec["state"] == "pushed" and rec["sha"] == rebased
-    assert rec["ref"] == "refs/factory/build/42/902"
-    assert rig.hub_ref(902) == rebased
+    assert (rec["state"], rec["sha"], rec["ref"]) == (
+        "pushed",
+        old,
+        "refs/factory/build/42/900",
+    )
+    assert rig.store.refs[42].meta["interrupted_build"] is True
+    assert rig.store.comments(42) == comments  # no handoff from a dead session
+    assert rig.hub_ref(902) is None and rig.hub_ref(900) == old
     assert not tree2.exists()
     assert rig.seams["land_kw"] == []
+
+    # the retry is a builder session, never a land, and its cut re-derives
+    # the rebase from the recorded attempt
+    ctx3, handle3 = rig.submit(job=903)
+    assert handle3 is not None and ctx3.failure is None, ctx3.failure
+    tree3 = rig.tree(903)
+    start = ctx3.meta_set["start"]
+    assert (start["sha"], start["ref"]) == (old, "refs/factory/build/42/900")
+    assert start["rebased"] not in (None, old)
+    assert _g(tree3, "rev-parse", "HEAD") == start["rebased"]
+    assert _g(tree3, "rev-parse", "HEAD~1") == _g(tree3, "rev-parse", "origin/main")
+    assert (tree3 / "other.py").exists() and (tree3 / "widget.py").exists()
+    assert rig.seams["lands"] == []
 
 
 def test_a_continuing_attempt_that_conflicts_with_the_base_is_told_first(
