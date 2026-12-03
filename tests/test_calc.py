@@ -458,25 +458,27 @@ class TestConversionDetectorDoesNotStealMath:
 
 
 @pytest.mark.parametrize(
-    "expression",
+    ("expression", "error"),
     [
-        "'pi'",
-        "1.real",
-        "namespace.function()",
-        "pi.is_number",
-        "(lambda x: x)(1)",
-        "_x",
-        "[x for x in (1, 2)]",
-        "Matrix([[1]]).tolist()",
-        "Integer('1')",
-        "solve(x, **{x: 1})",
-        "Matrix([[1]]).inv(method='GE')",
+        ("'pi'", "could not parse"),
+        ("1.real", "could not parse"),
+        ("namespace.function()", "could not parse"),
+        ("pi.is_number", "could not parse"),
+        ("(lambda x: x)(1)", "could not parse"),
+        ("_x", "could not parse"),
+        ("__import__('os')", "unknown function"),
+        ("[x for x in (1, 2)]", "could not parse"),
+        ("Matrix([[1]]).tolist()", "could not parse"),
+        ("Integer('1')", "could not parse"),
+        ("solve(x, **{x: 1})", "could not parse"),
+        ("Matrix([[1]]).inv(method='GE')", "could not parse"),
     ],
 )
 def test_calc_rejects_syntax_outside_math(
-    handler: CalcHandler, expression: str
+    handler: CalcHandler, expression: str, error: str
 ) -> None:
-    with pytest.raises(BadInput, match="could not parse"):
+    """Bare underscore names fail parsing, while calls use the function allowlist."""
+    with pytest.raises(BadInput, match=error):
         handler.get(q=expression)
 
 
