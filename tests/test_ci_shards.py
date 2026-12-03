@@ -286,6 +286,51 @@ def _job_blocks() -> dict[str, str]:
     return out
 
 
+def _scratch_pytest_env() -> dict[str, str]:
+    """Minimal env for a scratch-tree pytest subprocess (gr836742): nothing
+    the outer run carries — PYTEST_ADDOPTS, injected ``-p`` plugins,
+    PRECIS_* lane vars, xdist worker vars, PYTHONPATH — may reach the inner
+    run; the land gate's deselect run bounced this file twice on an inner
+    run that inherited its environment. PYTEST_ADDOPTS/PYTEST_PLUGINS are
+    absent (not emptied) and plugin autoload stays off."""
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    for var in ("PATH", "HOME", "TMPDIR"):
+        if var in os.environ:
+            env[var] = os.environ[var]
+    return env
+
+
+def _run_scratch_pytest(
+    tmp_path: Path, config: Path, *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Run pytest over a scratch tree, hermetic against the outer run:
+    clean env (above), the scratch config, and rootdir/confcutdir pinned
+    at the scratch root so only its own conftests are ever collected."""
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(config),
+            "--rootdir",
+            str(tmp_path),
+            "--confcutdir",
+            str(tmp_path),
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:xdist",
+            *args,
+        ],
+        cwd=tmp_path,
+        env=_scratch_pytest_env(),
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+
 def test_pytest_file_args_must_keep_package_subtrees_contiguous(
     tmp_path: Path,
 ) -> None:
@@ -297,7 +342,10 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
     under the same package unbinds the package's conftest ("fixture
     'client' not found"). Path-sorted argv keeps every subtree contiguous
     and is safe. The interleaved run asserts the bug still reproduces —
-    if a pytest upgrade makes it pass, the sort contract can go."""
+    if a pytest upgrade makes it pass, the sort contract can go. Both
+    inner runs are hermetic (gr836742): whatever the outer gate's
+    selection, ordering, plugins or environment, the scratch tree's own
+    conftest and rootdir are all the inner run sees."""
     tests = tmp_path / "tests"
     config = tmp_path / "pytest.ini"
     config.write_text("[pytest]\n", encoding="utf-8")
@@ -315,38 +363,24 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
         )
     (tests / "test_r.py").write_text("def test_r():\n    pass\n", encoding="utf-8")
 
-    def run(*args: str) -> subprocess.CompletedProcess[str]:
-        # Keep the synthetic collection independent of the runner's config,
-        # injected options and installed third-party plugins.
-        env = {
-            **os.environ,
-            "PYTEST_ADDOPTS": "",
-            "PYTEST_PLUGINS": "",
-            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-        }
-        return subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-c",
-                str(config),
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                "-p",
-                "no:xdist",
-                *args,
-            ],
-            cwd=tmp_path,
-            env=env,
-            capture_output=True,
-            encoding="utf-8",
-        )
-
-    sorted_run = run("tests/pkg/test_a.py", "tests/pkg/test_b.py", "tests/test_r.py")
+    sorted_run = _run_scratch_pytest(
+        tmp_path,
+        config,
+        "tests/pkg/test_a.py",
+        "tests/pkg/test_b.py",
+        "tests/test_r.py",
+    )
     assert sorted_run.returncode == 0, sorted_run.stdout + sorted_run.stderr
-    interleaved = run("tests/pkg/test_a.py", "tests/test_r.py", "tests/pkg/test_b.py")
+    # The scratch conftest was collected and bound: both client-fixture
+    # tests ran and passed, not just collected.
+    assert "3 passed" in sorted_run.stdout
+    interleaved = _run_scratch_pytest(
+        tmp_path,
+        config,
+        "tests/pkg/test_a.py",
+        "tests/test_r.py",
+        "tests/pkg/test_b.py",
+    )
     # The deferred-binding shape landed in pytest 9.1; the local gate
     # image may still bake 9.0.x, where interleaved file args are
     # harmless (conftest fixtures bound to the plugin, not the first
@@ -583,37 +617,11 @@ def test_shard_skips_other_shards_files_at_collection(tmp_path: Path) -> None:
         (tests / name).write_text(body, encoding="utf-8")
 
     def run(*args: str) -> subprocess.CompletedProcess[str]:
-        # Keep the synthetic collection independent of the runner's
-        # config, injected options, installed third-party plugins and
-        # any PRECIS_* env (the lane/suite refusals in the re-exported
-        # conftest read them).
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PRECIS_")}
-        env.update(
-            {
-                "PYTEST_ADDOPTS": "",
-                "PYTEST_PLUGINS": "",
-                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            }
-        )
-        return subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-c",
-                str(config),
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                "-p",
-                "no:xdist",
-                *args,
-            ],
-            cwd=tmp_path,
-            env=env,
-            capture_output=True,
-            encoding="utf-8",
-        )
+        # The shared hermetic runner (gr836742): no PRECIS_* lane var (the
+        # re-exported conftest's refusals read them), no injected options,
+        # no third-party plugins, rootdir/confcutdir pinned at the scratch
+        # root.
+        return _run_scratch_pytest(tmp_path, config, *args)
 
     shard1 = {f"tests/{n}" for n in names if shard_index(f"tests/{n}", 2) == 0}
     assert 0 < len(shard1) < len(names)
