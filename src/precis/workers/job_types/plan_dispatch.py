@@ -1465,7 +1465,7 @@ class _Plan:
             return True
         return _is_reviewer(node) and bool(_pending_targets(self, node))
 
-    def blocked(self, n: _Node) -> bool:
+    def blocked(self, n: _Node, *, ignore_diagnose: int | None = None) -> bool:
         """A live ``blocked-by`` target on ``n`` or any ancestor in the
         plan — live meaning open, or terminal with its land still held
         (:meth:`_land_held`): the dependant's clone must cut from a
@@ -1481,6 +1481,8 @@ class _Plan:
             return True
         for node in (n, *self.ancestors(n)):
             for b in self.blockers.get(node.id, []):
+                if node is n and b.id == ignore_diagnose:
+                    continue
                 if self.status_of(b) not in BLOCKER_TERMINAL_STATUSES:
                     return True
                 if self._land_held(b) and not _is_its_land_gate(self, n, b):
@@ -7400,7 +7402,7 @@ def _dispatchable(plan: _Plan, n: _Node) -> bool:
     return kind is None and not kids and n.id not in plan.roots
 
 
-def _excluded(plan: _Plan, n: _Node) -> bool:
+def _excluded(plan: _Plan, n: _Node, *, ignore_tag: str | None = None) -> bool:
     """A doable-exclusion tag on ``n`` or any ancestor: a park rides the
     whole subtree — the root's ``waiting-for:coordinator`` holds every
     descendant out of dispatch, not just its own (td610546) — the same
@@ -7408,6 +7410,8 @@ def _excluded(plan: _Plan, n: _Node) -> bool:
     ``STATUS:paused`` or a ``blocked-by`` target."""
     for node in (n, *plan.ancestors(n)):
         for value in node.open_tags:
+            if node is n and value == ignore_tag:
+                continue
             for t in _EXCLUSIONS:
                 if (t.endswith(":") and value.startswith(t)) or value == t:
                     return True
@@ -9113,13 +9117,7 @@ def _cap_rungs(
     if _is_reviewer(n) and not params.get("lane"):
         ended = _attempt_jobs(plan, n)
         last = ended[-1] if ended else None
-        # ``meta.lane`` is stamped at submit; the job's own params carry
-        # the pick before that (and always for a minted-but-unrun job).
-        lane = (
-            last.meta.get("lane") or (last.meta.get("params") or {}).get("lane")
-            if last is not None
-            else None
-        )
+        lane = _attempt_lane(last) if last is not None else None
         if lane is not None:
             rungs = tuple(r for r in rungs if r.lane == lane)
     if rules:
@@ -9129,6 +9127,136 @@ def _cap_rungs(
                 r for r in rungs if (c := _rung_cap_usd(r, rules)) is None or spend < c
             )
     return rungs
+
+
+def _attempt_lane(job: _Node) -> str | None:
+    # Submit stamps the actual lane. Older rows may only record the mint's pick.
+    lane = job.meta.get("lane") or (job.meta.get("params") or {}).get("lane")
+    return lane if isinstance(lane, str) and lane else None
+
+
+def _step_review_lane_failover(
+    plan: _Plan,
+    w: _Writer,
+    res: PassResult,
+    lane_table: tuple[_lanes.Lane, ...],
+    now: datetime,
+) -> None:
+    """Re-arm a pre-land reviewer displaced by a lane configuration change."""
+    from precis.workers import factory_rescue
+    from precis.workers.executors._common import needs_precis_mcp
+
+    enabled = {lane.name for lane in lane_table if lane.enabled}
+    rescue_tag = "rescue:review"
+    for n in plan.todos():
+        if (
+            n.status not in ("open", "doing")
+            or n.meta.get(_templates.PRELAND_REVIEW_KEY) is not True
+            or not _is_reviewer(n)
+            or not _dispatchable(plan, n)
+            or plan.paused(n)
+            or _excluded(plan, n, ignore_tag=rescue_tag)
+        ):
+            continue
+        job_type, params = _resolve_op(n)
+        if job_type != DEFAULT_OP or params.get("lane") or "model" in params:
+            continue
+        if _dict_of(n.meta.get(DISPATCH_HOLD_KEY)).get("refused"):
+            continue
+        jobs = plan.jobs(n)
+        ended = _attempt_jobs(plan, n)
+        if not ended or plan.live_job(n) or jobs[-1].id != ended[-1].id:
+            continue
+        last = ended[-1]
+        lane = _attempt_lane(last)
+        if lane is None or lane in enabled or last.meta.get("job_type") != DEFAULT_OP:
+            continue
+        seen = _dict_of(n.meta.get("review"))
+        if last.status == "succeeded" and (
+            seen.get("job") != last.id or seen.get("verdict") is not None
+        ):
+            continue
+        pick_table = lane_table
+        if n.meta.get("needs_mcp") or needs_precis_mcp(params):
+            names = _mcp_lane_names(lane_table)
+            pick_table = tuple(ln for ln in lane_table if ln.name in names)
+        if (
+            not _task_rungs(pick_table, n, params)
+            or _capped(plan, n, None, now=now)
+            or _coordinator_hit(plan, n) is not None
+        ):
+            continue
+        tag_at = n.open_tags.get(rescue_tag)
+        with w.store.atomic() as conn:
+            if not w.dry_run:
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(%s)", (RESCUE_PASS_LOCK_KEY,)
+                )
+            diagnose = (
+                factory_rescue._diagnose_task_id(conn, n.id, tag_at)
+                if tag_at is not None
+                else None
+            )
+            if plan.blocked(n, ignore_diagnose=diagnose):
+                continue
+            tags = w.store.tags_for(n.id, conn=conn)
+            status = next((str(t.value) for t in tags if t.prefix == "STATUS"), "open")
+            current = {str(t.value) for t in tags if t.namespace == "open"}
+            if (
+                status != n.status
+                or current != set(n.open_tags)
+                or factory_rescue._live_ask_blockers(conn, n.id)
+            ):
+                continue
+            close_diagnose = False
+            if diagnose is not None:
+                task_tags = w.store.tags_for(diagnose, conn=conn)
+                task_status = next(
+                    (str(t.value) for t in task_tags if t.prefix == "STATUS"), "open"
+                )
+                close_diagnose = task_status in ("open", "doing")
+            if not w.dry_run:
+                w.store.stamp_ref_meta(n.id, {"rearmed_after_job": last.id}, conn=conn)
+                for tag in [rescue_tag, *_claims(n)]:
+                    w.store.remove_tag(n.id, Tag.open(tag), conn=conn)
+                if status == "doing":
+                    w.store.add_tag(
+                        n.id,
+                        Tag.closed("STATUS", "open"),
+                        set_by="system",
+                        replace_prefix=True,
+                        conn=conn,
+                    )
+                if diagnose is not None:
+                    w.store.remove_link(
+                        src_ref_id=n.id,
+                        dst_ref_id=diagnose,
+                        relation="blocked-by",
+                        conn=conn,
+                    )
+                    if close_diagnose:
+                        w.store.add_tag(
+                            diagnose,
+                            Tag.closed("STATUS", "won't-do"),
+                            set_by="system",
+                            replace_prefix=True,
+                            conn=conn,
+                        )
+        n.meta["rearmed_after_job"] = last.id
+        for tag in [rescue_tag, *_claims(n)]:
+            n.open_tags.pop(tag, None)
+        n.status = "open"
+        if diagnose is not None:
+            plan.blockers[n.id] = [
+                b for b in plan.blockers.get(n.id, []) if b.id != diagnose
+            ]
+            task = plan.nodes.get(diagnose)
+            if task is not None and close_diagnose:
+                task.status = "won't-do"
+        res.notes.append(
+            f"td{n.id}: review lane {lane} disabled or absent; "
+            f"retry budget reset after job:{last.id}"
+        )
 
 
 def _retry_cap(n: _Node, rungs: tuple[_lanes.Rung, ...]) -> int:
@@ -9170,7 +9298,7 @@ def _ladder_spent(plan: _Plan, n: _Node, rungs: tuple[_lanes.Rung, ...]) -> bool
 def _capped(
     plan: _Plan,
     n: _Node,
-    cap: int,
+    cap: int | None,
     *,
     rungs: tuple[_lanes.Rung, ...] = (),
     spend_capped: bool = False,
@@ -9226,6 +9354,8 @@ def _capped(
         return True
     if conflict == "try":
         return False
+    if cap is None:
+        return False  # only the independent caps above apply during lane failover
     attempts = _attempts(plan, n)
     if attempts <= 0:
         # With ``meta.retries: 0`` a no-attempt job (a host refusal)
@@ -15015,6 +15145,7 @@ def run_pass(
         _step_phases(plan, w, res)
         _step_ci_rerun(store, plan, w, res, now)
         _step_brief_holds(store, plan, w, res, now)
+        _step_review_lane_failover(plan, w, res, lane_table, now)
         _step_dispatch(plan, w, res, lane_table, rules, now)
         _step_host_gap_asks(plan, w, res, now)
         _step_conflict_first(plan, w, res)

@@ -49,15 +49,15 @@ the dispatching todo verifies approved edits against rule body text.
 
 ``fix_gripe`` deployment + trust model: ``docs/runbooks/fix-gripe-ops.md``.
 
-``plan_dispatch`` prefers independent review vendors, fallback limits
-file-overlap holds, and verdictless reviews default to two attempts.
-A reviewer can close on a session verdict when no target has a pending land.
-A held branch needs a review verdict to release the land or send it back.
-Dead-chain recovery checks close receipts under the todo STATUS lock
-to preserve later rulings. Legacy audit records can recover settled plans.
-After land, production verification resumes with pre-land review closed
-(gr818067). Rescue sends sampled clean exits at the retry cap to run-quality judging
-(judge tasks still enter rescue, their backlink preventing another).
+``plan_dispatch`` prefers independent review vendors. Fallback limits overlap
+holds. Verdictless reviews default to two attempts. Disabling or removing a
+pre-land review lane resets the budget and supersedes its pending diagnosis.
+A session verdict can close a reviewer outside pending land. Held branches
+need a review verdict for release or hand-back. Dead-chain recovery checks
+close receipts under the STATUS lock to preserve later rulings and can
+recover settled plans from legacy audits. Production verification resumes
+after land with pre-land review closed (gr818067). Rescue routes sampled
+clean exits at the cap to run-quality judging. Judge backlinks stop recursion.
 Unpinned reviews with retryable Devin empty responses prefer an independent
 flat-rate vendor. Rescue uses the terminal error because progress can quote
 quota messages and runner retries stay on the same lane first.

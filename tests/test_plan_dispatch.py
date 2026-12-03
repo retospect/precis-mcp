@@ -12780,6 +12780,62 @@ def test_review_cap_is_the_picked_lanes_rungs(
     assert [c for c in _children(store, mint.root_id) if "ask" in _meta(store, c)] == []
 
 
+@pytest.mark.parametrize("lane_state", ["disabled", "removed"])
+@pytest.mark.parametrize("in_rescue", [False, True])
+def test_preland_review_gets_a_fresh_budget_when_its_lane_goes_away(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    lane_state: str,
+    in_rescue: bool,
+) -> None:
+    mint = _reviewed_pending(store, "")
+    build, review = mint.ids["build"], mint.ids["review"]
+    ((first, _),) = _jobs_under(store, review)
+    store.stamp_ref_meta(first, {"lane": "devin"})
+    last = _job(store, review, lane="devin")
+    diagnose = None
+    if in_rescue:
+        use_lanes(monkeypatch)
+        assert pd.run_pass(store).rescued == 1
+        assert "rescue:review" in _open_tags(store, review)
+        from precis.workers import factory_rescue
+
+        assert factory_rescue.run_rescue_pass(store, datetime.now(UTC)).diagnosing == [
+            review
+        ]
+        (diagnose,) = [
+            target for target in _blocked_by_ids(store, review) if target != build
+        ]
+
+    lanes: tuple[L.Lane, ...] = (seed_lane("codex"), seed_lane("claude-sub"))
+    if lane_state == "disabled":
+        lanes += (replace(seed_lane("devin"), enabled=False),)
+    use_lanes(monkeypatch, *lanes)
+    if in_rescue:  # a dry pass cannot read the unstamped verdict of a fresh miss
+        dry = pd.run_pass(store, dry_run=True)
+        assert dry.dispatched == 1
+        assert "rearmed_after_job" not in _meta(store, review)
+        assert len(_jobs_under(store, review)) == 2
+
+    res = pd.run_pass(store)
+    assert (res.dispatched, res.asks, res.rescued) == (1, 0, 0)
+    assert _meta(store, review)["rearmed_after_job"] == last
+    assert "rescue:review" not in _open_tags(store, review)
+    assert _meta(store, build)["pending_land"]
+    assert _blocked_by_ids(store, review) == [build]
+    if diagnose is not None:
+        assert _status(store, diagnose) == "won't-do"
+    _, _, (retry, meta) = _jobs_under(store, review)
+    assert meta["params"]["lane"] == "codex"
+
+    assert pd.run_pass(store).dispatched == 0
+    _set_job_status(store, retry, "succeeded")
+    assert pd.run_pass(store).dispatched == 1  # second try on the fresh budget
+    *_, (final, _) = _jobs_under(store, review)
+    _set_job_status(store, final, "succeeded")
+    assert pd.run_pass(store).rescued == 1  # the new lane still has a cap
+
+
 @pytest.mark.parametrize(
     ("pinned", "quoted", "expected_lane"),
     [(False, False, "codex"), (True, False, "devin"), (False, True, "devin")],

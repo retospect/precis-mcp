@@ -3567,6 +3567,22 @@ def _hold_mid_judgment(
     return True
 
 
+def _review_episode_ended(conn: Connection, ref_id: int, cls: str, tag_at: Any) -> bool:
+    """Lane failover can supersede a review episode while rescue judges it."""
+    return (
+        cls == "review"
+        and conn.execute(
+            """
+        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+         WHERE rt.ref_id = %s AND rt.created_at = %s
+           AND t.namespace = 'OPEN' AND t.value = 'rescue:review'
+        """,
+            (ref_id, tag_at),
+        ).fetchone()
+        is None
+    )
+
+
 def _mint_diagnose(
     store: Store,
     res: RescuePassResult,
@@ -3603,6 +3619,8 @@ def _mint_diagnose(
     root = _plan_root_of(n)
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _review_episode_ended(conn, n.id, cls, tag_at):
+            return
         if _hold_mid_judgment(store, conn, res, n.id):
             return
         # Recheck under the lock: a racing tick that minted while this
@@ -3691,7 +3709,6 @@ def _rearm_node(
     pass's own and the gate closer does not hold it, so a watchdog
     ``done`` landing since this pass read the node is never reopened
     over, and a spec rewritten since owns its own verdict."""
-    del tag_at
     if res.dry_run:
         res.would.append((n.id, "rearm"))
         res.notes.append(f"td{n.id}: would re-arm from td{task_id}")
@@ -3739,6 +3756,8 @@ def _rearm_node(
     )
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _review_episode_ended(conn, n.id, cls, tag_at):
+            return
         if _hold_mid_judgment(store, conn, res, n.id):
             return
         # Recheck under the lock: a racer that removed the tag (or
@@ -3916,6 +3935,8 @@ def _ask_node(
     body = "\n".join(lines)
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _review_episode_ended(conn, n.id, cls, tag_at):
+            return "refused"
         # Recheck under the lock: a racer's ask for this episode is
         # committed here; this pass files no second one.
         if _episode_ask(conn, n.id, tag_at) is not None:
@@ -4069,6 +4090,8 @@ def _rearm_answered(
     released: list[str] = []
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _review_episode_ended(conn, n.id, cls, n.open_tags.get("rescue:review")):
+            return
         if _hold_mid_judgment(store, conn, res, n.id):
             return
         # Recheck under the lock (the ``_rearm_node`` pattern): a racer
@@ -4163,6 +4186,8 @@ def _close_wont_do(
         return None
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _review_episode_ended(conn, n.id, cls, n.open_tags.get("rescue:review")):
+            return "refused"
         if _hold_mid_judgment(store, conn, res, n.id):
             return "refused"
         # Recheck under the lock (the ``_rearm_node`` pattern): a racer
@@ -4491,6 +4516,7 @@ def _close_fixed(
     plan: Any,
     n: Any,
     cls: str,
+    tag_at: Any,
     task_id: int,
     sha: str,
     why: str,
@@ -4530,6 +4556,8 @@ def _close_fixed(
     gnote = ""
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_RESCUE_PASS_LOCK_KEY,))
+        if _review_episode_ended(conn, n.id, cls, tag_at):
+            return True
         if _hold_mid_judgment(store, conn, res, n.id):
             return True
         # Recheck under the lock (the ``_close_orphan`` pattern): a racer
@@ -4670,7 +4698,7 @@ def _judge_diagnose(
         return
     fixed = parse_nofix_fixed(verdict[1])
     if fixed is not None and _close_fixed(
-        store, now, res, plan, n, cls, task_id, fixed[0], fixed[1]
+        store, now, res, plan, n, cls, tag_at, task_id, fixed[0], fixed[1]
     ):
         return
     ask_id = _ask_node(
