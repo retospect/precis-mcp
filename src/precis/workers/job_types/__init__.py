@@ -29,9 +29,10 @@ rescue answer tied to the cancellation.
 ``land_slice`` records failures before cleanup and replays checked targets
 before map changes can widen the deselect gate.
 
-Pre-land asks hold build and review. Both approvals cover unchanged heads. New
-resolutions need review. FIX on a clean resolution clears the conflict
-and spends fix budget. Hand-backs accompany newer briefs until launch.
+Pre-land asks hold build and review. Both approvals cover unchanged heads.
+FIX on a clean resolution clears the conflict and spends fix budget.
+Lane failures preserve hand-backs and exclude carry-only rebases from
+new build refs (gr834920).
 
 ``elsevier_abstract_backfill`` is deterministic: confirmed IDs, an
 expected-count guard and a dry-run default re-arm fetch pins without

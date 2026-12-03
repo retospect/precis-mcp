@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -3183,6 +3184,168 @@ def test_a_job_that_ended_while_its_handle_was_still_parked_keeps_its_folder(
         and "stop it" in stuck[-1]["detail"]
         and "git push" not in stuck[-1]["detail"]
     )
+
+
+def test_an_outage_relaunch_runs_a_session_on_the_saved_work(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr834920: the park saved the dead session's branch (the earlier
+    commits rebased onto a newer main — a non-wip ``start`` ahead of the
+    base). The relaunch continues it with a session: it is a dead
+    session's saved work, never a finished attempt to hold for the
+    pre-land review or the land — a hold re-mints the review on the
+    unchanged diff, and the repeated FIX trips the same-finding stop."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle, parked = _park_poll_ctx(store, seams, monkeypatch)
+    assert parked["own_folder"] is True and "pid" not in parked
+    # the shape the park leaves: a complete-looking start, commits ahead.
+    seams["start"] = _slice_ws.Start(sha="f" * 40, ref=PUSHED_REF)
+    seams["ahead"] = "fffff01 fix: the work, rebased\n"
+    seams["cherry"] = "+ fffff01\n"
+    seams["preland"] = 55  # a live pre-land reviewer gates the land
+    monkeypatch.setattr(run_slice, "_carried_on_base", lambda *a, **k: None)
+    rctx = _poll_ctx(store, ctx)
+    rctx.meta["exclude_vendor"] = "anthropic"
+    fresh = run_slice.submit(rctx, run_slice.Relaunch(dict(parked)))
+    assert fresh is not None and rctx.failure is None
+    assert len(seams["launch"]) == 2  # the dead session's + the relaunch
+    assert seams["lands"] == []
+    assert "pending_land" not in store.refs[42].meta
+    assert rctx.meta_set.get("preland_review") is None
+    assert run_slice.ATTEMPT_FREE_KEY not in rctx.meta_set
+    assert rctx.meta_set["start"] == {
+        "sha": "f" * 40,
+        "ref": PUSHED_REF,
+        "wip": False,
+    }
+    # the same start on a FIRST launch still routes to its review: the
+    # skip is the outage relaunch's, not the branch's.
+    tree = Path(str(fresh["worktree"]))
+    shutil.rmtree(tree)
+    seams["ws"].clear()
+    seams["launch"].clear()
+    ctx2, handle2 = _submit(store, seams)
+    assert handle2 is None
+    assert ctx2.meta_set[run_slice.ATTEMPT_FREE_KEY] == "branch-ahead"
+    assert ctx2.meta_set["preland_review"] == 55
+    assert store.refs[42].meta["pending_land"]["head"] == "f" * 40
+
+
+def test_an_outage_relaunch_still_closes_carried_work_moot(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr834920's skip covers the land route only: a change a sibling
+    landed while the lane was out still closes the node ``verdict:moot``
+    without a session."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle, parked = _park_poll_ctx(store, seams, monkeypatch)
+    tree = Path(handle["worktree"])
+    seams["start"] = _slice_ws.Start(sha="f" * 40, ref=PUSHED_REF)
+    seams["ahead"] = "fffff01 fix: the work, rebased\n"
+    seams["cherry"] = "+ fffff01\n"
+    monkeypatch.setattr(
+        run_slice,
+        "_carried_on_base",
+        lambda *a, **k: {"how": "squash", "sha": "f628e681f"},
+    )
+    rctx = _poll_ctx(store, ctx)
+    rctx.meta["exclude_vendor"] = "anthropic"
+    assert run_slice.submit(rctx, run_slice.Relaunch(dict(parked))) is None
+    assert rctx.meta_set[run_slice.ATTEMPT_FREE_KEY] == "already-on-main"
+    assert len(seams["launch"]) == 1 and seams["lands"] == []
+    assert not tree.exists()  # the routed clone is dropped, not left
+    assert {"STATUS:done", "verdict:moot"} <= store.tag_strings(42)
+
+
+@pytest.mark.parametrize("with_handback", [False, True])
+def test_terminal_lane_error_sends_carried_work_to_the_next_builder(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, with_handback: bool
+) -> None:
+    from precis.plans.templates import PRELAND_HANDBACK_MARK
+    from tests.test_run_slice import _DEVIN_AGENT_ERROR, _codex_and_sub
+
+    original, rebased = "a" * 40, "b" * 40
+    recorded = _recorded(sha=original)
+    finding = f"handoff: review: FIX — correct the check ({PRELAND_HANDBACK_MARK})"
+    comments = (finding, "brief: preserve the interface") if with_handback else ()
+    store = _Store()
+    store.add_todo(42, "t", comments=comments, meta={"build_ref": recorded})
+    seams["start"] = _slice_ws.Start(sha=original, ref=PUSHED_REF)
+    monkeypatch.setattr(
+        _slice_ws, "rebase_start", lambda *a, **k: _slice_ws.Rebase("c" * 40, rebased)
+    )
+    failed_job: dict[str, Any] | None = None
+
+    def execute(sql: str, _params: tuple[Any, ...]) -> SimpleNamespace:
+        launched = "job_event" in sql and failed_job is not None
+        interrupted = (
+            "r.meta->>'interrupted_build' IS DISTINCT FROM 'true'" in sql
+            and failed_job is not None
+            and failed_job.get("interrupted_build")
+        )
+        return SimpleNamespace(
+            fetchone=lambda: (1,) if launched and not interrupted else None,
+            fetchall=lambda: [],
+        )
+
+    conn = SimpleNamespace(execute=execute)
+    monkeypatch.setattr(
+        store,
+        "pool",
+        SimpleNamespace(connection=lambda: nullcontext(conn)),
+        raising=False,
+    )
+    ctx, handle = _devin_lane_submit(store, seams, monkeypatch)
+    assert handle is not None
+    handle["outage_parks"] = run_slice.OUTAGE_PARK_CAP
+    seams["alive"] = False
+    seams["ahead"] = "bbbbbbb fix: carried commit\n"
+    seams["cherry"] = "+ bbbbbbb\n"
+    seams["preland"] = 55
+    monkeypatch.setattr(run_slice, "_carried_on_base", lambda *a, **k: None)
+    finalize = _slice_ws.finalize
+
+    def finalize_carried(*args: Any, **kwargs: Any) -> _slice_ws.Pushed:
+        seams["pushed"] = (
+            _pushed(_slice_ws.EMPTY)
+            if kwargs["start_sha"] == rebased
+            else _pushed(sha=rebased, by="worker")
+        )
+        return finalize(*args, **kwargs)
+
+    monkeypatch.setattr(_slice_ws, "finalize", finalize_carried)
+    error = (
+        _DEVIN_AGENT_ERROR
+        if with_handback
+        else "Error: Agent error: weekly usage quota exhausted\n"
+    )
+    _finish(handle, 1, error)
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed" and "attempt:1" in store.tag_strings(42)
+    assert pctx.meta_set["push"]["state"] == _slice_ws.EMPTY
+    assert store.refs[42].meta["build_ref"] == recorded
+    assert not any(
+        c.startswith("handoff:") and c != finding for c in store.comments(42)
+    )
+    if with_handback:
+        assert any("counting it as a failed attempt" in text for _, text in pctx.chunks)
+    failed_job = pctx.meta_set
+
+    codex, sub = _codex_and_sub()
+    use_lanes(monkeypatch, codex, sub)
+    next_ctx = _Ctx(store, {"todo_id": 42, "lane": sub.name})
+    next_ctx.ref_id = 901
+    next_handle = run_slice.submit(next_ctx, None)
+    assert next_handle is not None
+    assert len(seams["launch"]) == 2 and seams["lands"] == []
+    assert "pending_land" not in store.refs[42].meta
+    if with_handback:
+        brief = Path(next_handle["worktree"]) / "scratch" / "brief.md"
+        rendered = brief.read_text(encoding="utf-8")
+        assert "correct the check" in rendered and "preserve the interface" in rendered
 
 
 def test_the_bookkeeping_after_a_launch_never_loses_the_handle(

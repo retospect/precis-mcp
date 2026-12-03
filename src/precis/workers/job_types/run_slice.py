@@ -54,8 +54,9 @@ that holds the lane's credentials with ``params.target_node``):
   attempt ref and head — ``attempt_free`` "branch-ahead", and a
   ``handoff: lander:``, ``handoff: review: FIX|REVERT`` or the tick's
   mechanical-red ``brief:`` (gr705291) skips that second arm since the
-  work is mid-fix by design (the reviewer's reject wants the rebuild,
-  not a route back into the same review). A brief written after an ask
+  work is mid-fix by design. An interrupted build also skips review
+  and land on the outage relaunch and across retry jobs (gr834920).
+  A brief written after an ask
   opened, or an acknowledged answer, also requests a build (gr747453):
   the ask's brief becomes the session's brief only at a higher comment
   ``ord`` than the one brief selection kept, so a newer lander failure
@@ -5135,10 +5136,11 @@ def _is_review_handback(text: str) -> bool:
 
 
 def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, int] | None:
-    """Find the newest marked hand-back until a build session launches.
+    """Find the newest marked hand-back until a build session takes it.
 
     The launch event is written after the adapter starts. A queued build,
     a launch refusal, or a branch-ahead shortcut cannot spend a finding.
+    A launch that ended on a lane error also leaves the finding pending.
     """
     handback = max(
         (
@@ -5159,6 +5161,7 @@ def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, int] | None
               FROM refs r JOIN chunks c USING (ref_id)
              WHERE r.kind = 'job' AND r.retired_at IS NULL
                AND r.meta->>'job_type' = 'run_slice' AND r.parent_id = %s
+               AND r.meta->>'interrupted_build' IS DISTINCT FROM 'true'
                AND c.chunk_kind = 'job_event' AND c.created_at >= %s
                AND starts_with(c.text, %s)
              LIMIT 1
@@ -5867,6 +5870,18 @@ def _start_from_meta(meta: Any) -> _slice_ws.Start | None:
     )
 
 
+def _finalize_start_sha(meta: Any, *, interrupted: bool = False) -> str | None:
+    """For an interrupted build, count work from the head the worker launched."""
+    meta = meta or {}
+    start = _start_from_meta(meta)
+    if start is None:
+        return None
+    rebased = meta["start"].get("rebased")
+    if (interrupted or meta.get("interrupted_build")) and isinstance(rebased, str):
+        return rebased
+    return start.sha
+
+
 def _factory_credential_env() -> dict[str, str]:
     """The env a credentialed fetch of a private repository runs under
     (:func:`precis.workers.factory_git.git_auth_env`)."""
@@ -6094,7 +6109,7 @@ def _finalize_attempt(
     *,
     repo: str,
     base: str,
-    start: _slice_ws.Start | None,
+    start_sha: str | None,
     reason: str,
     handle: Any = None,
 ) -> tuple[dict[str, Any] | None, Path | None]:
@@ -6118,7 +6133,7 @@ def _finalize_attempt(
         int(ctx.ref_id),
         hub=hub,
         base=base,
-        start_sha=start.sha if start is not None else None,
+        start_sha=start_sha,
         reason=reason,
     )
     return _record_push(ctx, todo_id, pushed, handle), hub
@@ -6681,14 +6696,13 @@ def _open_attempt(
                 f"running in {tree}; next: leave the folder alone, the poll "
                 "adopts the session"
             )
-        earlier = _start_from_meta(ctx.meta)
         pushed = _finalize_folder(
             tree,
             todo_id,
             job_id,
             hub=hub,
             base=base,
-            start_sha=earlier.sha if earlier else None,
+            start_sha=_finalize_start_sha(ctx.meta),
             reason="relaunch",
         )
         _record_push(ctx, todo_id, pushed)
@@ -6790,7 +6804,11 @@ def _open_attempt(
         # parked work.
         store.stamp_ref_meta(
             todo_id,
-            {_slice_park.START_OVER_KEY: None, _slice_park.PARKED_KEY: None},
+            {
+                _slice_park.START_OVER_KEY: None,
+                _slice_park.PARKED_KEY: None,
+                "interrupted_build": None,
+            },
         )
     ctx.set_meta(start=_start_meta(start), base=base)
     return _Opened(hub=hub, tree=tree, start=start, sha=sha)
@@ -7225,7 +7243,6 @@ def _settle(
             tries = _push_tries(stored) + 1
     if not _run_as.is_dir(tree):
         return None
-    start = _start_from_meta(meta)
     base = _job_base(meta, todo_id, store)
     pushed = _finalize_folder(
         tree,
@@ -7233,7 +7250,7 @@ def _settle(
         job_id,
         hub=_slice_ws.hub_path(root),
         base=base,
-        start_sha=start.sha if start is not None else None,
+        start_sha=_finalize_start_sha(meta),
         reason="run ended" if terminal else "the job never ended",
     )
     if (
@@ -9118,7 +9135,9 @@ def submit(ctx: Any, spec: Any) -> Any:
             # rejected branch wants its rebuild, not a defer back into the
             # same open review (gr674785 review, td675373) or another land
             # of the head that just failed (gr705291). An answered ask
-            # may also request a rebuild (gr747453).
+            # may also request a rebuild (gr747453). A lane interruption
+            # keeps the build pending across both relaunch and dispatch
+            # to a new job (gr834920).
             # A ``wip:`` snapshot is unfinished work: it
             # never routes to a land.
             if (
@@ -9137,6 +9156,10 @@ def submit(ctx: Any, spec: Any) -> Any:
                     opened.start,
                     other_repo=profile is not None,
                     rebuild=rebuild,
+                    interrupted=(
+                        (relaunch is not None and relaunch.own_folder)
+                        or bool((todo.meta or {}).get("interrupted_build"))
+                    ),
                 )
             ):
                 _drop_unlaunched(tree)
@@ -9549,6 +9572,8 @@ def submit(ctx: Any, spec: Any) -> Any:
     # any is logged (and said on the job when that still works), never
     # raised — a raise would leave a live session with no handle.
     try:
+        if (ctx.meta or {}).get("interrupted_build"):
+            ctx.set_meta(interrupted_build=False)
         if vendor_retry_lane:
             ctx.set_meta(vendor_retry_lane=None, vendor_retry_parks=None)
         if ask_steer is not None and conflict is None:
@@ -11087,6 +11112,7 @@ def _route_started_work(
     *,
     other_repo: bool = False,
     rebuild: bool = False,
+    interrupted: bool = False,
 ) -> bool:
     """Judge the pushed work an attempt would continue BEFORE a session
     spends a rung re-discovering its state (gr674785 — td665126 handing
@@ -11114,7 +11140,13 @@ def _route_started_work(
     spent (:func:`_ask_steer_spent`, the pre-stamp tasks).
     Each steer sends the work to a builder before review or land. The
     land is minted for ``start.ref`` at ``start.sha`` — the commit the
-    hub already holds."""
+    hub already holds.
+
+    ``interrupted`` — a lane failure left a build pending, either on an
+    outage relaunch or after the park cap moved the build to another job.
+    The next session gets the carried work and its brief. Review of the
+    carried diff would repeat the previous finding (gr834920). The
+    carried-on-base close still runs."""
     try:
         _fetch_main(tree, base)
         cherry = _git(["cherry", base, "HEAD"], tree)
@@ -11151,7 +11183,7 @@ def _route_started_work(
             "no build attempt burned (gr674785)"
         )
         return True
-    if rebuild:
+    if rebuild or interrupted:
         return False
     try:
         if other_repo:
@@ -12075,6 +12107,8 @@ def _relaunch_when_due(ctx: Any, handle: dict[str, Any]) -> bool:
         # session's own MCP grant, if the park revoked it, cannot be handed
         # to a running process: its MCP calls fail until it ends.
         ctx.set_meta(push=None)
+        if (ctx.meta or {}).get("interrupted_build"):
+            ctx.set_meta(interrupted_build=False)
         if lane and todo_id and _todo_status(ctx.store, todo_id) == "open":
             if _terminal_ruling(ctx.store, todo_id) is None:
                 _claim_todo(ctx.store, todo_id, str(lane))
@@ -12261,7 +12295,7 @@ def _poll_look(
 
 
 def _save_before_park(
-    ctx: Any, handle: dict[str, Any], todo_id: int, tree: Path
+    ctx: Any, handle: dict[str, Any], todo_id: int, tree: Path, *, start_sha: str | None
 ) -> None:
     """An outage park leaves the session's work only in its folder until the
     relaunch, hours later. The session is provably dead here (the poll passed
@@ -12278,7 +12312,7 @@ def _save_before_park(
             tree,
             repo=repo,
             base=_job_base(ctx.meta, todo_id, ctx.store),
-            start=_start_from_meta(ctx.meta),
+            start_sha=start_sha,
             reason="session stopped",
             handle=handle,
         )
@@ -12409,7 +12443,7 @@ def _confirm_adopted(
     *,
     repo: str,
     base: str,
-    start: _slice_ws.Start | None,
+    start_sha: str | None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """A record of an earlier pass of this poll is adopted, and this pass then
     drops the folder without having finalized it: confirm first (the same rule
@@ -12441,7 +12475,7 @@ def _confirm_adopted(
         int(ctx.ref_id),
         hub=hub,
         base=base,
-        start_sha=start.sha if start is not None else None,
+        start_sha=start_sha,
         reason="session exited",
     )
     if pushed.safe and pushed.sha == (adopted.get("sha") or None):
@@ -12577,13 +12611,25 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                 f"(usage ${float(budget_kill.get('usd') or 0):.2f} ≥ "
                 f"${float(budget_kill.get('budget_usd') or 0):.2f})"
             )
-    if (
+    scope_failed = (
         not vanished
         and budget_note is None
         and _slice_limits.scope_launch_failed(
             handle.get("slice_scope"), log_text, exit_code
         )
-    ):
+    )
+    outage = (
+        _lane_outage(result, log_text, adapter=adapter.name, exit_code=exit_code)
+        if is_error and not vanished and budget_note is None
+        else None
+    )
+    interrupted = (
+        scope_failed
+        or outage is not None
+        or (budget_note is None and (is_error or (exit_code != 0 and not result)))
+    )
+    start_sha = _finalize_start_sha(ctx.meta, interrupted=interrupted)
+    if scope_failed:
         # gr762463: systemd-run could not start the slice scope (the user
         # manager's bus went away after the probe), so the agent never ran.
         # The host's failure, not the task's: drop the cached probe and park
@@ -12591,8 +12637,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         _slice_limits.forget_probe()
         parks = int(handle.get("outage_parks") or 0)
         if parks < OUTAGE_PARK_CAP:
+            ctx.set_meta(interrupted_build=True)
             if adopted is None:
-                _save_before_park(ctx, handle, todo_id, tree)
+                _save_before_park(ctx, handle, todo_id, tree, start_sha=start_sha)
             return _park_outage(
                 ctx, handle, todo_id, lane, HOST_FAILURE_CLASS, None, "slice-scope"
             )
@@ -12601,34 +12648,31 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             f"run_slice: the slice scope failed to start again after {parks} "
             f"parks on td{todo_id}; counting it as a failed attempt",
         )
-    if is_error and not vanished and budget_note is None:
-        outage = _lane_outage(
-            result, log_text, adapter=adapter.name, exit_code=exit_code
+    if outage is not None:
+        # The pool ledger hears about every outage — past the park
+        # cap the window still counts as a failed attempt, but the
+        # account's pools record it either way (td572037).
+        _record_pool_outage(ctx.store, lane, outage, result)
+        parks = int(handle.get("outage_parks") or 0)
+        if parks < OUTAGE_PARK_CAP:
+            # The lane's window, not the task: no attempt, no handoff.
+            # The work in the folder reaches the hub first.
+            ctx.set_meta(interrupted_build=True)
+            if adopted is None:
+                _save_before_park(ctx, handle, todo_id, tree, start_sha=start_sha)
+            return _park_outage(ctx, handle, todo_id, lane, *outage)
+        # The next outage after OUTAGE_PARK_CAP parks counts as a
+        # failed attempt so the retry cap and the ask can still fire.
+        what = (
+            f"retryable vendor error ({outage[2]}) recurred"
+            if outage[0] == VENDOR_FAILURE_CLASS
+            else f"{outage[0]} window closed again"
         )
-        if outage is not None:
-            # The pool ledger hears about every outage — past the park
-            # cap the window still counts as a failed attempt, but the
-            # account's pools record it either way (td572037).
-            _record_pool_outage(ctx.store, lane, outage, result)
-            parks = int(handle.get("outage_parks") or 0)
-            if parks < OUTAGE_PARK_CAP:
-                # The lane's window, not the task: no attempt, no handoff.
-                # The work in the folder reaches the hub first.
-                if adopted is None:
-                    _save_before_park(ctx, handle, todo_id, tree)
-                return _park_outage(ctx, handle, todo_id, lane, *outage)
-            # The next outage after OUTAGE_PARK_CAP parks counts as a
-            # failed attempt so the retry cap and the ask can still fire.
-            what = (
-                f"retryable vendor error ({outage[2]}) recurred"
-                if outage[0] == VENDOR_FAILURE_CLASS
-                else f"{outage[0]} window closed again"
-            )
-            ctx.append_chunk(
-                "job_event",
-                f"run_slice: lane {lane} {what} after "
-                f"{parks} parks on td{todo_id}; counting it as a failed attempt",
-            )
+        ctx.append_chunk(
+            "job_event",
+            f"run_slice: lane {lane} {what} after "
+            f"{parks} parks on td{todo_id}; counting it as a failed attempt",
+        )
     # Server-side deny check, before the handoff lands: independent of
     # whether the session honoured its deny rules (Bash writes included).
     # release-train T1: a release fix measures against its release branch.
@@ -12795,7 +12839,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                 adopted,
                 repo=repo,
                 base=_job_base(ctx.meta, todo_id, ctx.store),
-                start=start,
+                start_sha=start_sha,
             )
         else:
             push_record, push_hub = _finalize_attempt(
@@ -12804,7 +12848,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                 tree,
                 repo=repo,
                 base=_job_base(ctx.meta, todo_id, ctx.store),
-                start=start,
+                start_sha=start_sha,
                 handle=handle,
                 reason=(
                     "session exited"
@@ -12814,8 +12858,26 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                     else f"session failed (exit {exit_code})"
                 ),
             )
+    retry_interrupted = (
+        interrupted
+        and not denied
+        and (
+            outage is not None
+            or scope_failed
+            or (push_record is not None and push_record.get("state") == _slice_ws.EMPTY)
+        )
+        and not _is_generator(ctx.store, todo_id)
+        and _terminal_status(ctx.store, todo_id) is None
+    )
+    if retry_interrupted:
+        ctx.set_meta(interrupted_build=True)
+        ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": True})
+        # Error output belongs in the job's failure record. Posting it as
+        # a handoff would let it supersede the brief that still needs work.
+        handoff = ""
+
     full_handoff = handoff
-    if unscrubbed:
+    if unscrubbed and not retry_interrupted:
         # The raw result may quote a key the poll cannot name — the todo
         # gets the withheld comment instead of any session text (review
         # round 2); the failure record keeps the line-dropped tail.
@@ -13666,6 +13728,11 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         log.warning("run_slice: outcome stamp on td%d failed", todo_id)
     if commits:
         summary += ["", *commits[:20]]
+    succeeded = clean and gate_ok and nothing is None
+    if succeeded:
+        todo = ctx.store.get_ref(kind="todo", id=todo_id)
+        if todo is not None and (todo.meta or {}).get("interrupted_build"):
+            ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": None})
     if adopted is None:
         folder_record = push_record
     kept = _settle_folder(ctx, todo_id, tree, handle, folder_record)
@@ -13674,7 +13741,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     ctx.append_chunk("job_summary", "\n".join(summary))
 
     grant = _handle_grant(handle)
-    if clean and gate_ok and nothing is None:
+    if succeeded:
         _revoke_slice_grant(ctx, todo_id, grant, "ok")
         ctx.set_status("succeeded")
         return True

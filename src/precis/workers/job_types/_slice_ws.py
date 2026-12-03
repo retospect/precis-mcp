@@ -1177,11 +1177,10 @@ def finalize(
        drops commits it held).
     4. ``EMPTY`` when there is no snapshot, the line's tip is
        ``start_sha`` (or not ahead of ``origin/<base>`` when ``start_sha``
-       is ``None``), and nothing is kept. A clone rebased at the cut
-       (:func:`rebase_start`) is not at ``start_sha``: its rebased commits
-       are this attempt's work and are pushed even when the session added
-       nothing (only a rebase that left the line on the base tip is
-       ``EMPTY``).
+       is ``None``), and nothing is kept. For a clean build the caller supplies
+       the original start SHA, so a worker rebase onto a newer base is pushed.
+       For an interrupted build the caller supplies the rebased launch SHA
+       so an unchanged line is ``EMPTY``.
     5. ``PUSHED`` by the builder when the hub ref already holds the
        commit (the head, or the snapshot).
     6. Otherwise the worker pushes to :func:`build_ref`: the head or the
