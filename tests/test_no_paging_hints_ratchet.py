@@ -46,6 +46,22 @@ def _paging_hint_lines(source: str) -> list[int]:
     return lines
 
 
+def test_paging_hint_lines_skips_only_docstrings() -> None:
+    source = '''\
+"""Use page=N."""
+class Example:
+    """Use more(cursor)."""
+    def sync(self):
+        """Use page=N."""
+        return "Use page=N."
+
+    async def async_method(self):
+        """Use more(cursor)."""
+        return "Use more(cursor)."
+'''
+    assert sorted(_paging_hint_lines(source)) == [6, 10]
+
+
 def test_no_paging_strings_in_emitted_python() -> None:
     offenders = [
         f"{path.relative_to(_SRC)}:{line}"
