@@ -5597,6 +5597,21 @@ def test_answered_rescue_ask_for_cancelled_land_dispatches_a_rebuild(
 
 
 @pytest.mark.parametrize(
+    ("answer", "selected"),
+    [
+        ("retry-later", False),
+        ("start over-ish", False),
+        ("retry - later", True),
+        ("retry\t-later", True),
+        ("retry–later", True),
+        ("start over—later", True),
+    ],
+)
+def test_answer_aside_dash_spacing(answer: str, selected: bool) -> None:
+    assert pd._answer_selects(answer, ("retry", "start over")) is selected
+
+
+@pytest.mark.parametrize(
     ("binding", "answer", "status"),
     [
         ("unrelated", "retry", "done"),

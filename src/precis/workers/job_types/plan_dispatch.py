@@ -6251,8 +6251,9 @@ def _step_reopen(plan: _Plan, w: _Writer, res: PassResult) -> None:
 #: dash or opening parenthesis, then anything ("retry, per SEAT", "rewrite
 #: the brief — Reto S61 a", "start over."). A word character or ``?``
 #: continues the sentence, so "retrying", "start overtime", "start over
-#: please" and "start over?" select nothing (td835841).
-_ANSWER_ASIDE = r"[ \t]*[.,;:!(\u2013\u2014-]"
+#: please" and "start over?" select nothing (td835841). A plain hyphen
+#: needs preceding whitespace so "retry-later" selects nothing (gr837951).
+_ANSWER_ASIDE = r"(?:[ \t]*[.,;:!(\u2013\u2014]|[ \t]+-)"
 
 
 def _answer_selects(answer: str | None, options: Iterable[str]) -> bool:
