@@ -330,6 +330,15 @@ def node_kind(meta: dict[str, Any] | None) -> NodeKind | None:
     return None
 
 
+def mints_children(meta: dict[str, Any] | None) -> bool:
+    """Whether the generator delivers child todos through write MCP."""
+    if not meta or node_kind(meta) != "generator":
+        return False
+    gen = meta["generate"]
+    role = gen.get("role") if isinstance(gen, dict) else None
+    return role not in ("reviewer", "analyst", "brief")
+
+
 #: A slice's verdict when it correctly delivers nothing: the first non-empty
 #: line of its result is ``no-op: <why>`` (nothing to add or change, the
 #: plan goes on), ``moot: <why>`` (the plan's reason is gone -- the source

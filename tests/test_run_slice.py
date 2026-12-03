@@ -1671,6 +1671,7 @@ def test_brief_parts_drops_reviewer_own_verdict() -> None:
     )
 
 
+@pytest.mark.usefixtures("generator_mcp")
 def test_generator_brief_creates_children_and_never_lands(
     seams: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -1693,7 +1694,9 @@ def test_generator_brief_creates_children_and_never_lands(
     assert "'model': '<id>'" in brief
     assert "'effort': '<low|medium|high>'" in brief
     assert "claude-sonnet-5-5" in brief
-    assert "blocked-by" in brief
+    assert "get(kind='gripe', id='gr<N>')" in brief
+    assert "link(kind='todo', id='<waiting child>'" in brief
+    assert "rel='blocked-by'" in brief
     assert "Do not tag this todo done: the dispatcher closes it" in brief
     # no land steps: no ship, no landed comment, no STATUS:done instruction
     assert "scripts/ship --quick" not in brief
@@ -5934,6 +5937,7 @@ def test_poll_clean_exit_without_a_commit_fails(seams: dict[str, Any]) -> None:
     assert {"STATUS:open", "attempt:1"} <= store.tag_strings(42)
 
 
+@pytest.mark.usefixtures("generator_mcp")
 def test_poll_finishes_session_mints_on_a_clean_exit(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8020,6 +8024,7 @@ def test_poll_verified_marker_off_the_fix_loop_still_fails(
     assert run_slice.FIX_VERIFIED_KEY not in pctx.meta_set
 
 
+@pytest.mark.usefixtures("generator_mcp")
 def test_poll_generator_clean_exit_mints_no_land(seams: dict[str, Any]) -> None:
     store = _Store()
     store.add_todo(42, "Slice it", meta={"generate": {"role": "slicer", "from": "x"}})
@@ -8035,6 +8040,7 @@ def test_poll_generator_clean_exit_mints_no_land(seams: dict[str, Any]) -> None:
     assert "land_job" not in pctx.meta_set
 
 
+@pytest.mark.usefixtures("generator_mcp")
 def test_poll_generator_with_no_children_fails_and_releases(
     seams: dict[str, Any],
 ) -> None:
@@ -8107,6 +8113,7 @@ def test_any_verdict_parse(text: str, want: tuple[str, str] | None) -> None:
     assert any_verdict(text) == want
 
 
+@pytest.mark.usefixtures("generator_mcp")
 def test_poll_generator_noop_verdict_closes_it_as_done(seams: dict[str, Any]) -> None:
     """gr548813: a generator that says `no-op:` first minted nothing on
     purpose. Success, claim dropped, todo done, plan goes on (no moot tag)."""
@@ -8134,6 +8141,7 @@ def test_poll_generator_noop_verdict_closes_it_as_done(seams: dict[str, Any]) ->
     assert seams["lands"] == []
 
 
+@pytest.mark.usefixtures("generator_mcp")
 def test_poll_generator_moot_verdict_tags_the_plan_close(seams: dict[str, Any]) -> None:
     """jo548670: triage found the gripe already resolved. `moot:` closes the
     generator and leaves the tick's tag so it closes the plan."""
@@ -14173,6 +14181,43 @@ def test_needs_mcp_validate_waits_attempt_free_on_a_bearer_less_host(
     assert seams["launch"] == []
     assert "STATUS:open" in store.tag_strings(42)
     assert ctx.meta_set["lane"] == "claude-sub"
+
+
+@pytest.fixture
+def generator_mcp(
+    seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRECIS_MCP_TOKEN", "shared-token")
+    _live_mcp_endpoint(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("has_bearer", [False, True])
+def test_generator_waits_without_write_mcp(
+    seams: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    has_bearer: bool,
+) -> None:
+    from precis import secrets
+
+    if has_bearer:
+        monkeypatch.setenv("PRECIS_MCP_TOKEN", "shared-token")
+    else:
+        monkeypatch.delenv("PRECIS_MCP_TOKEN", raising=False)
+        monkeypatch.setattr(secrets, "mounted_secret", lambda name: None)
+        _write_mcp_json(tmp_path)
+    store = _Store()
+    store.add_todo(42, "Slice it", meta={"generate": {"role": "slicer"}})
+
+    ctx, handle = _submit(store, seams)
+
+    assert handle is None
+    assert not seams["launch"]
+    assert ctx.meta_set["attempt_free"] == "mcp-outage"
+    reason = "no configured precis MCP endpoint" if has_bearer else "no precis bearer"
+    assert reason in (ctx.failure or "")
+    assert "STATUS:open" in store.tag_strings(42)
+    assert "attempt:1" not in store.tag_strings(42)
 
 
 def test_needs_mcp_waits_attempt_free_when_the_tree_names_no_endpoint(

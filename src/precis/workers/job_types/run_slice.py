@@ -431,6 +431,7 @@ from precis.plans.nodes import (
     MOOT_TAG,
     any_verdict,
     generator_verdict,
+    mints_children,
     node_kind,
     unwrap_verdict_line,
 )
@@ -2573,16 +2574,8 @@ def _is_generator(store: Any, todo_id: int) -> bool:
 
 
 def _mints_children(store: Any, todo_id: int) -> bool:
-    """A generator whose brief ends with :func:`_generator_close`: its
-    deliverable is child todos. A document role
-    (:data:`_NO_COMMIT_ROLES`: reviewer, analyst, brief) delivers a
-    comment or a written chunk instead and never mints."""
     ref = store.get_ref(kind="todo", id=todo_id)
-    if ref is None or node_kind(ref.meta) != "generator":
-        return False
-    gen = (ref.meta or {}).get("generate")
-    role = gen.get("role") if isinstance(gen, dict) else None
-    return role not in _NO_COMMIT_ROLES
+    return ref is not None and mints_children(ref.meta)
 
 
 def _no_commit_kind(store: Any, todo_id: int) -> str | None:
@@ -2767,12 +2760,16 @@ def _generator_close(todo_id: int, models: tuple[str, ...] = ()) -> list[str]:
         "",
         "This todo is a generator: your work is the child todos, not a land.",
         "",
+        "For a source gripe, read it with `get(kind='gripe', id='gr<N>')`.",
+        "",
         "1. Create each child with `put(kind='todo', text=..., body=..., "
         "meta={'llm_tier': None, ...}, "
         f"args={{'parent_id': {todo_id}}})`.{pin} Title each child in the "
         "summary-title house style — `<object> · <behaviour> · <role>`, "
         "middot-separated, telegraphic.",
-        "2. Add `blocked-by` links between the children for any sequence. "
+        "2. Use the handles returned by put. For a child that waits on another, "
+        "call `link(kind='todo', id='<waiting child>', target='<prerequisite child>', "
+        "rel='blocked-by')`. "
         "Order lives in those links alone: never write sequencing prose "
         "(`depends on`, `step N of M`, `after <sibling>`) into a title or "
         "body.",
@@ -8888,13 +8885,15 @@ def submit(ctx: Any, spec: Any) -> Any:
         )
         return None
     repo_review = _repo_reviewer(profile, todo.meta)
-    if needs_mcp and not ((profile is None or profile.mcp) and not repo_review):
+    if (mints or needs_mcp) and not (
+        (profile is None or profile.mcp) and not repo_review
+    ):
         # The pick already held to ``adapter.mcp`` lanes, so this is the
         # part no lane can fix: the declaration asks for a bearer a
         # second-repo review or an ``mcp=False`` profile never carries.
         # A mint bug, not capacity — parking would wait forever.
         ctx.record_failure(
-            f"run_slice: td{todo_id} declares needs_mcp but this launch "
+            f"run_slice: td{todo_id} requires write MCP but this launch "
             "can carry no precis MCP (a second-repo review or a profile "
             "with mcp=False); re-mint it on a first-repo node"
         )
@@ -9355,6 +9354,12 @@ def submit(ctx: Any, spec: Any) -> Any:
         # fabricated served_sha.
         precis_mcp = bool(env.get("PRECIS_MCP_TOKEN"))
         mcp_url = _mcp_url(tree, env) if use_mcp else None
+        if mints and not (precis_mcp and mcp_url):
+            raise _McpPreflightOutage(
+                "child-minting generator has no precis bearer on this host"
+                if not precis_mcp
+                else "child-minting generator has no configured precis MCP endpoint"
+            )
         if use_mcp and needs_mcp and not (precis_mcp and mcp_url):
             # The slice declared live-MCP evidence: never degrade to the
             # blind launch below, and never a launch whose token cannot

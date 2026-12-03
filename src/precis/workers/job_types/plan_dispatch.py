@@ -681,6 +681,7 @@ from precis.plans.nodes import (
     any_verdict,
     finish_mint,
     generator_verdict,
+    mints_children,
     node_kind,
     unwrap_verdict_line,
 )
@@ -9422,17 +9423,20 @@ def _capped(
 
 
 def _resolve_op(n: _Node) -> tuple[str, dict[str, Any]]:
-    """``meta.op`` as ``(job_type, params)``."""
+    """Resolve the job and its parameters, including required generator MCP."""
     op = n.meta.get("op")
     if isinstance(op, dict):
         job_type = str(op.get("type") or DEFAULT_OP)
         params = dict(op.get("params") or {})
-        if job_type == DEFAULT_OP:
-            params.setdefault("todo_id", n.id)
-        return job_type, params
-    if isinstance(op, str) and op.strip():
-        return op.strip(), {"todo_id": n.id}
-    return DEFAULT_OP, {"todo_id": n.id}
+    elif isinstance(op, str) and op.strip():
+        job_type, params = op.strip(), {"todo_id": n.id}
+    else:
+        job_type, params = DEFAULT_OP, {}
+    if job_type == DEFAULT_OP:
+        params.setdefault("todo_id", n.id)
+        if mints_children(n.meta):
+            params["needs_mcp"] = True
+    return job_type, params
 
 
 def _is_repo_release(n: _Node) -> bool:

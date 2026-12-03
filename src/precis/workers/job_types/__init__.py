@@ -72,21 +72,14 @@ Release fixers receive the pass and fix-loop briefs when the digest posts
 — the owner steers future iterations before their fix todos exist;
 restamp reports the fixers' handoff decisions beside its head check.
 
-MCP-backed validation checks the deployed revision against the slice's
-own endpoint and bearer at launch — an endpoint that cannot prove it
-gives the lease back without spending an attempt (the plan's deployment
-gate observes rollout separately). A run_slice whose evidence needs live
-prod precis reads declares it — ``meta.needs_mcp`` or
-``meta.op.params.needs_mcp`` (``lane_capability "mcp"`` implies it):
-picks, climbs and the claim then take only lanes whose adapter carries
-the write MCP and only hosts advertising ``precis_mcp`` (a writable
-slice-token registry, the shared env token or the mounted secret) plus
-``mcp_lane`` — a devin-only bearer host's ``builder`` floor is no claim
-either. A hub pin is no exception: a missing lane or bearer holds on the
-same host-gap path a missing binary uses until the pin drops, and a
-launch that still finds no bearer or no configured ``.mcp.json``
-endpoint gives the lease back attempt-free rather than run blind
-(gr793277).
+MCP-backed validation checks the deployed revision using the slice's endpoint
+and bearer. An endpoint that cannot attest the revision returns the lease
+without spending an attempt. Child-minting generators require write MCP to
+create and link todos. Other slices declare the requirement through
+``meta.needs_mcp``, ``meta.op.params.needs_mcp`` or ``lane_capability="mcp"``.
+Placement requires a write-MCP adapter and a host advertising ``precis_mcp``
+and ``mcp_lane``, even on pinned hosts. A missing bearer or configured endpoint
+at launch returns the lease attempt-free (gr793277).
 
 A declared denied edit opens a human ask (gr813009). Save the launch
 fence with the attempt because governed skills can change during a run.
