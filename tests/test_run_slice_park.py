@@ -3348,6 +3348,67 @@ def test_terminal_lane_error_sends_carried_work_to_the_next_builder(
         assert "correct the check" in rendered and "preserve the interface" in rendered
 
 
+def test_a_pushed_session_clears_the_interrupted_flag_even_on_a_red_gate(
+    seams: dict[str, Any],
+) -> None:
+    """gr837697: the todo-level ``interrupted_build`` flag (stamped by an
+    earlier interruption, gr834920) clears on any session that pushed new
+    work, not only on a full success. A red-gated run's pushed head is
+    finished work the next dispatch routes to its review or land — left
+    set, ``submit`` read ``interrupted`` and relaunched a builder over it.
+    A run that pushed nothing keeps the flag."""
+    # a red gate (commits ahead, no tests receipt) over new pushed work
+    store = _Store()
+    store.add_todo(42, "t", meta={"interrupted_build": True})
+    ctx, handle = _submit(store, seams)
+    seams["ahead"] = "abc1234 fix(x): y (td42)\n"
+    pctx = _poll_with(store, seams, ctx, handle, result="done, but unproven")
+    assert pctx.status == "failed"  # the hard gate failed the run
+    assert pctx.meta_set["push"]["state"] == _slice_ws.PUSHED
+    assert store.refs[42].meta.get("interrupted_build") is None
+
+    # a full success clears it too (the pre-existing arm)
+    store = _Store()
+    store.add_todo(42, "t", meta={"interrupted_build": True})
+    ctx, handle = _submit(store, seams)
+    seams["ahead"] = "abc1234 fix(x): y (td42)\n"
+    pctx = _poll_with(store, seams, ctx, handle)
+    assert pctx.status == "succeeded"
+    assert store.refs[42].meta.get("interrupted_build") is None
+
+    # nothing pushed: the build is still pending, the flag stands
+    store = _Store()
+    store.add_todo(42, "t", meta={"interrupted_build": True})
+    ctx, handle = _submit(store, seams)
+    seams["pushed"] = _pushed(_slice_ws.EMPTY)
+    pctx = _poll_with(store, seams, ctx, handle, result="done, but unproven")
+    assert pctx.status == "failed"
+    assert store.refs[42].meta.get("interrupted_build") is True
+
+
+def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gr837697 clear never undoes the same pass's own stamp: an outage
+    past the park cap is a session that never finished (gr834920), pushed
+    commits or not — the flag stays, so the next dispatch continues the
+    build instead of routing a partial diff to its review."""
+    from tests.test_run_slice import _DEVIN_AGENT_ERROR
+
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _devin_lane_submit(store, seams, monkeypatch)
+    assert handle is not None
+    handle["outage_parks"] = run_slice.OUTAGE_PARK_CAP
+    seams["alive"] = False
+    _finish(handle, 1, _DEVIN_AGENT_ERROR)
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set["push"]["state"] == _slice_ws.PUSHED
+    assert store.refs[42].meta.get("interrupted_build") is True
+
+
 def test_the_bookkeeping_after_a_launch_never_loses_the_handle(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

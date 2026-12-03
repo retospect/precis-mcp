@@ -13729,7 +13729,19 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     if commits:
         summary += ["", *commits[:20]]
     succeeded = clean and gate_ok and nothing is None
-    if succeeded:
+    # gr837697: the todo flag marks a build an interruption left pending
+    # (gr834920). A session that pushed new work ended that pending state
+    # whatever the gate verdict — a red gate fails the run, but the pushed
+    # head is finished work the next dispatch must route to its review or
+    # land, not relaunch a builder over. The same pass's own stamp above
+    # (``retry_interrupted``: an outage or scope failure past the park cap)
+    # still stands — that session never finished.
+    pushed_new_work = (
+        push_record is not None
+        and push_record.get("state") == _slice_ws.PUSHED
+        and not retry_interrupted
+    )
+    if succeeded or pushed_new_work:
         todo = ctx.store.get_ref(kind="todo", id=todo_id)
         if todo is not None and (todo.meta or {}).get("interrupted_build"):
             ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": None})
