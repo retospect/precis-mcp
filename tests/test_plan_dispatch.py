@@ -5605,6 +5605,8 @@ def test_answered_rescue_ask_for_cancelled_land_dispatches_a_rebuild(
         ("same_job", "retry", "auto-timeout"),
         ("same_job", None, "done"),
         ("same_job", "won't do", "done"),
+        ("same_job", "retrying would be unsafe", "done"),
+        ("same_job", "rewrite the brief first, then ask again", "done"),
     ],
 )
 def test_cancelled_land_stays_held_without_its_explicit_retry_or_rewrite(
@@ -5645,11 +5647,10 @@ def _legacy_cancel_ask(store: Store, root: int, task: int, answer: str) -> int:
     return ask
 
 
-def test_unbound_cancel_ask_minted_after_the_land_rearms_on_a_suffixed_answer(
+def test_legacy_ask_for_one_cancellation_rearms_on_a_parenthetical_answer(
     store: Store,
 ) -> None:
-    """td775496 "2b": no ``rescue_job`` falls back to the ask being newer
-    than the cancelled land, and the answer opens with the option."""
+    """td775496 "2b": one recorded cancellation and a selected option."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
     _slice_job(store, task, "run_slice", "succeeded")
@@ -5667,6 +5668,25 @@ def test_unbound_cancel_ask_older_than_the_land_never_rearms_it(store: Store) ->
     _slice_job(store, task, "run_slice", "succeeded")
     _legacy_cancel_ask(store, mint.root_id, task, "rewrite the brief")
     _slice_job(store, task, "land_slice", "cancelled")
+    res = pd.run_pass(store)
+    assert res.dispatched == 0
+    assert any("was cancelled; not redispatched" in note for note in res.notes)
+
+
+@pytest.mark.parametrize("cancel_before_ask", [False, True])
+def test_legacy_ask_does_not_authorize_another_preexisting_job(
+    store: Store, cancel_before_ask: bool
+) -> None:
+    mint = _one_task_plan(store)
+    task = mint.ids["task"]
+    _slice_job(store, task, "run_slice", "succeeded")
+    _slice_job(store, task, "land_slice", "cancelled")
+    other = _slice_job(store, task, "land_slice", "queued")
+    if cancel_before_ask:
+        _set_job_status(store, other, "cancelled")
+    _legacy_cancel_ask(store, mint.root_id, task, "retry")
+    if not cancel_before_ask:
+        _set_job_status(store, other, "cancelled")
     res = pd.run_pass(store)
     assert res.dispatched == 0
     assert any("was cancelled; not redispatched" in note for note in res.notes)

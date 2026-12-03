@@ -23,8 +23,8 @@ Its before/after inventories are reporting only.
 
 :mod:`.run_slice` owns cleanup and expands the MCP URL from the launch env.
 :mod:`.plan_dispatch` routes Git-writable retries. Cancellation floors preserve
-attempt budgets and land evidence. Side-effecting cancellations need a retry
-or rewrite answer on the rescue ask for that job.
+attempt budgets and land evidence. Side-effecting retries require an explicit
+rescue answer tied to the cancellation.
 
 ``land_slice`` records failures before cleanup and replays checked targets
 before map changes can widen the deselect gate.

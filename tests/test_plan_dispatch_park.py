@@ -264,8 +264,9 @@ def test_a_retried_build_is_not_parked_so_nothing_is_stamped(store: Store) -> No
     assert "parked" not in _meta(store, task)
 
 
+@pytest.mark.parametrize("answer", ["start over", "Start Over (discard parked work)"])
 def test_answering_start_over_arms_the_drop_and_keeps_the_pin_record(
-    store: Store,
+    store: Store, answer: str
 ) -> None:
     """``start over`` clears ``meta.parked`` and stamps ``meta.start_over``;
     ``meta.build_ref`` stays — the launch needs its host to delete the
@@ -277,7 +278,7 @@ def test_answering_start_over_arms_the_drop_and_keeps_the_pin_record(
     ask = _ask_blocking(store, task, mint.root_id)
     pd.run_pass(store)
     assert _meta(store, task)["parked"]["head"] == _HEAD
-    _answer_ask(store, ask, "Start Over please")
+    _answer_ask(store, ask, answer)
     pd.run_pass(store)
     meta = _meta(store, task)
     assert meta["start_over"] == ask and meta.get("parked") is None
@@ -292,13 +293,15 @@ def test_answering_start_over_arms_the_drop_and_keeps_the_pin_record(
         "hold note: do not start over, the parked work is good",
         # An answer that mentions the option without opening with it.
         "answer: resume, don't start over",
+        "answer: start over?",
+        "answer: start over please",
     ],
 )
-def test_only_an_answer_opening_with_start_over_drops_the_work(
+def test_only_an_explicit_start_over_answer_drops_the_work(
     store: Store, comment: str
 ) -> None:
     """gr833816: ``start over`` deletes the parked work, so only an
-    ``answer:`` line that opens with it counts."""
+    ``answer:`` line that selects it counts."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
     store.stamp_ref_meta(task, {"build_ref": _build_ref(task)})

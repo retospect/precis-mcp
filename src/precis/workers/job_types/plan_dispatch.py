@@ -6244,47 +6244,57 @@ def _step_reopen(plan: _Plan, w: _Writer, res: PassResult) -> None:
         )
 
 
-def _answer_opens_with(answer: str | None, options: Iterable[str]) -> bool:
-    """``answer`` starts with one of ``options`` (any case) — the option a
-    human picked, optionally followed by why (``rewrite the brief (Reto
-    S61 a)``). Never a substring further in: a note that merely mentions
-    an option is not that answer (gr833816)."""
+def _answer_selects(answer: str | None, options: Iterable[str]) -> bool:
+    """Match the selected option, allowing a trailing parenthetical note."""
     text = (answer or "").strip().casefold()
-    return any(text.startswith(option.casefold()) for option in options)
+    return any(
+        re.fullmatch(rf"{re.escape(option.casefold())}(?:[ \t]+\([^()\n]+\))?", text)
+        for option in options
+    )
 
 
 def _answers_start_over(store: Any, ask_id: int) -> bool:
-    """The ``answer:`` comment on ask ``ask_id`` opens with ``start over``
+    """The ``answer:`` comment on ask ``ask_id`` selects ``start over``
     (any case). Only that line counts: an ask closed without one, or a hold
     note that mentions the option, deletes no parked work (gr833816). The
     ask's body names the option and so is never read."""
-    return _answer_opens_with(_release._newest_answer(store, ask_id), ("start over",))
+    return _answer_selects(_release._newest_answer(store, ask_id), ("start over",))
 
 
 def _answers_cancelled_job(
-    plan: _Plan, store: Any, blocker: _Blocker, job_id: int
+    plan: _Plan, store: Any, n: _Node, blocker: _Blocker, job: _Node
 ) -> bool:
     """Only an explicit retry or rewrite on this job's rescue ask authorizes it.
 
     The ask binds the job by ``meta.rescue_job``; one naming another job
-    never does. An ask minted before rescue stamped that key (td775496's
-    td827852) binds the cancelled job it was minted after instead — its id
-    is the higher one. The answer opens with the option (td775496 "2b")."""
+    never does. A legacy ask can bind only to a single plausible cancellation
+    on the todo, with a recorded finish before the ask was minted."""
     ask = plan.nodes.get(blocker.id)
     if (
         not blocker.is_ask
         or ask is None
         or ask.status != "done"
+        or job.status != "cancelled"
         or ask.meta.get("rescue_cls") != "cancelled"
     ):
         return False
     bound = ask.meta.get("rescue_job")
     if bound is None:
-        if ask.id <= job_id:
+        finished = _parse_ts(job.meta.get("finished_at"))
+        if finished is None or not job.created_at <= finished < ask.created_at:
             return False
-    elif bound != job_id:
+        for other in plan.jobs(n):
+            if (
+                other.id != job.id
+                and other.status == "cancelled"
+                and other.created_at <= ask.created_at
+            ):
+                other_finished = _parse_ts(other.meta.get("finished_at"))
+                if other_finished is None or other_finished <= ask.created_at:
+                    return False
+    elif bound != job.id:
         return False
-    return _answer_opens_with(
+    return _answer_selects(
         _release._newest_answer(store, ask.id),
         (*_ASK_OPTIONS[:2], "retry", "rewrite"),
     )
@@ -6293,7 +6303,7 @@ def _answers_cancelled_job(
 def _rearmed_past_cancel(plan: _Plan, store: Any, n: _Node, cancelled: _Node) -> bool:
     """A cancelled side-effecting job needs its own answered rescue ask."""
     return any(
-        _answers_cancelled_job(plan, store, blocker, cancelled.id)
+        _answers_cancelled_job(plan, store, n, blocker, cancelled)
         for blocker in plan.blockers.get(n.id, [])
     )
 
@@ -6307,7 +6317,7 @@ def _cancel_hold_lifts(plan: _Plan, store: Any, n: _Node, ask: _Blocker) -> bool
     return (
         "rescue:cancelled" in n.open_tags
         and bool(jobs)
-        and _answers_cancelled_job(plan, store, ask, jobs[-1].id)
+        and _answers_cancelled_job(plan, store, n, ask, jobs[-1])
     )
 
 
@@ -6402,7 +6412,7 @@ def _step_rearm(plan: _Plan, w: _Writer, res: PassResult) -> None:
                 cls != "cancelled"
                 or not jobs
                 or jobs[-1].meta.get("job_type") in _REQUEUE_ON_CANCEL
-                or _answers_cancelled_job(plan, w.store, newest_ask, jobs[-1].id)
+                or _answers_cancelled_job(plan, w.store, n, newest_ask, jobs[-1])
             ):
                 previous = n.meta.get("rescue_answered")
                 answer: dict[str, Any] = {"cls": cls, "ask": newest_ask.id, "job": job}
