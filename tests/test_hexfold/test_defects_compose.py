@@ -5,6 +5,15 @@ only if neither cut reaches the other. ``_apply_authored`` tries orders
 authored-first and keeps the first whose rings are exactly the authored
 ones; when none composes, ``cut.crosses`` names the pair and a re-cut.
 Wedge defects on tubes and closed caps are refused, not silently dropped.
+
+Footprint (gr839759, measured 2026-12-03): all 72 post-split cases of
+``test_no_pair_is_silently_wrong`` in one isolated process peaked at ~53 MB
+RSS. The cause of the pre-split nightly worker crash (gr838116) is
+unverified. Check the first Linux nightly after landing gr839759. If this
+test is still red, reopen gr838116 with the run and shard, the failing case
+or worker crash, and any RSS alarms from the summary or JUnit artifact.
+Teardown samples only report threshold crossings and further growth, so
+even the full alarm history can leave the cause unknown.
 """
 
 from __future__ import annotations

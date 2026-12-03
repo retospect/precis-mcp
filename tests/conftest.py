@@ -142,6 +142,7 @@ if sys.platform == "darwin":
 
 import psycopg
 import pytest
+from _pytest.junitxml import xml_key
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from precis.config import PrecisConfig
@@ -406,7 +407,15 @@ def _hang_redact_file(path: Path) -> None:
         pass
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session) -> None:
+    # The controller owns the XML report. Attach the history before pytest
+    # writes it so the nightly shard's JUnit artifact carries the readings.
+    xml = session.config.stash.get(xml_key, None)
+    if xml is not None:
+        for alarm_path, readings in _rss_history(session.config):
+            xml.add_global_property(alarm_path.name, "\n".join(readings))
+
     global _hang_dump_fh, _hang_dump_path
     faulthandler.cancel_dump_traceback_later()
     if _hang_dump_fh is not None:
@@ -431,20 +440,57 @@ def _hang_dumped(path: Path) -> bool:
         return False
 
 
+_RSS_SESSION_ID = pytest.StashKey[str]()
+
+
+def _rss_session_id(config: pytest.Config) -> str:
+    workerinput = getattr(config, "workerinput", None)
+    if workerinput is not None:
+        return str(workerinput["precis_rss_session_id"])
+    if _RSS_SESSION_ID not in config.stash:
+        config.stash[_RSS_SESSION_ID] = uuid.uuid4().hex
+    return config.stash[_RSS_SESSION_ID]
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    node.workerinput["precis_rss_session_id"] = _rss_session_id(node.config)
+
+
+def _rss_history(config: pytest.Config) -> Iterator[tuple[Path, list[str]]]:
+    session_id = _rss_session_id(config)
+    for path in sorted(_HANG_DUMP_DIR.glob(f"rss-{session_id}-*.log")):
+        try:
+            readings = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if readings:
+            yield path, readings
+
+
 def pytest_terminal_summary(
     terminalreporter: Any, exitstatus: int, config: pytest.Config
 ) -> None:
-    """Name the per-worker hang artifacts that actually captured stacks —
-    this runs on the xdist controller too (workers share the worktree fs),
-    so a ``node down`` failure output points at the evidence."""
+    """Name captured hang stacks and print this session's RSS alarms.
+
+    The controller can read worker files even when xdist reports a crash
+    without its cause. Thresholded teardown readings can miss an in-test
+    spike or a kill before the next sample (gr839759).
+    """
     hits = [p for p in sorted(_HANG_DUMP_DIR.glob("hang-*.log")) if _hang_dumped(p)]
     for p in hits:  # a killed worker never reached its own sessionfinish
         _hang_redact_file(p)
-    if not hits:
-        return
-    terminalreporter.write_sep("=", "worker hang stack dumps (gr514873)")
-    for p in hits:
-        terminalreporter.write_line(f"  {p} — every thread's stack")
+    if hits:
+        terminalreporter.write_sep("=", "worker hang stack dumps (gr514873)")
+        for p in hits:
+            terminalreporter.write_line(f"  {p} — every thread's stack")
+    rss_hits = list(_rss_history(config))
+    if rss_hits:
+        terminalreporter.write_sep("=", "worker RSS alarms (gr788515)")
+        for path, readings in rss_hits:
+            terminalreporter.write_line(f"  {path.name}")
+            for reading in readings:
+                terminalreporter.write_line(f"    {reading}")
 
 
 _rss_alarmed_mb: float | None = None
@@ -462,9 +508,12 @@ def _record_worker_rss(item: pytest.Item) -> None:
     if grown is None:
         return
     worker = _hang_worker_name(item.config)
-    path = _HANG_DUMP_DIR / f"rss-{worker}-{os.getpid()}.log"
+    session_id = _rss_session_id(item.config)
+    path = _HANG_DUMP_DIR / f"rss-{session_id}-{worker}-{os.getpid()}.log"
     # Close each append so the evidence survives a worker kill and pytest capture.
-    message = f"gr788515: {worker} RSS {grown:.0f} MiB after {item.nodeid}"
+    message = _redact_dsn_passwords(
+        f"gr788515: {worker} RSS {grown:.0f} MiB after {item.nodeid}"
+    )
     try:
         with path.open("a", encoding="utf-8") as report:
             report.write(f"{message}\n")

@@ -122,14 +122,18 @@ a worker past its RSS alarm line — 3 GiB on Linux, 1536 MiB on macOS,
 where the ~7 GB hosted runners share three workers and 3 GiB would never
 fire before jetsam does (`PRECIS_TEST_RSS_ALARM_MB` overrides either, 0
 disables) — records its worker ID, RSS, and test node ID in
-`.test-hang-stacks/rss-<worker>-<pid>.log`
+`.test-hang-stacks/rss-<session>-<worker>-<pid>.log`
 under the test checkout (gr788515). On Linux the reading is live RSS; on
 macOS it is the process peak (`ru_maxrss`), which never falls, so the
 logged node is the first test whose teardown observed the crossing — not
 necessarily the test that allocated. The file survives a worker kill. In a
 warm ship gate, retrieve it from `/app/.test-hang-stacks/` before the next
 ship sync replaces `/app`. After the first report, each subsequent report
-requires another 1 GiB of RSS growth.
+requires another 1 GiB of RSS growth. The controller prints the current
+session's full alarm history and includes it in JUnit suite properties
+when XML reporting is enabled. A worker can die before teardown samples
+its RSS, and readings below the reporting thresholds leave no record.
+The alarm history can therefore leave a crash unexplained.
 Abandoned slots are stolen when the holder pid dies or after 45 min.
 
 ```

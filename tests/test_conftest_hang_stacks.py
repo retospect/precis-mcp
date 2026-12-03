@@ -5,7 +5,9 @@ pytest-timeout's thread method kills a run at its ``timeout`` — under
 tests/conftest.py therefore re-arms ``faulthandler
 .dump_traceback_later`` per test into a per-worker file under
 ``.test-hang-stacks/`` and names the non-empty dumps in the terminal
-summary. The unit tests drive the helpers with fakes; the e2e test runs a
+summary — the same summary also names the per-worker RSS alarm trail
+(gr788515), so a crashed worker's memory readings reach the run output
+(gr839759). The unit tests drive the helpers with fakes; the e2e test runs a
 real ``pytest`` subprocess whose conftest re-exports the real hooks with
 the dump dir and margin pointed at tmp_path, then wedges a test in a
 foreign call the thread method cannot unstick — the same failure the
@@ -146,6 +148,7 @@ class TestSessionFinishCleanup:
     def _session(self) -> Any:
         cfg = SimpleNamespace(
             pluginmanager=SimpleNamespace(get_plugin=lambda name: None),
+            stash=pytest.Stash(),
             getini=lambda name: 600,
             getoption=lambda name: {"markexpr": ""}[name],
         )
@@ -191,7 +194,9 @@ class TestTerminalSummary:
             "# ===== t/test_y.py::t =====\n", encoding="utf-8"
         )
         rep = _Reporter()
-        cf.pytest_terminal_summary(rep, 0, cast(Any, SimpleNamespace()))
+        cf.pytest_terminal_summary(
+            rep, 0, cast(Any, SimpleNamespace(stash=pytest.Stash()))
+        )
         assert rep.sep == ["worker hang stack dumps (gr514873)"]
         assert len(rep.lines) == 1 and "hang-gw0-1.log" in rep.lines[0]
 
@@ -200,8 +205,55 @@ class TestTerminalSummary:
     ) -> None:
         monkeypatch.setattr(cf, "_HANG_DUMP_DIR", tmp_path)
         rep = _Reporter()
-        cf.pytest_terminal_summary(rep, 0, cast(Any, SimpleNamespace()))
+        cf.pytest_terminal_summary(
+            rep, 0, cast(Any, SimpleNamespace(stash=pytest.Stash()))
+        )
         assert rep.sep == [] and rep.lines == []
+
+    def test_reports_current_session_rss_history(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cf, "_HANG_DUMP_DIR", tmp_path)
+        config = cast(pytest.Config, SimpleNamespace(stash=pytest.Stash()))
+        workerinput: dict[str, str] = {"workerid": "gw1"}
+        cf.pytest_configure_node(
+            SimpleNamespace(config=config, workerinput=workerinput)
+        )
+        worker_config = cast(pytest.Config, SimpleNamespace(workerinput=workerinput))
+        run_id = cf._rss_session_id(config)
+        assert cf._rss_session_id(worker_config) == run_id
+
+        path = tmp_path / f"rss-{run_id}-gw1-2.log"
+        readings = [
+            "gr788515: gw1 RSS 3072 MiB after t/test_a.py::t",
+            "gr788515: gw1 RSS 4224 MiB after t/test_b.py::t",
+        ]
+        path.write_text("\n".join(readings) + "\n", encoding="utf-8")
+        (tmp_path / f"rss-{run_id}-gw0-1.log").touch()
+        (tmp_path / "rss-other-session-gw1-3.log").write_text(
+            "gr788515: gw1 RSS 8192 MiB after t/test_old.py::t\n", encoding="utf-8"
+        )
+        (tmp_path / "rss-gw1-2.log").write_text("legacy alarm\n", encoding="utf-8")
+        (tmp_path / "hang-gw0-1.log").write_text(
+            "Thread 0x1 (main): ...\n", encoding="utf-8"
+        )
+
+        rep = _Reporter()
+        cf.pytest_terminal_summary(rep, 0, config)
+        assert rep.sep == [
+            "worker hang stack dumps (gr514873)",
+            "worker RSS alarms (gr788515)",
+        ]
+        assert rep.lines[1:] == [f"  {path.name}", *(f"    {r}" for r in readings)]
+
+        properties: dict[str, str] = {}
+        config.stash[cf.xml_key] = cast(
+            Any, SimpleNamespace(add_global_property=properties.__setitem__)
+        )
+        monkeypatch.setattr(cf, "_hang_dump_fh", None)
+        monkeypatch.setattr(cf, "_hang_dump_path", None)
+        cf.pytest_sessionfinish(cast(pytest.Session, SimpleNamespace(config=config)))
+        assert properties == {path.name: "\n".join(readings)}
 
 
 _SHIM_CONFTEST = """\
@@ -317,5 +369,7 @@ class TestDsnRedaction:
         monkeypatch.setattr(cf, "_HANG_DUMP_DIR", tmp_path)
         f = tmp_path / "hang-gw0-1.log"
         f.write_text(f"Thread 0x1:\n  dsn={_SCHEME}://u:pw123@h/d\n", encoding="utf-8")
-        cf.pytest_terminal_summary(_Reporter(), 0, cast(Any, SimpleNamespace()))
+        cf.pytest_terminal_summary(
+            _Reporter(), 0, cast(Any, SimpleNamespace(stash=pytest.Stash()))
+        )
         assert "pw123" not in f.read_text(encoding="utf-8")
