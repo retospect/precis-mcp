@@ -1,4 +1,4 @@
-"""conftest hang-stack artifacts (gr514873): unit tests plus one real run.
+"""Test conftest hang-stack artifacts and RSS reporting.
 
 pytest-timeout's thread method kills a run at its ``timeout`` — under
 ``-n auto`` the stack dump dies with the worker ("node down", no stacks).
@@ -11,7 +11,8 @@ summary — the same summary also names the per-worker RSS alarm trail
 real ``pytest`` subprocess whose conftest re-exports the real hooks with
 the dump dir and margin pointed at tmp_path, then wedges a test in a
 foreign call the thread method cannot unstick — the same failure the
-gripe hit.
+gripe hit. A separate xdist run checks that a worker's RSS alarm reaches
+the controller's JUnit XML report (gr841697).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -348,6 +350,66 @@ def test_hung_worker_writes_stack_artifact(tmp_path: Path) -> None:
     finally:
         proc.kill()
         proc.wait()
+
+
+def test_xdist_controller_writes_rss_alarm_to_junit(tmp_path: Path) -> None:
+    """The controller attaches the worker's alarm before JUnit writes the XML."""
+    (tmp_path / "conftest.py").write_text(
+        """\
+import tests.conftest as hooks
+from pathlib import Path
+
+hooks._HANG_DUMP_DIR = Path(__file__).parent
+hooks._worker_budget.rss_alarm = lambda previous: 3072.0
+pytest_configure_node = hooks.pytest_configure_node
+pytest_runtest_teardown = hooks.pytest_runtest_teardown
+pytest_sessionfinish = hooks.pytest_sessionfinish
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_probe.py").write_text(
+        'def test_probe(worker_id: str) -> None:\n    assert worker_id == "gw0"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    report = tmp_path / "junit.xml"
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")
+    }
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    env["PYTHONPATH"] = str(REPO)
+    env["PRECIS_WATCH_SEED"] = "0"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "xdist.plugin",
+            "-p",
+            "no:cacheprovider",
+            "-n1",
+            "--max-worker-restart=0",
+            "--basetemp",
+            str(tmp_path / "worker-tmp"),
+            "--junitxml",
+            str(report),
+            "test_probe.py",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    (alarm,) = tmp_path.glob("rss-*-gw0-*.log")
+    (prop,) = ET.parse(report).findall("./testsuite/properties/property")
+    assert prop.attrib == {
+        "name": alarm.name,
+        "value": "gr788515: gw0 RSS 3072 MiB after test_probe.py::test_probe",
+    }
 
 
 class TestDsnRedaction:
