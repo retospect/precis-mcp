@@ -133,11 +133,12 @@ def test_identifier_alias_ddl_can_be_reapplied(fresh_db: str) -> None:
         ref_a = row[0]
         # Multiple NULL codes coexist under the partial unique index.
         row = conn.execute(
-            "INSERT INTO refs (kind, title) VALUES ('paper', 'B') RETURNING ref_id"
+            "INSERT INTO refs (kind, title, code) "
+            "VALUES ('paper', 'B', NULL) RETURNING ref_id"
         ).fetchone()
         assert row is not None
         ref_b = row[0]
-        conn.execute("INSERT INTO refs (kind, title) VALUES ('paper', 'C')")
+        conn.execute("INSERT INTO refs (kind, title, code) VALUES ('paper', 'C', NULL)")
         conn.execute(
             "INSERT INTO ref_aliases (scheme, value, ref_id) "
             "VALUES ('doi', '10.1/a', %s)",
