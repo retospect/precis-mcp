@@ -24,11 +24,11 @@ import logging
 import re
 from typing import Any
 
-from precis.corpus_layout import host_name
 from precis.plans import outcome as _outcome
 from precis.plans.nodes import finish_mint
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
+from precis.utils.hostname import host_name
 from precis.workers.runner import BatchResult
 from precis.workers.service_config import ALL_HOSTS, ServiceConfigResolver
 

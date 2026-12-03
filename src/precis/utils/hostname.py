@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import socket
 from collections.abc import Iterable
 
 #: A Docker container booted with no ``--hostname`` gets the short (12
@@ -15,6 +17,17 @@ CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 def is_container_id_host(host: str) -> bool:
     """True when ``host`` looks like an unset Docker container ID."""
     return bool(CONTAINER_ID_RE.match(host))
+
+
+def host_name(env: dict[str, str] | None = None) -> str:
+    """This node's stable identity: ``PRECIS_HOST_NAME`` or the hostname.
+
+    The same pair ``worker_logs.host`` and ``host_heartbeat.host`` key on
+    (see ``utils.db_log_handler._resolve_host_name``), so a
+    ``pdf_locations`` row lines up with the node's other telemetry.
+    """
+    src = os.environ if env is None else env
+    return src.get("PRECIS_HOST_NAME") or socket.gethostname()
 
 
 def role_label_for_process(process: str) -> str:

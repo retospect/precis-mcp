@@ -8,7 +8,13 @@ suffixes ordered by host hash. See :func:`precis.utils.hostname.node_role_labels
 
 from __future__ import annotations
 
-from precis.utils.hostname import node_role_labels, role_label_for_process
+from precis.utils.hostname import host_name, node_role_labels, role_label_for_process
+
+
+def test_host_name_env_override() -> None:
+    assert host_name({"PRECIS_HOST_NAME": "maple"}) == "maple"
+    # falls back to the real hostname (non-empty) when unset
+    assert host_name({}) != ""
 
 
 class TestRoleLabelForProcess:

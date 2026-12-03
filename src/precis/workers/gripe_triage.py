@@ -209,9 +209,9 @@ from typing import TYPE_CHECKING, Any
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from precis.corpus_layout import host_name
 from precis.utils import dispatch_score as _dscore
 from precis.utils.env import env_float, env_int
+from precis.utils.hostname import host_name
 from precis.utils.llm.json_reply import extract_json_object
 from precis.utils.text import excerpt
 from precis.workers.runner import BatchResult

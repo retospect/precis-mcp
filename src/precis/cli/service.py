@@ -30,8 +30,8 @@ import argparse
 import sys
 
 from precis.cli._common import resolve_dsn
-from precis.corpus_layout import host_name
 from precis.store import Store
+from precis.utils.hostname import host_name
 from precis.workers.registry import SERVICES_BY_NAME
 from precis.workers.service_config import (
     ALL_HOSTS,

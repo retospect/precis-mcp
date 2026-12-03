@@ -7,19 +7,20 @@ by ``precis ingest --watch``. This convention used to be re-derived in three pla
 (``cli.watch``, ``ingest.remediate``, the web PDF resolver); they now all
 call :func:`corpus_pdf_dest` so the shard math lives once.
 
-Also home to the two environment-derived facts the corpus-presence pass
-needs and which had no pure-``precis`` home before: the ``os.pathsep``-list
-of corpus roots (:func:`corpus_roots_from_env`, mirroring
-``precis_web.config.WebConfig.corpus_dirs``) and this node's stable
-identity (:func:`host_name`, the same ``PRECIS_HOST_NAME`` / hostname pair
-``worker_logs`` + ``host_heartbeat`` key on).
+Also home to the ``os.pathsep``-list of corpus roots the corpus-presence
+pass needs (:func:`corpus_roots_from_env`, mirroring
+``precis_web.config.WebConfig.corpus_dirs``). The node identity that pass
+keys on, ``host_name``, lives in :mod:`precis.utils.hostname` and is only
+re-exported here.
 """
 
 from __future__ import annotations
 
 import os
-import socket
 from pathlib import Path
+
+# ``host_name`` moved to ``precis.utils.hostname``; re-exported for old callers.
+from precis.utils.hostname import host_name
 
 #: Default corpus root when ``PRECIS_CORPUS_DIR`` is unset — matches the
 #: ``precis ingest --watch`` fallback and ``precis_web.config._DEFAULT_CORPUS``.
@@ -111,17 +112,6 @@ def resolve_local_pdf(
             if cand.is_file():
                 return cand
     return None
-
-
-def host_name(env: dict[str, str] | None = None) -> str:
-    """This node's stable identity: ``PRECIS_HOST_NAME`` or the hostname.
-
-    The same pair ``worker_logs.host`` and ``host_heartbeat.host`` key on
-    (see ``utils.db_log_handler._resolve_host_name``), so a
-    ``pdf_locations`` row lines up with the node's other telemetry.
-    """
-    src = os.environ if env is None else env
-    return src.get("PRECIS_HOST_NAME") or socket.gethostname()
 
 
 __all__ = [

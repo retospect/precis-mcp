@@ -12,6 +12,7 @@ from precis.corpus_layout import (
     corpus_roots_from_env,
     host_name,
 )
+from precis.utils import hostname
 
 
 def test_corpus_pdf_dest_shard() -> None:
@@ -37,7 +38,7 @@ def test_corpus_roots_from_env_pathsep_and_default() -> None:
     )
 
 
-def test_host_name_env_override() -> None:
-    assert host_name({"PRECIS_HOST_NAME": "maple"}) == "maple"
-    # falls back to the real hostname (non-empty) when unset
-    assert host_name({}) != ""
+def test_host_name_reexport_is_the_utils_function() -> None:
+    # ``host_name`` lives in ``precis.utils.hostname`` (tested there); the
+    # name stays importable from here for old callers.
+    assert host_name is hostname.host_name

@@ -190,7 +190,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from precis import settings as psettings
-from precis.corpus_layout import host_name
 from precis.plans import governs as _governs
 from precis.plans import lane_breaker as _lane_breaker
 from precis.plans import lanes as _lanes
@@ -205,6 +204,7 @@ from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import dispatch_blocked_by
 from precis.todo.guards import check_ask_meta
 from precis.utils import dispatch_score as _dscore
+from precis.utils.hostname import host_name
 from precis.workers.job_types import _slice_ws
 from precis.workers.job_types.ci_watch import WORKER_PRINCIPAL as _CI_WATCH_PRINCIPAL
 from precis.workers.runner import BatchResult, inner_result_payload

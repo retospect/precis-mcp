@@ -35,8 +35,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from precis.corpus_layout import host_name
 from precis.utils import run_as
+from precis.utils.hostname import host_name
 
 log = logging.getLogger(__name__)
 

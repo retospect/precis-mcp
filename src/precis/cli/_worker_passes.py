@@ -1769,7 +1769,8 @@ def build_ref_passes(
     # refresh window (idle once every verdict is fresh). No-op when this
     # node has no corpus roots configured.
     if _register("corpus_reconcile"):
-        from precis.corpus_layout import corpus_roots_from_env, host_name
+        from precis.corpus_layout import corpus_roots_from_env
+        from precis.utils.hostname import host_name
         from precis.workers.corpus_reconcile import run_corpus_reconcile_pass
         from precis.workers.runner import BatchResult as _BatchResult
 

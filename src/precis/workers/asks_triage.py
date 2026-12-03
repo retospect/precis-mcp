@@ -156,13 +156,13 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg.errors import CheckViolation
 
-from precis.corpus_layout import host_name
 from precis.errors import BadInput, NotFound
 from precis.store.revision_context import RevisionContext, revision_context
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES, asks_view, blocker_terminal_sql, guards
 from precis.utils import handle_registry
 from precis.utils.env import env_float, env_int
+from precis.utils.hostname import host_name
 from precis.utils.llm.json_reply import extract_json_object
 from precis.utils.text import excerpt
 from precis.workers import halt_recovery

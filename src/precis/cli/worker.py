@@ -784,7 +784,7 @@ def run(args: argparse.Namespace) -> None:
         # without a redeploy. An empty table ⇒ byte-identical to the
         # env/profile defaults. A short TTL keeps the per-cycle gate a dict
         # lookup, not a query per pass per cycle.
-        from precis.corpus_layout import host_name
+        from precis.utils.hostname import host_name
 
         _svc_resolver = ServiceConfigResolver(store, host_name())
 

@@ -13,8 +13,8 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from precis.corpus_layout import host_name
 from precis.store import Store
+from precis.utils.hostname import host_name
 from precis.utils.llm.accounts import record_pool_failure, record_pool_report
 from precis.workers.runner import BatchResult
 from precis.workers.service_config import ServiceConfigResolver
