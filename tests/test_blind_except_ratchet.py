@@ -73,6 +73,7 @@ import sys
 import warnings
 from collections import Counter
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 # ``python tests/test_blind_except_ratchet.py --write`` puts ``tests/``
@@ -369,28 +370,54 @@ def _files(tree: str) -> list[Path]:
     return sorted(py + bare)
 
 
+@dataclass(frozen=True)
+class _TreeScan:
+    paths: set[str]
+    sites: list[Site]
+    counts: Counter[str]
+
+
+@cache
+def _scans(tree: str) -> _TreeScan:
+    """Cache parsed paths, sites and counts once per tree per process.
+
+    A nightly worker crashed during the extensionless coverage test, which
+    ran a full repository scan (gr829792). Scanning per tree lets it check scripts
+    alone and share that work with the full ratchet. The cached collections
+    are read-only to callers.
+    """
+    parsed: set[str] = set()
+    sites: list[Site] = []
+    counts: Counter[str] = Counter()
+    for p in _files(tree):
+        rel = str(p.relative_to(ROOT))
+        try:
+            source = read_text(p)
+        except UnicodeDecodeError:
+            continue
+        if not source:
+            continue
+        try:
+            result = scan_source(rel, source)
+        except SyntaxError:
+            continue
+        parsed.add(rel)
+        sites.extend(result.sites)
+        counts.update(result.bad)
+    return _TreeScan(parsed, sites, counts)
+
+
 def inventory() -> list[Site]:
     """Every blind-catch site, ordered highest risk first then file:line."""
-    out: list[Site] = []
-    for tree in _TREES:
-        for p in _files(tree):
-            rel = str(p.relative_to(ROOT))
-            try:
-                source = read_text(p)
-            except UnicodeDecodeError:
-                continue
-            if not source:
-                continue
-            try:
-                out.extend(scan_source(rel, source).sites)
-            except SyntaxError:
-                continue
+    out = [site for tree in _TREES for site in _scans(tree).sites]
     out.sort(key=lambda s: (RISKS.index(s.risk), s.file, s.line))
     return out
 
 
 def scan() -> dict[str, int]:
-    out: Counter[str] = Counter(f"{s.file}::{s.scope}::{s.kind}" for s in inventory())
+    out: Counter[str] = Counter()
+    for tree in _TREES:
+        out.update(_scans(tree).counts)
     return dict(sorted(out.items()))
 
 
@@ -502,11 +529,16 @@ def test_inventory_warns_by_risk() -> None:
 
 
 def test_scan_covers_extensionless_python() -> None:
-    bare = [p for p in _files("scripts") if not p.suffix]
-    assert bare, "no extensionless python script scanned under scripts/"
-    assert any(
-        k.startswith("scripts/") and "." not in Path(k.split("::")[0]).name
-        for k in scan()
+    assert "scripts" in _TREES, "ratchet scan must include scripts/"
+    bare = {str(p.relative_to(ROOT)) for p in _files("scripts") if not p.suffix}
+    assert bare, "no extensionless python script found under scripts/"
+    # Coverage, not offenders: every extensionless python script must reach
+    # the parser. Asserting a scan KEY instead would go permanently red the
+    # day the ratchet fixes the last blind catch in one of these files.
+    missing = bare - _scans("scripts").paths
+    assert not missing, (
+        "extensionless python script(s) skipped by the scan (undecodable "
+        f"or unparseable): {sorted(missing)}"
     )
 
 
