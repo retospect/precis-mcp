@@ -3409,6 +3409,92 @@ def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
     assert store.refs[42].meta.get("interrupted_build") is True
 
 
+def test_a_scope_launch_failure_parks_attempt_free_and_keeps_the_flag(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr837696: systemd-run could not start the slice scope, so the agent
+    never ran. The host's failure: the probe is forgotten, the job parks with
+    no attempt burned and the todo's ``interrupted_build`` flag is stamped."""
+    from precis.workers.job_types import _slice_limits
+
+    forgotten: list[bool] = []
+    monkeypatch.setattr(_slice_limits, "forget_probe", lambda: forgotten.append(True))
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    handle["slice_scope"] = "precis-slice-td42-j900-a.scope"
+    seams["alive"] = False
+    _finish(handle, 1, "Failed to connect to user scope bus via local transport\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is False  # parked, the job stays running
+    assert forgotten == [True]
+    assert "not_before" in handle and "pid" not in handle
+    assert pctx.meta_set.get("interrupted_build") is True
+    assert "attempt:1" not in store.tag_strings(42)
+    assert pctx.status is None and seams["lands"] == []
+
+
+def test_a_scope_launch_failure_past_the_park_cap_fails_and_keeps_the_flag(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past OUTAGE_PARK_CAP the scope failure counts as a failed attempt, and
+    (the push being EMPTY) the retry flag still stands for the next dispatch."""
+    from precis.workers.job_types import _slice_limits
+
+    monkeypatch.setattr(_slice_limits, "forget_probe", lambda: None)
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    handle["slice_scope"] = "precis-slice-td42-j900-a.scope"
+    handle["outage_parks"] = run_slice.OUTAGE_PARK_CAP
+    seams["alive"] = False
+    seams["pushed"] = _pushed(_slice_ws.EMPTY)
+    _finish(handle, 1, "Failed to start transient scope unit: boom\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert any("slice scope failed to start again" in t for _, t in pctx.chunks)
+    assert store.refs[42].meta.get("interrupted_build") is True
+
+
+def test_an_error_session_with_no_commit_and_no_outage_retries_free_of_handoff(
+    seams: dict[str, Any],
+) -> None:
+    """gr837696: ``interrupted`` is wider than a lane outage — an ``is_error``
+    session whose text matches no outage still counts when it made no commit
+    (push EMPTY): the run fails, the flag is stamped, and its error text is
+    no handoff that could supersede the brief."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    seams["pushed"] = _pushed(_slice_ws.EMPTY)
+    pctx = _poll_with(
+        store, seams, ctx, handle, code=1, result="the widget exploded", is_error=True
+    )
+    assert pctx.status == "failed"
+    assert not any(c.startswith("handoff:") for c in store.comments(42))
+    assert store.refs[42].meta.get("interrupted_build") is True
+    assert pctx.meta_set["push"]["state"] == _slice_ws.EMPTY
+    assert seams["lands"] == []
+
+
+def test_an_error_session_that_pushed_work_is_not_flagged_interrupted(
+    seams: dict[str, Any],
+) -> None:
+    """The EMPTY gate is what bounds ``interrupted``: the same error session
+    that left commits behind does not stamp ``interrupted_build``."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    seams["ahead"] = "abc1234 fix(x): y (td42)\n"
+    seams["pushed"] = _pushed(sha="d" * 40, by="worker")
+    pctx = _poll_with(
+        store, seams, ctx, handle, code=1, result="the widget exploded", is_error=True
+    )
+    assert pctx.status == "failed"
+    assert store.refs[42].meta.get("interrupted_build") is None
+
+
 def test_the_bookkeeping_after_a_launch_never_loses_the_handle(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
