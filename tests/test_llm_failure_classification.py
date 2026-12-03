@@ -316,6 +316,9 @@ def _flaky_client(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> list[
             return out
 
     monkeypatch.setattr(summ, "LlmClient", FakeClient)
+    # Explicit URLs bypass the built-in endpoint cooldown so these tests
+    # exercise retry policy independently of served-endpoint health.
+    monkeypatch.setenv("PRECIS_SUMMARIZE_LLM_URL", "http://127.0.0.1:11444/v1")
     monkeypatch.delenv("PRECIS_LLM_RETRY_ATTEMPTS", raising=False)
     return calls
 
