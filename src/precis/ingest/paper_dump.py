@@ -138,6 +138,9 @@ REF_COLUMNS: tuple[str, ...] = (
     "trust_origin",
     "trust_confidence",
     "trust_write_version",
+    # gr833858: the ref's unique short code (NULL until assigned), part of
+    # its identity like handle, so a restore puts it back.
+    "code",
 )
 
 CHUNK_COLUMNS: tuple[str, ...] = (
