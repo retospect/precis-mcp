@@ -80,18 +80,15 @@ def test_crossing_cuts_are_an_error_with_a_recut_that_composes() -> None:
 
 
 @pytest.mark.parametrize("d1", range(6))
+@pytest.mark.parametrize("kind, ring", [("pentagon", 5), ("heptagon", 7)])
+@pytest.mark.parametrize("d2", range(6))
 @pytest.mark.nightly(
     reason="36 s at run 42354225792 (me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
 )
-def test_no_pair_is_silently_wrong(d1: int) -> None:
+def test_no_pair_is_silently_wrong(d1: int, kind: str, ring: int, d2: int) -> None:
     """Every pair either builds exactly its rings or carries an ERROR."""
-    for kind, ring in (("pentagon", 5), ("heptagon", 7)):
-        for d2 in range(6):
-            net = _net(
-                f"s: sheet(20,20) + heptagon@(10,10,A):{d1} + {kind}@(6,10,A):{d2}"
-            )
-            ok = _defect_rings(net) == Counter([7, ring])
-            assert ok or net.report.errors(), (d1, kind, d2)
+    net = _net(f"s: sheet(20,20) + heptagon@(10,10,A):{d1} + {kind}@(6,10,A):{d2}")
+    assert _defect_rings(net) == Counter([7, ring]) or net.report.errors()
 
 
 def test_lone_defect_that_cannot_cut_is_an_error_not_dropped() -> None:
