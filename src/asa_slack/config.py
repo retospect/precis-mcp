@@ -120,7 +120,9 @@ class Config:
                         raise ValueError(
                             "slack-users.yaml must map Slack IDs to account abbreviations."
                         )
-                    data.setdefault("slack", {})["user_accounts"] = accounts
+                    # A bare ``slack:`` key parses as None; setdefault would return it.
+                    data["slack"] = data.get("slack") or {}
+                    data["slack"]["user_accounts"] = accounts
                 break
 
         # config.yaml's DSN wins over an inherited PRECIS_DATABASE_URL: a stale

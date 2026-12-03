@@ -121,3 +121,10 @@ def test_loads_operator_account_mapping(tmp_path: Path) -> None:
     config.write_text("slack: {}\n", encoding="utf-8")
     (tmp_path / "slack-users.yaml").write_text('"T1:U1": "rk"\n', encoding="utf-8")
     assert Config.load(str(config)).slack.user_accounts == {"T1:U1": "rk"}
+
+
+def test_account_mapping_merges_into_bare_slack_key(tmp_path: Path) -> None:
+    config = tmp_path / "slack.yaml"
+    config.write_text("slack:\n", encoding="utf-8")
+    (tmp_path / "slack-users.yaml").write_text('"T1:U1": "rk"\n', encoding="utf-8")
+    assert Config.load(str(config)).slack.user_accounts == {"T1:U1": "rk"}
