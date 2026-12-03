@@ -54,7 +54,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC
 from typing import Any, ClassVar
@@ -5498,6 +5498,14 @@ class DraftHandler(Handler):
                 )
             }
 
+        def named_each(texts: Iterable[str]) -> set[tuple[int, int | None]]:
+            # Per chunk: a dangling ``[`` in one chunk must not turn a
+            # bare handle in the next into a link label.
+            found: set[tuple[int, int | None]] = set()
+            for text in texts:
+                found |= named(text)
+            return found
+
         candidates: dict[int | None, list[Link]] = {}
         for link in kept:
             source_id = link.src_chunk_id
@@ -5505,7 +5513,7 @@ class DraftHandler(Handler):
                 candidates.setdefault(source_id, []).append(link)
         if not candidates:
             return ""
-        replacement_text = "\n\n".join(current_text.values())
+        replacement_names = named_each(current_text.values())
         dropped: list[tuple[int | None, Link]] = []
         for source_id, links in candidates.items():
             if source_id is None:
@@ -5513,14 +5521,16 @@ class DraftHandler(Handler):
                 # lookups; then per chunk, since Markdown syntax must not
                 # span a chunk boundary.
                 wanted = {(link.dst_ref_id, link.dst_ord) for link in links}
-                lost = named("\n\n".join(previous_text.values())) & wanted
+                lost = named_each(previous_text.values()) & wanted
                 for text in live_text.values():
                     if not lost:
                         break
                     lost -= named(text)
             else:
-                lost = named(previous_text[source_id]) - named(
-                    current_text.get(source_id, replacement_text)
+                lost = named(previous_text[source_id]) - (
+                    named(current_text[source_id])
+                    if source_id in current_text
+                    else replacement_names
                 )
             dropped.extend(
                 (source_id, link)

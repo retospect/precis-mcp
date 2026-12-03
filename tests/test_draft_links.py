@@ -1133,3 +1133,34 @@ def test_ref_level_hint_ignores_markdown_spanning_chunks(
     receipt = draft.edit(id=p2, text="no mention [").body
     # the surviving bare mention in the later chunk keeps the edge's reason
     assert f"link(kind='draft', id={draft_id!r}," not in receipt
+
+
+def test_kept_mention_notice_parses_old_chunks_individually(
+    draft: DraftHandler, hub: Hub
+) -> None:
+    """gr837620: a dangling ``[`` in one old chunk must not turn a bare
+    handle in the next into a web link label and hide the removal hint."""
+    a, b, p1, p2 = _two_para_draft(draft, hub)
+    store = hub.live_store
+    ref = store.get_ref(kind="draft", id="nt")
+    assert ref is not None
+    store.add_link(
+        src_ref_id=ref.id,
+        dst_ref_id=b,
+        relation="related-to",
+        meta={"auto": "mention"},
+    )
+    kept = [
+        link
+        for link in store.links_for(ref.id, direction="out", relation="related-to")
+        if link.dst_ref_id == b and link.src_chunk_id is None
+    ]
+    me_b = handle_registry.format_handle("memory", b)
+    notice = draft._kept_mention_notice(
+        ref.id,
+        kept,
+        {1: "a dangling [ bracket", 2: f"see {me_b} here](https://example.com)"},
+        {1: "a dangling [ bracket", 2: "nothing here"},
+        {1: "a dangling [ bracket", 2: "nothing here"},
+    )
+    assert f"came from a mention you just removed: {me_b}" in notice
