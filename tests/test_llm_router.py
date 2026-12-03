@@ -1708,7 +1708,7 @@ def test_claude_p_tier_timeout_table_is_total() -> None:
 
 
 def test_dispatch_local(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Patch the lazily-imported LlmClient so no proxy is hit.
+    # Patch the lazily-imported LlmClient so no server is hit.
     import precis.workers.llm_summarize as summ
 
     seen: dict[str, object] = {}
@@ -1723,13 +1723,14 @@ def test_dispatch_local(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(summ, "LlmClient", FakeClient)
     monkeypatch.delenv("PRECIS_SUMMARIZE_MODEL", raising=False)
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
 
     out = route(LlmRequest(tier=Tier.SMALL, prompt="summarize me"))
 
     assert out.text == "local gloss"
     assert out.cost_usd is None
-    assert out.model == "summarizer"
-    assert seen["model"] == "summarizer"  # resolved tier model overrides config
+    assert out.model == "glm-4.7-flash"
+    assert seen["model"] == "glm-4.7-flash"
     assert seen["messages"] == [{"role": "user", "content": "summarize me"}]
 
 
@@ -1965,10 +1966,13 @@ def test_dispatch_local_routes_to_served_endpoint(
     assert out.model == "qwen3-next-80b-a3b-q4_k_m"
 
 
-def test_dispatch_local_slot_without_endpoint_keeps_proxy(
+@pytest.mark.parametrize(("platform", "port"), [("darwin", 11445), ("linux", 11444)])
+def test_dispatch_local_slot_without_endpoint_uses_llama_swap(
     monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    port: int,
 ) -> None:
-    """A reserved slot with NO endpoint leaves URL + model at today's defaults."""
+    """A capacity-only slot lets the default alias reach llama-swap."""
     import precis.workers.llm_summarize as summ
     from precis.utils.llm import local_serving as ls
 
@@ -1980,6 +1984,7 @@ def test_dispatch_local_slot_without_endpoint_keeps_proxy(
         ),
     )
     monkeypatch.setattr(ls, "release", lambda slot: None)
+    monkeypatch.setattr(router.sys, "platform", platform)
 
     seen: dict[str, object] = {}
 
@@ -1997,8 +2002,8 @@ def test_dispatch_local_slot_without_endpoint_keeps_proxy(
 
     route(LlmRequest(tier=Tier.SMALL, prompt="hi"))
 
-    assert seen["url"] == "http://127.0.0.1:4000/v1"  # litellm proxy default
-    assert seen["model"] == "summarizer"
+    assert seen["url"] == f"http://127.0.0.1:{port}/v1"
+    assert seen["model"] == "glm-4.7-flash"
 
 
 def test_dispatch_acquires_slot_under_chain_rung_model_not_tier_alias(
@@ -2671,6 +2676,7 @@ def test_dispatch_client_routes_through_dispatch(
     monkeypatch.setattr(summ, "LlmClient", FakeClient)
     monkeypatch.delenv("PRECIS_SUMMARIZE_MODEL", raising=False)
     monkeypatch.delenv("PRECIS_SUMMARIZE_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
 
     client = DispatchClient(
         tier=Tier.SMALL, model="summarizer", max_tokens=2000, source="glossary"
@@ -2680,7 +2686,7 @@ def test_dispatch_client_routes_through_dispatch(
 
     assert out.text == "gloss out"
     assert out.total_tokens == 99  # accounting preserved through route
-    assert seen["model"] == "summarizer"
+    assert seen["model"] == "glm-4.7-flash"
     assert seen["max_tokens"] == 2000
     assert seen["messages"] == msgs
 
@@ -4016,10 +4022,10 @@ def test_dispatch_local_small_remap_env_override(
     assert seen["model"] == "some/other-small"
 
 
-def test_dispatch_local_small_preserves_alias(
+def test_dispatch_local_small_preserves_alias_with_url_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The local completion adapter forwards the summarizer alias."""
+    """An explicitly configured proxy receives the original alias."""
     import precis.workers.llm_summarize as summ
 
     seen: dict[str, object] = {}
@@ -4027,16 +4033,19 @@ def test_dispatch_local_small_preserves_alias(
     class FakeClient:
         def __init__(self, config: object) -> None:
             seen["model"] = getattr(config, "model", None)
+            seen["url"] = getattr(config, "url", None)
 
         def complete(self, messages: list[dict[str, str]]) -> _FakeOpenAI:
             return _FakeOpenAI(text="local gloss", total_tokens=3)
 
     monkeypatch.setattr(summ, "LlmClient", FakeClient)
     monkeypatch.delenv("PRECIS_LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("PRECIS_SUMMARIZE_LLM_URL", "http://localhost:9000/v1")
 
     out = route(LlmRequest(tier=Tier.SMALL, prompt="x", model="summarizer"))
 
     assert seen["model"] == "summarizer"
+    assert seen["url"] == "http://localhost:9000/v1"
     assert out.model == "summarizer"
 
 
@@ -4057,10 +4066,40 @@ def test_dispatch_local_small_stays_local_with_hosted_endpoint_configured(
 
     monkeypatch.setattr(summ, "LlmClient", FakeClient)
     monkeypatch.setenv("PRECIS_LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
 
     route(LlmRequest(tier=Tier.SMALL, prompt="x", model="summarizer"))
 
-    assert seen["model"] == "summarizer"
+    assert seen["model"] == "glm-4.7-flash"
+
+
+def test_default_summarizer_endpoint_cools_down_after_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import precis.workers.llm_summarize as summ
+    from precis.utils.llm import local_serving
+
+    monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
+    monkeypatch.setattr(local_serving, "_endpoint_marks", {})
+    monkeypatch.setattr(local_serving, "acquire", lambda model: None)
+    monkeypatch.setattr(local_serving, "served_locally", lambda model: False)
+    monkeypatch.setattr(
+        router, "resolve_chain", lambda *a, **kw: [Rung(Transport.LOCAL)]
+    )
+    complete = Mock(side_effect=ConnectionRefusedError("Connection refused"))
+    monkeypatch.setattr(
+        summ, "LlmClient", lambda config: SimpleNamespace(complete=complete)
+    )
+    req = LlmRequest(tier=Tier.SMALL, model="summarizer", prompt="classify this")
+
+    assert route(req).paused
+    paused = route(req)
+    assert paused.paused and paused.local_endpoint_skipped and paused.retry_at
+    assert paused.reason_class == "transport"
+    complete.assert_called_once()
+
+    chain = [Rung(Transport.LOCAL), Rung(Transport.OPENAI_COMPAT, model="hosted")]
+    assert router._skip_unserved_local_rung(chain, "summarizer") == chain
 
 
 def test_dispatch_served_by_slot_is_never_remapped(
@@ -5114,7 +5153,7 @@ def test_skip_unserved_local_rung_drops_unserved_local_rung_0(
     )
     monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
     chain = [
-        Rung(Transport.LOCAL, model="summarizer", label="primary"),
+        Rung(Transport.LOCAL, model="unserved", label="primary"),
         Rung(Transport.CLAUDE_P, label="claude-fallback"),
     ]
 
@@ -5132,7 +5171,7 @@ def test_skip_unserved_local_rung_kept_when_served_locally(
     )
     monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
     chain = [
-        Rung(Transport.LOCAL, model="summarizer", label="primary"),
+        Rung(Transport.LOCAL, model="served", label="primary"),
         Rung(Transport.CLAUDE_P, label="claude-fallback"),
     ]
 
@@ -5149,7 +5188,7 @@ def test_skip_unserved_local_rung_kept_when_operator_url_override_set(
     )
     monkeypatch.setenv("PRECIS_SUMMARIZE_LLM_URL", "http://10.0.0.5:8080/v1")
     chain = [
-        Rung(Transport.LOCAL, model="summarizer", label="primary"),
+        Rung(Transport.LOCAL, model="unserved", label="primary"),
         Rung(Transport.CLAUDE_P, label="claude-fallback"),
     ]
 
@@ -6687,7 +6726,7 @@ def test_unserved_local_rung_skip_records_routed_local_landed_cloud(
     monkeypatch.setattr(
         "precis.utils.llm.live_config.chain_override",
         lambda _tier: [
-            {"placement": "local", "model": "summarizer", "transport": "local"},
+            {"placement": "local", "model": "unserved", "transport": "local"},
             {"placement": "cloud", "model": "claude-haiku", "transport": "claude_p"},
         ],
     )

@@ -64,8 +64,8 @@ Resolution, per dispatch (in order)
    environment default and compiled fallback. The model and tool requirement
    select the default transport together so each tier can switch providers
    independently. Native Claude IDs and CLI aliases use the Claude wire.
-   Local aliases and advertised models can use local completion, and other
-   models use the OpenAI-compatible adapters.
+   The ``summarizer`` alias defaults to llama-swap GLM with endpoint cooldown.
+   Advertised models can use local completion. Other models use OpenAI adapters.
 3. **Chain** — ``router.resolve_chain``: an operator ``llm.chain.<tier>``
    override is read *regardless of* ``PRECIS_LLM_FAILOVER``; with none, a
    single primary rung (``select_transport``), or — flag on — the built-in
@@ -107,9 +107,8 @@ after expiry and a dead-wire failure renews the cooldown. Saturation or outage c
 logged as ``cloud``. Local-pinned calls pause, using the endpoint cooldown
 as the transport retry horizon during an outage.
 
-Before an OSS tool loop with an agentlog can write, the router records the
-resolved dispatch model as ``meta.model_actual``. Revision stamps are
-captured during tool execution, so run-end metadata arrives too late.
+The router records ``meta.model_actual`` before OSS tool execution so
+revision stamps capture the dispatch model.
 
 Route-log placement: ``llm_call_log.placement`` is the rung that ran
 (landed; the dollar caps exclude ``local``); ``placement_routed`` (0179) is

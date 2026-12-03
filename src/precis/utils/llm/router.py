@@ -62,6 +62,7 @@ import math
 import os
 import random
 import re
+import sys
 import threading
 import time
 import uuid
@@ -3199,8 +3200,8 @@ def _skip_unserved_local_rung(chain: list[Rung], model: str) -> list[Rung]:
     host, returning the tail so :func:`route` advances straight to the
     fallback instead of dispatching a guaranteed ``ECONNREFUSED``.
 
-    A ``Transport.LOCAL`` rung 0 routes through ``_dispatch_local`` → the
-    ``PRECIS_SUMMARIZE_LLM_URL`` default loopback url *unless* a reserved
+    An ordinary ``Transport.LOCAL`` rung 0 routes through ``_dispatch_local`` → the
+    legacy default loopback URL *unless* a reserved
     ``served_by`` slot pins a real llama-swap endpoint. On a host that
     doesn't serve the model, no slot is reserved, so the call hits the dead
     default and fails over on every call. Detect that up front and prune.
@@ -3213,6 +3214,7 @@ def _skip_unserved_local_rung(chain: list[Rung], model: str) -> list[Rung]:
       * rung 0 isn't ``Transport.LOCAL``;
       * ``PRECIS_SUMMARIZE_LLM_URL`` is set (points the loopback at a real
         endpoint);
+      * the ``summarizer`` alias has a built-in llama-swap endpoint;
       * the model *is* served on this host (its reserved slot pins a live
         endpoint, so the rung works).
     """
@@ -3226,7 +3228,7 @@ def _skip_unserved_local_rung(chain: list[Rung], model: str) -> list[Rung]:
     from precis.utils.llm import local_serving as _local
 
     served_model = rung0.model or model
-    if _local.served_locally(served_model):
+    if served_model == "summarizer" or _local.served_locally(served_model):
         return chain
     log.debug(
         "llm-failover: skipping unserved local rung 0 (model=%s) — not served on "
@@ -5917,9 +5919,8 @@ class DispatchClient:
     (``.text`` + ``.total_tokens``), but every call gains the budget breaker
     gate, the ``served_by``/``claude_agent`` reroute, and the route-log.
 
-    **Local tier** (default ``SMALL``): with no ``served_by`` slot the model
-    resolves to the ``summarizer`` alias on the default proxy URL,
-    byte-identical to the raw client.
+    **Local tier** (default ``SMALL``): the ``summarizer`` alias reaches
+    llama-swap when there is no slot endpoint or explicit URL override.
 
     **Cloud tiers** (``FRONTIER``/``BIG``): ``messages`` splits into a
     ``system_prompt`` (joined ``system``-role turns) and a ``prompt``
@@ -6490,23 +6491,27 @@ def _dispatch_local(req: LlmRequest, model: str) -> LlmResult:
     (gr622031) with ``served_by`` slot acquisition: a dead-wire failure
     marks that endpoint down so dispatch skips it for the cooldown and
     ``acquire`` stops reserving on it; after the cooldown one call checks
-    recovery while concurrent calls skip. The mark keys on
-    ``req.local_url`` only — a ``None`` endpoint (the env-configured
-    default loopback) never marks, so the SMALL lane's in-process retry
-    keeps dialing through answered transport failures (a 5xx or a socket
-    timeout) instead of being short-circuited by a mark its own previous
-    attempt wrote. ``_dispatch_openai_tools`` keys the same way.
+    recovery while concurrent calls skip. The built-in llama-swap route
+    uses the same cooldown. An explicit environment URL retains the
+    existing in-process retry behavior.
     """
     from dataclasses import replace
 
     from precis.workers.llm_summarize import LlmClient, LlmConfig
 
     cfg = replace(LlmConfig.from_env(), model=model, enabled=True)
-    # A local-serving slot may pin a direct endpoint (llama-swap) — route
-    # there instead of the default loopback URL. Mirrors the per-call url
-    # override the openai_compat path already uses.
-    if req.local_url:
-        cfg = replace(cfg, url=req.local_url)
+    endpoint = req.local_url
+    if (
+        endpoint is None
+        and model == "summarizer"
+        and not os.environ.get("PRECIS_SUMMARIZE_LLM_URL")
+    ):
+        # Match the loopback listeners in deploy/playbooks/04-llamacpp.yml.
+        port = 11445 if sys.platform == "darwin" else 11444
+        endpoint = f"http://127.0.0.1:{port}/v1"
+        model = "glm-4.7-flash"
+    if endpoint:
+        cfg = replace(cfg, url=endpoint, model=model)
     # A caller-pinned completion cap (paper_glossary=2000, …) wins over the
     # env default so a migrated direct-`LlmClient` pass keeps its budget.
     if req.max_tokens is not None:
@@ -6533,7 +6538,7 @@ def _dispatch_local(req: LlmRequest, model: str) -> LlmResult:
     messages = messages or [{"role": "user", "content": req.prompt}]
     from precis.utils.llm import local_serving as _local
 
-    skip_for, _claimed = _local.endpoint_probe(req.local_url)
+    skip_for, _claimed = _local.endpoint_probe(endpoint)
     if skip_for > 0:
         return LlmResult(
             text="",
@@ -6575,7 +6580,7 @@ def _dispatch_local(req: LlmRequest, model: str) -> LlmResult:
         )
     else:
         out = result_from_openai(res, model=model, tier=req.tier)
-    _note_endpoint_result(req.local_url, out)
+    _note_endpoint_result(endpoint, out)
     return out
 
 
