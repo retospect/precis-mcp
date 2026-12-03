@@ -38,6 +38,8 @@ fixes.
 ## Log something annoying I noticed in passing
 ## Drop a complaint about precis behaviour
 
+Follow [[precis-notation-canon]] §“Dates and source lines” when writing a gripe.
+
 ```python
 put(kind="gripe", text="paper lookup hides near matches",
     body="Command: get(kind='paper', id='near-match-slug')\n"

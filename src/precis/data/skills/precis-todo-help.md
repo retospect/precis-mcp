@@ -24,6 +24,8 @@ Todos are work items in the store. The canonical address is the
 ## Add a new task to my queue
 ## How do I file something I need to do?
 
+Follow [[precis-notation-canon]] §“Dates and source lines” when writing todo prose.
+
 ```python
 put(kind="todo", text="Review section 3 of abazari2024design.")
 put(kind="todo", text="Draft the abstract.", args={"prio": 3})

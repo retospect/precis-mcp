@@ -31,6 +31,9 @@ notes, decisions, ideas, open questions, distilled summaries.
 Categorise with open tags (`topic:`, `project:`, `confidence-*`)
 and bare flags (`pinned`, `wip`). There is no enforced sub-kind.
 
+For prose dates and attribution, follow [[precis-notation-canon]] §“Dates and
+source lines”.
+
 Tags are labels without whitespace. A `user:` tag takes a handle or slug,
 never the displayed `Name (<@ID>, human)` / `Name (<@ID>, bot)` string.
 Keep that display string in the body. Use the same label for write and read:

@@ -74,6 +74,13 @@ to `−` U+2212, **not** to ASCII `-`); digit grouping (`4,600` vs `4600`).
 | percent / degrees | `50%`, `85°` unspaced; `300 K`, `25 °C` spaced. |
 | temperature scale | **keep the scale the authors used** — never convert °C to K (carve-out 2). `°K` is banned outright (abolished 1967); a bare `C` after a number becomes `°C`, since `450C` is ambiguous between Celsius, coulombs and carbon. |
 
+## Dates and source lines
+
+Dates: use ISO, YYYY-MM-DD (e.g. 2026-12-03); timestamps stay ISO with Z.
+Apply this to authored prose and skills. Keep source lines terse, for example
+`Source: rs, voice, 2026-10-20`. Normalize older dates when editing the
+surrounding prose.
+
 ## ASCII → UTF-8 fallback
 
 **Letter sub/superscripts stay ASCII.** `K_d`, `E_g`, `ΔG_aq`, `R_Q`, `2^N`
