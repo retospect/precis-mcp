@@ -81,7 +81,13 @@ def test_identifier_alias_ddl_can_be_reapplied(fresh_db: str) -> None:
     # refs.code column, both indexes, and the CHECK/unique/FK constraints
     # all still bite after the second run.
     Migrator(fresh_db, MIGRATIONS_DIR).apply_all()
-    migration = MIGRATIONS_DIR / "0384_identifier_aliases.sql"
+    migrations = list(
+        MIGRATIONS_DIR.glob("[0-9][0-9][0-9][0-9]_identifier_aliases.sql")
+    )
+    assert len(migrations) == 1, (
+        f"Expected one identifier aliases migration, found {migrations}"
+    )
+    (migration,) = migrations
     with psycopg.connect(fresh_db, autocommit=True) as conn:
         conn.execute(migration.read_text(encoding="utf-8"))
 
