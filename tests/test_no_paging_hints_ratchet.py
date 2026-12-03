@@ -20,9 +20,12 @@ _SRC = Path(__file__).resolve().parent.parent / "src" / "precis"
 _BANNED = ("page=N", "more(cursor")
 
 
-def _docstring_nodes(tree: ast.AST) -> set[int]:
-    ids: set[int] = set()
-    for node in ast.walk(tree):
+def _paging_hint_lines(source: str) -> list[int]:
+    # Keep one file's tree live at a time and identify docstrings as their
+    # enclosing scopes come up in ast.walk, before visiting their constants.
+    docstrings: set[ast.Constant] = set()
+    lines: list[int] = []
+    for node in ast.walk(ast.parse(source)):
         if isinstance(
             node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
         ):
@@ -32,23 +35,23 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
                 and isinstance(body[0], ast.Expr)
                 and isinstance(body[0].value, ast.Constant)
             ):
-                ids.add(id(body[0].value))
-    return ids
+                docstrings.add(body[0].value)
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node not in docstrings
+            and any(marker in node.value for marker in _BANNED)
+        ):
+            lines.append(node.lineno)
+    return lines
 
 
 def test_no_paging_strings_in_emitted_python() -> None:
-    offenders: list[str] = []
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        docs = _docstring_nodes(tree)
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) not in docs
-                and any(b in node.value for b in _BANNED)
-            ):
-                offenders.append(f"{path.relative_to(_SRC)}:{node.lineno}")
+    offenders = [
+        f"{path.relative_to(_SRC)}:{line}"
+        for path in sorted(_SRC.rglob("*.py"))
+        for line in _paging_hint_lines(path.read_text(encoding="utf-8"))
+    ]
     assert not offenders, offenders
 
 
