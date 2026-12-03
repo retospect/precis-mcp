@@ -24,6 +24,7 @@ from precis.acting_user import (
     ENV_VAR,
     actor_for,
     install_from_env,
+    resolve_from_env,
 )
 from precis.runtime import PrecisRuntime
 from precis.store import Store
@@ -166,6 +167,29 @@ def test_enclosing_context_still_wins_over_process_actor(
 def test_storeless_server_stays_agent() -> None:
     assert install_from_env(None, transport="stdio", environ={ENV_VAR: "rs"}) is None
     assert process_actor() is None
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected_actor"),
+    [
+        pytest.param(
+            {ENV_VAR: "rs", BRIDGE_READ_KINDS_ENV: "paper,skill"},
+            None,
+            id="bridge",
+        ),
+        pytest.param({ENV_VAR: "rs"}, "user:rs", id="non-bridge"),
+    ],
+)
+def test_resolve_from_env_disabled_account(
+    environ: dict[str, str], expected_actor: str | None
+) -> None:
+    store = Mock(spec=Store)
+    store.get_web_user_by_abbrev.return_value = SimpleNamespace(
+        abbrev="rs", disabled_at=datetime(2026, 1, 1, tzinfo=UTC)
+    )
+
+    assert resolve_from_env(store, environ=environ) == expected_actor
+    store.get_web_user_by_abbrev.assert_called_once_with("rs")
 
 
 @_NEEDS_SIGHUP
