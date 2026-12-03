@@ -55,7 +55,24 @@ def test_backfill_preserves_notes_and_generated_cards_without_removing_sources(
             encoding="utf-8"
         )
         assert len(conn.execute(statement).fetchall()) == 4
+        assert conn.execute(
+            "SELECT DISTINCT title FROM refs WHERE kind = 'derived'"
+        ).fetchall() == [("Public paper",)]
+        conn.execute(
+            "UPDATE refs SET title = 'card gen abstract' WHERE handle = 'negative-order-504'"
+        )
+        conn.execute(
+            "UPDATE refs SET title = 'Edited glossary' WHERE handle = 'negative-order-505'"
+        )
         assert conn.execute(statement).fetchall() == []
+        assert conn.execute(
+            "SELECT handle, title FROM refs WHERE kind IN ('note', 'derived') ORDER BY handle"
+        ).fetchall() == [
+            ("negative-order-501", "Paper note"),
+            ("negative-order-504", "Public paper"),
+            ("negative-order-505", "Edited glossary"),
+            ("negative-order-506", "Public paper"),
+        ]
         rows = conn.execute(
             """
             SELECT r.kind, r.meta->>'text' AS body,

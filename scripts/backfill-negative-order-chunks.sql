@@ -6,7 +6,7 @@
 -- indexing. They use the source chunk ID as a deterministic staging key.
 WITH candidates AS (
     SELECT c.chunk_id, c.ref_id, c.chunk_kind, c.ord, c.text, c.meta,
-           c.set_by, c.created_at, c.retired_at, r.owner_login,
+           c.set_by, c.created_at, c.retired_at, r.owner_login, r.title AS source_title,
            CASE WHEN c.chunk_kind = 'paper_note' THEN 'note'
                 ELSE 'derived' END AS destination_kind
     FROM chunks c
@@ -19,11 +19,23 @@ WITH candidates AS (
           WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
             AND starts_with(t.value, 'user_secret:')
       )
+), retitled AS (
+    -- Repair legacy placeholders on rerun while preserving edited titles.
+    UPDATE refs AS derived
+    SET title = c.source_title
+    FROM candidates c
+    WHERE c.destination_kind = 'derived'
+      AND derived.kind = c.destination_kind
+      AND derived.handle = 'negative-order-' || c.chunk_id
+      AND derived.meta->'source_chunk_id' = to_jsonb(c.chunk_id)
+      AND derived.meta->'source_ref_id' = to_jsonb(c.ref_id)
+      AND derived.title = replace(c.chunk_kind, '_', ' ')
+      AND derived.title <> c.source_title
 ), staged AS (
     INSERT INTO refs (kind, handle, title, set_by, created_at, retired_at, owner_login, meta)
     SELECT destination_kind, 'negative-order-' || chunk_id,
            CASE WHEN destination_kind = 'note' THEN 'Paper note'
-                ELSE replace(chunk_kind, '_', ' ') END,
+                ELSE source_title END,
            set_by, created_at, retired_at, owner_login,
            jsonb_build_object(
                'source_ref_id', ref_id, 'source_chunk_id', chunk_id,
