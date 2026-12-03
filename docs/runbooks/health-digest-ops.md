@@ -87,7 +87,10 @@ In production it fires once an hour, wherever the cadence lease lands.
    `worker_logs` — a new pass needs **zero** edits here.
 4. **Condition registry** (`workers/conditions.py`, spine Layer 2) —
    declarative probe rows under group `condition`: `pass-dead-on-host`
-   (a handler silent past budget on ONE live host — per-`(host, process,
+   (a handler silent past budget on ONE live host — a scheduler outcome
+   row on any host, or a fresh `scheduler_leases` claim for a model-free
+   cadence, shows it relocated; a spending cadence's claim does not count,
+   since it advances before the daily-ceiling skip — per-`(host, process,
    handler)`, the resolution source 3 deliberately lacks; exact because
    every registered pass logs a `worker_logs` row every cycle),
    `rescue-pass-cadence` (fleet-wide SLO on sweeper/nursery/

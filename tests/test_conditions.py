@@ -217,12 +217,14 @@ def test_pass_dead_quiet_when_handler_recent(
     ("handler", "min_rows", "last_age_s", "logger", "fires"),
     [
         ("gripe_autoclose", 5, 60, "precis.workers.scheduler", False),
+        ("run_quality", 5, 60, "precis.workers.scheduler", False),
+        ("transcript_audit", 5, 60, "precis.workers.scheduler", False),
         ("lane_health", 150, 6 * 3600, "precis.workers.scheduler", False),
         ("lane_health", 5, 6 * 3600, "precis.workers.scheduler", True),
         ("lane_health", 5, 60, "precis.workers.runner", True),
         ("fetch_oa", 5, 60, "precis.workers.scheduler", True),
     ],
-    ids=["fast", "slow", "over-budget", "non-cadence-row", "host-local"],
+    ids=["fast", "rq", "ta", "slow", "over-budget", "non-cadence-row", "host-local"],
 )
 def test_pass_dead_follows_scheduler_outcomes_across_hosts(
     store: Store,
@@ -259,6 +261,69 @@ def test_pass_dead_follows_scheduler_outcomes_across_hosts(
     finally:
         with store.pool.connection() as conn:
             conn.execute("DELETE FROM worker_logs WHERE host = %s", (remote,))
+            conn.commit()
+
+
+@pytest.mark.parametrize(
+    ("handler", "suppressed"),
+    [("run_quality", True), ("idea_feed", False)],
+    ids=["model-free", "spending"],
+)
+def test_pass_dead_follows_lease_clock_when_outcome_row_missing(
+    store: Store, monkeypatch: pytest.MonkeyPatch, handler: str, suppressed: bool
+) -> None:
+    """gr834849: a relocated cadence stays live fleet-wide even when its
+    outcome rows never reach ``worker_logs`` (demoted flush, or an older
+    emitter without the liveness payload). ``scheduler_leases`` is stamped
+    synchronously by the won claim, so it proves the cadence relocated
+    rather than died."""
+    monkeypatch.setenv("PRECIS_COND_PASS_DEAD_BUDGET_S", "3600")
+    monkeypatch.setenv("PRECIS_COND_PASS_DEAD_MIN_ROWS", "5")
+    key = f"pass-dead:{_HOST}/{_PROC}/{handler}"
+    _seed_heartbeat(store)
+    _seed_pass_logs(store, handler, n=60, last_age_s=15 * 3600)
+    assert any(f.key == key for f in _probe_pass_dead(store))
+    with store.pool.connection() as conn:
+        prior = conn.execute(
+            "SELECT interval_s, next_fire_at, last_fired_at, last_host "
+            "FROM scheduler_leases WHERE name = %s",
+            (handler,),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO scheduler_leases "
+            "(name, interval_s, next_fire_at, last_fired_at, last_host) "
+            "VALUES (%s, 1800, now() + interval '30 minutes', "
+            "        now() - interval '60 seconds', %s) "
+            "ON CONFLICT (name) DO UPDATE SET "
+            "last_fired_at = EXCLUDED.last_fired_at, "
+            "last_host = EXCLUDED.last_host",
+            (handler, _uniq("cond-test-peer")),
+        )
+        conn.commit()
+    try:
+        # A fresh claim suppresses the silence only for a model-free cadence:
+        # a spending one claims before the daily-ceiling skip (proves nothing).
+        got = [f for f in _probe_pass_dead(store) if f.key == key]
+        assert (got == []) is suppressed
+        # A stale lease never does: the cadence is fleet-dead, not relocated.
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE scheduler_leases SET last_fired_at = now() - interval '15 hours' "
+                "WHERE name = %s",
+                (handler,),
+            )
+            conn.commit()
+        assert any(f.key == key for f in _probe_pass_dead(store))
+    finally:
+        with store.pool.connection() as conn:
+            if prior is None:
+                conn.execute("DELETE FROM scheduler_leases WHERE name = %s", (handler,))
+            else:
+                conn.execute(
+                    "UPDATE scheduler_leases SET interval_s = %s, next_fire_at = %s, "
+                    "last_fired_at = %s, last_host = %s WHERE name = %s",
+                    (*prior, handler),
+                )
             conn.commit()
 
 

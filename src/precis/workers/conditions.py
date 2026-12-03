@@ -34,7 +34,10 @@ was invisible for 4 days):
   (``claim_when_dark``) skips it only while some row lights the service
   elsewhere.
   A scheduler outcome within the silence budget counts across hosts
-  for cadences without host affinity.
+  for cadences without host affinity — and so does the cadence's
+  ``scheduler_leases.last_fired_at``, the synchronous claim record the
+  buffered outcome row never lands without (gr834849) — model-free
+  cadences only: a spending one claims before the daily-ceiling skip.
 * ``rescue-pass-cadence`` — the rescue-critical passes (sweeper,
   nursery, quest_loop_reconcile) have a fleet-wide cadence SLO. For
   sweeper/nursery (system-profile, fast rotation, where a gap IS
@@ -242,8 +245,26 @@ WITH live AS (
     -- moved to another lane (host-lanes --skip) is live there, not dead
     SELECT host, handler, max(last_seen) AS last_seen FROM hist GROUP BY 1, 2
 ), fleet AS (
-    SELECT handler, max(last_cadence_fire) AS last_fire FROM hist
-     WHERE last_cadence_fire IS NOT NULL
+    SELECT handler, max(last_fire) AS last_fire FROM (
+        SELECT handler, max(last_cadence_fire) AS last_fire
+          FROM hist
+         WHERE last_cadence_fire IS NOT NULL
+         GROUP BY handler
+        UNION ALL
+        -- The lease clock is the synchronous record of a won claim,
+        -- stamped by the claim itself. The buffered worker_logs
+        -- outcome row is lossier: a demoted flush or an older emitter
+        -- (pre-gr551641, no liveness payload) never lands it, leaving
+        -- a relocated cadence fleet-blind (gr834849).
+        -- Model-free cadences only: a spending cadence claims before the
+        -- daily-ceiling skip, so its claim is not proof of work.
+        SELECT u.emit_handler, sl.last_fired_at
+          FROM scheduler_leases sl
+          JOIN unnest(%(lease_handlers)s::text[], %(lease_cadences)s::text[])
+               AS u(emit_handler, cadence)
+            ON sl.name = u.cadence
+         WHERE sl.last_fired_at IS NOT NULL
+    ) fires
      GROUP BY handler
 )
 SELECT h.host, h.process, h.handler,
@@ -457,6 +478,16 @@ def _probe_pass_dead(store: Store) -> list[ConditionFinding]:
             if cad.host_affinity is None
         }
     )
+    # A spending cadence advances its lease before the daily-ceiling skip,
+    # so a claim proves nothing about work running: only model-free
+    # cadences let the lease clock stand in for a missing outcome row.
+    lease_pairs = sorted(
+        {
+            (_emit_handler(cad.name, cad.name), cad.name)
+            for cad in CADENCES
+            if cad.host_affinity is None and not cad.spends
+        }
+    )
     budget_s = _env_f("PRECIS_COND_PASS_DEAD_BUDGET_S", 4 * 3600.0)
     # ≥ ~1 row/hour over 7d — excludes one-off/manual handlers so a
     # deliberately-rare pass can't false-alarm.
@@ -467,6 +498,8 @@ def _probe_pass_dead(store: Store) -> list[ConditionFinding]:
             {
                 "fresh_min": _HOST_FRESH_MIN,
                 "fleet_handlers": fleet_handlers,
+                "lease_handlers": [h for h, _ in lease_pairs],
+                "lease_cadences": [c for _, c in lease_pairs],
                 "budget_s": budget_s,
                 "min_rows": min_rows,
                 "lookback_d": _PASS_DEAD_SLOW_LOOKBACK_DAYS,

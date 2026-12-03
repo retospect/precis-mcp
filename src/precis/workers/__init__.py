@@ -50,7 +50,8 @@ Job digests
 :func:`run_loop` logs :class:`.runner.BatchResult` to ``worker_logs.payload``
 (``precis logs --pass <name> --payload``). Counters use ``extra`` and blocked
 claims set ``report_only``. Crashes retain ``payload.handler`` (gr328589).
-Pass-dead tracks unpinned scheduler outcomes fleet-wide across lease winners.
+Pass-dead tracks unpinned scheduler outcomes fleet-wide; model-free
+cadences' lease claims count too.
 
 Profiles + service registry
 ---------------------------

@@ -64,7 +64,10 @@ or prio 0; for `gripe_dispatch` only while another host is lit), and
 worker units the host heartbeat reports both inactive and disabled. A scheduler
 cadence outcome logged on any host within the silence budget also counts for
 a cadence with no host affinity (lease winners change), so a handler that
-merely moved hosts is not reported dead. A finding keys as `pass-dead:<host>/<process>/<handler>` at `warn`.
+merely moved hosts is not reported dead. A fresh `scheduler_leases`
+claim also counts, but only for model-free cadences (`spends=False`): a
+spending cadence claims before the daily-ceiling skip, so its claim proves
+nothing and cannot clear an alert. A finding keys as `pass-dead:<host>/<process>/<handler>` at `warn`.
 Sibling rows: `pass-wedged` (the
 heartbeat stays fresh but the pass's `since` goes stale — it has been
 running for hours), `rescue-pass-cadence`, `llm-degraded`,
