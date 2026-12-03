@@ -3454,6 +3454,7 @@ def test_a_scope_launch_failure_past_the_park_cap_fails_and_keeps_the_flag(
     assert run_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"
     assert any("slice scope failed to start again" in t for _, t in pctx.chunks)
+    assert "attempt:1" in store.tag_strings(42)
     assert store.refs[42].meta.get("interrupted_build") is True
 
 
