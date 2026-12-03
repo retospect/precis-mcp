@@ -144,6 +144,27 @@ class _Reporter:
         self.lines.append(line)
 
 
+def test_controller_start_prunes_only_stale_rss_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cf, "_HANG_DUMP_DIR", tmp_path)
+    stale = tmp_path / "rss-old-session-gw0-1.log"
+    legacy = tmp_path / "rss-gw0-1.log"
+    recent = tmp_path / "rss-recent-session-gw0-2.log"
+    hang = tmp_path / "hang-gw0-1.log"
+    old = time.time() - 8 * 24 * 60 * 60
+    for path in (stale, legacy, hang):
+        path.touch()
+        os.utime(path, (old, old))
+    recent.touch()
+    config = SimpleNamespace(
+        pluginmanager=SimpleNamespace(get_plugin=lambda name: object()),
+        getoption=lambda name: {"markexpr": ""}[name],
+    )
+    cf.pytest_sessionstart(cast(pytest.Session, SimpleNamespace(config=config)))
+    assert set(tmp_path.iterdir()) == {recent, hang}
+
+
 class TestSessionFinishCleanup:
     """gr514873: a clean run leaves no per-worker artifact behind."""
 

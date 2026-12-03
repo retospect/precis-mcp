@@ -134,6 +134,8 @@ session's full alarm history and includes it in JUnit suite properties
 when XML reporting is enabled. A worker can die before teardown samples
 its RSS, and readings below the reporting thresholds leave no record.
 The alarm history can therefore leave a crash unexplained.
+At startup, the controller or serial session prunes RSS logs last modified
+more than seven days ago.
 Abandoned slots are stolen when the holder pid dies or after 45 min.
 
 ```

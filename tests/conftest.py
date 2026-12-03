@@ -102,12 +102,14 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import time
 import uuid
 import warnings
 import zlib
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -301,6 +303,7 @@ _SEED_WATCH_EXEMPT_FIXTURES = frozenset({"fresh_db", "drop_public_objects"})
 # on the controller names the files in the run's output — no re-running
 # ``-n0 --timeout=120`` to diagnose.
 _HANG_DUMP_DIR = Path(__file__).resolve().parent.parent / ".test-hang-stacks"
+_RSS_LOG_RETENTION_S = 7 * 24 * 60 * 60
 #: Seconds added to a test's effective timeout before the file dump fires;
 #: negative = BEFORE it. pytest-timeout's thread method os._exit(1)s the
 #: worker AT the timeout, so a dump armed after it never ran — a timeout
@@ -344,6 +347,17 @@ def _hang_effective_timeout(item: pytest.Item) -> float:
     return float(ini) if ini else 300.0
 
 
+def _prune_stale_rss_logs() -> None:
+    """Keep recent alarms for diagnosis and expire old logs across sessions."""
+    cutoff = time.time() - _RSS_LOG_RETENTION_S
+    for path in _HANG_DUMP_DIR.glob("rss-*.log"):
+        # Another session may have already removed this file.
+        with suppress(OSError):
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                path.unlink()
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Open this process's hang artifact and arm the collection-phase dump.
 
@@ -353,6 +367,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     arm replaces both this and the builtin plugin's."""
     global _hang_dump_fh, _hang_dump_path
     _testmon_shim.report_checked_targets(session.config)
+    if getattr(session.config, "workerinput", None) is None:
+        _prune_stale_rss_logs()
     if not _hang_armed(session.config):
         return
     try:
