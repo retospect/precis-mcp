@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from subprocess import CompletedProcess
 
 import pytest
@@ -533,3 +535,16 @@ def test_calc_reports_worker_failure(
     monkeypatch.setattr(calc.subprocess, "run", failed_worker)
     with pytest.raises(BadInput, match="calc worker failed"):
         handler.get(q="2+2")
+
+
+def test_calc_engine_import_stays_light() -> None:
+    """gr837510: the one-shot worker pays the engine's import on every
+    call — keep the dispatch surface, psycopg, pint and sympy out of its
+    module-level import closure (they load lazily at their use sites)."""
+    code = (
+        "import sys\n"
+        "import precis.handlers._calc_engine\n"
+        "heavy = {'precis.dispatch', 'psycopg', 'pint', 'sympy'} & set(sys.modules)\n"
+        "assert not heavy, f'heavy modules in the worker import closure: {heavy}'\n"
+    )
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)

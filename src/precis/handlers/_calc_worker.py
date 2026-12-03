@@ -27,7 +27,7 @@ def main() -> None:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
         from precis.errors import BadInput
-        from precis.handlers.calc import _calculate, _complexity_error
+        from precis.handlers._calc_engine import _calculate, _complexity_error
 
         try:
             body = _calculate(json.load(sys.stdin)).body
