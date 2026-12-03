@@ -784,6 +784,11 @@ stay **awaiting a sim**, call
 `search(kind='job', view='sim-queue', under='qu<N>')` for job states, queue
 ages and recorded blockers. See [[precis-job-find-help]], “Why is a quest
 still awaiting a sim?”
+A tick's “Candidate jobs” block lists each candidate's latest job status
+(barrier seeds included). A succeeded relax missing from the frontier gets
+a “Relax results and frontier visibility” line: job age and why no usable
+energy (no result run, run not converged, no energy). A succeeded relax can
+lack an energy; no one-tick reconciliation deadline exists.
 
 ## Skip the guesswork — opt a quest into a structure search
 
