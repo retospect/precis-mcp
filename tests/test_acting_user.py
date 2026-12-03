@@ -225,8 +225,11 @@ def test_server_main_passes_its_transport(monkeypatch: pytest.MonkeyPatch) -> No
 
 @_NEEDS_SIGHUP
 def test_bridge_main_refuses_disabled_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    import precis.config as config
     import precis.install_watchdog as watchdog
     import precis.server as server
+    import precis.utils.log_scrub as log_scrub
+    import precis.utils.utc_logging as utc_logging
     import precis.workers.heartbeat as heartbeat
 
     account = SimpleNamespace(abbrev="rs", disabled_at=datetime(2026, 1, 1, tzinfo=UTC))
@@ -234,6 +237,13 @@ def test_bridge_main_refuses_disabled_account(monkeypatch: pytest.MonkeyPatch) -
     store.get_web_user_by_abbrev.return_value = account
     monkeypatch.setenv(ENV_VAR, "rs")
     monkeypatch.setenv(BRIDGE_READ_KINDS_ENV, "paper,skill")
+    monkeypatch.setattr(
+        config, "load_config", lambda: SimpleNamespace(log_level="INFO")
+    )
+    monkeypatch.setattr(utc_logging, "force_utc_timestamps", lambda: None)
+    monkeypatch.setattr(log_scrub, "install_log_scrub", lambda: None)
+    monkeypatch.setattr(server.logging, "basicConfig", lambda **kwargs: None)
+    monkeypatch.setattr(server, "_log_version_banner", lambda: None)
     monkeypatch.setattr(server, "_init_runtime", lambda: SimpleNamespace(store=store))
     monkeypatch.setattr(server, "_restrict_to_read_verbs", lambda mcp: None)
     monkeypatch.setattr(watchdog, "start_install_watchdog", lambda: None)
