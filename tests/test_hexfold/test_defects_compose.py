@@ -88,7 +88,11 @@ def test_crossing_cuts_are_an_error_with_a_recut_that_composes() -> None:
 def test_no_pair_is_silently_wrong(d1: int, kind: str, ring: int, d2: int) -> None:
     """Every pair either builds exactly its rings or carries an ERROR."""
     net = _net(f"s: sheet(20,20) + heptagon@(10,10,A):{d1} + {kind}@(6,10,A):{d2}")
-    assert _defect_rings(net) == Counter([7, ring]) or net.report.errors()
+    assert _defect_rings(net) == Counter([7, ring]) or net.report.errors(), (
+        d1,
+        kind,
+        d2,
+    )
 
 
 def test_lone_defect_that_cannot_cut_is_an_error_not_dropped() -> None:
