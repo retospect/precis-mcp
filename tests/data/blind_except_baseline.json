@@ -251,7 +251,6 @@
     "src/precis/handlers/cad.py::CadHandler._sync_contains::Exception": 1,
     "src/precis/handlers/cad.py::CadHandler._sync_realized_by::Exception": 1,
     "src/precis/handlers/cad.py::_design_scale::Exception": 1,
-    "src/precis/handlers/calc.py::CalcHandler.get::Exception": 1,
     "src/precis/handlers/component.py::ComponentHandler._put_supplier_link::Exception": 1,
     "src/precis/handlers/component.py::ComponentHandler._render_supplier_categories::Exception": 1,
     "src/precis/handlers/draft.py::DraftHandler._edit_table::Exception": 1,

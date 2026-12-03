@@ -364,6 +364,7 @@ which suppresses low-signal `tag:` and `link:` tokens and excludes private
 | Box | Code | One-line |
 |---|---|---|
 | **Ingest** | `src/precis/ingest/` | input → refs + chunks |
+| **Calculator** | `precis.handlers.calc` | Allowlisted SymPy expressions and Pint conversions run in a bounded subprocess, including result rendering. |
 | **Storage / model** | `Store`, handlers, `migrations/` | refs + chunks + derived cascade |
 | **Supplier stock / sources** | `src/precis/supply/`, `component` handler | identity-only supplier links; single-component MCP reads live, bulk/stored reads offline; manufacturer datasheet evidence acquired by guarded worker |
 | **Workers** | `src/precis/workers/` | derived-queue passes; `system` profile (every node) + `agent` profile (the agent host only, `claude_inproc`) |

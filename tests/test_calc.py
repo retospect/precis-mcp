@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from subprocess import CompletedProcess
+
 import pytest
 
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
+from precis.handlers import calc
 from precis.handlers.calc import CalcHandler
 
 
@@ -255,32 +258,21 @@ class TestErrorEnvelopeShape:
         )
 
     def test_parse_error_envelope(self, handler: CalcHandler) -> None:
-        """``this is not math`` → SympifyError → parse-error branch."""
+        """Prose fails the expression grammar."""
         with pytest.raises(BadInput) as exc_info:
             handler.get(id="this is not math")
         self._assert_envelope(exc_info.value)
 
-    def test_unsupported_expression_envelope(self, handler: CalcHandler) -> None:
-        """Expression that parses but fails ``.doit()``. ``1/0`` now
-        evaluates to ``zoo``, so we need a sympify-parseable shape
-        that blows up at evaluation. ``Integral(nonsense, (x,0,1))``
-        where ``nonsense`` is something sympy can't integrate."""
-        # diff() on a non-expression raises AttributeError inside .doit()
-        # in some sympy versions, but the cleanest trigger is a Symbol
-        # treated as a callable — ``Symbol('f')(x).diff(x)`` which
-        # bubbles up TypeError.
+    def test_invalid_matrix_envelope(self, handler: CalcHandler) -> None:
+        """Inverting a non-square matrix returns an actionable error."""
         with pytest.raises(BadInput) as exc_info:
-            # ``Derivative(f(x), x).doit()`` where ``f`` is just a
-            # symbol is not a supported evaluation — surfaces as
-            # TypeError inside .doit().
-            handler.get(id="Derivative(log).doit()")
+            handler.get(id="Matrix([[1, 2]]).inv()")
         self._assert_envelope(exc_info.value)
 
     def test_simplifies_to_itself_envelope(self, handler: CalcHandler) -> None:
-        """Bare symbolic identifier — ``one plus two`` trips the
-        "simplifies to itself + has free symbols" branch."""
-        with pytest.raises(BadInput) as exc_info:
-            handler.get(id="one plus two")
+        """A bare symbol survives simplification unchanged."""
+        with pytest.raises(BadInput, match="simplifies to itself") as exc_info:
+            handler.get(id="x")
         self._assert_envelope(exc_info.value)
 
     def test_missing_expr_envelope(self, handler: CalcHandler) -> None:
@@ -460,3 +452,84 @@ class TestConversionDetectorDoesNotStealMath:
 
     def test_integrate_still_sympy(self, handler: CalcHandler) -> None:
         assert "cos" in handler.get(q="integrate(sin(x), x)", view="rad").body
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "'pi'",
+        "1.real",
+        "namespace.function()",
+        "pi.is_number",
+        "(lambda x: x)(1)",
+        "_x",
+        "[x for x in (1, 2)]",
+        "Matrix([[1]]).tolist()",
+        "Integer('1')",
+        "solve(x, **{x: 1})",
+        "Matrix([[1]]).inv(method='GE')",
+    ],
+)
+def test_calc_rejects_syntax_outside_math(
+    handler: CalcHandler, expression: str
+) -> None:
+    with pytest.raises(BadInput, match="could not parse"):
+        handler.get(q=expression)
+
+
+@pytest.mark.parametrize(
+    ("expression", "result"),
+    [
+        ("1/3 + 1/6", "1/2"),
+        ("2^3^2", "512"),
+        ("Sum(1/n**2, (n, 1, oo)).doit()", "pi**2/6"),
+        ("dsolve(Eq(f(x).diff(x), f(x)), f(x))", "Eq(f(x), C1*exp(x))"),
+        ("solve(x - 1, x, dict=True)", "[{x: 1}]"),
+        ("isprime(97)", "True"),
+        ("Matrix([[2]]).inv()", "Matrix([[1/2]])"),
+    ],
+)
+def test_documented_math(handler: CalcHandler, expression: str, result: str) -> None:
+    assert handler.get(q=expression).body.endswith(f" = {result}")
+
+
+def test_calc_reaps_timed_out_worker(
+    handler: CalcHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as scoped:
+        scoped.setattr(calc, "_TIMEOUT_SECONDS", 0.001)
+        with pytest.raises(BadInput, match="computation budget"):
+            handler.get(q="2+2")
+    assert handler.get(q="2+2").body.endswith(" = 4")
+
+
+def test_calc_rejects_unknown_function(handler: CalcHandler) -> None:
+    with pytest.raises(BadInput, match="unknown function"):
+        handler.get(q="unknown_function(x)")
+
+
+def test_calc_limits_exponentiation(handler: CalcHandler) -> None:
+    with pytest.raises(BadInput, match="computation budget"):
+        handler.get(q="9**9**9")
+
+
+def test_calc_rejects_overlong_input(handler: CalcHandler) -> None:
+    with pytest.raises(BadInput, match="expression is too long"):
+        handler.get(q="1" * 4097)
+
+
+def test_calc_refuses_when_both_slots_are_occupied(handler: CalcHandler) -> None:
+    with calc._CALC_SLOTS, calc._CALC_SLOTS:
+        with pytest.raises(BadInput, match="calc is busy"):
+            handler.get(q="2+2")
+
+
+def test_calc_reports_worker_failure(
+    handler: CalcHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failed_worker(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        return CompletedProcess("calc worker", 1, stdout="")
+
+    monkeypatch.setattr(calc.subprocess, "run", failed_worker)
+    with pytest.raises(BadInput, match="calc worker failed"):
+        handler.get(q="2+2")

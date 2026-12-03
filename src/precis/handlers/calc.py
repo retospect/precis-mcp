@@ -1,7 +1,8 @@
 """Local sympy-backed calculator. Stateless. No DB.
 
-Pass an expression as `id=` (or `q=`); the result is the value. Full
-SymPy CAS — calculus, solve, algebra, linear algebra, number theory.
+Pass an expression as `id=` (or `q=`); the result is the value. The SymPy
+interpreter supports an allowlist of functions and methods for calculus,
+equation solving, algebra, linear algebra, and number theory.
 Trig takes **explicit angle units** on numeric arguments: ``sin(30 deg)``
 → ``1/2``, ``sin(1.5 rad)``; ``deg`` / ``°`` / ``\\circ`` and ``rad`` are
 accepted, ``pi`` is already unambiguous (``sin(pi/6)``). A bare numeric
@@ -16,18 +17,36 @@ to ``pint`` (curated, disambiguating unit registry) before sympy ever
 sees it, so an agent gets local, offline, unambiguous conversions at no
 API cost. Capability catalogue + examples live in the ``precis-calc-help``
 skill, not here (handler stays token-light).
+
+The interpreter constructs only allowlisted math values. A disposable worker
+limits the resources consumed by expensive symbolic operations and rendering.
+Inputs are capped at 4096 characters. Two local worker slots keep this
+stateless kind independent of the database. Each worker has a five-second
+deadline and a 512 MiB address-space cap.
+Each conversion pays the cost of constructing a Pint registry because
+the registry lives only for the lifetime of the worker.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
+import tokenize
+from threading import BoundedSemaphore
 from typing import Any, ClassVar
 
 from precis.dispatch import Hub
 from precis.errors import BadInput
+from precis.handlers._calc_expression import parse_expression
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.utils.units import format_angle_both, format_dsl_number
+
+_MAX_EXPRESSION = 4096
+_TIMEOUT_SECONDS = 5.0
+_CALC_SLOTS = BoundedSemaphore(2)
 
 
 class CalcHandler(Handler):
@@ -54,20 +73,11 @@ class CalcHandler(Handler):
     )
 
     def __init__(self, *, hub: Hub) -> None:
-        # ``sympy`` is an optional [calc] / [all] extra. Import here
-        # so a bare ``pip install precis-mcp`` surface a clean
-        # missing-dep at boot (dispatch._try catches ImportError and
-        # drops the calc kind), rather than failing at module import
-        # and taking the whole precis.handlers package down with it.
-        import sympy
+        # Keep the dependency check at registration, even though calculations
+        # import SymPy in the worker.
+        import sympy  # noqa: F401
 
-        # Calc is stateless — no store, no embedder, no hint usage
-        # at __init__ time. ``hub`` is taken for signature uniformity
-        # across every handler, and planted on ``self.hub`` by
-        # :meth:`Handler._register_with` right after construction in
-        # case future features want to emit hints from here.
         _ = hub
-        self._sympy = sympy
 
     def get(
         self,
@@ -77,178 +87,7 @@ class CalcHandler(Handler):
         q: str | None = None,
         **_kw: Any,
     ) -> Response:
-        sympy = self._sympy
-        expr_str = self._coerce_expr(id, q)
-        # A `to` / `in` / `->` clause means a unit conversion — hand it to
-        # pint before sympy ever sees it (sympy would parse "3 ft to m" as
-        # gibberish free symbols). Returns None when the query isn't a
-        # conversion, so ordinary math falls straight through unchanged.
-        unit_resp = _try_unit_conversion(expr_str)
-        if unit_resp is not None:
-            return unit_resp
-        # Angles are explicit (gr336352): ``30 deg`` / ``1.5 rad`` literals
-        # become unit-marker symbols, the trig wrappers resolve them and
-        # reject a bare numeric argument; symbolic args stay sympy-native.
-        # ``view='rad'`` (the old mode switch) is obsolete and ignored.
-        used: dict[str, Any] = {"inv_value": None}
-        local_dict = _angle_locals(sympy, used)
-        marked = _mark_angle_units(expr_str)
-        try:
-            expr = sympy.sympify(marked, locals=local_dict)
-        except (sympy.SympifyError, SyntaxError, TypeError) as e:
-            # Hint uses ``q=`` to match the canonical example in
-            # precis-overview / precis-help. The handler accepts
-            # ``id=`` too, but teaching ``id=`` here trains agents to
-            # mix kwargs across tool-kinds and trip over the q= vs
-            # id= split elsewhere. (MCP critic MINOR — calc recovery
-            # hint uses id= while canonical example uses q=.)
-            if _is_unit_ish(expr_str):
-                raise BadInput(
-                    f"could not parse expression: {expr_str!r}. That looks "
-                    "like a unit conversion — calc converts units when you "
-                    "give it a 'to' clause.",
-                    next="get(kind='calc', q='3 ft to m')",
-                ) from e
-            raise BadInput(
-                f"could not parse expression: {expr_str!r}",
-                next="get(kind='calc', q='2+3*4')",
-            ) from e
-
-        # Sympy silently promotes unknown function names
-        # (``randint(1,6)``, ``random()``, ``foo(x)``) to
-        # :class:`AppliedUndef` — applied undefined functions. They
-        # then round-trip through ``.doit()`` / ``simplify()``
-        # unchanged, and the existing "simplifies to itself" guard
-        # doesn't fire because the expression carries no free
-        # symbols (``Function('randint')`` isn't a symbol).  The
-        # result used to be ``randint(1, 6) = randint(1, 6)`` — a
-        # silent echo that small-model callers read as success.
-        # Refuse the call instead, and name the offending functions
-        # so the caller can pick a real sympy op. (MCP critic
-        # MINOR-C — calc silently echoes unknown functions.)
-        from sympy.core.function import AppliedUndef
-
-        if hasattr(expr, "atoms"):
-            undef = expr.atoms(AppliedUndef)
-            if undef:
-                names = sorted({f.func.__name__ for f in undef})
-                names_str = ", ".join(repr(n) for n in names)
-                raise BadInput(
-                    f"unknown function(s) in expression: {names_str}. "
-                    "calc is sympy-backed; common builtins are "
-                    "integrate, diff, solve, simplify, factor, expand, "
-                    "limit, Sum, Product. Python builtins like "
-                    "randint() or random() are not wired - see "
-                    "get(kind='skill', id='precis-oracle-help') for "
-                    "randomness workflows.",
-                    next="get(kind='calc', q='solve(Eq(x+1, 3), x)')",
-                )
-
-        # Some sympy functions — notably ``solve`` and ``factor_list``
-        # — run eagerly inside ``sympify`` and return plain Python
-        # containers (list / tuple / dict) rather than sympy objects.
-        # The rest of the pipeline (``.is_number``, ``.doit()``,
-        # ``.free_symbols``, ``simplify``) assumes a sympy Basic, so
-        # without this short-circuit ``solve(Eq(x+1, 3), x)``
-        # AttributeErrored with the cryptic ``'list' object has no
-        # attribute 'is_number'`` that the next clause then masked as
-        # "unsupported expression". sympy's own container kinds
-        # (``FiniteSet``, ``ImmutableMatrix``, ``Tuple``) are Basic
-        # subclasses and keep the fast path. (MCP critic round 2 —
-        # calc solve unwired.)
-        if isinstance(expr, (list, tuple, dict, set, frozenset)):
-            expr = _strip_collection(sympy, expr)
-            return Response(body=f"{expr_str} = {_humanise(expr)}")
-
-        try:
-            result = _strip_angle_units(sympy, expr)
-            result = result if result.is_number else result.doit()
-        except (AttributeError, TypeError, ValueError, sympy.SympifyError) as e:
-            # Sanitize the upstream error message — sympy's
-            # ``AttributeError`` on ``__import__('os').system(...)``
-            # bubbles up as ``'int' object has no attribute
-            # 'is_number'``, which a 7B caller misreads as advice
-            # about its own input (the MCP critic's MINOR finding).
-            # Keep the full traceback in error.data via ``from e``
-            # for debugging, but the agent-facing message is short
-            # and structural. (Critic MINOR #9.)
-            #
-            # ``cause`` carries the scope disambiguation ("calc does
-            # math, not I/O"); ``next`` is a single copy-pasteable
-            # call that works — consistent with the envelope
-            # contract in precis/errors.py (``next`` = "one
-            # copy-pasteable next action"). Earlier revisions stuffed
-            # a prose list of operator names into ``next``, which
-            # broke the copy-paste affordance. (c4 cleanup.)
-            raise BadInput(
-                f"could not evaluate {expr_str!r} - unsupported expression. "
-                "calc handles arithmetic, calculus, simplify, solve, and "
-                "similar symbolic math; for Python builtins or I/O use a "
-                "different tool.",
-                next="get(kind='calc', q='integrate(sin(x), x)')",
-            ) from e
-
-        # The MCP critic flagged ``calc`` cheerfully echoing
-        # ``malformed**broken = malformed**broken`` — sympy parses
-        # arbitrary identifiers as free symbols, so an English
-        # snippet like ``one plus two`` (or a typo'd op name) round-
-        # trips through .doit() unchanged with no evaluation
-        # actually happening. When the result is identical to the
-        # input *and* contains free symbols rather than numeric
-        # primitives, that's almost certainly the user mis-typing
-        # rather than a deliberate symbolic expression.
-        # (Critic MINOR m4.)
-        try:
-            simplified = sympy.simplify(result) if not result.is_number else result
-        except Exception:
-            simplified = result
-        # ``getattr(..., set())`` would be the natural form here but
-        # mypy's overload selection latches onto sympy's typed
-        # ``free_symbols`` attribute and flags the default. Use the
-        # ``hasattr`` + access pattern instead — same semantics.
-        free_symbols = (
-            simplified.free_symbols if hasattr(simplified, "free_symbols") else set()
-        )
-        if (
-            str(simplified).replace(" ", "") == expr_str.replace(" ", "")
-            and free_symbols
-        ):
-            # See the comment above the unsupported-expression raise
-            # for the cause/next split rationale. Here ``next`` picks
-            # ``solve(Eq(...))`` because it's the concrete shape the
-            # cause text recommends (giving sympy "more structure").
-            # (c4 cleanup.)
-            if _is_unit_ish(expr_str):
-                # A bare unit word (``hogshead``) or ``5 miles`` sympifies
-                # to a lone/undecorated symbol — point at conversion, not
-                # solve(Eq(...)).
-                raise BadInput(
-                    f"{expr_str!r} names a unit but isn't a conversion. "
-                    "calc converts units when you give it a 'to' clause.",
-                    next="get(kind='calc', q='3 ft to m')",
-                )
-            raise BadInput(
-                f"expression simplifies to itself: {expr_str!r}. "
-                "calc evaluates expressions with operators; for bare "
-                "symbolic identities give sympy more structure - wrap "
-                "in solve(Eq(lhs, rhs), var) or similar.",
-                next="get(kind='calc', q='solve(Eq(x+1, 3), x)')",
-            )
-
-        # A result that still carries free symbols named after units
-        # (``3 feet`` → ``3*feet``) is a silent-garbage echo: the agent
-        # meant a quantity, not a symbolic product. Append the conversion
-        # nudge rather than let the echo read as success.
-        unit_note = ""
-        if free_symbols and _is_unit_ish(expr_str):
-            unit_note = (
-                "\n(names a unit — for a conversion use 'to', e.g. q='3 ft to m')"
-            )
-        return Response(
-            body=f"{expr_str} = {_humanise(result)}"
-            + _inverse_angle_note(sympy, result, used)
-            + unit_note
-        )
+        return _run_calculation(self._coerce_expr(id, q))
 
     @staticmethod
     def _coerce_expr(id: str | int | None, q: str | None) -> str:
@@ -262,6 +101,197 @@ class CalcHandler(Handler):
             "calc requires an expression as `q` (or `id`)",
             next="get(kind='calc', q='2+3*4')",
         )
+
+
+def _run_calculation(expr_str: str) -> Response:
+    if len(expr_str) > _MAX_EXPRESSION:
+        raise BadInput(
+            "calc expression is too long",
+            next="get(kind='calc', q='2+3*4')",
+        )
+    if not _CALC_SLOTS.acquire(blocking=False):
+        raise BadInput(
+            "calc is busy; retry shortly",
+            next="get(kind='calc', q='2+3*4')",
+        )
+    try:
+        # The deadline covers parsing, eager operations, simplification,
+        # unit conversion and rendering. run() kills and reaps on timeout.
+        proc = subprocess.run(
+            [sys.executable, "-I", "-m", "precis.handlers._calc_worker"],
+            input=json.dumps(expr_str),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            # The interpreter path is absolute. Isolated mode loads installed
+            # packages from its site-packages, and Pint's default registry
+            # reads bundled definitions without configuring a disk cache.
+            env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+            timeout=_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise _complexity_error() from e
+    except OSError as e:
+        raise BadInput(
+            "calc worker is unavailable",
+            next="get(kind='calc', q='2+3*4')",
+        ) from e
+    finally:
+        _CALC_SLOTS.release()
+    if proc.returncode:
+        raise BadInput(
+            "calc worker failed; retry shortly",
+            next="get(kind='calc', q='2+3*4')",
+        )
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError as e:
+        raise BadInput(
+            "calc worker returned an invalid response",
+            next="get(kind='calc', q='2+3*4')",
+        ) from e
+    if "cause" in payload:
+        raise BadInput(payload["cause"], next=payload["next"])
+    return Response(body=payload["body"])
+
+
+def _complexity_error() -> BadInput:
+    return BadInput(
+        "calc exceeded its computation budget; try a smaller expression",
+        next="get(kind='calc', q='2+3*4')",
+    )
+
+
+def _calculate(expr_str: str) -> Response:
+    # A `to` / `in` / `->` clause means a unit conversion — hand it to
+    # pint before sympy ever sees it (sympy would parse "3 ft to m" as
+    # gibberish free symbols). Returns None when the query isn't a
+    # conversion, so ordinary math falls straight through unchanged.
+    unit_resp = _try_unit_conversion(expr_str)
+    if unit_resp is not None:
+        return unit_resp
+
+    import sympy
+
+    # Angles are explicit (gr336352): ``30 deg`` / ``1.5 rad`` literals
+    # become unit-marker symbols, the trig wrappers resolve them and
+    # reject a bare numeric argument; symbolic args stay sympy-native.
+    # ``view='rad'`` (the old mode switch) is obsolete and ignored.
+    used: dict[str, Any] = {"inv_value": None}
+    local_dict = _angle_locals(sympy, used)
+    marked = _mark_angle_units(expr_str)
+    try:
+        expr = parse_expression(sympy, marked, local_dict)
+    except BadInput:
+        raise
+    except (SyntaxError, TypeError, ValueError, ArithmeticError, AttributeError) as e:
+        # Hint uses ``q=`` to match the canonical example in
+        # precis-overview / precis-help. The handler accepts
+        # ``id=`` too, but teaching ``id=`` here trains agents to
+        # mix kwargs across tool-kinds and trip over the q= vs
+        # id= split elsewhere. (MCP critic MINOR — calc recovery
+        # hint uses id= while canonical example uses q=.)
+        if _is_unit_ish(expr_str):
+            raise BadInput(
+                f"could not parse expression: {expr_str!r}. That looks "
+                "like a unit conversion — calc converts units when you "
+                "give it a 'to' clause.",
+                next="get(kind='calc', q='3 ft to m')",
+            ) from e
+        raise BadInput(
+            f"could not parse expression: {expr_str!r}",
+            next="get(kind='calc', q='2+3*4')",
+        ) from e
+
+    # Some sympy functions — notably ``solve`` and ``factor_list``
+    # — run eagerly during parsing and return plain Python
+    # containers (list / tuple / dict) rather than sympy objects.
+    # The rest of the pipeline (``.is_number``, ``.doit()``,
+    # ``.free_symbols``, ``simplify``) assumes a sympy Basic, so
+    # without this short-circuit ``solve(Eq(x+1, 3), x)``
+    # AttributeErrored with the cryptic ``'list' object has no
+    # attribute 'is_number'`` that the next clause then masked as
+    # "unsupported expression". sympy's own container kinds
+    # (``FiniteSet``, ``ImmutableMatrix``, ``Tuple``) are Basic
+    # subclasses and keep the fast path. (MCP critic round 2 —
+    # calc solve unwired.)
+    if isinstance(expr, (list, tuple, dict, set, frozenset, bool, int)):
+        expr = _strip_collection(sympy, expr)
+        return Response(body=f"{expr_str} = {_humanise(expr)}")
+
+    try:
+        result = _strip_angle_units(sympy, expr)
+        result = result if getattr(result, "is_number", False) else result.doit()
+    except (AttributeError, TypeError, ValueError, sympy.SympifyError) as e:
+        raise BadInput(
+            f"could not evaluate {expr_str!r} - unsupported expression. "
+            "calc handles arithmetic, calculus, simplify, solve, and "
+            "similar symbolic math; for Python builtins or I/O use a "
+            "different tool.",
+            next="get(kind='calc', q='integrate(sin(x), x)')",
+        ) from e
+
+    # The MCP critic flagged ``calc`` cheerfully echoing
+    # ``malformed**broken = malformed**broken`` — sympy parses
+    # arbitrary identifiers as free symbols, so an English
+    # snippet like ``one plus two`` (or a typo'd op name) round-
+    # trips through .doit() unchanged with no evaluation
+    # actually happening. When the result is identical to the
+    # input *and* contains free symbols rather than numeric
+    # primitives, that's almost certainly the user mis-typing
+    # rather than a deliberate symbolic expression.
+    # (Critic MINOR m4.)
+    try:
+        simplified = (
+            result if getattr(result, "is_number", False) else sympy.simplify(result)
+        )
+    except (MemoryError, RecursionError):
+        raise
+    except (ArithmeticError, AttributeError, TypeError, ValueError, sympy.SympifyError):
+        simplified = result
+    # ``getattr(..., set())`` would be the natural form here but
+    # mypy's overload selection latches onto sympy's typed
+    # ``free_symbols`` attribute and flags the default. Use the
+    # ``hasattr`` + access pattern instead — same semantics.
+    free_symbols = (
+        simplified.free_symbols if hasattr(simplified, "free_symbols") else set()
+    )
+    if str(simplified).replace(" ", "") == expr_str.replace(" ", "") and free_symbols:
+        # See the comment above the unsupported-expression raise
+        # for the cause/next split rationale. Here ``next`` picks
+        # ``solve(Eq(...))`` because it's the concrete shape the
+        # cause text recommends (giving sympy "more structure").
+        # (c4 cleanup.)
+        if _is_unit_ish(expr_str):
+            # A bare unit word (``hogshead``) or ``5 miles`` sympifies
+            # to a lone/undecorated symbol — point at conversion, not
+            # solve(Eq(...)).
+            raise BadInput(
+                f"{expr_str!r} names a unit but isn't a conversion. "
+                "calc converts units when you give it a 'to' clause.",
+                next="get(kind='calc', q='3 ft to m')",
+            )
+        raise BadInput(
+            f"expression simplifies to itself: {expr_str!r}. "
+            "calc evaluates expressions with operators; for bare "
+            "symbolic identities give sympy more structure - wrap "
+            "in solve(Eq(lhs, rhs), var) or similar.",
+            next="get(kind='calc', q='solve(Eq(x+1, 3), x)')",
+        )
+
+    # A result that still carries free symbols named after units
+    # (``3 feet`` → ``3*feet``) is a silent-garbage echo: the agent
+    # meant a quantity, not a symbolic product. Append the conversion
+    # nudge rather than let the echo read as success.
+    unit_note = ""
+    if free_symbols and _is_unit_ish(expr_str):
+        unit_note = "\n(names a unit — for a conversion use 'to', e.g. q='3 ft to m')"
+    return Response(
+        body=f"{expr_str} = {_humanise(result)}"
+        + _inverse_angle_note(sympy, result, used)
+        + unit_note
+    )
 
 
 # Sympy's special constants render with cryptic names (``zoo``, ``oo``,
@@ -334,11 +364,6 @@ _STANDALONE_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A single UnitRegistry is expensive to build (parses the full
-# definitions file) and safe to share — it's an immutable lookup table
-# once constructed. Cache it for the life of the process.
-_UREG: Any = None
-
 
 def _split_conversion(expr_str: str) -> tuple[str, str] | None:
     """Split ``"3 ft to m"`` → ``("3 ft", "m")`` when the query is a
@@ -370,13 +395,6 @@ def _is_unit_ish(expr_str: str) -> bool:
     if _split_conversion(expr_str) is not None:
         return False
     return bool(_NUM_UNIT_RE.search(expr_str) or _STANDALONE_UNIT_RE.search(expr_str))
-
-
-def _unit_registry(pint: Any) -> Any:
-    global _UREG
-    if _UREG is None:
-        _UREG = pint.UnitRegistry()
-    return _UREG
 
 
 def _parse_quantity(pint: Any, ureg: Any, text: str) -> Any:
@@ -434,7 +452,7 @@ def _try_unit_conversion(expr_str: str) -> Response | None:
             next="get(kind='calc', q='2+3*4')",
         ) from e
 
-    ureg = _unit_registry(pint)
+    ureg = pint.UnitRegistry()
     try:
         converted = _parse_quantity(pint, ureg, src).to(dst)
     except pint.UndefinedUnitError as e:
@@ -447,6 +465,11 @@ def _try_unit_conversion(expr_str: str) -> Response | None:
     except pint.DimensionalityError as e:
         raise BadInput(
             f"incompatible units in {expr_str!r}: {e}",
+            next="get(kind='calc', q='3 ft to m')",
+        ) from e
+    except (tokenize.TokenError, SyntaxError) as e:
+        raise BadInput(
+            f"could not parse expression: {expr_str!r}",
             next="get(kind='calc', q='3 ft to m')",
         ) from e
     except (pint.PintError, ValueError, TypeError, AssertionError) as e:
@@ -540,7 +563,8 @@ def _angle_locals(sympy: Any, used: dict[str, Any]) -> dict[str, Any]:
 
     def fwd(name: str, fn: Any) -> Any:
         def f(a: Any) -> Any:
-            arg = sympy.sympify(a)
+            # Strict coercion accepts math values without a string parser.
+            arg = sympy.sympify(a, strict=True)
             syms = set(getattr(arg, "free_symbols", set()))
             if syms - markers:
                 return fn(arg)  # symbolic → sympy-native
@@ -560,7 +584,7 @@ def _angle_locals(sympy: Any, used: dict[str, Any]) -> dict[str, Any]:
     def inv(fn: Any) -> Any:
         def f(a: Any) -> Any:
             out_val = fn(a)
-            if not getattr(sympy.sympify(a), "free_symbols", set()):
+            if not getattr(sympy.sympify(a, strict=True), "free_symbols", set()):
                 used["inv_value"] = out_val
             return out_val
 
@@ -573,8 +597,8 @@ def _angle_locals(sympy: Any, used: dict[str, Any]) -> dict[str, Any]:
 
     def _atan2(y: Any, x: Any) -> Any:
         if not (
-            getattr(sympy.sympify(y), "free_symbols", set())
-            or getattr(sympy.sympify(x), "free_symbols", set())
+            getattr(sympy.sympify(y, strict=True), "free_symbols", set())
+            or getattr(sympy.sympify(x, strict=True), "free_symbols", set())
         ):
             used["inv_value"] = sympy.atan2(y, x)
         return sympy.atan2(y, x)

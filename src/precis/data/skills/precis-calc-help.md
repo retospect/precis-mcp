@@ -110,12 +110,49 @@ units and arithmetic (`3 ft + 2 in to cm`); for pure symbolic math with
 no units, it's the plain SymPy path above.
 
 > `calc` conversions vs `math` (Wolfram): reach for `calc` for any
-> ordinary unit conversion — it's local, exact, free, and instant. `math`
+> ordinary unit conversion — it's local, exact, and free. `math`
 > stays for the natural-language / world-data long tail.
+
+## Supported expression syntax
+
+Use explicit multiplication (`2*x`) and `**` or `^` for powers. Bare
+identifiers are symbols. Use `f(x)`, `g(x)`, or `h(x)` for unknown
+functions in differential equations. Constants include `pi`, `E`, `I`,
+`oo`, `zoo`, `nan`, `EulerGamma`, `GoldenRatio`, and `Catalan`.
+
+| area | accepted function calls |
+|------|-------------------------|
+| arithmetic and relations | `Abs Eq Ne Lt Le Gt Ge Min Max N Rational Integer sqrt cbrt root exp log re im conjugate arg floor ceiling sign` |
+| trigonometry | `sin cos tan cot sec csc asin acos atan acot asec acsc atan2 sinh cosh tanh asinh acosh atanh` |
+| calculus | `integrate Integral diff Derivative limit Limit series summation Sum product Product` |
+| solving and algebra | `solve solveset linsolve nonlinsolve dsolve simplify factor factor_list expand cancel apart together collect trigsimp` |
+| matrices | `Matrix ImmutableMatrix diag eye ones zeros det transpose` |
+| number theory and special functions | `factorial binomial gcd lcm isprime factorint divisors totient gamma erf erfc zeta` |
+| sets | `FiniteSet Interval Union Intersection` |
+
+Use `.diff()`, `.doit()`, `.evalf()`, and `.subs()` on SymPy values.
+Matrices also accept `.det()`, `.inv()`, `.eigenvals()`, `.transpose()`,
+`.rref()`, and `.rank()`. Keyword arguments are limited to boolean
+`dict`, `set`, and `check` on `solve` and boolean `evaluate` on `Eq`.
+Methods take positional arguments.
+
+Earlier SymPy spellings such as `Symbol('x')`, `Function('f')(x)`, and
+`Integer('1')` are refused. Write `x`, `f(x)`, and `1`. String literals,
+attribute reads such as `M.T`, and calls outside the allowlist are
+refused. Use `M.transpose()` for a transpose.
 
 ## Errors are actionable
 
-`calc` does math, not I/O — Python builtins (`random()`, `os.system`) and
-bare prose ("one plus two") are refused with a copy-pasteable `next=`
-example. If an expression "simplifies to itself", give SymPy more
-structure: wrap it in `solve(Eq(lhs, rhs), var)`.
+- `expression is too long` means the input exceeds 4096 characters.
+  Split it into smaller calculations.
+- `calc is busy; retry shortly` means both worker slots are occupied.
+  Retry the same expression shortly.
+- `exceeded its computation budget` means the calculation hit a
+  resource limit. Each worker has five seconds and up to 512 MiB of
+  address space. Split the work or simplify the expression.
+- `calc worker failed; retry shortly` means the worker exited before
+  returning a result. Retry the same expression shortly.
+- If an expression simplifies to itself, give it more structure, for
+  example `solve(Eq(lhs, rhs), var)`.
+
+Errors include a copy-pasteable `next=` example.
