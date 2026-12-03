@@ -1190,7 +1190,9 @@ def test_kept_mention_notice_checks_rewritten_chunks_first(
         for link in store.links_for(ref.id, direction="out", relation="related-to")
         if link.dst_ref_id == b and link.src_chunk_id is None
     ]
+    assert kept
     me_b = handle_registry.format_handle("memory", b)
+    rewritten = f"reworded {me_b} here"
     scanned: list[str] = []
     real = draft_markup.resolve_draft_link_targets
 
@@ -1203,8 +1205,9 @@ def test_kept_mention_notice_checks_rewritten_chunks_first(
         ref.id,
         kept,
         {1: "early old", 2: f"see {me_b} here"},
-        {2: f"reworded {me_b} here"},
-        {1: "early live", 2: f"reworded {me_b} here"},
+        {2: rewritten},
+        {1: "early live", 2: rewritten},
     )
     assert notice == ""
+    assert rewritten in scanned
     assert "early live" not in scanned
