@@ -13939,6 +13939,79 @@ class TestDuplicateProposalFeedback:
         prompt = build_tick_prompt(store, store.get_ref(kind="quest", id=qid))
         assert f"st{sid}: relax queued" in prompt
 
+    def test_tick_explains_succeeded_relax_while_awaiting_energy(
+        self, store: Any
+    ) -> None:
+        from precis.quest.tick import build_tick_prompt
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Fe", "structure": _SPEC}
+        )
+        assert sid is not None
+        job = store.insert_ref(
+            kind="job",
+            title="struct_relax",
+            slug=None,
+            parent_id=sid,
+            meta={"job_type": "struct_relax"},
+        )
+        store.add_tag(job.id, Tag.closed("STATUS", "succeeded"), set_by="system")
+        quest = store.get_ref(kind="quest", id=qid)
+        store.update_ref(job.id, meta_patch={"finished_at": None})
+        prompt = build_tick_prompt(store, quest, dry_run=True)
+        assert f"st{sid}: relax succeeded" in prompt
+        assert f"st{sid}: jo{job.id} succeeded (success status recorded" in prompt
+        assert "finish time unavailable" in prompt
+        assert "job recorded no result run ID" in prompt
+
+        elapsed_stamp = "2026-01-01T01:00:00+01:00"
+        store.update_ref(
+            job.id, meta_patch={"finished_at": elapsed_stamp, "struct_run_id": -1}
+        )
+        prompt = build_tick_prompt(store, quest, dry_run=True)
+        assert "2026-01-01 00:00:00Z" in prompt
+        assert "result run #-1 is unavailable on this candidate" in prompt
+        assert "There is no one-tick reconciliation deadline." in prompt
+
+        run_id = store.structure_record_run(
+            sid,
+            fidelity="ml",
+            on_version=1,
+            converged=False,
+            n_steps=42,
+            max_disp=0.01,
+            energy=-12.5,
+            max_force=0.02,
+        )
+        store.update_ref(job.id, meta_patch={"struct_run_id": run_id})
+        prompt = build_tick_prompt(store, quest, dry_run=True)
+        assert f"result run #{run_id} did not converge" in prompt
+        assert "awaiting a sim (1)" in prompt
+
+        store.structure_record_run(
+            sid,
+            fidelity="ml",
+            on_version=1,
+            converged=True,
+            n_steps=43,
+            max_disp=0.01,
+            energy=-12.6,
+            max_force=0.01,
+        )
+        prompt = build_tick_prompt(store, quest, dry_run=True)
+        assert f"FRONTIER st{sid}" in prompt
+        assert "energy=-12.6" in prompt
+        assert "Relax results and frontier visibility" not in prompt
+
+        quest = store.update_ref(
+            qid, meta_patch={"rubric_objectives": [{"key": "barrier", "sense": "min"}]}
+        )
+        prompt = build_tick_prompt(store, quest, dry_run=True)
+        assert "awaiting a sim (1)" in prompt
+        assert "converged energy=-12.6 eV is available" in prompt
+        assert "still needs a measurement on the quest objectives" in prompt
+
     def test_tick_explains_retry_policy_without_historical_skip_note(
         self, store: Any
     ) -> None:

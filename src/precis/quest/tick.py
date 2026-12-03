@@ -37,6 +37,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
@@ -64,6 +65,7 @@ from precis.utils.text import excerpt
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from precis.quest.frontier import FrontierResult
     from precis.store import Ref, Store
 
 log = logging.getLogger(__name__)
@@ -1703,15 +1705,27 @@ def _candidate_validation_errors(
     return errors
 
 
-def _candidate_job_summary(store: Store, candidate_ids: list[int]) -> str:
-    """Show recorded dispatch independently of measurements and lineage.
+def _candidate_job_summary(store: Store, fr: FrontierResult) -> str:
+    """Show dispatch status and diagnose succeeded relaxes missing from the frontier.
 
     A barrier tree can have live seeds before its aggregate job exists.
     Read the latest attempt per leaf in the newest tree, so superseded
     attempts and trees do not obscure what the tick can wait on.
     """
-    if not candidate_ids:
+    candidates = [
+        *fr.unevaluated,
+        *(p.candidate for p in fr.provisional),
+        *fr.frontier,
+        *fr.dominated,
+    ]
+    if not candidates:
         return ""
+    awaiting = {c.ref_id: c for c in fr.unevaluated}
+    inspect_relax = [
+        c.ref_id
+        for c in candidates
+        if c.ref_id in awaiting or not c.converged or "energy" not in c.measures
+    ]
     with store.pool.connection() as conn:
         rows = conn.execute(
             """
@@ -1737,20 +1751,33 @@ def _candidate_job_summary(store: Store, candidate_ids: list[int]) -> str:
                 WHERE seed.kind = 'todo' AND seed.retired_at IS NULL
             ), latest_jobs AS (
                 SELECT DISTINCT ON (p.parent_id, p.job_type)
-                       p.candidate_id, p.job_type, t.value AS status
+                       p.candidate_id, p.job_type, t.value AS status,
+                       CASE WHEN p.job_type = 'struct_relax' AND t.value = 'succeeded'
+                                  AND p.candidate_id = ANY(%(inspect_relax)s)
+                            THEN j.ref_id END AS relax_job_id,
+                       rt.created_at AS status_at
                 FROM job_parents p
                 JOIN refs j ON j.parent_id = p.parent_id AND j.meta->>'job_type' = p.job_type
                 JOIN ref_tags rt ON rt.ref_id = j.ref_id
                 JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
                 WHERE j.kind = 'job' AND j.retired_at IS NULL
                 ORDER BY p.parent_id, p.job_type, j.ref_id DESC
+            ), grouped_jobs AS (
+                SELECT candidate_id, job_type, status, count(*) AS attempts,
+                       max(relax_job_id) AS relax_job_id, max(status_at) AS status_at
+                FROM latest_jobs
+                GROUP BY candidate_id, job_type, status
             )
-            SELECT candidate_id, job_type, status, count(*)
-            FROM latest_jobs
-            GROUP BY candidate_id, job_type, status
-            ORDER BY candidate_id, job_type, status
+            SELECT l.candidate_id, l.job_type, l.status, l.attempts, j.ref_id,
+                   j.meta->>'finished_at', l.status_at,
+                   j.meta->>'struct_run_id', r.id, r.converged, r.energy IS NOT NULL
+            FROM grouped_jobs l
+            LEFT JOIN refs j ON j.ref_id = l.relax_job_id
+            LEFT JOIN struct_runs r ON r.ref_id = l.candidate_id
+                AND to_jsonb(r.id) = j.meta->'struct_run_id'
+            ORDER BY l.candidate_id, l.job_type, l.status
             """,
-            {"ids": candidate_ids},
+            {"ids": [c.ref_id for c in candidates], "inspect_relax": inspect_relax},
         ).fetchall()
     labels = {
         "struct_relax": "relax",
@@ -1759,20 +1786,87 @@ def _candidate_job_summary(store: Store, candidate_ids: list[int]) -> str:
         "autocatpath_seed": "barrier seed",
     }
     by_candidate: dict[int, list[str]] = {}
-    for sid, job_type, status, count in rows:
+    relax_sync: list[str] = []
+    now = datetime.now(UTC)
+    for (
+        sid,
+        job_type,
+        status,
+        count,
+        job_id,
+        finished_at,
+        status_at,
+        result_id,
+        run_id,
+        converged,
+        has_energy,
+    ) in rows:
         detail = f"{labels[job_type]} {status}"
         if count > 1:
             detail += f" ×{count}"
         by_candidate.setdefault(sid, []).append(detail)
-    by_status: dict[str, list[str]] = {}
-    for sid in candidate_ids:
-        status = (
-            ", ".join(by_candidate.get(sid, [])) or "no recorded relax or barrier jobs"
+        if job_id is None:
+            continue
+        candidate = awaiting.get(sid)
+        if (
+            candidate is not None
+            and candidate.converged
+            and "energy" in candidate.measures
+        ):
+            reason = (
+                f"converged energy={candidate.measures['energy']:g} eV is available. "
+                "The candidate still needs a measurement on the quest objectives"
+            )
+        elif result_id is None:
+            reason = "job recorded no result run ID"
+        elif run_id is None:
+            reason = f"result run #{result_id} is unavailable on this candidate"
+        elif not converged:
+            reason = f"result run #{run_id} did not converge"
+        elif not has_energy:
+            reason = f"result run #{run_id} has no energy"
+        else:
+            reason = f"converged result run #{run_id} has energy. Recheck the frontier snapshot"
+        relax_sync.append(
+            f"- st{sid}: jo{job_id} succeeded {_relax_completion_age(finished_at, status_at, now)}"
+            f" — {reason}."
         )
-        by_status.setdefault(status, []).append(f"st{sid}")
-    return "\nCandidate jobs (latest recorded status)\n" + "\n".join(
+    by_status: dict[str, list[str]] = {}
+    for c in candidates:
+        status = (
+            ", ".join(by_candidate.get(c.ref_id, []))
+            or "no recorded relax or barrier jobs"
+        )
+        by_status.setdefault(status, []).append(c.handle)
+    summary = "\nCandidate jobs (latest recorded status)\n" + "\n".join(
         f"- {', '.join(handles)}: {status}" for status, handles in by_status.items()
     )
+    if relax_sync:
+        summary += (
+            "\nRelax results and frontier visibility\n"
+            + "\n".join(relax_sync)
+            + "\nA successful relax job can finish without a usable energy. "
+            "The completion age describes the recorded event. "
+            "There is no one-tick reconciliation deadline."
+        )
+    return summary
+
+
+def _relax_completion_age(
+    finished_at: str | None, status_at: datetime, now: datetime
+) -> str:
+    """Prefer the worker's finish stamp and label the legacy status-tag fallback."""
+    finish = None
+    if finished_at:
+        try:
+            finish = datetime.fromisoformat(finished_at)
+        except ValueError:
+            pass
+    if finish is None or finish.tzinfo is None:
+        age = max(0, int((now - status_at).total_seconds()))
+        return f"(success status recorded {age}s ago; finish time unavailable)"
+    age = max(0, int((now - finish).total_seconds()))
+    return f"{age}s ago ({finish.astimezone(UTC):%Y-%m-%d %H:%M:%SZ})"
 
 
 def _results_table_section(
@@ -2502,18 +2596,7 @@ def build_tick_prompt(
     frontier_text = _frontier_summary(
         store, qid, fr=fr, validation_errors=validation_errors
     )
-    frontier_text += _candidate_job_summary(
-        store,
-        [
-            c.ref_id
-            for c in [
-                *fr.unevaluated,
-                *(p.candidate for p in fr.provisional),
-                *fr.frontier,
-                *fr.dominated,
-            ]
-        ],
-    )
+    frontier_text += _candidate_job_summary(store, fr)
     results_table = _results_table_section(store, qid, fr=fr)
 
     if review:

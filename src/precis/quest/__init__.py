@@ -145,9 +145,9 @@ Invariants (details in each module):
   missing plugin degrades to notes,
   never a crash. Anchor-scan placement is **propose-only**: ranked
   proposals go on the logbook; the dispatcher mints.
-- **Proposal lineage is advisory.** Log skipped links by candidate. Ticks
-  show job status, including pre-aggregate barrier seeds. Resubmission can
-  repair lineage and queue compute. Parent results trigger neither.
+- **Proposal lineage is advisory.** Log each candidate's skipped links.
+  Resubmission can repair lineage and queue compute. Parent results do neither.
+- **Tick job status includes seeds and relax completion.**
 - **Explicit fresh attempts.** A proposal's ``fresh_attempt`` key gives a
   corrected spec its own candidate and dispatch identity when dedup would
   reuse stale work. Slug lookup keeps replays of the same spec and key
