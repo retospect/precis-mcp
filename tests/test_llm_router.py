@@ -6003,6 +6003,52 @@ def test_dispatch_async_routes_to_streaming_agent_path(
     assert calls["on_event"] is on_event
 
 
+def test_dispatch_async_threads_allow_agent_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gr836304: ``LlmRequest.allow_agent_container`` reaches the streaming
+    transport as ``allow_container``, exactly like the sync
+    ``ClaudeAgentProvider`` — the container policy must not be silently
+    dropped on the async path before Discord adopts it."""
+    import asyncio
+
+    from precis.utils.llm.router import dispatch_async
+
+    seen: list[object] = []
+
+    async def fake_agent_async(prompt: str, **kwargs: object) -> AgentResult:
+        seen.append(kwargs.get("allow_container"))
+        return AgentResult(
+            final_text="streamed", cost_usd=0.1, duration_s=1.0, turns_used=1
+        )
+
+    monkeypatch.setattr(router, "call_claude_agent_async", fake_agent_async)
+
+    async def on_event(evt: dict) -> None:
+        pass
+
+    asyncio.run(
+        dispatch_async(
+            LlmRequest(
+                tier=Tier.BIG,
+                prompt="hi",
+                tools_needed=True,
+                on_event=on_event,
+                allow_agent_container=False,
+            )
+        )
+    )
+    assert seen == [False]
+
+    # The default request threads the default policy, unchanged.
+    asyncio.run(
+        dispatch_async(
+            LlmRequest(tier=Tier.BIG, prompt="hi", tools_needed=True, on_event=on_event)
+        )
+    )
+    assert seen == [False, True]
+
+
 def test_dispatch_async_falls_back_to_sync_dispatch_without_on_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

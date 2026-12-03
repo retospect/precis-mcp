@@ -5539,6 +5539,7 @@ async def _dispatch_claude_agent_async(
             output_format=req.output_format,
             disallowed_tools=req.disallowed_tools,
             permission_mode=req.permission_mode or "bypassPermissions",
+            allow_container=req.allow_agent_container,
             extra_args=req.extra_args,
             settings_extra=req.settings_extra,
             log_event=req.log_event,

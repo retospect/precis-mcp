@@ -612,6 +612,7 @@ async def call_claude_agent_async(
     log_event: tuple[Store, int, str] | None = None,
     env_overlay: dict[str, str] | None = None,
     cwd: str | Path | None = None,
+    allow_container: bool = True,
     on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_process_group: Callable[[int], None] | None = None,
 ) -> AgentResult:
@@ -633,7 +634,12 @@ async def call_claude_agent_async(
 
     Container-executor support is deliberately OUT OF SCOPE here — this
     always runs the in-process subprocess path, unlike the sync function's
-    container-or-in-proc branch. The MCP readiness gate (``require_mcp``,
+    container-or-in-proc branch. ``allow_container`` is still accepted, for
+    signature parity with the sync function, so a caller's container policy
+    (:attr:`~precis.utils.llm.router.LlmRequest.allow_agent_container`,
+    gr836304) threads through both transports: ``False`` is honored by
+    construction (there is no container branch to take), and ``True`` does
+    not opt into one here. The MCP readiness gate (``require_mcp``,
     gr463517) is likewise sync-only: this twin never passes ``gated`` and
     keeps the plain positional-prompt argv.
 
