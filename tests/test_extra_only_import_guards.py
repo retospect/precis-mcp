@@ -31,6 +31,18 @@ goes through ``tests._autocatpath.needs_engine`` (gr514397) — a bare
     needs_engine()
 
     from precis_pathway import runner
+
+The walk's own cost is budgeted (gr839069): ``_candidate_source``
+prefilters files by name mention before any AST is built, and
+``test_the_walk_stays_within_its_parse_budget`` pins that cut. The
+prefilter landed as the fix for a nightly macOS xdist worker kill inside
+this walk (gr838115) that was never reproduced — measured, the full
+un-prefiltered walk costs seconds and ~10 MB of peak RSS, nowhere near
+the 300 s pytest-timeout worker kill, so the kill's cause stays open
+(xdist/runner territory, not parse volume). What the prefilter
+verifiably delivers is the parse cut; the budget makes every CI run,
+nightly included, confirm it instead of trusting the landing builder's
+one-off measure.
 """
 
 from __future__ import annotations
@@ -38,6 +50,9 @@ from __future__ import annotations
 import ast
 import unicodedata
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = _ROOT / "src"
@@ -180,7 +195,8 @@ def test_dotted_import_prefilter(tmp_path: Path) -> None:
         assert module in _module_scope_imports(ast.parse(source))
 
 
-def test_test_modules_guard_their_extra_only_imports() -> None:
+def _unguarded_extra_only_imports() -> list[str]:
+    """Test modules importing an extra-only module at module scope, unguarded."""
     infected = _infected_src_modules()
     module_parts = {tuple(name.split(".")) for name in _EXTRA_ONLY | infected}
     bad: list[str] = []
@@ -198,8 +214,42 @@ def test_test_modules_guard_their_extra_only_imports() -> None:
         hits = (imported & _EXTRA_ONLY) | (imported & infected)
         if hits and not _guards_the_extra(source):
             bad.append(f"{path.name}: imports {sorted(hits)} at module scope")
+    return bad
+
+
+def test_test_modules_guard_their_extra_only_imports() -> None:
+    bad = _unguarded_extra_only_imports()
     assert not bad, (
         "test modules import an extra-only module at module scope without a "
         "guard — this fails COLLECTION of the whole CI shard under "
         "`--no-extra catalyst`:\n  " + "\n  ".join(bad)
+    )
+
+
+#: AST parses one run of both walks may cost (gr839069). The prefilter cut
+#: the walks from 5,030 parses (every src/ and tests/ file) to 232 when the
+#: budget was set; the cap leaves headroom for tree growth, while any
+#: prefilter bypass jumps straight past 5,000.
+_PARSE_BUDGET = 500
+
+
+def test_the_walk_stays_within_its_parse_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pin the prefilter's AST-work cut so a regression reds here, not as a
+    flaky worker kill on the slowest CI runner."""
+    parses = 0
+    real_parse = ast.parse
+
+    def counting_parse(*args: Any, **kwargs: Any) -> ast.AST:
+        nonlocal parses
+        parses += 1
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", counting_parse)
+    _unguarded_extra_only_imports()
+    assert parses <= _PARSE_BUDGET, (
+        f"the extra-only walks parsed {parses} files (budget {_PARSE_BUDGET})"
+        " — the prefilter is bypassed or the mention set exploded; every"
+        " parsed file is AST work on the slowest CI runner"
     )
