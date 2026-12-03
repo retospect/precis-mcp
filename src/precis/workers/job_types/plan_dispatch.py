@@ -9348,6 +9348,12 @@ def _capped(
     spend_capped: bool = False,
     now: datetime,
 ) -> bool:
+    """Return whether a dispatch cap has been reached.
+
+    ``cap=None`` is the review-lane failover sentinel. It skips the ordinary
+    attempt-count and exhausted-ladder checks while preserving independent
+    caps such as path denials and spent conflict resolution.
+    """
     if _pin_awaits_land(plan, n):
         return False  # the land owns the node (td659522 step 4)
     jobs = plan.jobs(n)
