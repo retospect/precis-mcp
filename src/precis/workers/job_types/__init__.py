@@ -26,6 +26,8 @@ interrupted-result diagnostics. It records partial results with failed status
 before dropping the worktree. On rollback, settlement attempts the job summary
 and keeps the folder for log replay. Settlement and summary errors are logged
 separately so the write error propagates.
+The failed poll releases the todo and records job failure in one transaction
+so a replay spends only one todo attempt.
 :mod:`.plan_dispatch` routes Git-writable retries. Cancellation floors preserve
 attempt budgets and land evidence. Side-effecting retries require a recognized
 rescue answer tied to the cancellation; unknown answers are noted on the todo.

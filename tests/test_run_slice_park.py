@@ -2758,37 +2758,51 @@ def test_a_retry_that_fails_again_counts_and_the_launch_waits_for_the_retries(
     assert len(_finalizes(seams)) == 4
 
 
+@pytest.mark.parametrize(("outcome", "ok"), [("completed", True), ("error", False)])
 def test_a_good_run_whose_folder_the_poll_dropped_before_it_ended_the_job_is_finished(
-    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, outcome: str, ok: bool
 ) -> None:
     """The poll dropped the folder and the worker died before ``set_status``:
     the next pass finds no folder, but the stored record of this launch and the
     ``meta.outcome`` its arms stamped say what happened."""
-    for outcome, ok in (("completed", True), ("error", False)):
-        store = _Store()
-        store.add_todo(42, "t")
-        ctx, handle = _submit(store, seams)
-        tree = Path(handle["worktree"])
-        shutil.rmtree(tree)
-        seams["alive"] = False
-        rows = _Rows(monkeypatch, store)
-        rows.set(
-            900,
-            "running",
-            push=_stored_record(
-                job=900, launch=run_slice._launch_key(handle), sha="d" * 40
-            ),
-            outcome={"outcome": outcome},
-        )
-        _finish(handle, 0, json.dumps({"is_error": False, "result": "done"}))
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    tree = Path(handle["worktree"])
+    shutil.rmtree(tree)
+    seams["alive"] = False
+    rows = _Rows(monkeypatch, store)
+    rows.set(
+        900,
+        "running",
+        push=_stored_record(
+            job=900, launch=run_slice._launch_key(handle), sha="d" * 40
+        ),
+        outcome={"outcome": outcome},
+    )
+    _finish(handle, 0, json.dumps({"is_error": False, "result": "done"}))
+    pctx = _poll_ctx(store, ctx)
+    if not ok:
+        claimed_tags = store.tag_strings(42)
+
+        def fail_record(reason: str) -> None:
+            assert "attempt:1" in store.tag_strings(42)
+            raise RuntimeError("record_failure down")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pctx, "record_failure", fail_record)
+            with pytest.raises(RuntimeError, match="record_failure down"):
+                run_slice.poll(pctx, handle)
+        assert store.tag_strings(42) == claimed_tags
         pctx = _poll_ctx(store, ctx)
-        assert run_slice.poll(pctx, handle) is True
-        assert pctx.status == ("succeeded" if ok else "failed"), outcome
-        assert "vanished" not in str(pctx.failure)
-        assert seams["lands"] == [] and "finalize" not in _names(seams)
-        assert ("attempt:1" in store.tag_strings(42)) is (not ok)
-        assert any("finished after a restart" in t for k, t in pctx.chunks)
-        shutil.rmtree(tree, ignore_errors=True)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == ("succeeded" if ok else "failed"), outcome
+    assert "vanished" not in str(pctx.failure)
+    assert seams["lands"] == [] and "finalize" not in _names(seams)
+    assert ("attempt:1" in store.tag_strings(42)) is (not ok)
+    assert "attempt:2" not in store.tag_strings(42)
+    assert any("finished after a restart" in t for k, t in pctx.chunks)
+    shutil.rmtree(tree, ignore_errors=True)
 
 
 def test_a_vanished_tree_with_no_record_is_still_judged_vanished(
@@ -3521,14 +3535,16 @@ def test_a_failed_failure_write_keeps_the_folder_for_replay(
     caplog: pytest.LogCaptureFixture,
     summary_fails: bool,
 ) -> None:
-    """gr843716: a second poll can write the same detail after a rollback."""
+    """Replay preserves the failure detail and spends one attempt."""
     store = _Store()
     store.add_todo(42, "t")
     ctx, handle = _submit(store, seams)
     seams["pushed"] = _pushed(_slice_ws.EMPTY)
     pctx = _poll_ctx(store, ctx)
+    claimed_tags = store.tag_strings(42)
 
     def fail_record(reason: str, **kw: Any) -> None:
+        assert "attempt:1" in store.tag_strings(42)
         raise RuntimeError("record_failure down")
 
     append_chunk = pctx.append_chunk
@@ -3548,6 +3564,7 @@ def test_a_failed_failure_write_keeps_the_folder_for_replay(
     )
     with pytest.raises(RuntimeError, match="record_failure down"):
         run_slice.poll(pctx, handle)
+    assert store.tag_strings(42) == claimed_tags
     tree = Path(handle["worktree"])
     assert tree.is_dir()
     if summary_fails:
@@ -3565,6 +3582,7 @@ def test_a_failed_failure_write_keeps_the_folder_for_replay(
     assert run_slice._poll_look(retry, handle)[1] == pctx.meta_set["push"]
     assert run_slice.poll(retry, handle) is True
     assert retry.status == "failed"
+    assert store.tag_strings(42) == {"STATUS:open", "attempt:1"}
     assert (
         retry.failure_detail
         == "--- session result (not posted) ---\nthe widget exploded"

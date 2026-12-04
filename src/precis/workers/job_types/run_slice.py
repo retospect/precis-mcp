@@ -12366,21 +12366,22 @@ def _finish_after_drop(
         ctx.set_status("succeeded")
         return True
     _revoke_slice_grant(ctx, todo_id, grant, "failed")
-    attempt = None
-    try:
-        attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
-    except Exception:  # pragma: no cover — defensive; the job still fails
-        log.warning("run_slice: lease release on td%d failed", todo_id, exc_info=True)
-    lease_note = (
-        f"todo td{todo_id} back to open, attempt:{attempt}"
-        if attempt is not None
-        else f"todo td{todo_id} lease released (no attempt recorded)"
-    )
-    ctx.record_failure(
-        f"run_slice: session for td{todo_id} ended as "
-        f"{outcome.get('outcome') if isinstance(outcome, dict) else '?'} "
-        f"(finished after a restart); {lease_note}"
-    )
+    with ctx.store.atomic():
+        attempt = None
+        if meta.get(ATTEMPT_FREE_KEY):
+            unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
+        else:
+            attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
+        lease_note = (
+            f"todo td{todo_id} back to open, attempt:{attempt}"
+            if attempt is not None
+            else f"todo td{todo_id} lease released (no attempt recorded)"
+        )
+        ctx.record_failure(
+            f"run_slice: session for td{todo_id} ended as "
+            f"{outcome.get('outcome') if isinstance(outcome, dict) else '?'} "
+            f"(finished after a restart); {lease_note}"
+        )
     return True
 
 
@@ -13774,17 +13775,14 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             summary.append(f"Folder: {kept}.")
         ctx.append_chunk("job_summary", "\n".join(summary))
 
-    if succeeded or not unposted_result:
-        settle_and_summarize()
-
     grant = _handle_grant(handle)
     if succeeded:
+        settle_and_summarize()
         _revoke_slice_grant(ctx, todo_id, grant, "ok")
         ctx.set_status("succeeded")
         return True
 
     _revoke_slice_grant(ctx, todo_id, grant, "failed")
-    attempt = None
     # A standalone receipt from a normally completed session declares the
     # blocker. Worker acceptance runs carry the runner's actual exit and
     # conftest diagnostic. Transcript text can quote either form.
@@ -13805,23 +13803,6 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             )
         )
     )
-    try:
-        if stale_image:
-            # gr815620: conftest's lock-skew refusal names the coordinator's
-            # repair, not the slice's — the lease goes back without an
-            # attempt and the tick re-queues once the builder's image is
-            # refreshed (its gate_image capability retracts meanwhile).
-            ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
-            unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
-        elif git_write_blocked:
-            # The restricted ladder must still have a try when it has
-            # just one writable rung. This lane could not attempt the write.
-            ctx.set_meta(**{ATTEMPT_FREE_KEY: "git-readonly"})
-            unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
-        else:
-            attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
-    except Exception:  # pragma: no cover — defensive; the job still fails
-        log.warning("run_slice: lease release on td%d failed", todo_id, exc_info=True)
     tail = log_text[-_TAIL_CAP:].strip()
     if unscrubbed:
         tail = _drop_secret_lines(tail)
@@ -13857,34 +13838,53 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         or gone
         or f"failed (exit {exit_code})"
     )
-    if attempt is not None:
-        lease_note = f"todo td{todo_id} back to open, attempt:{attempt}"
-    elif stale_image:
-        lease_note = (
-            f"todo td{todo_id} back to open (no attempt: {BUILDER_IMAGE_STALE_KEY})"
+    # gr815620: a stale image or a Git-readonly lane could not run the
+    # slice's checks or write its result, so give back the lease for free.
+    if stale_image:
+        ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
+    elif git_write_blocked:
+        ctx.set_meta(**{ATTEMPT_FREE_KEY: "git-readonly"})
+
+    if not unposted_result:
+        settle_and_summarize()
+
+    if len(unposted_result) > _HANDOFF_CAP:
+        unposted_result = (
+            unposted_result[:_HANDOFF_HEAD].rstrip()
+            + f" {CLIP_MARKER} "
+            + unposted_result[-(_HANDOFF_CAP - _HANDOFF_HEAD) :].lstrip()
         )
-    elif (standing := _terminal_status(ctx.store, todo_id)) is not None:
-        lease_note = f"todo td{todo_id} stays STATUS:{standing} (result discarded)"
-    else:
-        lease_note = f"todo td{todo_id} lease released (no attempt recorded)"
-    reason = f"run_slice: session for td{todo_id} {what}; {lease_note}"
-    if tail:
-        reason = f"{reason}\n--- log tail ---\n{tail}"
-    if unposted_result:
-        if len(unposted_result) > _HANDOFF_CAP:
-            unposted_result = (
-                unposted_result[:_HANDOFF_HEAD].rstrip()
-                + f" {CLIP_MARKER} "
-                + unposted_result[-(_HANDOFF_CAP - _HANDOFF_HEAD) :].lstrip()
-            )
-        try:
-            ctx.record_failure(
-                reason,
-                event_detail=f"--- session result (not posted) ---\n{unposted_result}",
-            )
-        except Exception:
-            # Dropping now would send the next poll through _finish_after_drop
-            # before it can read the original result.
+    detail = (
+        f"--- session result (not posted) ---\n{unposted_result}"
+        if unposted_result
+        else ""
+    )
+    try:
+        # A failed job write must roll back the lease release as well:
+        # replay may run this arm again or finish after the folder drops.
+        with ctx.store.atomic():
+            attempt = None
+            if stale_image or git_write_blocked:
+                unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
+            else:
+                attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)
+            if attempt is not None:
+                lease_note = f"todo td{todo_id} back to open, attempt:{attempt}"
+            elif stale_image:
+                lease_note = f"todo td{todo_id} back to open (no attempt: {BUILDER_IMAGE_STALE_KEY})"
+            elif (standing := _terminal_status(ctx.store, todo_id)) is not None:
+                lease_note = (
+                    f"todo td{todo_id} stays STATUS:{standing} (result discarded)"
+                )
+            else:
+                lease_note = f"todo td{todo_id} lease released (no attempt recorded)"
+            reason = f"run_slice: session for td{todo_id} {what}; {lease_note}"
+            if tail:
+                reason = f"{reason}\n--- log tail ---\n{tail}"
+            ctx.record_failure(reason, event_detail=detail)
+    except Exception:
+        if unposted_result:
+            # Dropping now would lose the original result on replay.
             try:
                 settle_and_summarize(retain_for_retry=True)
             except Exception:
@@ -13893,10 +13893,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                     todo_id,
                     exc_info=True,
                 )
-            raise
+        raise
+    if unposted_result:
         settle_and_summarize()
-    else:
-        ctx.record_failure(reason)
     return True
 
 

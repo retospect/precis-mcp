@@ -22,6 +22,7 @@ import time
 import types
 import urllib.error
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from email.message import Message
@@ -109,6 +110,17 @@ class _Store:
         self.refs: dict[int, _Ref] = {}
         self.tags: dict[int, list[Tag]] = {}
         self.chunks = _Chunks()
+
+    @contextmanager
+    def atomic(self) -> Iterator[None]:
+        tags = {ref_id: list(values) for ref_id, values in self.tags.items()}
+        chunks = {ref_id: list(rows) for ref_id, rows in self.chunks.rows.items()}
+        try:
+            yield
+        except Exception:
+            self.tags = tags
+            self.chunks.rows = chunks
+            raise
 
     def add_todo(
         self,
