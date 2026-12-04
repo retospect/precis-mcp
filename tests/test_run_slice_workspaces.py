@@ -413,12 +413,13 @@ def test_a_rebased_attempt_that_was_killed_stays_pending_for_a_builder_retry(
     that recorded attempt, so nothing the hub lacks is lost (gr841344)."""
     old = _pushed_then_main_moved(rig, "", lander_handoff=lander_handoff)
     if not lander_handoff:
-        # Model a pending build with no comment that would steer it to a builder.
+        # Route the carried work to a builder even without a lander handoff.
         rig.store.stamp_ref_meta(42, {"interrupted_build": True})
     ctx2, handle2 = rig.submit(job=902)
     assert handle2 is not None and ctx2.failure is None, ctx2.failure
-    # Require the kill to record the interruption that drives the next retry.
-    rig.store.stamp_ref_meta(42, {"interrupted_build": None})
+    if not lander_handoff:
+        # Require the poll to record a fresh interruption for the next retry.
+        rig.store.stamp_ref_meta(42, {"interrupted_build": None})
     tree2 = rig.tree(902)
     rebased = _g(tree2, "rev-parse", "HEAD")
     assert rebased != old and _g(tree2, "status", "--porcelain") == ""
