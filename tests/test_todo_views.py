@@ -8,17 +8,13 @@ handler-side dispatch wiring.
 
 from __future__ import annotations
 
-import ast
-import re
 from typing import Any
 
 import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.todo import TodoHandler
-from precis.runtime import PrecisRuntime
 from precis.store import Store
-from precis.workers.job_types.run_slice import _generator_close
 
 
 @pytest.fixture
@@ -212,9 +208,7 @@ def test_doable_skips_paused_subtree(handler: TodoHandler) -> None:
     _ = leaf
 
 
-def test_doable_skips_blocked_by_open_target(runtime_with_store: PrecisRuntime) -> None:
-    handler = runtime_with_store.hub.handler_for("todo")
-    assert isinstance(handler, TodoHandler)
+def test_doable_skips_blocked_by_open_target(handler: TodoHandler) -> None:
     root = handler.put(text="Strategic.", meta={"rotation_root": True})
     root_id = _id_of(root.body)
     blocker = handler.put(text="Blocker leaf.", parent_id=root_id)
@@ -222,25 +216,7 @@ def test_doable_skips_blocked_by_open_target(runtime_with_store: PrecisRuntime) 
     leaf = handler.put(text="Downstream leaf.", parent_id=root_id)
     leaf_id = _id_of(leaf.body)
     assert "Downstream leaf." in handler.search(view="doable").body
-    # Replay the generator brief's link recipe with IDs from the put receipts.
-    brief = "\n".join(_generator_close(root_id))
-    example = re.search(r"`(link\([^`]+\))`", brief)
-    assert example is not None
-    call = ast.parse(
-        example[1]
-        .replace("<waiting id>", str(leaf_id))
-        .replace("<prerequisite id>", str(blocker_id)),
-        mode="eval",
-    ).body
-    assert isinstance(call, ast.Call)
-    assert isinstance(call.func, ast.Name)
-    assert call.func.id == "link"
-    kwargs = {
-        kw.arg: ast.literal_eval(kw.value) for kw in call.keywords if kw.arg is not None
-    }
-    assert kwargs["kind"] == "todo"
-    assert kwargs["id"] == f"td{leaf_id}"
-    runtime_with_store.dispatch("link", kwargs)
+    handler.link(id=leaf_id, target=f"todo:{blocker_id}", rel="blocked-by")
     out = handler.search(view="doable")
     assert "Downstream leaf." not in out.body
     # Marking the blocker done unblocks the downstream leaf.

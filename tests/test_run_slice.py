@@ -6,6 +6,7 @@ no git, no claude is ever spawned.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import http.client
@@ -1921,6 +1922,27 @@ def test_generator_close_links_not_prose_and_house_title() -> None:
     assert "never write sequencing prose" in text
     assert "· " in text
     assert "telegraphic" in text
+
+
+def test_generator_close_includes_valid_dependency_link() -> None:
+    brief = "\n".join(run_slice._generator_close(5))
+    example = re.search(r"`(link\([^`]+\))`", brief)
+    assert example is not None
+    call = ast.parse(
+        example[1].replace("<waiting id>", "12").replace("<prerequisite id>", "34"),
+        mode="eval",
+    ).body
+    assert isinstance(call, ast.Call)
+    assert isinstance(call.func, ast.Name)
+    assert call.func.id == "link"
+    assert not call.args
+    assert len(call.keywords) == 4
+    assert {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords} == {
+        "kind": "todo",
+        "id": "td12",
+        "target": "td34",
+        "rel": "blocked-by",
+    }
 
 
 def test_generator_close_pins_child_model_in_meta() -> None:
