@@ -2773,9 +2773,10 @@ def _generator_close(todo_id: int, models: tuple[str, ...] = ()) -> list[str]:
         f"args={{'parent_id': {todo_id}}})`.{pin} Title each child in the "
         "summary-title house style — `<object> · <behaviour> · <role>`, "
         "middot-separated, telegraphic.",
-        "2. Use the handles returned by put. For a child that waits on another, "
-        "call `link(kind='todo', id='<waiting child>', target='<prerequisite child>', "
-        "rel='blocked-by')`. "
+        "2. Each put receipt starts with `created todo td<N>`. Copy the "
+        "`td<N>` handles directly into the link call. For a child that waits "
+        "on another, call `link(kind='todo', id='td<waiting id>', "
+        "target='td<prerequisite id>', rel='blocked-by')`. "
         "Order lives in those links alone: never write sequencing prose "
         "(`depends on`, `step N of M`, `after <sibling>`) into a title or "
         "body.",

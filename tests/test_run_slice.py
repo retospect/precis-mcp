@@ -1695,7 +1695,7 @@ def test_generator_brief_creates_children_and_never_lands(
     assert "'effort': '<low|medium|high>'" in brief
     assert "claude-sonnet-5-5" in brief
     assert "get(kind='gripe', id='gr<N>')" in brief
-    assert "link(kind='todo', id='<waiting child>'" in brief
+    assert "Each put receipt starts with `created todo td<N>`" in brief
     assert "rel='blocked-by'" in brief
     assert "Do not tag this todo done: the dispatcher closes it" in brief
     # no land steps: no ship, no landed comment, no STATUS:done instruction
