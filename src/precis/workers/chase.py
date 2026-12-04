@@ -599,16 +599,18 @@ def advance_finding(
     # chunk-pin as a second terminal condition — a verdict of "no" on a
     # pinned chunk still walks/dies, the pin asserts support, it does
     # not prove it.
-    is_terminal = (terminal_flag or grounded) and (
-        verification is None
-        or str(verification.get("supports") or "") in ("yes", "partial")
-    )
+    supported = verification is not None and str(
+        verification.get("supports") or ""
+    ) in ("yes", "partial")
+    is_terminal = (terminal_flag or grounded) and (verification is None or supported)
 
     if is_terminal:
         # Record the terminal landing on the last hop — the
         # deterministic path resolves chunk_id/ord only here (the
         # with_llm path already wrote the same resolved values above).
         chain[-1] = {**chain[-1], "chunk_id": chunk_id, "ord": chunk_ord}
+        if supported:
+            _reground_derived_link(conn, finding.ref_id, frontier_ref_id, chunk_id)
         _snapshot_chain(conn, store, finding.ref_id, chain)
         if taproot_enabled and verification is not None:
             _taproot_bridge(
@@ -652,6 +654,8 @@ def advance_finding(
         ev.next = {"ref_id": next_ref_id, "would_cycle": True}
         return "cycle", ev
 
+    if supported:
+        _reground_derived_link(conn, finding.ref_id, frontier_ref_id, chunk_id)
     chain.append({"ref_id": next_ref_id, "chunk_id": None, "ord": None})
     store.add_link(
         src_ref_id=finding.ref_id,
@@ -1306,6 +1310,42 @@ def _pinned_derived_chunks(
         (finding_ref_id, frontier_ref_id, _DERIVED_FROM),
     ).fetchall()
     return {int(r[0]) for r in rows}
+
+
+@trust_door("generated")
+def _reground_derived_link(
+    conn: Connection, finding_ref_id: int, frontier_ref_id: int, chunk_id: int
+) -> None:
+    """Ground the finding's paper-level ``derived-from`` edge to the
+    frontier at ``chunk_id``, a passage the chase verified as supporting
+    (gr650381). Callers gate on the verdict: a stance ``no`` never pins.
+
+    Insert-only: a chunk-level row is added beside the paper-level one
+    (``dst_chunk_id IS NULL``), copying its ``set_by`` and meta; the
+    paper-level row is kept. Nothing happens when there is no paper-level
+    row, when the chunk is not a live chunk of the frontier, or when the
+    chunk-level row already exists, so a second call is a no-op.
+
+    A machine-written edge needs a trust context, hence the ``generated``
+    door (the chunk was picked by the LLM verifier).
+    """
+    conn.execute(
+        "INSERT INTO links "
+        "  (src_ref_id, src_chunk_id, dst_ref_id, dst_chunk_id, relation, "
+        "   set_by, meta) "
+        "SELECT l.src_ref_id, NULL, l.dst_ref_id, k.chunk_id, l.relation, "
+        "       l.set_by, l.meta "
+        "  FROM links l "
+        "  JOIN chunks k ON k.chunk_id = %s AND k.ref_id = l.dst_ref_id "
+        "   AND k.retired_at IS NULL "
+        " WHERE l.src_ref_id = %s AND l.src_chunk_id IS NULL "
+        "   AND l.dst_ref_id = %s AND l.dst_chunk_id IS NULL "
+        "   AND l.relation = %s "
+        "ON CONFLICT "
+        "  (src_ref_id, src_chunk_id, dst_ref_id, dst_chunk_id, relation) "
+        "DO NOTHING",
+        (chunk_id, finding_ref_id, frontier_ref_id, _DERIVED_FROM),
+    )
 
 
 def _waiting_run_stats(conn: Connection, ref_id: int) -> tuple[int, float]:
