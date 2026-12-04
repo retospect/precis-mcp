@@ -1,8 +1,10 @@
 """Filesystem regressions for the blind-except ratchet's pruned walk."""
 
 import errno
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -73,3 +75,26 @@ def test_full_scan_reports_child_kill(
 
     with pytest.raises(RuntimeError, match=r"killed by signal 9[\s\S]*src/example\.py"):
         entrypoint()
+
+
+@pytest.mark.parametrize("entrypoint", [ratchet.scan, ratchet.inventory])
+def test_full_scan_reports_child_timeout(
+    monkeypatch: pytest.MonkeyPatch, entrypoint: Callable[[], object]
+) -> None:
+    deadline = ratchet._SCAN_TIMEOUT
+    progress = "scanning src/example.py\n"
+    run = Mock(
+        side_effect=subprocess.TimeoutExpired(
+            cmd="scanner", timeout=deadline, stderr=progress.encode("utf-8")
+        )
+    )
+    monkeypatch.setattr(ratchet.subprocess, "run", run)
+    ratchet._scans.cache_clear()
+
+    with pytest.raises(RuntimeError) as error:
+        entrypoint()
+
+    run.assert_called_once_with(ANY, capture_output=True, timeout=deadline, check=False)
+    assert str(error.value) == (
+        f"blind-except scan exceeded {deadline}s; {ratchet.NOT_A_VERDICT}\n{progress}"
+    )
