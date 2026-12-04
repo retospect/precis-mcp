@@ -182,7 +182,7 @@ that holds the lane's credentials with ``params.target_node``):
   no commit is also a success —
   no land — when the node's work is a document, not a branch
   (:func:`_no_commit_kind`: ``task_class`` off ``code``, or a
-  ``_NO_COMMIT_ROLES`` generate role; gr570534): the todo closes done
+  ``_ROLE_CLOSE`` generate role; gr570534): the todo closes done
   with no attempt burned, as a ``no-op:``/``validated:`` first-line
   verdict does on a code node. A code node's ``moot:`` claim — first
   line or anywhere in the result — must VERIFY before it may close
@@ -431,7 +431,6 @@ from precis.plans.nodes import (
     MOOT_TAG,
     any_verdict,
     generator_verdict,
-    mints_children,
     node_kind,
     unwrap_verdict_line,
 )
@@ -2573,13 +2572,12 @@ def _is_generator(store: Any, todo_id: int) -> bool:
     return ref is not None and node_kind(ref.meta) == "generator"
 
 
-def _mints_children(store: Any, todo_id: int) -> bool:
-    """Return whether the todo is a generator expected to mint child todos.
+def mints_children(meta: dict[str, Any] | None) -> bool:
+    """Whether the generator uses the child-minting brief and needs write MCP."""
+    return node_kind(meta) == "generator" and _generate_role(meta) not in _ROLE_CLOSE
 
-    Generators whose briefs use :func:`_generator_close` deliver child todos.
-    Document roles in :data:`_NO_COMMIT_ROLES` fulfill their briefs with a
-    comment or written chunk, so they never mint children.
-    """
+
+def _mints_children(store: Any, todo_id: int) -> bool:
     ref = store.get_ref(kind="todo", id=todo_id)
     return ref is not None and mints_children(ref.meta)
 
@@ -2589,7 +2587,7 @@ def _no_commit_kind(store: Any, todo_id: int) -> str | None:
     (gr570534, jo570327): ``task_class '<c>'`` when the class is off
     ``code`` — a brief-writer's work is the ``brief:`` comment it posts,
     not a branch — else ``generate role '<r>'`` for a
-    :data:`_NO_COMMIT_ROLES` role. ``None`` for a plain code node: its
+    :data:`_ROLE_CLOSE` role. ``None`` for a plain code node: its
     no-commit exit stays a failed attempt."""
     ref = store.get_ref(kind="todo", id=todo_id)
     meta = (ref.meta if ref is not None else None) or {}
@@ -2597,7 +2595,7 @@ def _no_commit_kind(store: Any, todo_id: int) -> str | None:
     if cls not in (_DEFAULT_TASK_CLASS, "skill"):
         return f"task_class {cls!r}"
     role = _generate_role(meta)
-    if role in _NO_COMMIT_ROLES:
+    if role in _ROLE_CLOSE:
         return f"generate role {role!r}"
     return None
 
@@ -3001,13 +2999,6 @@ _ROLE_CLOSE: dict[str, Callable[[int, bool], list[str]]] = {
     "analyst": _analyst_close,
     "brief": _brief_close,
 }
-
-#: ``meta.generate.role``s whose session's deliverable is a document or a
-#: single comment — never child todos and never a commit (gr570534): the
-#: ``_ROLE_CLOSE`` roles (a ``brief`` writer's is its final message). A
-#: clean exit that delivered it is the node's success — no children, no
-#: commit, no attempt burned — and the node stays open for the tick.
-_NO_COMMIT_ROLES = frozenset(_ROLE_CLOSE)
 
 _TD_FROM_RE = re.compile(r"td(\d+)")
 _LANDED_RE = re.compile(r"^\s*landed:\s*([0-9a-f]{7,40})\b", re.IGNORECASE)

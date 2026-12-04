@@ -76,6 +76,10 @@ in prose, which the file-stem rewrite cannot update.
 and verdict scans, keeping control tokens from joining across them.
 ``parse_verdict`` removes it from the returned rest.
 
+The slice runner's document-role closing table also drives dispatch's
+child-minting check, so a new document role does not acquire a write MCP
+requirement just because it has generator metadata.
+
 The dispatcher tick lives with the other job types
 (``precis.workers.job_types``), not here: this package holds the plan
 model and its pure evaluators, the worker side holds the pass.

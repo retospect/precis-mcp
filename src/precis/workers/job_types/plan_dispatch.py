@@ -681,7 +681,6 @@ from precis.plans.nodes import (
     any_verdict,
     finish_mint,
     generator_verdict,
-    mints_children,
     node_kind,
     unwrap_verdict_line,
 )
@@ -9434,7 +9433,9 @@ def _resolve_op(n: _Node) -> tuple[str, dict[str, Any]]:
         job_type, params = DEFAULT_OP, {}
     if job_type == DEFAULT_OP:
         params.setdefault("todo_id", n.id)
-        if mints_children(n.meta):
+        from precis.workers.job_types import run_slice
+
+        if run_slice.mints_children(n.meta):
             params["needs_mcp"] = True
     return job_type, params
 

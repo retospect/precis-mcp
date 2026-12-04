@@ -54,6 +54,27 @@ def _factory_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rp, "_git_lands", lambda: ([], "0" * 40))
 
 
+def test_document_role_registration_controls_generator_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = pd._Node(
+        id=1,
+        kind="todo",
+        parent_id=None,
+        title="Document generator",
+        meta={"generate": {"role": "document"}},
+        status="open",
+        created_at=datetime.now(UTC),
+        prio=None,
+        depth=0,
+        root=1,
+    )
+    assert pd._resolve_op(node) == ("run_slice", {"todo_id": 1, "needs_mcp": True})
+
+    monkeypatch.setitem(run_slice._ROLE_CLOSE, "document", lambda _id, _mcp: [])
+    assert pd._resolve_op(node) == ("run_slice", {"todo_id": 1})
+
+
 def _status(store: Store, ref_id: int) -> str | None:
     for t in store.tags_for(ref_id):
         if t.prefix == "STATUS":
