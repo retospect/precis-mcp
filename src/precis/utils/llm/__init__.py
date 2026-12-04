@@ -103,7 +103,9 @@ Local serving reserves a ``resource_slots`` row on the ``served_by`` host
 and routes to its endpoint. LAN-routable endpoints share capacity across
 the fleet. Full slots can wait. Connection failures, HTTP 5xx and timeouts
 without output open a process-local cooldown while the advertisement
-survives restarts. One call probes after expiry and renews the cooldown on
+survives restarts. A timeout after partial output leaves the endpoint
+eligible because the stream showed the server was responding. One call
+probes after expiry and renews the cooldown on
 connection failure. Saturation or outage can trigger hosted fallback,
 logged as ``cloud``. During outages, local-pinned calls pause until the
 endpoint cooldown expires.
