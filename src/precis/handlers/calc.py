@@ -22,7 +22,9 @@ The interpreter constructs only allowlisted math values. A disposable worker
 limits the resources consumed by expensive symbolic operations and rendering.
 Inputs are capped at 4096 characters. Two local worker slots keep this
 stateless kind independent of the database. Each worker has a five-second
-deadline and a 512 MiB address-space cap.
+deadline and a 512 MiB address-space budget. On macOS the budget starts
+above the interpreter's initial VM mappings because the kernel rejects
+limits below the existing map size.
 Each conversion pays the cost of constructing a Pint registry because
 the registry lives only for the lifetime of the worker.
 

@@ -549,6 +549,35 @@ def test_calc_reports_worker_failure(
         handler.get(q="2+2")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="calc worker requires POSIX limits")
+def test_darwin_calc_budget_accounts_for_startup_mappings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import resource
+
+    from precis.handlers import _calc_worker
+
+    mib = 1024 * 1024
+    startup_size = 4096 * mib
+    hard_limit = 8192 * mib
+
+    def setrlimit(kind: int, limits: tuple[int, int]) -> None:
+        assert kind == resource.RLIMIT_AS
+        soft, hard = limits
+        assert hard == hard_limit
+        if soft < startup_size:
+            raise ValueError("current limit exceeds maximum limit")
+
+    monkeypatch.setattr(resource, "setrlimit", setrlimit)
+    limit = _calc_worker._darwin_memory_limit(hard_limit, hard_limit)
+    assert startup_size + 512 * mib <= limit <= startup_size + 513 * mib
+
+    inherited_soft = startup_size + 64 * mib
+    assert (
+        _calc_worker._darwin_memory_limit(inherited_soft, hard_limit) == inherited_soft
+    )
+
+
 def test_calc_engine_import_stays_light() -> None:
     """gr837510: the one-shot worker pays the engine's import on every
     call — keep the dispatch surface, psycopg, pint and sympy out of its
