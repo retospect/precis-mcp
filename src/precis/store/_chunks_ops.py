@@ -59,15 +59,15 @@ from precis.store.core import StoreCore
 #: matches in large chunks do not crowd out focused lexical evidence.
 LEX_RANK_NORMALIZATION = 1
 
-# Cast scripts opt out of retrieval independently of other no_index chunks.
-_CAST_SEARCH_EXCLUSION = (
-    "NOT (r.kind = 'draft' AND COALESCE(r.meta ? 'cast', false) "
-    "AND (c.meta->>'no_index') IS NOT DISTINCT FROM 'true')"
-)
+# Failure diagnostics are forensics: read through the job card.
+_FAILURE_DETAIL_EXCLUSION = "{alias}.chunk_kind <> 'job_failure_detail'"
 
-# Failure diagnostics are forensics: read through the job card, never found
-# by search (the lexical tsv would otherwise match them).
-_FAILURE_DETAIL_EXCLUSION = "c.chunk_kind <> 'job_failure_detail'"
+_SEARCH_EXCLUSIONS = (
+    # Cast scripts opt out independently of other no_index chunks.
+    "NOT (r.kind = 'draft' AND COALESCE(r.meta ? 'cast', false) "
+    "AND (c.meta->>'no_index') IS NOT DISTINCT FROM 'true')",
+    _FAILURE_DETAIL_EXCLUSION.format(alias="c"),
+)
 
 
 #: Whitelist mapping a background actor's name to its per-actor rotation
@@ -931,6 +931,7 @@ def _verbatim_pred(terms: list[str], *, scoped: bool = False) -> tuple[str, list
                 FROM chunks ch
                 JOIN refs owner ON owner.ref_id = ch.ref_id
                 WHERE ch.retired_at IS NULL AND owner.retired_at IS NULL
+                  AND {_FAILURE_DETAIL_EXCLUSION.format(alias="ch")}
                   AND ch.tsv @@ plainto_tsquery('english', %s)
                 ORDER BY ch.chunk_id DESC
                 LIMIT %s
@@ -1419,7 +1420,7 @@ class ChunkStore:
             _ord_card_clause(card_kinds),
             *_chunk_scope_clauses(chunk_kinds, None),
             match_sql,
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [lexical_q(q), *match_params]
@@ -1567,7 +1568,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             pred,
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = list(pred_params)
@@ -1638,7 +1639,7 @@ class ChunkStore:
             "r.year IS NULL",
             "c.ord >= 0",
             "c.tsv @@ qq.qq",
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [q]
@@ -1791,8 +1792,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             match_sql,
-            _CAST_SEARCH_EXCLUSION,
-            _FAILURE_DETAIL_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [q, *match_params]
@@ -1990,7 +1990,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             pred,
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = list(pred_params)
@@ -2182,7 +2182,7 @@ class ChunkStore:
             "c.retired_at IS NULL",
             _ord_card_clause(card_kinds),
             "c.text ILIKE %s ESCAPE '\\'",
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [pattern]
@@ -2271,7 +2271,7 @@ class ChunkStore:
             _ord_card_clause(card_kinds),
             "ce.vector IS NOT NULL",
             "ce.status = 'ok'",
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         where_params: list[Any] = []
@@ -2491,7 +2491,7 @@ class ChunkStore:
             "r.retired_at IS NULL",
             "c.retired_at IS NULL",  # ghost-chunk guard (gripe 49153)
             _ord_card_clause(card_kinds),
-            _CAST_SEARCH_EXCLUSION,
+            *_SEARCH_EXCLUSIONS,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = []

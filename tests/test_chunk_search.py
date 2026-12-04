@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from precis.embedder import MockEmbedder
 from precis.store import ChunkInsert, Store
 
@@ -24,6 +26,43 @@ def _seed_paper(
         rows.append(ChunkInsert(ord=i, text=t, embedding=emb))
     store.chunks.insert_chunks(ref.id, rows)
     return ref.id
+
+
+def test_job_failure_details_are_excluded_from_chunk_search(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A newer diagnostic must not use up the bounded verbatim phrase pool.
+    monkeypatch.setattr("precis.store._chunks_ops._VERBATIM_TSV_CAP", 1)
+    query = "catalyst calibration"
+    vector = MockEmbedder(dim=1024).embed_one(query)
+    job = store.insert_ref(kind="job", slug=None, title="Searchable job")
+    failed_job = store.insert_ref(kind="job", slug=None, title="Failed job")
+    chunks = store.chunks
+    for ref, chunk_kind in ((job, "job_event"), (failed_job, "job_failure_detail")):
+        chunks.insert_chunks(
+            ref.id,
+            [
+                ChunkInsert(
+                    ord=0,
+                    text=query,
+                    embedding=vector,
+                    meta={"chunk_kind": chunk_kind},
+                )
+            ],
+        )
+
+    assert chunks.list_chunks_for_ref_by_kind(failed_job.id, "job_failure_detail")
+    assert chunks.count_chunks_lexical(q=query, kind="job") == 1
+    assert chunks.count_chunks_literal(q=query, kind="job") == 1
+    assert chunks.count_chunks_keywords(terms=query.split(), kind="job") == 1
+    for hits in (
+        chunks.search_chunks_lexical(q=query, kind="job"),
+        chunks.search_chunks_literal(q=query, kind="job"),
+        chunks.search_chunks_keywords(terms=query.split(), kind="job"),
+        chunks.search_chunks_fused(q=query, query_vec=vector, kind="job"),
+        chunks.search_chunks_semantic(query_vec=vector, kind="job"),
+    ):
+        assert [ref.id for _, ref, _ in hits] == [job.id]
 
 
 # ---------------------------------------------------------------------------
