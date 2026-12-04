@@ -3407,6 +3407,9 @@ def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
     assert pctx.status == "failed"
     assert pctx.meta_set["push"]["state"] == _slice_ws.PUSHED
     assert store.refs[42].meta.get("interrupted_build") is True
+    # gr837695: no handoff comment, but the failure record keeps the text
+    assert "session result (not posted)" in pctx.failure_detail
+    assert "empty_response" in pctx.failure_detail
 
 
 def test_a_scope_launch_failure_parks_attempt_free_and_keeps_the_flag(
@@ -3474,6 +3477,10 @@ def test_an_error_session_with_no_commit_and_no_outage_retries_free_of_handoff(
     )
     assert pctx.status == "failed"
     assert not any(c.startswith("handoff:") for c in store.comments(42))
+    assert (
+        pctx.failure_detail
+        == "--- session result (not posted) ---\nthe widget exploded"
+    )
     assert store.refs[42].meta.get("interrupted_build") is True
     assert pctx.meta_set["push"]["state"] == _slice_ws.EMPTY
     assert seams["lands"] == []

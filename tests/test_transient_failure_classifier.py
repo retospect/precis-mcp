@@ -277,13 +277,20 @@ def test_record_failure_leaves_non_transient_reason_unstamped(
 ) -> None:
     job_id = _fresh_job(store)
 
-    record_failure(
-        store, job_id, "AssertionError: expected 3 rows, got 4", gripe_rollback=None
-    )
+    reason = "AssertionError: expected 3 rows, got 4"
+    detail = "Partial session result quoting API error 429: rate limit exceeded"
+    record_failure(store, job_id, reason, gripe_rollback=None, event_detail=detail)
 
     meta = _meta_of(store, job_id)
     assert "retry_after" not in meta
     assert "failure_class" not in meta
+    assert meta["error"] == reason
+    chunks = [
+        (chunk.chunk_kind, chunk.text)
+        for chunk in store.chunks.list_chunks_for_ref(job_id)
+    ]
+    assert ("job_event", reason) in chunks
+    assert ("job_failure_detail", detail) in chunks
 
 
 def test_record_failure_transient_keeps_caller_failure_class(

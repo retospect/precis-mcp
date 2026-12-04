@@ -20,7 +20,8 @@ The ruling's conditions, and where each is held:
    line only -- no coordinates reach the tsvector.
 2. Read through ``get(kind='job', view='geometry')`` (:func:`list_points`
    / :func:`fetch_point`), never inline: the default job card renders
-   ``job_summary`` / ``job_event`` / ``job_result`` only.
+   ``job_summary`` / ``job_event`` / ``job_failure_detail`` /
+   ``job_result`` only.
 3. Append-only: a re-run appends new chunks (the newest wins on fetch);
    nothing here updates or deletes. They live and retire with the job ref.
 

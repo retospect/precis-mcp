@@ -21,13 +21,14 @@ entry points use the failure isolation of :func:`precis.dispatch._load_plugins`.
 ``reap_worktrees`` delegates eligibility and grace checks to the host reaper.
 Its before/after inventories are reporting only.
 
-:mod:`.run_slice` owns cleanup and expands the MCP URL from the launch env.
+:mod:`.run_slice` owns cleanup, launch-env MCP URL expansion, and
+interrupted-result diagnostics that preserve retry classification.
 :mod:`.plan_dispatch` routes Git-writable retries. Cancellation floors preserve
-attempt budgets and land evidence. Side-effecting retries require an explicit
-rescue answer tied to the cancellation; an unrecognised one is noted on the todo.
+attempt budgets and land evidence. Side-effecting retries require a recognized
+rescue answer tied to the cancellation; unknown answers are noted on the todo.
 
 ``land_slice`` records failures before cleanup and replays checked targets
-before map changes can widen the deselect gate.
+before the deselect gate widens.
 
 Pre-land asks hold build and review. Both approvals cover unchanged heads.
 FIX on a clean resolution clears the conflict and spends fix budget.

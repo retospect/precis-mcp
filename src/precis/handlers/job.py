@@ -6248,6 +6248,10 @@ class JobHandler(NumericRefHandler):
                 lines.append("")
                 lines.append(f"## event {block.ord}")
                 lines.append(block.text)
+            elif kind == "job_failure_detail":
+                lines.append("")
+                lines.append("## failure detail")
+                lines.append(block.text)
             elif kind == _JOB_RESULT_KIND:
                 lines.append("")
                 lines.append(f"## result {block.ord}")

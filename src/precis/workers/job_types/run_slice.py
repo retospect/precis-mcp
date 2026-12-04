@@ -271,7 +271,14 @@ that holds the lane's credentials with ``params.target_node``):
   into the failure record or the handoff comment; a key value the poll
   cannot name (the credential unreadable at poll, or the submit-time
   value lost on a worker restart) drops the env-naming lines from the
-  tail and withholds the raw handoff for a fixed marker. The
+  tail and withholds the raw handoff for a fixed marker. An
+  interrupted attempt (``retry_interrupted``: an outage, scope failure or
+  empty push) posts no ``handoff:`` comment — it would supersede the
+  brief that still needs work (gr837695). Its failure record retains the
+  log tail and a bounded partial result when the credential can be
+  scrubbed, or a withholding marker when it cannot. The partial result
+  is diagnostic detail, so retry timing still uses the original failure
+  reason and log tail. The
   claim tag goes, the todo returns to ``STATUS:open`` and gains
   ``attempt:<n>`` — unless the todo already sits at a terminal STATUS:
   a mid-run ruling (the coordinator closing the node ``done`` /
@@ -12861,6 +12868,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                     else f"session failed (exit {exit_code})"
                 ),
             )
+    unposted_result = ""
     retry_interrupted = (
         interrupted
         and not denied
@@ -12877,6 +12885,8 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": True})
         # Error output belongs in the job's failure record. Posting it as
         # a handoff would let it supersede the brief that still needs work.
+        if handoff:
+            unposted_result = _WITHHELD_TEXT if unscrubbed else handoff
         handoff = ""
 
     full_handoff = handoff
@@ -13848,7 +13858,19 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     reason = f"run_slice: session for td{todo_id} {what}; {lease_note}"
     if tail:
         reason = f"{reason}\n--- log tail ---\n{tail}"
-    ctx.record_failure(reason)
+    if unposted_result:
+        if len(unposted_result) > _HANDOFF_CAP:
+            unposted_result = (
+                unposted_result[:_HANDOFF_HEAD].rstrip()
+                + f" {CLIP_MARKER} "
+                + unposted_result[-(_HANDOFF_CAP - _HANDOFF_HEAD) :].lstrip()
+            )
+        ctx.record_failure(
+            reason,
+            event_detail=f"--- session result (not posted) ---\n{unposted_result}",
+        )
+    else:
+        ctx.record_failure(reason)
     return True
 
 

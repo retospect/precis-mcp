@@ -189,6 +189,7 @@ class _Ctx:
         self.meta: dict[str, Any] = {"params": params, **meta}
         self.status: str | None = None
         self.failure: str | None = None
+        self.failure_detail = ""
         self.chunks: list[tuple[str, str]] = []
         self.meta_set: dict[str, Any] = {}
         self.defer: Any = None
@@ -202,8 +203,11 @@ class _Ctx:
     def set_meta(self, **kw: Any) -> None:
         self.meta_set.update(kw)
 
-    def record_failure(self, reason: str, **_kw: Any) -> None:
+    def record_failure(
+        self, reason: str, *, event_detail: str = "", **_kw: Any
+    ) -> None:
         self.failure = reason
+        self.failure_detail = event_detail
         self.status = "failed"
 
 
@@ -12203,7 +12207,7 @@ def _kimi_surfaces(
     job chunks, the failure record, meta, the handle and the todo's
     comments."""
     surfaces = list(argv) + [text for _kind, text in ctx.chunks]
-    surfaces += [ctx.failure or "", str(ctx.meta_set), str(handle)]
+    surfaces += [ctx.failure or "", ctx.failure_detail, str(ctx.meta_set), str(handle)]
     if store is not None:
         surfaces += store.comments(42)
     return surfaces
@@ -12393,6 +12397,36 @@ def test_kimi_poll_unreadable_secret_withholds_the_handoff(
     assert pctx.status == "failed"
     assert store.comments(42) == [_WITHHELD]
     assert pctx.failure is not None and "plain earlier line" in pctx.failure
+    _assert_no_keys(pctx, handle, store, key)
+
+
+def test_kimi_poll_unreadable_secret_withholds_an_interrupted_result(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis import secrets as _secrets
+
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _kimi_lane_submit(store, seams, monkeypatch)
+    assert handle is not None
+    monkeypatch.setattr(_secrets, "get_secret", lambda _name, **kw: None)
+    seams["pushed"] = _pushed(_slice_ws.EMPTY)
+    key = "unreadable-credential-value"
+    _finish(
+        handle,
+        1,
+        json.dumps({"role": "assistant", "content": f"Partial result quoting {key}"})
+        + "\n"
+        + "ordinary log output\n" * 150,
+    )
+    pctx = _poll_ctx(store, ctx)
+
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set["push"]["state"] == _slice_ws.EMPTY
+    assert store.comments(42) == []
+    assert pctx.failure is not None and "ordinary log output" in pctx.failure
+    assert "withheld: credential unreadable at poll" in pctx.failure_detail
     _assert_no_keys(pctx, handle, store, key)
 
 

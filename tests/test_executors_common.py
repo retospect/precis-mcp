@@ -68,3 +68,61 @@ def test_record_failure_failure_class_semantics_unchanged(
     meta = _meta_of(store, job_id)
     assert meta["failure_class"] == "infra"
     assert meta["error"] == "container exited 1 mid-run"
+
+
+def test_record_failure_event_detail_with_nul_keeps_failure_record(
+    store: Store,
+) -> None:
+    """A literal NUL in the diagnostic detail must not roll back the
+    failure record (PostgreSQL rejects NUL in text)."""
+    job_id = _fresh_job(store)
+
+    record_failure(
+        store,
+        job_id,
+        "run_slice: session failed",
+        gripe_rollback=None,
+        event_detail="partial\x00result",
+    )
+
+    assert _meta_of(store, job_id)["error"] == "run_slice: session failed"
+    detail = store.chunks.list_chunks_for_ref_by_kind(job_id, "job_failure_detail")
+    assert detail[0].text == "partial[NUL]result"
+
+
+def test_record_failure_event_detail_with_lone_surrogate_and_no_index(
+    store: Store,
+) -> None:
+    """A lone surrogate must not break UTF-8 encoding of the detail, and
+    the detail chunk is marked ``no_index`` (forensics only)."""
+    job_id = _fresh_job(store)
+
+    record_failure(
+        store,
+        job_id,
+        "run_slice: session failed",
+        gripe_rollback=None,
+        event_detail="partial\ud800result",
+    )
+
+    assert _meta_of(store, job_id)["error"] == "run_slice: session failed"
+    detail = store.chunks.list_chunks_for_ref_by_kind(job_id, "job_failure_detail")
+    assert detail
+    assert "partial" in detail[0].text
+    assert detail[0].meta.get("no_index") == "true"
+
+
+def test_failure_detail_is_not_found_by_lexical_search(store: Store) -> None:
+    """The detail chunk is forensics: cross-kind lexical search skips it."""
+    job_id = _fresh_job(store)
+    record_failure(
+        store,
+        job_id,
+        "run_slice: session failed",
+        gripe_rollback=None,
+        event_detail="zorblax quuxwidget partial result",
+    )
+
+    hits = store.chunks.search_chunks_lexical(q="quuxwidget")
+
+    assert hits == []

@@ -65,6 +65,10 @@ _CAST_SEARCH_EXCLUSION = (
     "AND (c.meta->>'no_index') IS NOT DISTINCT FROM 'true')"
 )
 
+# Failure diagnostics are forensics: read through the job card, never found
+# by search (the lexical tsv would otherwise match them).
+_FAILURE_DETAIL_EXCLUSION = "c.chunk_kind <> 'job_failure_detail'"
+
 
 #: Whitelist mapping a background actor's name to its per-actor rotation
 #: column on ``chunks``. The column name is interpolated into selection /
@@ -1788,6 +1792,7 @@ class ChunkStore:
             _ord_card_clause(card_kinds),
             match_sql,
             _CAST_SEARCH_EXCLUSION,
+            _FAILURE_DETAIL_EXCLUSION,
             *_chunk_noise_clauses(text_alias="c.text"),
         ]
         params: list[Any] = [q, *match_params]

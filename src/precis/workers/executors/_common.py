@@ -4099,6 +4099,7 @@ def record_failure(
     gripe_rollback: int | None,
     failure_class: str | None = None,
     open_tag: str | None = None,
+    event_detail: str = "",
     conn: Connection | None = None,
 ) -> None:
     """Tag a job ``STATUS:failed`` with a reason event chunk.
@@ -4135,6 +4136,10 @@ def record_failure(
     to the bubble's infra-classification read — enabling the same bounded
     auto-retry a lease-expiry orphan gets, rather than an immediate latch.
 
+    ``event_detail`` records diagnostics alongside the failure event.
+    Retry classification and readers of the failure reason see only
+    ``reason``.
+
     Use ``conn`` to keep a disposition and its evidence in the caller's
     transaction.
 
@@ -4152,12 +4157,31 @@ def record_failure(
                 gripe_rollback=gripe_rollback,
                 failure_class=failure_class,
                 open_tag=open_tag,
+                event_detail=event_detail,
                 conn=owned,
             )
         return
 
     if open_tag is not None:
         store.add_tag(ref_id, Tag.open(open_tag), set_by="system", conn=conn)
+    # Decoded session output can carry a literal NUL, which PostgreSQL
+    # rejects in text; that would roll back the whole failure record.
+    # Lone surrogates (JSON-escaped output) cannot be UTF-8 encoded either.
+    # A visible placeholder, not deletion: deleting would rejoin text the
+    # caller's credential scrub saw split apart.
+    event_detail = (
+        event_detail.replace("\x00", "[NUL]").encode("utf-8", "replace").decode("utf-8")
+    )
+    if event_detail.strip():
+        # Forensics only: keep it out of the embedding and summary workers.
+        append_chunk(
+            store,
+            ref_id,
+            "job_failure_detail",
+            event_detail,
+            conn=conn,
+            meta={"no_index": "true"},
+        )
     append_chunk(store, ref_id, JOB_EVENT_KIND, reason, conn=conn)
     set_status(store, ref_id, FAILED, conn=conn)
     # gr635381: ``meta.error`` is stamped for EVERY failure, not only

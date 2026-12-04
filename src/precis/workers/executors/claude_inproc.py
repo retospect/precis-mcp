@@ -583,6 +583,7 @@ def _build_dispatch_context(
         *,
         failure_class: str | None = None,
         open_tag: str | None = None,
+        event_detail: str = "",
     ) -> None:
         # ``gripe_rollback=None`` — plugin dispatchers don't have
         # the fix_gripe gripe-link convention. Plugins that DO
@@ -595,6 +596,7 @@ def _build_dispatch_context(
             gripe_rollback=None,
             failure_class=failure_class,
             open_tag=open_tag,
+            event_detail=event_detail,
         )
 
     def _ctx_is_cancel_requested() -> bool:
