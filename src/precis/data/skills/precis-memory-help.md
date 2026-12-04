@@ -314,6 +314,7 @@ id=42, mode='find-replace', find='/old/path', text='/new/path')`, or
 `mode='insert'` with `where='before'|'after'`. Same grammar as the file
 kinds: `before=`/`after=` anchors, `match='unique'` (default; an ambiguous
 `find=` is refused with the candidate lines) `|'first'|'all'|'nth'` + `nth=`,
+A recurring token (an id cited twice) is ambiguous: `match='all'` rewrites every hit; `before=`/`after=` pin one.
 `mode='delete', find=...` deletes the span (`text=''` also works where
 the client passes it through; some clients mangle an empty string),
 `dry_run=True` returns the diff and writes
