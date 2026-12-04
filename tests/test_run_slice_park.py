@@ -3528,12 +3528,12 @@ def test_an_error_session_with_no_commit_and_no_outage_retries_free_of_handoff(
     assert seams["lands"] == []
 
 
-@pytest.mark.parametrize("summary_fails", [False, True])
+@pytest.mark.parametrize("secondary_failure", [None, "summary", "settlement"])
 def test_a_failed_failure_write_keeps_the_folder_for_replay(
     seams: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    summary_fails: bool,
+    secondary_failure: str | None,
 ) -> None:
     """Replay preserves the failure detail and spends one attempt."""
     store = _Store()
@@ -3554,9 +3554,18 @@ def test_a_failed_failure_write_keeps_the_folder_for_replay(
             raise RuntimeError("summary down")
         append_chunk(kind, text)
 
+    settle_folder = run_slice._settle_folder
+
+    def fail_retry_settlement(*args: Any, retain_for_retry: bool = False) -> str | None:
+        if retain_for_retry:
+            raise RuntimeError("settlement down")
+        return settle_folder(*args, retain_for_retry=retain_for_retry)
+
     monkeypatch.setattr(pctx, "record_failure", fail_record)
-    if summary_fails:
+    if secondary_failure == "summary":
         monkeypatch.setattr(pctx, "append_chunk", fail_summary)
+    if secondary_failure == "settlement":
+        monkeypatch.setattr(run_slice, "_settle_folder", fail_retry_settlement)
     _finish(
         handle,
         1,
@@ -3567,14 +3576,15 @@ def test_a_failed_failure_write_keeps_the_folder_for_replay(
     assert store.tag_strings(42) == claimed_tags
     tree = Path(handle["worktree"])
     assert tree.is_dir()
-    if summary_fails:
+    if secondary_failure is not None:
         assert "folder settlement or summary failed for td42" in caplog.text
-        assert "RuntimeError: summary down" in caplog.text
+        assert f"RuntimeError: {secondary_failure} down" in caplog.text
+    summaries = [text for kind, text in pctx.chunks if kind == "job_summary"]
+    if secondary_failure == "summary":
+        assert summaries == []
     else:
-        assert any(
-            kind == "job_summary" and f"Folder: {tree} kept" in text
-            for kind, text in pctx.chunks
-        )
+        (summary,) = summaries
+        assert (f"Folder: {tree} kept" in summary) == (secondary_failure is None)
 
     rows = _Rows(monkeypatch, store)
     rows.set(pctx.ref_id, "running", **pctx.meta_set)

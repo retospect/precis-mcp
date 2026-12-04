@@ -13768,12 +13768,19 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         folder_record = push_record
 
     def settle_and_summarize(*, retain_for_retry: bool = False) -> None:
-        kept = _settle_folder(
-            ctx, todo_id, tree, handle, folder_record, retain_for_retry=retain_for_retry
-        )
-        if kept:
-            summary.append(f"Folder: {kept}.")
-        ctx.append_chunk("job_summary", "\n".join(summary))
+        try:
+            kept = _settle_folder(
+                ctx,
+                todo_id,
+                tree,
+                handle,
+                folder_record,
+                retain_for_retry=retain_for_retry,
+            )
+            if kept:
+                summary.append(f"Folder: {kept}.")
+        finally:
+            ctx.append_chunk("job_summary", "\n".join(summary))
 
     grant = _handle_grant(handle)
     if succeeded:
