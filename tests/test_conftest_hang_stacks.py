@@ -1,4 +1,4 @@
-"""Test conftest hang-stack artifacts and RSS reporting.
+"""conftest hang-stack artifacts (gr514873) and RSS reporting: unit tests plus real runs.
 
 pytest-timeout's thread method kills a run at its ``timeout`` — under
 ``-n auto`` the stack dump dies with the worker ("node down", no stacks).
