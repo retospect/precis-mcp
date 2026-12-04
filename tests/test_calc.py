@@ -364,10 +364,13 @@ class TestUnitNearMissNudge:
 
 def test_pint_registry_defaults_to_no_disk_cache() -> None:
     """The stripped worker relies on Pint's default requiring no cache path."""
-    cache_folder = inspect.signature(pint.UnitRegistry.__init__).parameters[
+    cache_folder = inspect.signature(pint.UnitRegistry.__init__).parameters.get(
         "cache_folder"
-    ]
-    assert cache_folder.default is None
+    )
+    assert cache_folder is not None, (
+        "Pint changed how UnitRegistry exposes cache_folder"
+    )
+    assert cache_folder.default is None, "Pint must disable the disk cache by default"
 
 
 class TestUnitConversion:
