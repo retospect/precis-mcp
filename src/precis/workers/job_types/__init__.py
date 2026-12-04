@@ -22,9 +22,10 @@ entry points use the failure isolation of :func:`precis.dispatch._load_plugins`.
 Its before/after inventories are reporting only.
 
 :mod:`.run_slice` owns cleanup, launch-env MCP URL expansion, and
-interrupted-result diagnostics that preserve retry classification. It records
-partial results with the failed status before cleanup so a crash after the
-worktree drop preserves the evidence.
+interrupted-result diagnostics. It records partial results with failed status
+before dropping the worktree. On rollback, settlement attempts the job summary
+and keeps the folder for log replay. Settlement and summary errors are logged
+separately so the write error propagates.
 :mod:`.plan_dispatch` routes Git-writable retries. Cancellation floors preserve
 attempt budgets and land evidence. Side-effecting retries require a recognized
 rescue answer tied to the cancellation; unknown answers are noted on the todo.

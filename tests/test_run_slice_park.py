@@ -3514,6 +3514,64 @@ def test_an_error_session_with_no_commit_and_no_outage_retries_free_of_handoff(
     assert seams["lands"] == []
 
 
+@pytest.mark.parametrize("summary_fails", [False, True])
+def test_a_failed_failure_write_keeps_the_folder_for_replay(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    summary_fails: bool,
+) -> None:
+    """gr843716: a second poll can write the same detail after a rollback."""
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx, handle = _submit(store, seams)
+    seams["pushed"] = _pushed(_slice_ws.EMPTY)
+    pctx = _poll_ctx(store, ctx)
+
+    def fail_record(reason: str, **kw: Any) -> None:
+        raise RuntimeError("record_failure down")
+
+    append_chunk = pctx.append_chunk
+
+    def fail_summary(kind: str, text: str) -> None:
+        if kind == "job_summary":
+            raise RuntimeError("summary down")
+        append_chunk(kind, text)
+
+    monkeypatch.setattr(pctx, "record_failure", fail_record)
+    if summary_fails:
+        monkeypatch.setattr(pctx, "append_chunk", fail_summary)
+    _finish(
+        handle,
+        1,
+        json.dumps({"is_error": True, "result": "the widget exploded"}) + "\n",
+    )
+    with pytest.raises(RuntimeError, match="record_failure down"):
+        run_slice.poll(pctx, handle)
+    tree = Path(handle["worktree"])
+    assert tree.is_dir()
+    if summary_fails:
+        assert "folder settlement or summary failed for td42" in caplog.text
+        assert "RuntimeError: summary down" in caplog.text
+    else:
+        assert any(
+            kind == "job_summary" and f"Folder: {tree} kept" in text
+            for kind, text in pctx.chunks
+        )
+
+    rows = _Rows(monkeypatch, store)
+    rows.set(pctx.ref_id, "running", **pctx.meta_set)
+    retry = _poll_ctx(store, ctx)
+    assert run_slice._poll_look(retry, handle)[1] == pctx.meta_set["push"]
+    assert run_slice.poll(retry, handle) is True
+    assert retry.status == "failed"
+    assert (
+        retry.failure_detail
+        == "--- session result (not posted) ---\nthe widget exploded"
+    )
+    assert not tree.exists()
+
+
 def test_an_error_session_that_pushed_work_is_not_flagged_interrupted(
     seams: dict[str, Any],
 ) -> None:

@@ -6574,16 +6574,21 @@ def _settle_folder(
     tree: Path,
     handle: dict[str, Any],
     push: Mapping[str, Any] | None,
+    *,
+    retain_for_retry: bool = False,
 ) -> str | None:
     """Step 8 of the poll (gr741695): drop the folder when the hub holds its
     head (``push.safe``: ``pushed`` or ``empty``). Otherwise it stays: the
     task gets a comment naming the host and the folder, the job an event,
     and the returned note joins the job summary. Neither blocks the
-    outcome. A folder that cannot be removed stays for the sweep."""
+    outcome. A folder that cannot be removed stays for the sweep. If the
+    failure record rolled back, keep even a saved folder for the next poll."""
     if push is None or not _run_as.is_dir(tree):
         return None
     state = str(push.get("state") or "")
     if state in (_slice_ws.PUSHED, _slice_ws.EMPTY):
+        if retain_for_retry:
+            return f"{tree} kept so the next poll can retry the failure record"
         _kill_acceptance(handle)
         acceptance = handle.get("acceptance_handle")
         if isinstance(acceptance, dict) and _session_alive(acceptance):
@@ -13761,8 +13766,10 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     if adopted is None:
         folder_record = push_record
 
-    def settle_and_summarize() -> None:
-        kept = _settle_folder(ctx, todo_id, tree, handle, folder_record)
+    def settle_and_summarize(*, retain_for_retry: bool = False) -> None:
+        kept = _settle_folder(
+            ctx, todo_id, tree, handle, folder_record, retain_for_retry=retain_for_retry
+        )
         if kept:
             summary.append(f"Folder: {kept}.")
         ctx.append_chunk("job_summary", "\n".join(summary))
@@ -13870,12 +13877,23 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                 + f" {CLIP_MARKER} "
                 + unposted_result[-(_HANDOFF_CAP - _HANDOFF_HEAD) :].lstrip()
             )
-        ctx.record_failure(
-            reason,
-            event_detail=f"--- session result (not posted) ---\n{unposted_result}",
-        )
-        # Commit the detail and failed status before dropping the folder.
-        # A restarted poll cannot recover the partial result after the drop.
+        try:
+            ctx.record_failure(
+                reason,
+                event_detail=f"--- session result (not posted) ---\n{unposted_result}",
+            )
+        except Exception:
+            # Dropping now would send the next poll through _finish_after_drop
+            # before it can read the original result.
+            try:
+                settle_and_summarize(retain_for_retry=True)
+            except Exception:
+                log.warning(
+                    "run_slice: folder settlement or summary failed for td%d",
+                    todo_id,
+                    exc_info=True,
+                )
+            raise
         settle_and_summarize()
     else:
         ctx.record_failure(reason)
