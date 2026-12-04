@@ -567,7 +567,11 @@ def test_calc_engine_import_stays_light() -> None:
     ("expression", "result"), [("2+2", "4"), ("3 ft to m", "0.9144 m")]
 )
 def test_calc_worker_startup_stays_light(expression: str, result: str) -> None:
-    """Exercise both engines with the worker's stripped environment."""
+    """Exercise both engines with the worker's stripped environment.
+
+    scripts/wheel-smoke runs a Linux-only `3 ft to m` check against the
+    built wheel; keep the two in step (gr842242).
+    """
     code = (
         "import runpy, sys\n"
         "runpy.run_module('precis.handlers._calc_worker', run_name='__main__')\n"

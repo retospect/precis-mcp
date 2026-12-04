@@ -81,7 +81,9 @@ import precis_web.app, precis_se, precis.dispatch
 
 precis_web.app.create_app()
 # Exercise Pint through the worker's stripped environment on Linux, where
-# the worker can enforce its address-space limit.
+# the worker can enforce its address-space limit. The source-tree gate twin
+# is tests/test_calc.py::test_calc_worker_startup_stays_light (gr842242):
+# keep the two in step when changing either.
 if sys.platform == 'linux':
     from precis.handlers.calc import _run_calculation
 
