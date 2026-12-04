@@ -13760,10 +13760,15 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": None})
     if adopted is None:
         folder_record = push_record
-    kept = _settle_folder(ctx, todo_id, tree, handle, folder_record)
-    if kept:
-        summary.append(f"Folder: {kept}.")
-    ctx.append_chunk("job_summary", "\n".join(summary))
+
+    def settle_and_summarize() -> None:
+        kept = _settle_folder(ctx, todo_id, tree, handle, folder_record)
+        if kept:
+            summary.append(f"Folder: {kept}.")
+        ctx.append_chunk("job_summary", "\n".join(summary))
+
+    if succeeded or not unposted_result:
+        settle_and_summarize()
 
     grant = _handle_grant(handle)
     if succeeded:
@@ -13869,6 +13874,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             reason,
             event_detail=f"--- session result (not posted) ---\n{unposted_result}",
         )
+        # Commit the detail and failed status before dropping the folder.
+        # A restarted poll cannot recover the partial result after the drop.
+        settle_and_summarize()
     else:
         ctx.record_failure(reason)
     return True

@@ -3386,8 +3386,9 @@ def test_a_pushed_session_clears_the_interrupted_flag_even_on_a_red_gate(
     assert store.refs[42].meta.get("interrupted_build") is True
 
 
+@pytest.mark.parametrize("crash_after_drop", [False, True])
 def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
-    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, crash_after_drop: bool
 ) -> None:
     """The gr837697 clear never undoes the same pass's own stamp: an outage
     past the park cap is a session that never finished (gr834920), pushed
@@ -3403,7 +3404,25 @@ def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
     seams["alive"] = False
     _finish(handle, 1, _DEVIN_AGENT_ERROR)
     pctx = _poll_ctx(store, ctx)
-    assert run_slice.poll(pctx, handle) is True
+    if crash_after_drop:
+        drop = _slice_ws.drop
+
+        def drop_and_exit(tree: Path, *, notes: list[str] | None = None) -> bool:
+            assert drop(tree, notes=notes)
+            raise SystemExit
+
+        monkeypatch.setattr(_slice_ws, "drop", drop_and_exit)
+        with pytest.raises(SystemExit):
+            run_slice.poll(pctx, handle)
+        assert not Path(handle["worktree"]).exists()
+        rows = _Rows(monkeypatch, store)
+        rows.set(900, pctx.status or "running", **pctx.meta_set)
+        restarted = _poll_ctx(store, ctx)
+        assert run_slice.poll(restarted, handle) is True
+        assert restarted.failure is None
+        assert "attempt:1" in store.tag_strings(42)
+    else:
+        assert run_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"
     assert pctx.meta_set["push"]["state"] == _slice_ws.PUSHED
     assert store.refs[42].meta.get("interrupted_build") is True
