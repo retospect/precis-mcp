@@ -13,7 +13,9 @@ through every test while it was still on main.
 
 On Linux, the installed wheel also runs a Pint conversion through the
 calculator's isolated worker with its production subprocess environment
-(gr840692).
+(gr840692); the script prints a marker for that branch and this test
+asserts it, so a Linux pass proves the conversion actually executed
+rather than passing with the branch silently skipped (gr841534).
 
 Slow (a real ``uv build`` + a real ``uv pip install`` against PyPI — 10s+),
 so it is excluded from ``--fast``/``--impacted`` and from the default ship
@@ -75,7 +77,14 @@ def test_wheel_smoke() -> None:
     )
     if proc.returncode != 0:
         combined = (proc.stdout + proc.stderr).lower()
-        if any(marker in combined for marker in _NETWORK_ERROR_MARKERS):
+        # A network marker only means "no route to PyPI" while the script
+        # was still building/installing; once it printed this line the
+        # install had succeeded, so the failure is the artifact's — fail,
+        # never skip (gr841534).
+        checking_wheel = "wheel-smoke: checking installed wheel" in proc.stdout
+        if not checking_wheel and any(
+            marker in combined for marker in _NETWORK_ERROR_MARKERS
+        ):
             pytest.skip(
                 "scripts/wheel-smoke needs network access to PyPI; "
                 f"tail: {(proc.stdout + proc.stderr)[-1000:]}"
@@ -85,3 +94,5 @@ def test_wheel_smoke() -> None:
             f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
         )
     assert "wheel-smoke ok" in proc.stdout
+    if sys.platform == "linux":
+        assert "wheel-smoke: Pint conversion ok" in proc.stdout

@@ -73,6 +73,7 @@ uv pip install --python "$VENV_PY" "${WHEEL}[web,pcb,estimate]"
 # from _run_calculation itself.
 (
     cd "$TMPDIR_SMOKE"
+    echo "wheel-smoke: checking installed wheel"
     "$VENV_PY" -c "
 import sys
 
@@ -86,6 +87,7 @@ if sys.platform == 'linux':
 
     result = _run_calculation('3 ft to m')
     assert '0.9144' in result.body, result.body
+    print('wheel-smoke: Pint conversion ok')
 print('wheel-smoke ok')
 "
 )
