@@ -2718,6 +2718,9 @@ class DispatchMixin(RuntimeShape):
             # pass every declared kwarg defaulted to None, so recording
             # bare key presence would log the same static ~70-key list
             # for every put — useless for arg-shape mining.
+            # The server's default, shared without importing the live server.
+            from precis.utils.claude_agent import _DEFAULT_MCP_PROFILE
+
             raw = serve_ledger.current_raw_args()
             input_keys = (
                 sorted(str(k) for k in raw)
@@ -2742,7 +2745,7 @@ class DispatchMixin(RuntimeShape):
                     # The producing JOB ("dream", "plan_tick"), not the model
                     # tier (gr537773) — the tier lives on agentlog.model.
                     source=current_source_from_env(),
-                    profile=os.environ.get("PRECIS_MCP_PROFILE", "typed"),
+                    profile=os.environ.get("PRECIS_MCP_PROFILE", _DEFAULT_MCP_PROFILE),
                     session_id=session_id,
                     seq=seq,
                     result_bytes=body_bytes,

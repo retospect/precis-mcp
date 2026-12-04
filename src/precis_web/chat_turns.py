@@ -74,6 +74,28 @@ def log_preflight() -> None:
         log.info("ask chat preflight: ok")
 
 
+def _asked_deletes(tool: str, args: dict[str, Any]) -> list[dict[str, Any]]:
+    """The deletes one tool call asks for, as ``kind``, ``id`` and ``reason``.
+
+    ``destroy`` is the delete tool of the default surface: the kind is the
+    first part of its ``path``, and a ``calls`` batch asks for one delete per
+    item. ``delete`` is the same call on the ``typed`` surface.
+    """
+    if tool == "delete":
+        return [{key: args.get(key) for key in ("kind", "id", "reason")}]
+    if tool != "destroy":
+        return []
+    calls = args.get("calls")
+    asked: list[dict[str, Any]] = []
+    for call in calls if isinstance(calls, list) else [args]:
+        if not isinstance(call, dict):
+            continue
+        path = call.get("path")
+        kind = path.split("/", 1)[0] if isinstance(path, str) and "/" in path else None
+        asked.append({"kind": kind, "id": call.get("id"), "reason": call.get("reason")})
+    return asked
+
+
 @dataclass
 class ChatTurn:
     token: str
@@ -135,13 +157,9 @@ class ChatTurn:
                             self.tool_chips.append(
                                 {"name": name, "arguments": json.dumps(args)[:120]}
                             )
-                            if name.rsplit("__", 1)[-1] == "delete":
-                                self.desired_deletes.append(
-                                    {
-                                        key: args.get(key)
-                                        for key in ("kind", "id", "reason")
-                                    }
-                                )
+                            self.desired_deletes.extend(
+                                _asked_deletes(name.rsplit("__", 1)[-1], args)
+                            )
             case "result":
                 self.terminal_subtype = event.get("subtype") or event.get("stop_reason")
                 final_text = event.get("result")
@@ -304,9 +322,9 @@ async def build_request(
         source=_SOURCE,
         work_class="interactive",
         system_prompt=(
-            context
-            + "\nYou cannot delete. When something should be deleted, call delete "
-            "with a reason; the call is refused and listed for Reto."
+            context + "\nYou cannot delete. When something should be deleted, call "
+            'destroy {"path": "<kind>/delete", "id": "<id>", "reason": "<why>"}; '
+            "the call is refused and listed for Reto."
         ),
         mcp_config=cfg,
         max_turns=40,

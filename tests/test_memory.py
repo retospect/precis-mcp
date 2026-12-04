@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -448,8 +449,8 @@ def test_get_batch_tilde_selector_caps_like_plain_batch(
     with pytest.raises(BadInput, match=f"at most {BATCH_ID_CAP}") as exc:
         handler.get(id=ids)
     nxt = str(exc.value.next)
-    assert f"id={ids[:BATCH_ID_CAP]!r}" in nxt
-    assert f"id={ids[BATCH_ID_CAP:]!r}" in nxt
+    assert f'"id": {json.dumps(ids[:BATCH_ID_CAP])}' in nxt
+    assert f'"id": {json.dumps(ids[BATCH_ID_CAP:])}' in nxt
 
 
 def test_get_links_rel_filter(handler: MemoryHandler, store: Store) -> None:

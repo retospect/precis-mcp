@@ -641,7 +641,7 @@ def serve_mcp_config(
                 "args": cmd[1:],
                 "env": {
                     "PRECIS_DATABASE_URL": dsn,
-                    "PRECIS_MCP_PROFILE": "typed",
+                    "PRECIS_MCP_PROFILE": "dispatch",
                     "PRECIS_DEFAULT_TAGS": f"eval-run-{run_id}",
                     # protein is a plugin kind, dark without this — the
                     # test stack exists to exercise these verbs.

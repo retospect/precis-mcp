@@ -34,10 +34,10 @@ from tests._mcpd_drycall import (
     wrapper_kinds,
 )
 
-#: Flip to True in the commit that merges the finished batches: from then on a
-#: wrapper that still holds generator text (``TODO(mcpd)``) fails. Until then a
-#: skeleton skips the check and a finished wrapper passes it.
-ENFORCE_NO_SKELETON_TEXT = False
+#: A wrapper that still holds generator text (``TODO(mcpd)``) fails: an
+#: assistant reads that text as help. False only while a batch of new
+#: skeletons is being written, never on main.
+ENFORCE_NO_SKELETON_TEXT = True
 
 SKELETON_MARK = "TODO(mcpd)"
 EXCLUSIONS_FILE = ROOT / "tests" / "data" / "mcpd_wrapper_exclusions.txt"
@@ -396,7 +396,7 @@ def test_no_skeleton_text_is_left(path: Path) -> None:
     if not left:
         return
     if not ENFORCE_NO_SKELETON_TEXT:
-        pytest.skip(f"{path.name} is still a skeleton (allowed until the merge)")
+        pytest.skip(f"{path.name} is still a skeleton (allowed while it is written)")
     pytest.fail(
         f"{relative(path)} still has {SKELETON_MARK} on lines {left}: write the "
         "text an assistant will read, with an `e.g.` value in every Args entry.",

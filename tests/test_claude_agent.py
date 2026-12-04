@@ -834,12 +834,12 @@ def test_typed_profile_precis_verb_deny_unchanged(
     assert "mcp__precis__delete" in res.final_text
 
 
-def test_unset_profile_precis_verb_deny_unchanged(
+def test_unset_profile_precis_tool_deny_rides_through(
     stub_bin: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No ``PRECIS_MCP_PROFILE`` set (the deploy default) + a
-    ``mcp__precis__*`` deny → unchanged behavior — ``typed`` is the implicit
-    default both here and in ``server.py::_mcp_profile``."""
+    """No ``PRECIS_MCP_PROFILE`` set (the deploy default) + a deny of a tool
+    the default surface serves → the deny rides through. ``dispatch`` is the
+    implicit default both here and in ``server.py::_mcp_profile``."""
     monkeypatch.delenv("PRECIS_MCP_PROFILE", raising=False)
     stub_bin.write_text(
         textwrap.dedent(
@@ -851,9 +851,9 @@ def test_unset_profile_precis_verb_deny_unchanged(
         encoding="utf-8",
     )
     stub_bin.chmod(stub_bin.stat().st_mode | stat.S_IXUSR)
-    res = call_claude_agent("do", disallowed_tools=("mcp__precis__delete",))
+    res = call_claude_agent("do", disallowed_tools=("mcp__precis__destroy",))
     assert "--settings" in res.final_text
-    assert "mcp__precis__delete" in res.final_text
+    assert "mcp__precis__destroy" in res.final_text
 
 
 # ── the inert-deny check, generalised over the three profiles ──────────
@@ -916,10 +916,12 @@ def test_typed_profile_refuses_a_new_name_only_deny_list(
     monkeypatch.setenv("PRECIS_MCP_PROFILE", "typed")
     with pytest.raises(InertDenyListError):
         _check_deny_list_profile_safety(["mcp__precis__destroy"])
-    # ...and so is the default profile (``typed`` until the flip commit).
+    # The default profile is ``dispatch``: there a legacy-only list is the
+    # inert one, and a new-name list bites.
     monkeypatch.delenv("PRECIS_MCP_PROFILE", raising=False)
     with pytest.raises(InertDenyListError):
-        _check_deny_list_profile_safety(["mcp__precis__create"])
+        _check_deny_list_profile_safety(["mcp__precis__delete"])
+    _check_deny_list_profile_safety(["mcp__precis__create"])
 
 
 @pytest.mark.parametrize("profile", ["typed", "dispatch"])
@@ -973,17 +975,12 @@ def test_every_envelope_deny_list_passes_its_own_profile(
 
 
 def test_default_profile_literal_matches_server() -> None:
-    """The check reads the ambient profile with the server's default; the
-    flip commit changes both (this pins them together)."""
-    import inspect
-
+    """The check reads the ambient profile with the server's default: the
+    two literals are held equal, and the default is the dispatch surface."""
     from precis import server
     from precis.utils.claude_agent import _DEFAULT_MCP_PROFILE
 
-    assert (
-        f'os.environ.get(_MCP_PROFILE_ENV, "{_DEFAULT_MCP_PROFILE}")'
-        in inspect.getsource(server._mcp_profile)
-    )
+    assert server._DEFAULT_MCP_PROFILE == _DEFAULT_MCP_PROFILE == "dispatch"
 
 
 def test_dispatch_profile_legacy_only_deny_refuses_end_to_end(

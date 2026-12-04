@@ -22,15 +22,15 @@ get {"path": "skill/get", "id": "precis-overview"}
 search {"t": "skill", "q": "<topic>"}
 ```
 
-When you don't know **which kind** holds what you're looking for, fan
-out with `kind='*'` — searches every kind and ranks them together:
+When you don't know **which kind** holds what you're looking for, leave
+`t` out: the search covers every kind and ranks them together:
 
 ```python
 search {"q": "<what you want>"}
 ```
 
 Cheap default when "is this a memory? a paper? a cached research
-answer?" is the unclear part. Narrow with `kind=` once you know.
+answer?" is the unclear part. Narrow with `t` once you know.
 
 For specific kinds:
 

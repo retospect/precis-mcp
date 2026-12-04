@@ -86,7 +86,7 @@ class TestBuildServeEnv:
         assert env["PRECIS_DATABASE_URL"] == "postgresql://agent_ro@x/y"
         assert env["PRECIS_MCP_DB_ROLE"] == "agent_ro"
         assert env["PRECIS_MCP_TOKEN"] == "tok-run"
-        assert env["PRECIS_MCP_PROFILE"] == "typed"
+        assert env["PRECIS_MCP_PROFILE"] == "dispatch"
         # base_env is not mutated in place.
         assert base["PRECIS_DATABASE_URL"] == "postgresql://deploy@x/y"
 
@@ -127,7 +127,7 @@ class TestBuildServeEnv:
         assert env["PRECIS_MCP_DB_ROLE"] == "agent_ro"
         # The daemon's own MCP token is stripped; only the per-run one rides.
         assert env["PRECIS_MCP_TOKEN"] == "tok-run"
-        assert env["PRECIS_MCP_PROFILE"] == "typed"
+        assert env["PRECIS_MCP_PROFILE"] == "dispatch"
         # A parent restricted to OAuth must not leave the child unable to
         # take its own per-run token.
         assert env["PRECIS_MCP_CREDENTIAL_CLASSES"] == "install"

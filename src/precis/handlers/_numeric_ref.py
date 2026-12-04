@@ -207,15 +207,15 @@ COMPACT_BATCH_ID_CAP = 300
 
 
 def _id_batch_next(
-    verb: str, kind: str, ids: list[Any], *, extra: str = "", cap: int = BATCH_ID_CAP
+    verb: str, kind: str, ids: list[Any], *, cap: int = BATCH_ID_CAP, **params: Any
 ) -> str:
     """The ``next=`` for an over-cap ``id=[...]`` refusal: the same call
-    re-issued verbatim as batches of ``cap`` ids (gr547806 —
-    ``split into calls of 50 or fewer`` told the shape but not the split,
-    and sessions re-issued the whole list). ``extra`` is a literal suffix
-    appended inside the parens (e.g. ``, q='...'``)."""
+    re-issued as batches of ``cap`` ids (gr547806 — ``split into calls of 50
+    or fewer`` told the shape but not the split, and sessions re-issued the
+    whole list). ``params`` are the call's other arguments, written after
+    ``id``; one that is ``None`` is left out."""
     return "; ".join(
-        f"{verb}(kind={kind!r}, id={ids[i : i + cap]!r}{extra})"
+        render_verb(verb, kind, id=ids[i : i + cap], **params)
         for i in range(0, len(ids), cap)
     )
 
@@ -5736,7 +5736,7 @@ class NumericRefHandler(Handler):
                         cls.kind,
                         ids,
                         cap=cap,
-                        extra=f", view={view!r}" if view else "",
+                        view=view or None,
                     )
                 ),
             )

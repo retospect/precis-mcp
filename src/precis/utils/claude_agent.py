@@ -940,9 +940,8 @@ _PRECIS_VERB_TOOL_PREFIX = "mcp__precis__"
 _MCP_PROFILE_ENV_NAME = "PRECIS_MCP_PROFILE"
 
 #: What ``PRECIS_MCP_PROFILE`` resolves to when unset. MUST equal
-#: ``server.py::_mcp_profile``'s default: the commit that flips the server's
-#: default to ``dispatch`` changes this too (a test pins the literal).
-_DEFAULT_MCP_PROFILE = "typed"
+#: ``server.py::_DEFAULT_MCP_PROFILE`` (a test holds the two equal).
+_DEFAULT_MCP_PROFILE = "dispatch"
 
 #: The ``mcp__precis__<name>`` tools each profile registers. A profile not
 #: listed (a typo, an old value) is read as ``typed``, as the server does.

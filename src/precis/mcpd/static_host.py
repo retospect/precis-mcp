@@ -14,6 +14,8 @@ from mcp_dispatch import Plugin, Registry
 from precis_static.calc import Calc
 from precis_static.time import Time
 
+from precis.config import load_config
+from precis.kind_gate import parse_disabled
 from precis.mcpd._inventory import STATIC_BASES
 
 #: Packages precis registers as they are, by name.
@@ -23,6 +25,14 @@ __all__ = ["STATIC_BASES", "STATIC_PLUGINS", "register_static"]
 
 
 def register_static(registry: Registry) -> None:
-    """Register ``calc`` and ``time`` on a registry."""
+    """Register ``calc`` and ``time`` on a registry, except one the operator
+    switched off with ``PRECIS_KINDS_DISABLED``.
+
+    These packages never reach the runtime, whose gate reads that list for
+    every other kind, so the list is read here: a package that is switched
+    off is not registered, and a call to it is answered as an unknown path.
+    """
+    off = parse_disabled(load_config().kinds_disabled)
     for name, plugin in STATIC_PLUGINS.items():
-        registry.register(name, plugin)
+        if name not in off:
+            registry.register(name, plugin)

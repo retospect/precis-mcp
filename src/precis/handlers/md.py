@@ -56,7 +56,6 @@ like the rest of the kind.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -497,19 +496,20 @@ class MdHandler(Handler):
                 "id=[] is empty",
                 next='get {"path": "md/get", "id": ["<alias>/<file>.md"]}',
             )
-        # The split hints re-issue the call verbatim — ``view=`` and
-        # ``q=`` ride along, same order the batch header prints them.
-        extra = (f", view={view!r}" if view is not None else "") + (
-            f", q={str(q).strip()!r}" if q is not None else ""
-        )
-        if max_bytes is not None:
-            # The cursor must keep the acknowledgement or the next page
-            # would cut back to the frame cap.
-            extra += f', "max_bytes": {json.dumps(max_bytes, ensure_ascii=False, default=str)}'
         if len(ids) > BATCH_ID_CAP:
+            # The split hints re-issue the call: ``view`` and ``q`` ride
+            # along, and ``max_bytes`` too, or the next page would cut back
+            # to the frame cap.
             raise BadInput(
                 f"id=[...] takes at most {BATCH_ID_CAP} ids, got {len(ids)}",
-                next=_id_batch_next("get", "md", ids, extra=extra),
+                next=_id_batch_next(
+                    "get",
+                    "md",
+                    ids,
+                    view=view,
+                    q=None if q is None else str(q).strip(),
+                    max_bytes=max_bytes,
+                ),
             )
         addr: list[str] = []
         for pos, raw in enumerate(ids):

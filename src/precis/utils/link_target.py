@@ -176,7 +176,7 @@ def _parse_link_target(
     if kind in _VALID_RELATIONS or kind in store.valid_relations():
         raise BadInput(
             f"link target {target!r}: {kind!r} is a relation, not a kind — "
-            "relations go in the link tool's rel=; link= takes "
+            "relations go in rel= of the link call; link= takes "
             "'kind:identifier' and applies the default rel 'related-to'",
             next=[
                 render_verb("link", "<kind>", id="<id>", target=rest, rel=kind),

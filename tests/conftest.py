@@ -169,6 +169,14 @@ from tests._timing import COVERAGE_ENV
 # collection — before any session fixture runs. Tests of the unset behavior
 # monkeypatch ``struct_relax._NODE`` / delenv per-test.
 os.environ.setdefault("PRECIS_DFT_NODE", "dft-test-node")
+# The server's default tool surface is ``dispatch``. The suite's server tests
+# were written against the seven typed verb tools, which stay selectable for
+# one more release, so the suite pins that surface here, before
+# ``precis.server`` is first imported (it registers its tools at import). The
+# dispatch surface has its own tests (``tests/test_mcpd_*``,
+# ``test_token_budget_dispatch.py``); ``test_dispatch_profile_is_default``
+# clears the pin to read the default. The pin goes when ``typed`` is deleted.
+os.environ.setdefault("PRECIS_MCP_PROFILE", "typed")
 
 PG_TEST_DSN = os.environ.get(
     "PRECIS_TEST_PG_URL",

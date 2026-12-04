@@ -454,7 +454,7 @@ def _refuse_system_dream(tags: list[str] | None, *, kind: str, verb: str) -> Non
         prefix, sep, value = stored.partition(":")
         if sep and prefix == "DREAM" and value in _DREAM_SYSTEM_VALUES:
             raise BadInput(
-                f"{verb}(kind={kind!r}) cannot write {t!r} — "
+                f"{render_verb(verb, kind)} cannot write {t!r} — "
                 f"DREAM:{value} is system-set provenance, "
                 "not author-writable",
                 next=(
@@ -3137,7 +3137,7 @@ class PaperHandler(Handler):
                         "get",
                         self.spec.kind,
                         id,
-                        extra=f", q={str(q).strip()!r}",
+                        q=str(q).strip(),
                     ),
                 )
             blocks: list[str] = []

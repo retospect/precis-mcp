@@ -657,7 +657,7 @@ class Handler(ABC):
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
                 f"id=[...] takes at most {BATCH_ID_CAP} ids, got {len(ids)}",
-                next=_id_batch_next("get", kind, ids, extra=f", extent={extent!r}"),
+                next=_id_batch_next("get", kind, ids, extent=extent),
             )
         for pos, ident in enumerate(ids):
             if isinstance(ident, bool) or not isinstance(ident, (str, int)):

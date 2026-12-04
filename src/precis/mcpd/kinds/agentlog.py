@@ -91,7 +91,7 @@ class Agentlog(Plugin):
             event_id: With view "log" on one agentlog, the one log event to read in full, e.g. 1204.
             payload_offset: With event_id, the character where the stored event text is read from, e.g. 4000.
             max_bytes: Only a batch read uses it, and this kind takes no id list on get; omit it, e.g. 65536.
-            searched_kind: TODO(mcpd) say what it does, e.g. "<value>".
+            searched_kind: On "/traces" only, list only the traces of searches over this kind, e.g. "memory".
             ring: With extent, which rings to show, as an object of filters, e.g. {"space": "scratch"}.
             context: With id and q, how many lines around each match to show (default 3), e.g. 5.
             extent: The neighbourhood read instead of the page: "kwd", "summary", "verbatim", "fisheye", "fisheye+1hop" or "fisheye+2hop", optionally with "+recall", e.g. "fisheye+1hop".

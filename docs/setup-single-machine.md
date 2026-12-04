@@ -89,7 +89,7 @@ anonymized slice:
 ```bash
 scripts/dev seed-prod-shaped               # --per-kind N (default 20)
 scripts/dev env PRECIS_DATABASE_URL=postgresql://postgres@precis-test-db:5432/precis_dev \
-    uv run --no-sync precis eval "get {"path": "pcb/get", "id": 482131}"
+    uv run --no-sync precis eval 'get {"path": "pcb/get", "id": 482131}'
 ```
 
 - **Reads prod only through `scripts/prod-psql --ro`** (the `agent_ro`

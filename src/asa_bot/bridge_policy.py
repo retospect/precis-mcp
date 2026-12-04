@@ -66,7 +66,7 @@ def write_read_config(
             "PRECIS_KINDS_DISABLED": disabled_kinds,
             "PRECIS_CONV_READ_SCOPE": conv_slug,
             "PRECIS_CURRENT_SOURCE": call_source,
-            "PRECIS_MCP_PROFILE": "typed",
+            "PRECIS_MCP_PROFILE": "dispatch",
         }
     )
     target.write_text(

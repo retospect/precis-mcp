@@ -1394,7 +1394,8 @@ class TestBatchGet:
             handler.get(id=["x"] * 51)
         # gr547806: the next= names the batched split verbatim.
         nxt = str(exc.value.next)
-        assert f"id={['x'] * 50!r}" in nxt and f"id={['x']!r}" in nxt
+        assert f'"id": {json.dumps(["x"] * 50)}' in nxt
+        assert '"id": ["x"]' in nxt
 
     def test_batch_wrong_kind_handle_named(
         self, store: Store, handler: PaperHandler, hub: Hub

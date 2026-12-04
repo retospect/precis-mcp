@@ -51,7 +51,7 @@ Executed-run specifics:
   the shared dev DB.
 - **Serve**: `--serve-cmd` / `PRECIS_SKILL_EVAL_SERVE_CMD` (default
   `precis serve`, i.e. inside the dev container); `PRECIS_MCP_PROFILE` is
-  pinned `typed` and `PRECIS_BIO_ENABLED=1` for the protein corpus.
+  pinned `dispatch` and `PRECIS_BIO_ENABLED=1` for the protein corpus.
 - **Run namespacing**: a case that creates a record names it
   `<slug>-{run}` in the prompt; the runner expands `{run}` to its
   per-run `<pid>-<epoch>` token (`0-0` in dry runs) so repeat passes and

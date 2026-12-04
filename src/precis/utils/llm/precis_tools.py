@@ -33,7 +33,7 @@ _DEFAULT_EXCLUDE: frozenset[str] = frozenset()
 
 
 def _dispatch_profile() -> bool:
-    # Share the pre-cutover default without importing the live MCP server.
+    # Share the default without importing the live MCP server.
     from precis.utils.claude_agent import _DEFAULT_MCP_PROFILE
 
     return os.environ.get("PRECIS_MCP_PROFILE", _DEFAULT_MCP_PROFILE) == "dispatch"

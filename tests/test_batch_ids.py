@@ -27,6 +27,7 @@ below, so a new kind that adds ``edit`` must pick a policy.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -370,8 +371,8 @@ def test_get_batch_cap_next_shows_the_split(hub: Hub) -> None:
     with pytest.raises(BadInput) as exc:
         handler.get(id=ids)
     nxt = str(exc.value.next)
-    assert f"id={ids[:BATCH_ID_CAP]!r}" in nxt
-    assert f"id={ids[BATCH_ID_CAP:]!r}" in nxt
+    assert f'"id": {json.dumps(ids[:BATCH_ID_CAP])}' in nxt
+    assert f'"id": {json.dumps(ids[BATCH_ID_CAP:])}' in nxt
     assert "; " in nxt
 
 
@@ -1079,7 +1080,7 @@ def test_edit_id_list_repeat_dedupes_and_caps(
     assert "[error" in body
     assert f"at most {BATCH_ID_CAP}" in body
     # gr547806: the refusal names the batched split, not just the cap.
-    assert f"id={list(range(BATCH_ID_CAP))!r}" in body
+    assert f'"id": {json.dumps(list(range(BATCH_ID_CAP)))}' in body
 
 
 def test_edit_id_list_repeat_dedupes_spelling_variants(
@@ -1193,7 +1194,7 @@ def test_batch_default_cap_still_50(hub: Hub, handler_type: Any) -> None:
     for view in ("list", "ids"):
         with pytest.raises(BadInput, match="at most 300") as exc:
             handler.get(id=list(range(1, 302)), view=view)
-        assert f"view={view!r}" in str(exc.value.next)
+        assert f'"view": "{view}"' in str(exc.value.next)
 
 
 def test_batch_list_tag_prefixes(hub: Hub) -> None:

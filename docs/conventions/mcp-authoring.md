@@ -88,9 +88,16 @@ ceiling applies to batch pages. Batch `next:` calls carry the same bound.
 ## Tool annotations
 
 MCP publishes `ToolAnnotations` once per tool, before the caller chooses
-a kind or mode. Set them in `server.py::_VERB_ANNOTATIONS`. Clients use
-the hints in their permission UI; the dispatcher enforces principals,
-slice scope and confirmations.
+a kind or mode. Clients use the hints in their permission UI; the
+dispatcher enforces principals, slice scope and confirmations.
+
+On the default surface (`dispatch`) the four tools take their annotations
+from mcp-dispatch (`src/precis/mcpd/tools.py`, `mcp_tools.tool_annotations`):
+`get` and `search` read only, `create` writes and is not destructive,
+`destroy` is destructive. The rest of this section is the `typed` surface,
+whose seven verbs are set in `server.py::_VERB_ANNOTATIONS`; the reasoning
+per verb holds for the tool that now carries it (`put`, `edit`, `tag` and
+`link` are `create`; `delete` is `destroy`).
 
 `get` and `search` advertise `readOnlyHint=true`. The server already
 serves exactly these two verbs and no others on a `--read-only` serve

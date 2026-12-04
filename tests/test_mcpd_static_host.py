@@ -50,6 +50,17 @@ def test_register_static_adds_calc_and_time(registry: Registry) -> None:
     assert sorted(registry.package("time").actions) == ["at", "window"]
 
 
+def test_a_disabled_static_package_is_not_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``PRECIS_KINDS_DISABLED`` holds for calc and time too: they never reach
+    the runtime's gate, so the host leaves a disabled one out."""
+    monkeypatch.setenv("PRECIS_KINDS_DISABLED", "calc:not on this surface, patent")
+    names = set(_dispatch().registry.names())
+    assert "time" in names
+    assert "calc" not in names
+
+
 def test_static_bases_come_from_the_inventory() -> None:
     assert static_host.STATIC_BASES is STATIC_BASES
     assert not set(STATIC_BASES) & set(static_host.STATIC_PLUGINS)

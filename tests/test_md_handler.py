@@ -441,7 +441,7 @@ def test_get_batch_over_cap_refuses_with_split_next(
     ids: list[str | int] = ["r/readme.md"] * 51
     with pytest.raises(BadInput, match="at most 50") as exc:
         handler.get(id=ids)
-    assert "id=['r/readme.md'" in str(exc.value.next)
+    assert '"id": ["r/readme.md"' in str(exc.value.next)
 
 
 def test_get_batch_over_cap_split_next_keeps_view_and_q(
@@ -453,7 +453,7 @@ def test_get_batch_over_cap_split_next_keeps_view_and_q(
     with pytest.raises(BadInput, match="at most 50") as exc:
         handler.get(id=ids, view="source", q="readme")
     nxt = str(exc.value.next)
-    assert "view='source'" in nxt and "q='readme'" in nxt
+    assert '"view": "source"' in nxt and '"q": "readme"' in nxt
 
 
 def test_get_batch_find_routes_through_dispatch(repo: Path) -> None:

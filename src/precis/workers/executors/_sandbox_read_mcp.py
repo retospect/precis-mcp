@@ -124,6 +124,14 @@ READ_KIND_ALLOWLIST = frozenset(
 )
 
 
+def _next_read(verb: str) -> str:
+    """The call a kind refusal names, with the kind left for the reader to
+    pick from the options."""
+    if verb == "search":
+        return 'search {"q": "<what to find>", "t": "<one of the options>"}'
+    return 'get {"path": "<one of the options>/get", "id": "<id>"}'
+
+
 def kind_refusal(verb: str, kind: Any) -> str | None:
     """The refusal text when a read-only ``get``/``search`` names a kind
     outside :data:`READ_KIND_ALLOWLIST` (or none at all), else ``None``.
@@ -140,20 +148,20 @@ def kind_refusal(verb: str, kind: Any) -> str | None:
         if all(name in allowed for name in names):
             return None
         return (
-            f"[error:BadInput] {verb}(kind={kind!r}) is outside the bridge's "
+            f"[error:BadInput] {verb} of kind {kind!r} is outside the bridge's "
             f"read scope\n  options: {', '.join(sorted(allowed))}\n"
-            f"  next: {verb}(kind=<one of the options>, ...)"
+            f"  next: {_next_read(verb)}"
         )
     names = [k.strip() for k in str(kind or "").split(",") if k.strip()]
     if names and all(n in READ_KIND_ALLOWLIST for n in names):
         return None
     shown = ", ".join(names) if names else "(no kind)"
     return (
-        f"[error:BadInput] {verb}(kind={shown!r}) is not served by the sandbox "
+        f"[error:BadInput] {verb} of kind {shown!r} is not served by the sandbox "
         "read-only MCP: it answers corpus and local kinds only, never live-fetch "
         "or paid kinds\n"
         f"  options: {', '.join(sorted(READ_KIND_ALLOWLIST))}\n"
-        f"  next: {verb}(kind=<one of the options>, ...); fetch the page or "
+        f"  next: {_next_read(verb)}; fetch the page or "
         "paid result outside the sandbox and pass it in as a script input"
     )
 
@@ -257,15 +265,16 @@ def build_serve_env(
     ROLE`` :func:`precis.store.pool._apply_db_role` performs for the
     shared in-process pool. ``PRECIS_MCP_TOKEN`` carries the per-run
     bearer token (set after the strip, so it is the only token present);
-    ``PRECIS_MCP_PROFILE`` is pinned to ``typed`` because ``--read-only``
-    refuses the command profile. ``PRECIS_MCP_CREDENTIAL_CLASSES`` is pinned
+    ``PRECIS_MCP_PROFILE`` is pinned to ``dispatch``: the skills the agent
+    reads are written in that form, and ``--read-only`` refuses the command
+    profile. ``PRECIS_MCP_CREDENTIAL_CLASSES`` is pinned
     to ``install``: the child takes its per-run token and nothing else,
     whatever class list the parent runs under.
     """
     env = {k: v for k, v in base_env.items() if not _is_credential_env_name(k)}
     env["PRECIS_DATABASE_URL"] = ro_dsn
     env["PRECIS_MCP_DB_ROLE"] = "agent_ro"
-    env["PRECIS_MCP_PROFILE"] = "typed"
+    env["PRECIS_MCP_PROFILE"] = "dispatch"
     env["PRECIS_MCP_TOKEN"] = token
     env["PRECIS_MCP_CREDENTIAL_CLASSES"] = "install"
     return env

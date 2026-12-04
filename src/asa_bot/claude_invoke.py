@@ -163,8 +163,9 @@ _DISCORD_REPO_GUIDANCE = (
 )
 
 _MEMORY_EDIT_GUIDANCE = (
-    "When the user asks you to edit a memory, call the precis edit tool on the "
-    "intended memory, including when the request approves an earlier draft. "
+    "When the user asks you to edit a memory, edit the intended memory with "
+    'create {"path": "memory/edit", "id": "<memory handle>", ...}, including '
+    "when the request approves an earlier draft. "
     "Before reporting success, require a successful live edit response and read "
     'the same memory back with get {"path": "memory/get", "id": "<memory handle>"}. Confirm '
     "that the returned body reflects the requested change. A draft, dry run or "

@@ -1,8 +1,8 @@
 """precis-mcp v8 — the MCP server and the research substrate behind it.
 
 ``precis serve`` exposes ``get``/``search``/``create``/``destroy`` (the
-``dispatch`` profile; an operation is a ``<kind>/<verb>`` path; ``typed``, the
-seven verb tools, stays the default until the switch) over ~70 content
+``dispatch`` profile, the default; an operation is a ``<kind>/<verb>`` path;
+``typed``, the seven verb tools, stays selectable for one more release) over ~70 content
 kinds, all backed by one Postgres DB (``refs`` one row per thing, ``chunks``
 the append-only body, typed ``links``). Orientation: ``docs/codebase.md``;
 this docstring only maps the packages. DB-resident settings ops:

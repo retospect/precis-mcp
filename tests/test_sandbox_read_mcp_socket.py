@@ -57,7 +57,7 @@ def _load_client(cfg_path: Path) -> types.ModuleType:
 @contextlib.contextmanager
 def _serve(profile: str | None) -> Iterator[dict[str, Any]]:
     """A read-only serve child on a unix socket, in the given profile (``None``
-    leaves the typed default)."""
+    leaves the server's default)."""
     # A short path: AF_UNIX paths cap at ~104 bytes on macOS.
     tmp = Path(tempfile.mkdtemp(prefix="rmcp-", dir="/tmp"))
     sock = tmp / read_mcp.SOCKET_NAME
@@ -96,7 +96,7 @@ def _serve(profile: str | None) -> Iterator[dict[str, Any]]:
 
 @pytest.fixture(scope="module")
 def served() -> Iterator[dict[str, Any]]:
-    with _serve(None) as info:
+    with _serve("typed") as info:
         yield info
 
 

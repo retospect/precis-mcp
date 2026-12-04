@@ -583,16 +583,21 @@ def _queue_wait_limit_s() -> float | None:
     return value if value > 0 else None
 
 
-#: ``PRECIS_MCP_PROFILE``: which tool surface this process serves. ``typed``
-#: (default) is the seven verb tools, ``command`` the single ``precis`` tool,
-#: ``dispatch`` the four mcp-dispatch tools (``get search create destroy``).
+#: ``PRECIS_MCP_PROFILE``: which tool surface this process serves. ``dispatch``
+#: (default) is the four mcp-dispatch tools (``get search create destroy``),
+#: ``typed`` the seven verb tools, ``command`` the single ``precis`` tool.
 #: Read when a tool is registered or a request is judged; the env var must be
 #: set before ``precis serve`` imports this module.
 _MCP_PROFILE_ENV = "PRECIS_MCP_PROFILE"
 
+#: The surface served when the variable is unset. The skills, hints and docs
+#: are written in this form. ``precis.utils.claude_agent`` carries the same
+#: literal (it must not import this module); a test holds the two equal.
+_DEFAULT_MCP_PROFILE = "dispatch"
+
 
 def _mcp_profile() -> str:
-    return os.environ.get(_MCP_PROFILE_ENV, "typed")
+    return os.environ.get(_MCP_PROFILE_ENV, _DEFAULT_MCP_PROFILE)
 
 
 def _dispatch_profile() -> bool:
@@ -1487,15 +1492,16 @@ def _command_call(verb: str, **kwargs: Any) -> str:
     return f"{verb}({', '.join(f'{k}={v!r}' for k, v in kwargs.items())})"
 
 
-#: ``PRECIS_MCP_PROFILE`` values. ``typed`` (default) is the
-#: seven-verb surface this file has always registered — unchanged.
+#: ``PRECIS_MCP_PROFILE`` values. ``typed`` is the seven-verb surface
+#: this file registered before the mcp-dispatch cutover, selectable for one
+#: more release.
 #: ``command`` collapses it into the single ``precis(command, text=
 #: None)`` tool parsed by :mod:`precis.tools.command_parser` — see
 #: the :mod:`precis.tools.command_parser` docstring. Read once at import time
 #: (module-level tool registration already runs at import time), so
 #: the env var must be set before ``precis serve`` imports this
-#: module. ``dispatch`` registers the four :mod:`precis.mcpd` tools instead
-#: (see :func:`_register_tools_from_registry`).
+#: module. ``dispatch`` (default) registers the four :mod:`precis.mcpd` tools
+#: instead (see :func:`_register_tools_from_registry`).
 _COMMAND_EXAMPLE = _command_call("get", kind="skill", id="toc")
 
 #: Per-verb kwarg alias hints (gr338670). ``TOOL_REGISTRY[verb]["func"]``
@@ -3492,8 +3498,9 @@ def _restrict_to_read_verbs(fastmcp: FastMCP) -> None:
     """
     if _mcp_profile() == "command":
         raise ValueError(
-            "precis serve: --read-only needs the typed profile (the command "
-            f"profile's single tool dispatches write verbs); unset {_MCP_PROFILE_ENV}"
+            "precis serve: --read-only needs the dispatch or typed profile (the "
+            "command profile's single tool dispatches write verbs); unset "
+            f"{_MCP_PROFILE_ENV}"
         )
     from precis.runtime.scope import note_serve_read_only
 

@@ -145,8 +145,8 @@ def test_the_bridge_serve_is_read_only_with_its_kind_list_in_its_env(
     server = json.loads(target.read_text(encoding="utf-8"))["mcpServers"]["precis"]
     assert "--read-only" in server["args"]
     assert server["env"][BRIDGE_READ_KINDS_ENV] == "paper,skill"
-    # the profile pin is the switch's to change; the gates judge either
-    assert server["env"]["PRECIS_MCP_PROFILE"] == "typed"
+    # the surface the skills are written for; the gates judge either
+    assert server["env"]["PRECIS_MCP_PROFILE"] == "dispatch"
     # the list the bridge writes replaces the sandbox allowlist: a kind the
     # allowlist serves is refused, one it does not serve is allowed
     from precis.workers.executors._sandbox_read_mcp import kind_refusal

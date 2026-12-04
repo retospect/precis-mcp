@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import Literal
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 
 Verb = Literal["put", "edit"]
@@ -58,14 +59,14 @@ def require_mode(*, spec: KindSpec, verb: Verb, mode: str) -> None:
         else:
             options_str = " | ".join(repr(m) for m in allowed)
         raise BadInput(
-            f"{verb}(kind={spec.kind!r}) only supports mode={options_str}, "
+            f"{render_verb(verb, spec.kind)} only supports mode={options_str}, "
             f"got {mode!r}",
             options=list(allowed),
-            next=f"{verb}(kind={spec.kind!r}, ..., mode={allowed[0]!r})",
+            next=render_verb(verb, spec.kind, mode=allowed[0]),
         )
     raise BadInput(
         f"mode= is not accepted on {verb} for kind={spec.kind!r}, got {mode!r}",
-        next=f"omit mode= — {verb}(kind={spec.kind!r}, ...) doesn't take one",
+        next=f"omit mode= — {render_verb(verb, spec.kind)} doesn't take one",
     )
 
 

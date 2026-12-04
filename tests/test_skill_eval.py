@@ -776,7 +776,7 @@ def test_executed_runner_reconstructs_and_spends(
     assert seen["max_usd"] == runner.case_usd and seen["max_turns"] == runner.max_turns
     env = seen["mcp_json"]["mcpServers"]["precis"]["env"]
     assert env["PRECIS_DATABASE_URL"] == runner.dsn
-    assert env["PRECIS_MCP_PROFILE"] == "typed"
+    assert env["PRECIS_MCP_PROFILE"] == "dispatch"
     assert env["PRECIS_DEFAULT_TAGS"].startswith("eval-run-")
 
 

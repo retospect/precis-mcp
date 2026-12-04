@@ -365,7 +365,7 @@ which suppresses low-signal `tag:` and `link:` tokens and excludes private
 | Box | Code | One-line |
 |---|---|---|
 | **Ingest** | `src/precis/ingest/` | input → refs + chunks |
-| **Calculator** | `precis.handlers.calc` | Allowlisted SymPy expressions and Pint conversions run in a bounded subprocess, including result rendering. |
+| **Calculator** | `precis-static` (a separate wheel) | The `calc` and `time` actions are mcp-dispatch plugins of the precis-static package; precis has no calc handler and no calc worker. |
 | **Storage / model** | `Store`, handlers, `migrations/` | refs + chunks + derived cascade |
 | **Supplier stock / sources** | `src/precis/supply/`, `component` handler | identity-only supplier links; single-component MCP reads live, bulk/stored reads offline; manufacturer datasheet evidence acquired by guarded worker |
 | **Workers** | `src/precis/workers/` | derived-queue passes; `system` profile (every node) + `agent` profile (the agent host only, `claude_inproc`) |
@@ -407,7 +407,7 @@ registry on declared netlist topology; motif checks share ``CheckFinding``
 with the builder's pin checks and require no server or copper geometry.
 
 Surfaces on top: the **MCP server** (`precis serve`, the four-tool `dispatch`
-surface, `typed` (the seven verb tools) until the switch — the
+surface; `typed`, the seven verb tools, stays selectable for one more release — the
 product; network transports gate on `PRECIS_MCP_TOKEN`; `PRECIS_MCP_PROFILE=command`
 swaps the typed surface for one `precis(command, text=)` tool over the same
 dispatcher — `tools/command_parser.py`; on this dev machine every Claude Code

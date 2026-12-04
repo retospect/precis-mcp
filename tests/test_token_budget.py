@@ -275,9 +275,16 @@ def profile_server(request: pytest.FixtureRequest) -> Iterator[ModuleType]:
         yield server
 
 
-def test_typed_profile_is_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``PRECIS_MCP_PROFILE`` unset keeps the seven-tool typed surface."""
+def test_dispatch_profile_is_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``PRECIS_MCP_PROFILE`` unset serves the four mcp-dispatch tools."""
     with _server_with_profile(monkeypatch, None) as server:
+        names = {tool.name for tool in server.mcp._tool_manager.list_tools()}
+    assert names == {"get", "search", "create", "destroy"}
+
+
+def test_typed_profile_is_selectable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``PRECIS_MCP_PROFILE=typed`` still serves the seven verb tools."""
+    with _server_with_profile(monkeypatch, "typed") as server:
         names = {tool.name for tool in server.mcp._tool_manager.list_tools()}
     assert names == {
         "get",

@@ -139,7 +139,7 @@ def _build_parser(path: tuple[str, ...] | None = None) -> argparse.ArgumentParse
         help="Tool surface to serve (sets PRECIS_MCP_PROFILE): typed = the "
         "seven verbs, command = one precis tool, dispatch = get/search/"
         "create/destroy with <kind>/<action> paths. Default: the "
-        "environment's value, else typed.",
+        "environment's value, else dispatch.",
     )
     serve_parser.add_argument(
         "--migrate",

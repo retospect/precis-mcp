@@ -299,7 +299,7 @@ precis doctor                    # one line per install check; non-zero exit on 
 precis add /path/to/paper.pdf    # ingest one PDF (use --doi or --arxiv for metadata only)
 precis worker                    # second terminal: embeds the chunks; stop once
                                  #   `precis worker --status` shows nothing pending
-precis eval "search {"t": "paper", "q": "a phrase from the paper"}"
+precis eval 'search {"t": "paper", "q": "a phrase from the paper"}'
 ```
 
 For the browser view of the same paper, create an account and run
@@ -307,10 +307,10 @@ For the browser view of the same paper, create an account and run
 
 ### One-tool profile
 
-Setting `PRECIS_MCP_PROFILE=command` in the server env collapses the
-eight-tool surface into a single `precis(command=..., text=None)`
-tool. `command` takes the same one-string call syntax the docs
-already teach — e.g. `get {"path": "skill/get", "id": "toc"}` — parsed by
+Setting `PRECIS_MCP_PROFILE=command` in the server env replaces the
+tools with a single `precis(command=..., text=None)` tool. `command`
+takes one call in the verb syntax of the `typed` profile — e.g.
+`get(kind='skill', id='toc')` — parsed by
 `src/precis/tools/command_parser.py`: one call, keyword args only,
 `ast.literal_eval`-safe literal values; a bad call gets an
 actionable `[error:BadInput]`, not a crash. `text=` is the escape
@@ -318,8 +318,8 @@ hatch for large bodies, so a caller doesn't have to quote-escape
 them inside `command`. The frozen schema is ~850 bytes vs ~22 KB for
 the typed per-verb schemas — cheaper cold-start, and a `tools/list`
 block that never changes, so prompt caches keyed on it never
-invalidate. Default profile is `typed` (unset = the per-verb tools
-above).
+invalidate. The default profile is `dispatch` (unset = the four tools
+`get`, `search`, `create` and `destroy`).
 
 `precis eval '<call>'` is the CLI twin: it evaluates one call string
 against the same parser (`--text` / `--text-file` for the large-body
@@ -349,7 +349,7 @@ there instead of parsing the per-kind receipt.
 | `PRECIS_WEB_PASSWORD_PEPPER`  | Vault-resident pepper HMAC'd into web passwords before scrypt, so a shareable *logical* `pg_dump` carries no crackable hashes. `precis users add` mints one on first use; you rarely set this by hand. |
 | `PRECIS_CORPUS_DIR`           | Corpus root(s) for the `precis web` paper viewer. An `os.pathsep`-separated list is allowed (e.g. `/opt/a/corpus:/opt/b/corpus`); the web tries each `<root>/<letter>/<cite_key>.pdf` in order and serves the first that exists. Point it at the same path the ingest watcher writes to. |
 | `LOG_LEVEL`                   | `DEBUG` / `INFO` / `WARNING` / `ERROR`.          |
-| `PRECIS_MCP_PROFILE`          | `typed` (default, per-verb tools) or `command` (single `precis(command)` tool — see [One-tool profile](#one-tool-profile)). |
+| `PRECIS_MCP_PROFILE`          | `dispatch` (default: the four tools `get`, `search`, `create`, `destroy` with `<kind>/<action>` paths), `typed` (the seven verb tools, kept for one more release) or `command` (single `precis(command)` tool — see [One-tool profile](#one-tool-profile)). |
 | `PRECIS_MCP_TOKEN`            | Bearer token `precis serve --transport sse\|streamable-http` requires (stdio ignores it). |
 | `PRECIS_AUTO_MIGRATE`         | `=1` lets each daemon apply pending migrations at startup — see [Upgrading](#upgrading). |
 | `PRECIS_SCHEMA_GATE`          | `refuse` (default) / `warn` / `off` — startup migration-ledger check; `off` ≡ legacy `PRECIS_SKIP_SCHEMA_CHECK=1`. See [Upgrading](#upgrading). |

@@ -366,6 +366,40 @@ def test_denied_delete_is_recorded(
     asyncio.run(run_turn())
 
 
+@pytest.mark.parametrize(
+    ("tool", "args", "asked"),
+    [
+        (
+            "destroy",
+            {"path": "memory/delete", "id": "me123", "reason": "Duplicate"},
+            [{"kind": "memory", "id": "me123", "reason": "Duplicate"}],
+        ),
+        (
+            "destroy",
+            {
+                "calls": [
+                    {"path": "memory/delete", "id": "me1", "reason": "Old"},
+                    {"path": "todo/delete", "id": "td2"},
+                ]
+            },
+            [
+                {"kind": "memory", "id": "me1", "reason": "Old"},
+                {"kind": "todo", "id": "td2", "reason": None},
+            ],
+        ),
+        ("destroy", {"id": "me5"}, [{"kind": None, "id": "me5", "reason": None}]),
+        ("get", {"path": "memory/get", "id": "me5"}, []),
+        ("create", {"path": "memory/put", "text": "x"}, []),
+    ],
+)
+def test_denied_destroy_is_recorded_as_a_delete(
+    tool: str, args: dict[str, object], asked: list[dict[str, object]]
+) -> None:
+    """The default surface deletes with ``destroy`` and a path: the refused
+    call is listed like the typed surface's ``delete``, one row per call."""
+    assert chat_turns._asked_deletes(tool, dict(args)) == asked
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_stop_before_spawn_kills_group_and_admission_refuses_duplicate(
     runtime: Mock, monkeypatch: pytest.MonkeyPatch
