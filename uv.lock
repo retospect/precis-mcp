@@ -3062,15 +3062,15 @@ cli = [
 
 [[package]]
 name = "mcp-dispatch"
-version = "0.3.1"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastembed" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ab/e2/80bdb83887dfec9926a4e18b607dbbe107c7b8d02c8ce949ffbbfc05d208/mcp_dispatch-0.3.1.tar.gz", hash = "sha256:d37400219d466932638080c0b4cdb18585f0eb5baf9e16523e6ac40675a10bca", size = 188540, upload-time = "2026-12-03T16:13:45.95Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/17/638c820afde0222e91157c1e2949bd22db8a3a7cbff43bd510e206bda71c/mcp_dispatch-0.3.2.tar.gz", hash = "sha256:90c2f3d0aca5bbf5fb59641e497dd185ca3a72a30c3faa504e5e7319c958ae56", size = 193634, upload-time = "2026-12-04T18:00:06.556Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/fd/0ded96b80220067ae176d7a65355e0eac47bdfdc58034038bcdd0677a6ae/mcp_dispatch-0.3.1-py3-none-any.whl", hash = "sha256:8f985a2105a0c6461bc4381f26ef0a121cf7d7c05364a71fee156ae5b1f57c9a", size = 70120, upload-time = "2026-12-03T16:13:44.887Z" },
+    { url = "https://files.pythonhosted.org/packages/91/53/92bb8ecdb0fc2d7425180a5f0513e742c9bfcc9eac5cfdcf47e97f85515e/mcp_dispatch-0.3.2-py3-none-any.whl", hash = "sha256:42e2896001ef757a055394f04820f2f8e4f1b29a470454c772dbc22586d960e0", size = 72886, upload-time = "2026-12-04T18:00:05.231Z" },
 ]
 
 [[package]]
@@ -4376,7 +4376,7 @@ requires-dist = [
     { name = "marker-pdf", marker = "sys_platform != 'win32' and extra == 'paper'", specifier = ">=1.0" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.0,<3" },
-    { name = "mcp-dispatch", specifier = ">=0.3.1,<0.4" },
+    { name = "mcp-dispatch", specifier = ">=0.3.2,<0.4" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },
     { name = "mermaidx", specifier = ">=0.10.1" },
     { name = "mp-api", marker = "extra == 'pourbaix'", specifier = ">=0.47.0" },

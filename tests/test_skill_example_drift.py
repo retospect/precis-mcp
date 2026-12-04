@@ -262,6 +262,12 @@ def test_gate_flags_a_call_that_is_not_json() -> None:
     assert "invalid call example" in finding and finding.startswith("x.md:2:")
 
 
+def test_gate_flags_a_call_with_a_constant_json_does_not_have() -> None:
+    text = '```python\nget {"path": "memory/get", "id": NaN}\n```\n'
+    (finding,) = _gate_findings(text, "x.md")
+    assert "invalid call example" in finding and finding.startswith("x.md:2:")
+
+
 def test_gate_skips_placeholders_rejected_calls_and_help() -> None:
     text = (
         "```python\n"

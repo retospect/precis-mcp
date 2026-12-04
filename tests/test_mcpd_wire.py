@@ -1,8 +1,5 @@
 """The wire adapter, the fold and the call renderer (precis.mcpd).
 
-Needs ``mcp_dispatch`` (a real ``Registry``): not yet a dependency of the
-repo, so run with ``UV_WITH="--with mcp-dispatch==0.3.0" scripts/test ...``.
-
 - ``fold_call``: golden cases, plus a differential test of its routing
   against ``slim`` over every registered handler.
 - ``to_legacy`` / ``to_wire``: a round-trip table, decision parity of every
@@ -1483,3 +1480,46 @@ def test_extract_unparseable_candidate_does_not_hide_the_next_call() -> None:
     good = render("get", "a/get", id="x")
     found = extract(f"get {{broken {good}")
     assert [(t, p) for _s, t, p, _a in found] == [("get", "a/get")]
+
+
+def test_parse_reads_any_lower_case_tool_name() -> None:
+    assert parse('put {"path": "a/put"}') == ("put", "a/put", {})
+    assert parse('  my-tool_2 {"x": 1}\n') == ("my-tool_2", None, {"x": 1})
+
+
+def test_parse_folds_a_null_path_and_refuses_a_path_that_is_not_a_string() -> None:
+    assert parse('get {"path": null, "id": 1}') == ("get", None, {"id": 1})
+    with pytest.raises(ValueError, match='"path" is a string'):
+        parse('get {"path": 3}')
+
+
+def test_parse_error_names_the_place_and_what_to_send() -> None:
+    with pytest.raises(ValueError, match=r"`Forget \{\}` is not a call: start with"):
+        parse("Forget {}")
+    with pytest.raises(ValueError, match=r"the call `get \{.*` is not JSON: "):
+        parse('get {"a": 1,}')
+    with pytest.raises(ValueError, match="goes on after the closing brace"):
+        parse('get {"a": 1} and more')
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_constant_that_is_not_json_is_refused_by_parse_and_skipped_by_extract(
+    constant: str,
+) -> None:
+    broken = f'get {{"path": "a/get", "x": {constant}}}'
+    with pytest.raises(ValueError, match="is not a JSON value"):
+        parse(broken)
+    found = extract(f"{broken} then {render('get', 'b/get')}")
+    assert [(p, a) for _s, _t, p, a in found] == [("b/get", {})]
+
+
+def test_extract_looks_inside_a_call_it_skipped_for_its_path() -> None:
+    skipped = 'create {"path": 5, "note": "get {}", "n": 1}'
+    text = f"x {skipped} y {render('get', 'z/get')}"
+    found = extract(text)
+    assert [(t, p, a) for _s, t, p, a in found] == [
+        ("get", None, {}),
+        ("get", "z/get", {}),
+    ]
+    start, end = found[0][0]
+    assert text[start:end] == "get {}"

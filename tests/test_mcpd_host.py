@@ -803,3 +803,25 @@ def test_serialised_arguments_are_json(host: Host) -> None:
     assert isinstance(found, Bound)
     assert found.action.path == "memory/get"
     assert json.dumps(args)
+
+
+def test_ids_of_several_kinds_are_answered_with_one_call_per_kind() -> None:
+    refusal = host_module._handle_refusal(
+        "get", "get", ["me1", "gr2", "me3"], {"view": "body"}
+    )
+    assert refusal is not None
+    assert refusal.message == 'a call needs a "path", and the ids are of several kinds'
+    assert refusal.hint == (
+        'get {"calls": [{"path": "memory/get", "view": "body", "id": ["me1", "me3"]}, '
+        '{"path": "gripe/get", "view": "body", "id": ["gr2"]}]}'
+    )
+
+
+def test_a_nan_argument_does_not_lose_the_several_kinds_refusal() -> None:
+    """The hint is built from the client's own arguments; one the call form
+    cannot carry (NaN is not JSON) must not turn the refusal into a crash."""
+    refusal = host_module._handle_refusal(
+        "get", "get", ["me1", "gr2"], {"x": float("nan")}
+    )
+    assert refusal is not None
+    assert refusal.message == 'a call needs a "path", and the ids are of several kinds'

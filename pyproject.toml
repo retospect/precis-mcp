@@ -61,9 +61,10 @@ dependencies = [
     "mcp[cli]>=1.0,<3",
     # The MCP call form: the tools, paths, argument checks and help come from
     # mcp-dispatch (the host owns the ``skill`` package: builtin_skills=False,
-    # 0.3.1). precis-static serves calc, time, random's slug and chem's
+    # 0.3.1; a call as text is read with its ``calltext``, 0.3.2).
+    # precis-static serves calc, time, random's slug and chem's
     # SMILES actions as mcp-dispatch plugins; precis registers them itself.
-    "mcp-dispatch>=0.3.1,<0.4",
+    "mcp-dispatch>=0.3.2,<0.4",
     "precis-static>=0.1.1,<0.2",
     "psycopg[binary,pool]>=3.3.6",
     # pgvector-python >=0.5 returns fetched vector columns as a non-iterable

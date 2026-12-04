@@ -54,7 +54,7 @@ from mcp_dispatch.tags import SHARE, standard_tools
 
 from precis.mcpd import texts
 from precis.mcpd.call import PrecisCall
-from precis.mcpd.calls import parse, render
+from precis.mcpd.calls import render
 from precis.mcpd.static_host import register_static
 from precis.mcpd.verbcall import kind_of_handle, render_verb
 from precis.mcpd.wire import LEGACY_VERBS, TOOL_DEFAULT_VERB, TOOL_VERBS, path_parts
@@ -213,8 +213,11 @@ def _calls_hint(
     bodies = []
     for kind in dict.fromkeys(kinds):
         mine = [i for i, k in zip(ids, kinds, strict=True) if k == kind]
-        _, path, params = parse(render_verb(verb, kind, **{**rest, "id": mine}))
-        bodies.append({"path": path, **params} if path else params)
+        # The arguments of the call as it is written: read back with the plain
+        # decoder, which reads whatever ``render_verb`` wrote, a client's NaN
+        # included, so a refusal is never lost to its own hint.
+        _, _, body = render_verb(verb, kind, **{**rest, "id": mine}).partition(" ")
+        bodies.append(json.loads(body))
     return f"{tool} " + json.dumps({"calls": bodies}, ensure_ascii=False)
 
 

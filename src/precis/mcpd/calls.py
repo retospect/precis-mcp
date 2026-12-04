@@ -10,32 +10,25 @@ arguments in the order given::
 ``render`` builds that text (it lives in :mod:`precis.utils.callform`, which
 the geom wheel ships, and is re-exported here), ``parse`` reads one call back,
 ``extract`` finds calls inside a longer text (a hint footer, a markdown line).
-Pure: the standard library only.
+The reading is :mod:`mcp_dispatch.calltext`'s; this module splits ``path`` off
+the arguments, as precis's callers want it, and refuses a ``path`` that is not
+a string.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
+
+from mcp_dispatch import calltext
 
 from precis.utils.callform import render as render
 
 #: The tools of the call form; ``extract`` looks for these unless told otherwise.
 TOOLS = ("get", "search", "create", "destroy")
 
-_TOOL = r"[a-z][a-z0-9_-]*"
-_CALL = re.compile(rf"^\s*({_TOOL}) (\{{.*\}})\s*$", re.DOTALL)
-#: A tool name directly followed by one space and ``{``, not the tail of a
-#: longer word or path (``forget {``, ``memory/get {``).
-_START = re.compile(rf"(?<![\w./-])({_TOOL}) (?=\{{)")
-_DECODER = json.JSONDecoder()
 
-
-def _split(obj: Any) -> tuple[str | None, dict[str, Any]]:
-    if not isinstance(obj, dict):
-        raise ValueError("a call's arguments are a JSON object")
-    params = dict(obj)
+def _split(arguments: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    params = dict(arguments)
     path = params.pop("path", None)
     if path is not None and not isinstance(path, str):
         raise ValueError('a call\'s "path" is a string')
@@ -45,18 +38,12 @@ def _split(obj: Any) -> tuple[str | None, dict[str, Any]]:
 def parse(text: str) -> tuple[str, str | None, dict[str, Any]]:
     """The inverse of :func:`render`: ``(tool, path, params)``.
 
-    ``path`` is ``None`` when the call has none. Raises ``ValueError`` when
-    ``text`` is not exactly one call.
+    ``path`` is ``None`` when the call has none. Any lower-case tool name is
+    read. Raises ``ValueError`` when ``text`` is not exactly one call.
     """
-    found = _CALL.match(text)
-    if found is None:
-        raise ValueError(f"not a call: {text[:60]!r}")
-    try:
-        obj = json.loads(found.group(2))
-    except ValueError as exc:
-        raise ValueError(f"the arguments are not JSON: {exc}") from exc
-    path, params = _split(obj)
-    return found.group(1), path, params
+    tool, arguments = calltext.parse(text, tools=None)
+    path, params = _split(arguments)
+    return tool, path, params
 
 
 def extract(
@@ -66,24 +53,28 @@ def extract(
 
     ``text[start:end]`` is the call as written (tool name through the closing
     brace). Only ``tools`` are looked for; ``None`` accepts any lower-case
-    name. A candidate whose JSON does not parse is skipped, as is text inside
-    a call already found.
+    name. A candidate whose JSON does not parse (``NaN`` and ``Infinity``
+    included) or whose ``path`` is not a string is skipped, and the text inside
+    a skipped candidate is searched again; text inside a call already found is
+    not.
     """
     found: list[tuple[tuple[int, int], str, str | None, dict[str, Any]]] = []
-    pos = 0
-    while True:
-        start = _START.search(text, pos)
-        if start is None:
-            return found
-        tool = start.group(1)
-        brace = start.end()
-        pos = brace
-        if tools is not None and tool not in tools:
-            continue
+    _collect(text, tools, 0, found)
+    return found
+
+
+def _collect(
+    text: str,
+    tools: tuple[str, ...] | None,
+    offset: int,
+    found: list[tuple[tuple[int, int], str, str | None, dict[str, Any]]],
+) -> None:
+    for call in calltext.find(text, tools, skip_broken=True):
         try:
-            obj, end = _DECODER.raw_decode(text, brace)
-            path, params = _split(obj)
+            path, params = _split(call.arguments)
         except ValueError:
+            brace = call.start + len(call.tool) + 1
+            _collect(text[brace : call.end], tools, offset + brace, found)
             continue
-        found.append(((start.start(), end), tool, path, params))
-        pos = end
+        span = (offset + call.start, offset + call.end)
+        found.append((span, call.tool, path, params))

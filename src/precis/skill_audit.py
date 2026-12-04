@@ -226,15 +226,12 @@ class Example:
 @dataclass(frozen=True)
 class Gap:
     """Text that opens like a call and is not one: JSON that does not parse,
-    or a constant JSON does not have. :func:`extract` skips it silently."""
+    or a constant JSON does not have (``NaN``). :func:`extract` skips it
+    silently."""
 
     line: int
     shown: str
     message: str
-
-
-def _invalid_constant(value: str) -> None:
-    raise ValueError(f"{value} is not a JSON number")
 
 
 def _gaps(text: str, start: int, end: int) -> Iterator[Gap]:
@@ -248,9 +245,8 @@ def read_examples(text: str) -> Iterator[Example | Gap]:
     """Every call in ``text`` in source order, and every gap between them.
 
     Lines are counted from 1 in ``text``. The arguments are read as sent:
-    an explicit null ``path`` stays, and ``NaN`` is refused (the extractor
-    folds the first and accepts the second). The tail of a call is the
-    comment on its line, up to the next call.
+    an explicit null ``path`` stays (the extractor folds it). The tail of a
+    call is the comment on its line, up to the next call.
     """
     calls = extract(text)
     previous = 0
@@ -259,13 +255,7 @@ def read_examples(text: str) -> Iterator[Example | Gap]:
         yield from _gaps(text, previous, start)
         previous = end
         line = text.count("\n", 0, start) + 1
-        try:
-            arguments = json.loads(
-                text[start + len(tool) : end], parse_constant=_invalid_constant
-            )
-        except ValueError as exc:
-            yield Gap(line, text[start:end].splitlines()[0], str(exc))
-            continue
+        arguments = json.loads(text[start + len(tool) : end])
         next_start = calls[i + 1][0][0] if i + 1 < len(calls) else len(text)
         # An annotation belongs to the nearest preceding call on the line.
         tail = call_tail(text[end:next_start], 0)
