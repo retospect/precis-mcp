@@ -4461,7 +4461,7 @@ dev = [
 
 [[package]]
 name = "precis-static"
-version = "0.1.1"
+version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mcp-dispatch" },
@@ -4469,9 +4469,9 @@ dependencies = [
     { name = "sympy" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/49/72a9cd3a90c4df170a1b24573c4f6fda2b1c4f3339879d6618cae411d01b/precis_static-0.1.1.tar.gz", hash = "sha256:a72de348f3c7d4db554f6762a297a1afb856e58e0c028a5758f1065f4ee0b10e", size = 240956, upload-time = "2026-12-04T11:08:16.337Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/80/3a/c5ed3ed6f424be1fffc6dc81347591ce4ef72cefd255e058caeb6dddb20b/precis_static-0.1.2.tar.gz", hash = "sha256:c7acc215fd3f6895f72353856c547faf6ed5a37d9f02b57826ae7afad4b261e8", size = 241629, upload-time = "2026-12-04T18:04:15.942Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/4c/b415a160715aa35444ae55d0385b3cf5d2c5081d3eb05c0bdb88b0520ed1/precis_static-0.1.1-py3-none-any.whl", hash = "sha256:9d1583b3559e49c004e76a19c2320f8e6d7aa3502f0e233240478d64febd63ae", size = 70698, upload-time = "2026-12-04T11:08:15.225Z" },
+    { url = "https://files.pythonhosted.org/packages/64/72/f415f63b985fde3fd8c963a9c01a189f47711d8437ee63503bd6bd1d2f82/precis_static-0.1.2-py3-none-any.whl", hash = "sha256:bd805cadabddcb0b3eca3721507b75926db951281bedd9f05056e466ca105c3c", size = 71031, upload-time = "2026-12-04T18:04:14.575Z" },
 ]
 
 [[package]]
