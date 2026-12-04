@@ -373,8 +373,13 @@ def test_hung_worker_writes_stack_artifact(tmp_path: Path) -> None:
         proc.wait()
 
 
+@pytest.mark.slow
 def test_xdist_controller_writes_rss_alarm_to_junit(tmp_path: Path) -> None:
-    """The controller attaches the worker's alarm before JUnit writes the XML."""
+    """The controller attaches the worker's alarm before JUnit writes the XML.
+
+    The fast set skips this test because it launches a real xdist subprocess
+    with a 30-second timeout.
+    """
     (tmp_path / "conftest.py").write_text(
         """\
 import tests.conftest as hooks
