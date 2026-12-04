@@ -137,8 +137,8 @@ Invariants (details in each module):
 - **Window/Shapley measures stamp wherever the anchors exist.**
   ``window_objectives`` (SPSO slice 6) turns the resting map + staircase
   routes into measures (window area/fraction, Shapley Σφ²/IPR, ridge
-  churn, the HER margin) on every candidate carrying a coverage scan
- . Declaring a key in
+  churn, the HER margin) on every candidate carrying a coverage scan.
+  Declaring a key in
   ``rubric_objectives`` promotes it to a Pareto axis and the logbook;
   unflagged quests are unchanged. ``precis_pathway``
   loads lazily via ``importlib``: a
