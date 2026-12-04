@@ -15,7 +15,7 @@ import json
 import math
 import re
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 from uuid import uuid4
 
 import pytest
@@ -14085,10 +14085,21 @@ class TestDuplicateProposalFeedback:
             in prompt
         )
 
-    def test_tick_relax_fallback_reads_the_latest_status_tag(self, store: Any) -> None:
-        from datetime import UTC, datetime, timedelta
+    def test_tick_relax_fallback_reads_the_latest_status_tag(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime, timedelta, tzinfo
 
         from precis.quest.tick import build_tick_prompt
+
+        now = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> Self:
+                return cls.fromtimestamp(now.timestamp(), tz)
+
+        monkeypatch.setattr("precis.quest.tick.datetime", FrozenDatetime)
 
         qid = _mk_quest(store, "A striving")
         sid = compute_mod.ensure_candidate(
@@ -14110,7 +14121,6 @@ class TestDuplicateProposalFeedback:
         store.add_tag(job.id, Tag.closed("STATUS", "queued"), set_by="system")
         store.add_tag(job.id, Tag.closed("STATUS", "succeeded"), set_by="system")
         store.update_ref(job.id, meta_patch={"finished_at": None})
-        now = datetime.now(UTC)
         with store.pool.connection() as conn:
             for value, at in (
                 ("queued", now - timedelta(hours=2)),
@@ -14126,9 +14136,7 @@ class TestDuplicateProposalFeedback:
             store, store.get_ref(kind="quest", id=qid), dry_run=True
         )
         assert f"st{sid}: relax succeeded" in prompt
-        m = re.search(r"success status recorded (\d+)s ago", prompt)
-        assert m is not None, prompt
-        assert int(m.group(1)) < 120
+        assert "(success status recorded 30s ago; finish time unavailable)" in prompt
 
     def test_tick_explains_retry_policy_without_historical_skip_note(
         self, store: Any
