@@ -52,6 +52,16 @@ def test_algebra_and_ast() -> None:
     assert pcb.box(1, 2, 3).get("w") == 1  # 3-D box unchanged
 
 
+def test_between_accepts_polygons() -> None:
+    """``between`` of two courtyards is their joint hull, and a board
+    region built from it checks clean (it used to raise a TypeError)."""
+    b, u, r = _board()
+    g = pcb.between(u.courtyard, r.courtyard).resolve(b.region_snapshot())
+    assert g.bounds == pytest.approx((8.0, 8.0, 21.0, 12.0))
+    b.region(pcb.between(u.courtyard, r.center).buffer(0.5), name="lane")
+    assert not [f for f in b.check().findings if f.code == "region.unresolved"]
+
+
 def test_check_flags_unresolvable_regions() -> None:
     b, u, r = _board()
     b.region(u.courtyard.buffer(1), name="ok")

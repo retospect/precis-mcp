@@ -117,7 +117,7 @@ class Region:
         iterate). Raises :class:`RegionError` naming what failed."""
         try:
             from shapely import affinity
-            from shapely.geometry import MultiPoint, Point, Polygon, box
+            from shapely.geometry import Point, Polygon, box
         except ImportError as exc:  # pragma: no cover - extra not installed
             raise RegionUnavailable(
                 "resolving a region needs shapely — install precis-geom[pcb-kernel]"
@@ -183,7 +183,8 @@ class Region:
             elif op == "diff":
                 g = go(a[0]).difference(go(a[1]))
             elif op == "between":
-                g = MultiPoint([go(a[0]), go(a[1])]).convex_hull
+                # union, not MultiPoint: either side may be a polygon
+                g = go(a[0]).union(go(a[1])).convex_hull
             else:  # pragma: no cover - constructors are closed
                 raise RegionError(f"unknown region op {op!r}")
             if g.is_empty:
