@@ -78,7 +78,9 @@ without spending an attempt. Child-minting generators require write MCP to
 create and link todos. Other slices declare the requirement through
 ``meta.needs_mcp``, ``meta.op.params.needs_mcp`` or ``lane_capability="mcp"``.
 Placement requires a write-MCP adapter and a host advertising ``precis_mcp``
-and ``mcp_lane``, even on pinned hosts. A missing bearer or configured endpoint
+(a writable slice-token registry, the shared env token or the mounted secret)
+and ``mcp_lane``; a devin-only bearer host's ``builder`` floor is no claim
+either. Pinned hosts are no exception. A missing bearer or configured endpoint
 at launch returns the lease attempt-free (gr793277).
 
 A declared denied edit opens a human ask (gr813009). Save the launch
