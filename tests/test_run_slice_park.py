@@ -3386,9 +3386,12 @@ def test_a_pushed_session_clears_the_interrupted_flag_even_on_a_red_gate(
     assert store.refs[42].meta.get("interrupted_build") is True
 
 
-@pytest.mark.parametrize("crash_after_drop", [False, True])
+@pytest.mark.parametrize("crash_before_drop", [False, True], ids=["normal", "crash"])
 def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
-    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, crash_after_drop: bool
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    crash_before_drop: bool,
 ) -> None:
     """The gr837697 clear never undoes the same pass's own stamp: an outage
     past the park cap is a session that never finished (gr834920), pushed
@@ -3404,25 +3407,31 @@ def test_an_outage_past_the_park_cap_keeps_the_flag_over_pushed_work(
     seams["alive"] = False
     _finish(handle, 1, _DEVIN_AGENT_ERROR)
     pctx = _poll_ctx(store, ctx)
-    if crash_after_drop:
-        drop = _slice_ws.drop
+    tree = Path(handle["worktree"])
+    if crash_before_drop:
+        rows = _Rows(monkeypatch, store)
 
-        def drop_and_exit(tree: Path, *, notes: list[str] | None = None) -> bool:
-            assert drop(tree, notes=notes)
+        def exit_before_drop(folder: Path, *, notes: list[str] | None = None) -> bool:
+            assert folder == tree and folder.is_dir()
+            assert pctx.status == "failed"
+            meta = {**pctx.meta, **pctx.meta_set, "compute_handle": handle}
+            rows.set(pctx.ref_id, pctx.status, **meta)
             raise SystemExit
 
-        monkeypatch.setattr(_slice_ws, "drop", drop_and_exit)
-        with pytest.raises(SystemExit):
-            run_slice.poll(pctx, handle)
-        assert not Path(handle["worktree"]).exists()
-        rows = _Rows(monkeypatch, store)
-        rows.set(900, pctx.status or "running", **pctx.meta_set)
-        restarted = _poll_ctx(store, ctx)
-        assert run_slice.poll(restarted, handle) is True
-        assert restarted.failure is None
-        assert "attempt:1" in store.tag_strings(42)
+        with monkeypatch.context() as crash:
+            crash.setattr(_slice_ws, "drop", exit_before_drop)
+            with pytest.raises(SystemExit):
+                run_slice.poll(pctx, handle)
+        assert tree.is_dir()
+        _builds_in(tmp_path)
+        _sweep(monkeypatch, store)
+        assert _finalizes(seams)[-1] == "run ended"
+        assert rows.rows[pctx.ref_id][1]["push"] == pctx.meta_set["push"]
     else:
         assert run_slice.poll(pctx, handle) is True
+    assert not tree.exists()
+    assert "attempt:1" in store.tag_strings(42)
+    assert "attempt:2" not in store.tag_strings(42)
     assert pctx.status == "failed"
     assert pctx.meta_set["push"]["state"] == _slice_ws.PUSHED
     assert store.refs[42].meta.get("interrupted_build") is True
