@@ -1,0 +1,106 @@
+{
+ "papers": [
+  {
+   "slug": "hoegh2021coral",
+   "title": "Thermal stress thresholds for coral reef bleaching in the Red Sea",
+   "abstract": "We follow forty reef sites through two marine heatwaves and report the sea-surface temperature at which symbiont loss begins. Bleaching onset is sharply species dependent, and shaded colonies survive weeks longer.",
+   "handle": "pa141",
+   "ref_id": 141
+  },
+  {
+   "slug": "tanaka2020photometric",
+   "title": "Photometric calibration of wide-field survey cameras",
+   "abstract": "Survey cameras drift between nights. We describe a calibration pipeline that ties every exposure to a network of standard stars and removes flat-field residuals to below one percent.",
+   "handle": "pa142",
+   "ref_id": 142
+  },
+  {
+   "slug": "okafor2019soil",
+   "title": "Soil microbial networks under long-term nitrogen addition",
+   "abstract": "A twenty-year fertilisation experiment shows that fungal hubs collapse first while bacterial co-occurrence stays stable, shifting carbon turnover in the topsoil.",
+   "handle": "pa143",
+   "ref_id": 143
+  },
+  {
+   "slug": "lindqvist2022detector",
+   "title": "Energy-scale calibration for a kilometre-cube neutrino telescope",
+   "abstract": "Reconstructing the energy of a muon track needs a calibration of every optical module. We use in-situ light sources and cosmic-ray muons to fix the scale to within five percent.",
+   "handle": "pa144",
+   "ref_id": 144
+  },
+  {
+   "slug": "martin2018graphene",
+   "title": "Grain boundary conductance in chemically grown graphene films",
+   "abstract": "Four-point transport on isolated boundaries shows that misorientation angle, not grain size, sets the sheet resistance of polycrystalline graphene.",
+   "handle": "pa145",
+   "ref_id": 145
+  },
+  {
+   "slug": "verma2023sleep",
+   "title": "Sleep spindle density predicts overnight memory consolidation",
+   "abstract": "In a cohort of seventy adults, spindle density during slow-wave sleep correlated with next-morning recall of word pairs, independent of total sleep time.",
+   "handle": "pa146",
+   "ref_id": 146
+  },
+  {
+   "slug": "bauer2020helium",
+   "title": "Superfluid helium film flow in nanoporous glass",
+   "abstract": "We measure the onset of film flow of liquid helium through porous glass and find a crossover in the critical velocity as the pore diameter falls below ten nanometres.",
+   "handle": "pa147",
+   "ref_id": 147
+  },
+  {
+   "slug": "rossi2017transformer",
+   "title": "Attention heads as sparse feature detectors in language models",
+   "abstract": "Most heads of a trained transformer can be pruned with small loss. The surviving heads attend to a few syntactic relations, which we map with a probing set.",
+   "handle": "pa148",
+   "ref_id": 148
+  },
+  {
+   "slug": "ibrahim2021urban",
+   "title": "Street-tree canopy and afternoon heat in dense cities",
+   "abstract": "Using thermal imagery of nine cities we estimate that a ten percent rise in canopy cover lowers afternoon surface temperature by about one degree.",
+   "handle": "pa149",
+   "ref_id": 149
+  },
+  {
+   "slug": "kowalski2019crispr",
+   "title": "Off-target editing by high-fidelity Cas9 variants in primary T cells",
+   "abstract": "Deep sequencing of edited primary T cells shows that engineered Cas9 variants cut off-target sites ten to fifty times less often, at some cost to on-target yield.",
+   "handle": "pa150",
+   "ref_id": 150
+  },
+  {
+   "slug": "nguyen2022battery",
+   "title": "Silicon anode swelling and electrolyte additives in pouch cells",
+   "abstract": "Pouch cells with a fluorinated carbonate additive keep eighty percent capacity after six hundred cycles, and cross-sections show a thinner interphase layer.",
+   "handle": "pa151",
+   "ref_id": 151
+  },
+  {
+   "slug": "ahmed2016tectonic",
+   "title": "Slow slip and tremor along the northern Hikurangi margin",
+   "abstract": "Continuous GNSS and seismic records show repeating slow-slip events every two years, accompanied by tremor bursts that migrate along strike.",
+   "handle": "pa152",
+   "ref_id": 152
+  }
+ ],
+ "memories": {
+  "recall": "me155",
+  "helium": "me157",
+  "freezer": "me158",
+  "budget": "me160",
+  "tagme": "me161",
+  "mistake": "me162"
+ },
+ "todos": {
+  "t_open1": "td164",
+  "t_open2": "td165",
+  "t_open3": "td166",
+  "t_done": "td167"
+ },
+ "link": {
+  "from": "me157",
+  "to": "pa147"
+ }
+}

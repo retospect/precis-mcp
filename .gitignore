@@ -234,3 +234,7 @@ bench/tasks/*.queries.jsonl.partial
 # schema README is committed.
 bench/results/*
 !bench/results/README.md
+
+# Call-form trial (trials/mcpd): the kit writes transcripts here; the result
+# rows in trials/results/mcpd.jsonl are committed.
+trials/runs/
